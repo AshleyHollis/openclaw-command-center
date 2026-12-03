@@ -1,3 +1,4 @@
+import { openTopicDetails } from './native-topic-workspace.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { RELEASE_FIXTURE_COUNTS, RELEASE_MEASUREMENTS } from '../../src/performance-baseline.mjs';
@@ -201,6 +202,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(expectedNotePaths.length, 5_000);
   assert.equal(new Set(expectedNotePaths).size, 5_000);
 
+  await openTopicDetails(nativePage);
   onProgress('conversation-create');
   const creationResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).origin === new URL(world.gateway.url).origin

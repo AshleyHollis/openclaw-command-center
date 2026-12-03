@@ -1,5 +1,5 @@
 /** Scoped presentation only: native OpenClaw continues to own the outer panes. */
-export function readerStyles(document) {
+export function readerStyles(document, shadowRoot = false) {
   const style = document.createElement('style');
   style.textContent = `
     [data-topic-reader-page] { min-inline-size:0; position:relative; }
@@ -7,6 +7,19 @@ export function readerStyles(document) {
     [data-topic-reader-page] [hidden] { display:none !important; }
     [data-topic-reader-page] .reader-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; flex:none; }
     [data-topic-reader-page] .reader-toolbar h1 { font-size:1rem; margin:0; margin-inline-end:auto; }
+    [data-topic-reader-page="page"] .reader-topic-header { margin-block-end:.5rem; }
+    [data-topic-reader-page="page"] .reader-topic-header button { min-block-size:44px; }
+    [data-topic-reader-page="page"] .reader-toolbar h1 { font-size:1.5rem; overflow-wrap:anywhere; min-inline-size:0; }
+    [data-topic-reader-page="page"] .reader-topic-chat:not(:disabled) { background:var(--accent-subtle,color-mix(in srgb,currentColor 8%,transparent)); }
+    [data-topic-reader-page="page"] .reader-topic-details { border-block:1px solid var(--border,color-mix(in srgb,currentColor 15%,transparent)); margin-block-end:1rem; }
+    [data-topic-reader-page="page"] .reader-topic-details > summary { min-block-size:44px; align-content:center; cursor:pointer; padding-inline:.5rem; }
+    [data-topic-reader-page="page"] .reader-topic-detail-body { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap:1rem; padding:.25rem .5rem 1rem; }
+    [data-topic-reader-page="page"] :is(.reader-topic-detail-body,.reader-files-header) h2 { font-size:1rem; margin:.25rem 0; }
+    [data-topic-reader-page="page"] .reader-topic-detail-body ul[aria-labelledby] { list-style:none; margin:.25rem 0; padding:0; }
+    [data-topic-reader-page="page"] .reader-topic-detail-body [role="status"]:empty { display:none; }
+    [data-topic-reader-page="page"] .reader-files-header { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem .5rem; justify-content:space-between; margin-block-end:.25rem; }
+    [data-topic-reader-page="page"] .reader-files-header button { min-block-size:44px; }
+    [data-topic-reader-page] .reader-visually-hidden { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
     [data-topic-reader-page] .reader-status { margin:.4rem 0; font-size:.85rem; }
     [data-topic-reader-page] .reader-status:empty { display:none; }
     [data-topic-reader-page] .reader-announcement { position:absolute; inline-size:1px; block-size:1px; margin:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -85,5 +98,8 @@ export function readerStyles(document) {
     [data-topic-reader-page] .reader-pane-help { font-size:.75rem; color:var(--muted,inherit); margin:.25rem 0 .4rem; flex:none; }
     [data-topic-reader-page] .reader-pane-help summary { cursor:pointer; inline-size:fit-content; }
   `;
+  if (shadowRoot) {
+    style.textContent = style.textContent.replace(/\[data-topic-reader-page(?:="(?:panel|page)")?\]/gu, selector => `:host(${selector})`);
+  }
   return style;
 }

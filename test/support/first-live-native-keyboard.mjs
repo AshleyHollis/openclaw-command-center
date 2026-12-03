@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse } from '../../src/browser-evidence.mjs';
 import { assertKeyboardFocus, tabTo } from './keyboard-navigation.mjs';
-import { assertNativeFormattedNote, resolveNativeManageTopicsLink, selectNativeSidebarView } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, resolveNativeManageTopicsLink, selectNativeSidebarView } from './native-topic-workspace.mjs';
 import { requestAuthenticatedGateway } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
@@ -215,7 +215,8 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     const value = await observed.value.json();
     assert.equal(value.status, 'acknowledged'); assert.equal(value.logicalOperationId, receipt.logicalOperationId);
     assert.equal(value.result.referenceId, receipt.result.referenceId);
-    await ready(() => createButton().isEnabled());
+    await openTopicDetails(nativePage, press);
+  await ready(() => createButton().isEnabled());
   };
 
   assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 });
@@ -269,6 +270,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     created.sessionKey
   ));
   await returnFromChat();
+  await openTopicDetails(nativePage, press);
   await announced(creation, first.input.logicalOperationId);
   assert.equal(await createButton().isDisabled(), true);
   await tabTo(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
@@ -325,6 +327,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     await press(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
     await verifyChat(recoveredTarget);
     await returnFromChat();
+    await openTopicDetails(nativePage, press);
     await acknowledge(recovered.receipt);
     assert.equal(intercepted, 1, 'Check/open/acknowledge must never submit another create');
   } finally { await page.unroute(`**${actionPath}`, loseCreationReply); }
@@ -375,6 +378,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     assert.equal(currentNotes.notes.length, 1);
     assert.equal(currentNotes.notes[0].sourceReference.referenceId, originalNote.sourceReference.referenceId);
     assert.equal(currentNotes.notes[0].revision, originalNote.revision);
+    await openTopicDetails(nativePage, press);
     await announced(creation, /unavailable|recovery|write access|refused/iu);
     assert.equal(await createButton().isDisabled(), true);
     if (state === 'source-unavailable') {

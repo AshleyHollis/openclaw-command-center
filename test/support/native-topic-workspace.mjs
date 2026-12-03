@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 
+export async function openTopicDetails(page, activate = summary => summary.press('Enter')) {
+  const summary = page.locator('summary', { hasText: 'Conversations and history' });
+  if (!await summary.evaluate(node => node.parentElement.open)) await activate(summary);
+}
+
 function renderedMarkdownLines(markdown) {
   return String(markdown).split(/\r?\n/u)
     .map((line) => line.replace(/^#{1,6}\s+/u, '').trim())

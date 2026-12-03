@@ -1,3 +1,4 @@
+import { openTopicDetails } from './support/native-topic-workspace.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -291,6 +292,7 @@ test('native Note saves use the authoritative revision and preserve edits typed 
 }));
 
 test('native Conversation creation uses authenticated Session dispatch and its exact domain receipt before opening Chat', { timeout: 30000 }, () => fixture(async (page) => {
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Fictional discussion');
   await page.getByRole('button', { name: 'Create Conversation' }).focus();
   await page.keyboard.press('Enter');
@@ -331,6 +333,7 @@ test('healthy native Sessions remain usable when Notes are unavailable', { timeo
   await page.getByRole('button', { name: 'Open Topic in Chat' }).focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.opened.length === 1);
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Discussion without Notes');
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.waitForFunction(() => window.opened.length === 2);
@@ -350,6 +353,7 @@ test('healthy native Notes remain usable when Sessions require recovery', { time
   await page.getByRole('button', { name: 'Read brief.md' }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="Note content"]')?.textContent === 'Authoritative brief');
   assert.equal(await page.getByRole('region', { name: 'Note content', exact: true }).innerText(), 'Authoritative brief');
+  await openTopicDetails(page);
   assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
@@ -358,11 +362,12 @@ test('healthy native Notes remain usable when Sessions require recovery', { time
 test('refused Conversation creation does not strand a pending Notes catalog', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.delayBrowse = true; window.mode = 'conflict'; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.getByRole('status').filter({ hasText: 'creation outcome is unknown' }).waitFor();
   await page.evaluate(() => window.finishBrowse());
   await page.getByRole('button', { name: 'Read brief.md' }).waitFor();
-  await page.getByRole('status').filter({ hasText: /^Notes 1–2 of 2/ }).waitFor();
+  await page.getByRole('button', { name: 'Read other.md', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Check creation outcome' }).isEnabled(), true);
   assert.equal(await page.evaluate(() => window.requests.filter(request => request.method.endsWith('sessions.create')).length), 1);
@@ -440,6 +445,7 @@ test(`pending Notes cannot restore Session controls after ${transition}`, { time
   await page.evaluate(() => { window.delayBrowse = true; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
   assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+  await openTopicDetails(page);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isEnabled(), true);
   const requestsBeforeTransition = await page.evaluate(() => window.posts);
   await page.evaluate(async (transition) => {
@@ -526,6 +532,7 @@ test('a conflicting draft keeps its base revision until explicit discard and nev
 
 test('a later Note selection cancels navigation from a pending Conversation creation', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.mode = 'delay'; });
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Delayed discussion');
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.waitForFunction(() => window.finishPost);
@@ -621,10 +628,12 @@ test('a multi-megabyte UTF-8 Note uses the bounded HTTP body and remains editabl
 
 test('creation disposal retains an unknown operation and does not create a duplicate on remount', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.mode = 'delay'; });
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Interrupted Conversation');
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.waitForFunction(() => window.finishPost);
   await page.evaluate(() => { window.navigate('topics'); window.navigate('topic'); });
+  await openTopicDetails(page);
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.equal(await page.getByRole('textbox', { name: 'Conversation label' }).inputValue(), 'Interrupted Conversation');

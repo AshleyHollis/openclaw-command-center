@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
@@ -1490,6 +1490,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         && response.request().postDataJSON()?.action === 'conversations.create', { timeout: 30_000 }),
       (error) => recordBounded(evidence.errors, redactBrowserEvidence(error.message)));
       browserNavigation = undefined;
+      await openTopicDetails(nativePage);
       progress('primary-conversation-create');
       await nativePage.getByRole('textbox', { name: 'Conversation label', exact: true }).fill(conversationLabel);
       await nativePage.getByRole('button', { name: 'Create Conversation', exact: true }).press('Enter');

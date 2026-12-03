@@ -78,23 +78,19 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const announce = (text) => { status.textContent = ''; announcement.textContent = text; };
   const back = element('button', 'All Topics'); back.type = 'button';
   const chat = element('button', 'Open Topic in Chat'); chat.type = 'button'; chat.disabled = true;
-  const history = element('button', 'View Imported History'); history.type = 'button';
   const refresh = element('button', 'Refresh Notes'); refresh.type = 'button';
   const creationActions = element('section'); creationActions.setAttribute('aria-label', 'Topic Conversation actions');
   const conversationsLabel = element('h2', 'Conversations'); conversationsLabel.id = `native-topic-conversations-${crypto.randomUUID()}`;
   const conversationStatus = element('p'); conversationStatus.setAttribute('role', 'status');
   const conversations = element('ul'); conversations.id = `native-topic-conversations-${crypto.randomUUID()}`; conversations.dataset.topicConversations = ''; conversations.setAttribute('aria-labelledby', conversationsLabel.id);
-  conversations.style.listStyle = 'none'; conversations.style.paddingInlineStart = '0';
   const historiesLabel = element('h2', 'Imported History'); historiesLabel.id = `native-topic-histories-${crypto.randomUUID()}`;
   const historyStatus = element('p'); historyStatus.setAttribute('role', 'status');
   const histories = element('ul'); histories.id = `native-topic-histories-list-${crypto.randomUUID()}`; histories.setAttribute('aria-labelledby', historiesLabel.id);
-  histories.style.listStyle = 'none'; histories.style.paddingInlineStart = '0';
-  const notesLabel = element('h2', 'Notes'); notesLabel.id = `native-topic-notes-${crypto.randomUUID()}`;
   const filterLabel = element('label', 'Filter filenames'); filterLabel.htmlFor = `native-note-filter-${crypto.randomUUID()}`;
   const filter = element('input'); filter.type = 'search'; filter.id = filterLabel.htmlFor; filter.placeholder = 'Filter filenames'; filter.autocomplete = 'off';
   const filterStatus = element('p'); filterStatus.setAttribute('role', 'status'); filterStatus.id = `native-note-filter-status-${crypto.randomUUID()}`;
   filter.setAttribute('aria-describedby', filterStatus.id);
-  const tree = element('section'); tree.id = `native-topic-notes-tree-${crypto.randomUUID()}`; tree.dataset.topicNotes = ''; tree.setAttribute('aria-labelledby', notesLabel.id);
+  const tree = element('section'); tree.id = `native-topic-notes-tree-${crypto.randomUUID()}`; tree.dataset.topicNotes = ''; tree.setAttribute('aria-label', 'Topic files');
   tree.style.maxInlineSize = '100%';
   const fileTree = createTopicFileTree(tree, { sourceKindFor, filterControl: filter, signal, onSelect: note => {
     if (!presented || !readable() || signal.aborted) return;
@@ -114,7 +110,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const searchStatus = element('p'); searchStatus.setAttribute('role', 'status');
   const searchResults = element('div'); searchResults.dataset.topicSearchResults = '';
   searchForm.append(searchLabel, searchSubmit); searchPane.append(searchForm, searchStatus, searchResults);
-  const noteTitle = element('h2', 'Select a Note');
+  const emptyReaderTitle = panel ? 'Select a Note' : 'Choose a file to preview';
+  const noteTitle = element('h2', emptyReaderTitle);
   const breadcrumb = element('nav'); breadcrumb.className = 'reader-breadcrumb'; breadcrumb.setAttribute('aria-label', 'File path');
   const noteModes = element('div'); noteModes.setAttribute('role', 'group'); noteModes.setAttribute('aria-label', 'Note view');
   const readingMode = element('button', 'Reading'); readingMode.type = 'button';
@@ -125,15 +122,19 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   source.style.whiteSpace = 'pre-wrap'; source.style.overflowWrap = 'anywhere'; source.style.lineHeight = '1.65'; source.style.maxInlineSize = '80ch'; source.hidden = true;
   const documentAction = element('button', 'Download'); documentAction.setAttribute('aria-label', 'Download original attachment'); documentAction.type = 'button'; documentAction.hidden = true;
   noteModes.append(readingMode, sourceMode);
-  const notesWorkspace = element('section'); notesWorkspace.dataset.topicNotesWorkspace = ''; notesWorkspace.setAttribute('aria-labelledby', notesLabel.id);
+  const notesWorkspace = element('section'); notesWorkspace.dataset.topicNotesWorkspace = ''; notesWorkspace.setAttribute('aria-label', 'Topic Notes workspace');
   notesWorkspace.style.minInlineSize = '0';
   const files = element('section'); files.className = 'reader-files'; files.setAttribute('aria-label', 'Files');
   const filesSyncStatus = element('p'); filesSyncStatus.className = 'reader-sync-status';
   renderFilesSyncStatus(filesSyncStatus);
   const nativeExplorerHost = element('section'); nativeExplorerHost.dataset.nativeTopicFiles = '';
   nativeExplorerHost.hidden = !canUseNativeExplorer;
-  tree.removeAttribute('aria-labelledby'); tree.setAttribute('aria-label', 'Topic files');
-  notesWorkspace.removeAttribute('aria-labelledby'); notesWorkspace.setAttribute('aria-label', 'Topic Notes workspace');
+  if (!panel) {
+    const filesHeader = element('div'); filesHeader.className = 'reader-files-header';
+    filesHeader.append(element('h2', 'Files'), refresh);
+    files.append(filesHeader);
+    filterLabel.className = 'reader-visually-hidden';
+  }
   files.append(filesSyncStatus, nativeExplorerHost, filterLabel, filter, filterStatus, tree, notePageStatus, notePagination);
   if (canUseNativeExplorer) {
     // The selected replacement is still an ordinary native Files panel. The
@@ -161,7 +162,26 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const focusReader = element('button', 'Go to reader'); focusReader.type = 'button';
   const focusFiles = element('button', 'Go to Files'); focusFiles.type = 'button'; noteModes.append(focusFiles);
   focusReader.classList.add('reader-skip'); focusFiles.classList.add('reader-skip');
-  const toolbar = element('div'); toolbar.className = 'reader-toolbar'; toolbar.append(heading, refresh, toggleFiles, focusReader);
+  const toolbar = element('div'); toolbar.className = 'reader-toolbar';
+  const sections = [];
+  if (panel) {
+    toolbar.append(heading, refresh, toggleFiles, focusReader);
+  } else {
+    const header = element('header'); header.className = 'reader-topic-header';
+    chat.className = 'reader-topic-chat';
+    toolbar.append(heading, chat, toggleFiles, focusReader);
+    header.append(back, toolbar);
+    const details = element('details'); details.className = 'reader-topic-details';
+    const conversationSection = element('section');
+    conversationSection.append(conversationsLabel, conversationStatus, conversations, creationActions);
+    if (FIRST_LIVE_FEATURES.conversationPlans) conversationSection.append(planHost);
+    const historySection = element('section');
+    historySection.append(historiesLabel, historyStatus, histories);
+    const detailBody = element('div'); detailBody.className = 'reader-topic-detail-body';
+    detailBody.append(conversationSection, historySection);
+    details.append(element('summary', 'Conversations and history'), detailBody);
+    sections.push(header, details);
+  }
   status.className = 'reader-status';
   const paneHelp = element('details'); paneHelp.append(element('summary', 'Workspace help'), element('p', 'Use the native pane controls alongside Chat to return Chat to the centre or change its docking. Hide or Show Files keeps this browser available. Session files are separate from Topic Notes; uploads are not automatically filed or incorporated into Notes.'));
   paneHelp.className = 'reader-pane-help'; paneHelp.hidden = !panel;
@@ -178,12 +198,12 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const footer = element('p', 'Read-only · Edit Notes in your external Note application.'); footer.className = 'reader-footer';
   // A native host may mount a page into a ShadowRoot. Keep the view marker on
   // its host in that case without assuming the supplied mount is an element.
-  const pageMarker = container instanceof HTMLElement ? container : container.host;
+  const shadowRoot = container instanceof ShadowRoot;
+  const pageMarker = shadowRoot ? container.host : container;
   if (pageMarker?.dataset) pageMarker.dataset.topicReaderPage = panel ? 'panel' : 'page';
-  container.replaceChildren(readerStyles(document), toolbar, ...(panel ? [] : [back, chat, history]), status, announcement, paneHelp, ...(panel ? [] : [creationActions, conversationsLabel, conversationStatus, conversations, historiesLabel, historyStatus, histories]), notesWorkspace, ...(FIRST_LIVE_FEATURES.search && !panel ? [searchPane] : []),
+  container.replaceChildren(readerStyles(document, shadowRoot), ...(panel ? [toolbar] : sections), status, announcement, paneHelp, notesWorkspace, ...(FIRST_LIVE_FEATURES.search && !panel ? [searchPane] : []),
     ...(FIRST_LIVE_FEATURES.noteWrite ? [editing] : [footer]));
   const readable = () => host.connection.connected && host.connection.canRead;
-  if (FIRST_LIVE_FEATURES.conversationPlans && !panel) container.append(planHost);
   function showPanelInMain() {
     if (!panel) return true;
     if (typeof activeContext.panel?.showInMain !== 'function') {
@@ -207,7 +227,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const fileName = (path) => path.split('/').filter(Boolean).at(-1) || path;
   function showReaderPath(path = '') {
     const parts = path.split('/').filter(Boolean);
-    noteTitle.textContent = parts.length ? parts.at(-1) : 'Select a Note';
+    noteTitle.textContent = parts.length ? parts.at(-1) : emptyReaderTitle;
+    if (!panel) noteModes.hidden = !parts.length;
     noteTitle.title = path; breadcrumb.hidden = parts.length < 2;
     const items = document.createDocumentFragment();
     for (const part of parts.slice(0, -1)) items.append(element('li', part));
@@ -371,7 +392,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       fragment.append(row);
     }
     conversations.replaceChildren(fragment);
-    conversationStatus.textContent = catalogConversations.length ? `${catalogConversations.length} active Conversations available.` : 'No active Conversations in this Topic.';
+    conversationStatus.textContent = catalogConversations.length ? '' : 'No active Conversations in this Topic.';
   }
   function renderHistories() {
     const fragment = document.createDocumentFragment();
@@ -382,7 +403,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       row.append(button, element('span', ` · ${historyDescriptor.totalMessages} messages · Read-only`)); fragment.append(row);
     }
     histories.replaceChildren(fragment);
-    historyStatus.textContent = catalogHistories.length ? `${catalogHistories.length} read-only preserved histories available.` : 'No preserved histories in this Topic.';
+    historyStatus.textContent = catalogHistories.length ? '' : 'No preserved histories in this Topic.';
   }
   async function loadConversations(pending) {
     const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: false });
@@ -587,6 +608,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     searchResults.replaceChildren(); searchStatus.textContent = ''; searchInput.value = '';
     pendingCatalogOffset = null;
     showReaderPath(); status.title = '';
+    conversationStatus.textContent = ''; historyStatus.textContent = '';
     creation?.dispose(); creation?.form.remove(); creation = undefined;
     noteCreation?.dispose(); noteCreation?.form.remove(); noteCreation = undefined;
     fileTree.clear(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
@@ -857,7 +879,6 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   readingMode.addEventListener('click', () => { noteView = 'reading'; renderNoteView(); }, { signal });
   sourceMode.addEventListener('click', () => { noteView = 'source'; renderNoteView(); }, { signal });
   back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: 'topics' }); }, { signal });
-  history.addEventListener('click', () => { if (presented && readable() && topic?.topicId === topicId) { cancel(); host.navigation.openPage({ id: 'histories', params: { topicId } }); } }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
   chat.addEventListener('click', () => { if (presented) { generation++; reading.abort(); void navigation.openPrimary(topicId).catch(report); } }, { signal });
   let connected = readable();

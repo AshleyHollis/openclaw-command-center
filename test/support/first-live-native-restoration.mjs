@@ -18,7 +18,7 @@ import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeTopicFiles } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeTopicFiles } from './native-topic-workspace.mjs';
 
 // These capabilities qualify the metadata migration owner in isolation. They
 // do not enable deferred product services in the launched native application.
@@ -279,6 +279,7 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
         .getByRole('link', { name: 'Manage Topics', exact: true }).click({ timeout: 30_000 });
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click({ timeout: 30_000 });
+      await openTopicDetails(nativePage);
       const label = 'Fictional restored Conversation';
       const creationResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
         && new URL(response.url()).pathname === '/plugins/command-center/api/topic/actions'

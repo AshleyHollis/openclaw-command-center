@@ -363,7 +363,11 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     }
     if (scenario === 'Topic Conversations') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
-      await page.getByRole('button', { name: 'Primary Conversation', exact: true }).waitFor();
+      const disclosure = page.locator('summary', { hasText: 'Conversations and history' });
+      const primary = page.getByRole('button', { name: 'Primary Conversation', exact: true });
+      assert.equal(await primary.isVisible(), false);
+      await disclosure.press('Enter');
+      await primary.waitFor();
       assert.deepEqual(await page.locator('[data-topic-conversations] > li').evaluateAll((rows) => rows.map((row) => row.dataset.referenceId)), ['primary-reference', 'linked-alpha', 'linked-beta']);
       await page.getByRole('button', { name: 'Alpha linked Conversation', exact: true }).click();
       await page.waitForFunction(() => window.opened.length === 1);
@@ -394,6 +398,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     }
     if (scenario === 'Topic histories') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
       const preservedHistory = page.getByRole('button', { name: 'Fictional preserved history', exact: true });
       await preservedHistory.waitFor({ timeout: 2000 });
       await preservedHistory.click();
@@ -404,6 +409,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     }
     if (scenario === 'Malformed Topic Conversations') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
       await page.getByText('The exact Topic Conversation is unavailable.', { exact: true }).waitFor();
       assert.equal(await page.locator('[data-topic-conversations] > li').count(), 0);
       assert.equal(await page.evaluate(() => window.methods.some((method) => method.endsWith('sessions.resolve-native'))), false);
@@ -413,7 +419,15 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Topic Notes') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click({ timeout: 2000 });
       assert.equal(await page.evaluate(() => window.methods.some((method) => method.endsWith('metadata.read'))), false);
-      await page.getByRole('button', { name: 'Read brief.md' }).click({ timeout: 2000 });
+      const file = page.getByRole('button', { name: 'Read brief.md' });
+      await file.waitFor({ timeout: 2000 });
+      assert.equal(await page.getByRole('heading', { name: 'Files', exact: true }).isVisible(), true);
+      assert.equal(await page.getByRole('heading', { name: 'Choose a file to preview' }).isVisible(), true);
+      assert.equal(await page.getByRole('button', { name: 'Source', exact: true }).isVisible(), false);
+      assert.equal(await page.getByRole('heading', { name: 'Conversations', exact: true }).isVisible(), false);
+      assert.equal(await page.getByRole('heading', { name: 'Imported History', exact: true }).isVisible(), false);
+      await file.click({ timeout: 2000 });
+      assert.equal(await page.getByRole('button', { name: 'Source', exact: true }).isVisible(), true);
       await page.waitForFunction(() => document.querySelector('[aria-label="Note content"]')?.textContent.includes('Fictional Note'));
       const noteContent = page.getByRole('region', { name: 'Note content' });
       assert.equal(await noteContent.innerText(), '<img src=x onerror=alert(1)>Fictional Note');
