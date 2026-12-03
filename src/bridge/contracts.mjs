@@ -60,6 +60,7 @@ export const READ_METHODS = Object.freeze([
 ]);
 
 export const WRITE_METHODS = Object.freeze([
+  'command-center.v1.documents.attachment.action',
   'command-center.v1.chat-capture.accept',
   'command-center.v1.chat-capture.replay',
   ...NOTE_PROPOSAL_METHODS,
@@ -163,6 +164,7 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
 
 function parameterSchema(field, method) {
+  if (field === 'selection' && method === 'command-center.v1.documents.attachment.action') return Object.freeze({ type: 'object' });
   if (field === 'planId') return Object.freeze({ type: 'string', minLength: 1 });
   if (NOTE_PROPOSAL_METHODS.includes(method) && NOTE_PROPOSAL_PARAMS[field]) return NOTE_PROPOSAL_PARAMS[field];
   if (field === 'expectedUpdatedAt' || field === 'offsetMinutes') return Object.freeze({ type: 'number' });
@@ -511,6 +513,7 @@ const required = Object.freeze({
   'command-center.v1.sessions.group': ['topicId', 'referenceId', 'expectedSessionId', 'expectedLifecycleRevision', 'expectedTopicRevision', 'name'],
   'command-center.v1.sessions.assign-topic': ['topicId', 'sessionKey', 'expectedSessionId', 'expectedSessionRevision', 'expectedMembership', 'expectedTopicRevision'],
   'command-center.v1.sessions.create': ['topicId'],
+  'command-center.v1.documents.attachment.action': ['action', 'topicId', 'sessionKey', 'sessionId', 'offset', 'selection', 'subfolder'],
   'command-center.v1.sessions.creation.inspect': ['topicId'],
   'command-center.v1.sessions.creation.reconcile': ['topicId'],
   'command-center.v1.sessions.creation.acknowledge': ['topicId', 'referenceId'],
@@ -674,6 +677,7 @@ const fields = Object.freeze({
 });
 
 export const BRIDGE_CONTRACTS = Object.freeze(Object.fromEntries([...READ_METHODS, ...WRITE_METHODS].map((method) => {
+  const operationIdRequired = WRITE_METHODS.includes(method) && method !== 'command-center.v1.documents.attachment.action';
   const contractFields = [...common, ...(NOTE_PROPOSAL_METHODS.includes(method) ? proposalFields(method) : fields[method] ?? []), ...(WRITE_METHODS.includes(method) ? ['logicalOperationId'] : [])];
   const properties = Object.freeze(Object.fromEntries(
     contractFields.map((key) => [key, parameterSchema(key, method)])
@@ -691,7 +695,7 @@ export const BRIDGE_CONTRACTS = Object.freeze(Object.fromEntries([...READ_METHOD
       required: Object.freeze([
         'schemaVersion',
         ...(NOTE_PROPOSAL_METHODS.includes(method) ? proposalFields(method).filter(key => key !== 'panel') : required[method] ?? []),
-        ...(WRITE_METHODS.includes(method) ? ['logicalOperationId'] : [])
+        ...(operationIdRequired ? ['logicalOperationId'] : [])
       ])
     }),
     resultSchema: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: Object.freeze({ const: 1 }), status: Object.freeze({ type: 'string' }), requestId: Object.freeze({ type: ['string', 'null'] }), logicalOperationId: Object.freeze({ type: ['string', 'null'] }), result: actionResultSchema(method) }), required: Object.freeze(['schemaVersion', 'status', 'requestId', 'logicalOperationId', 'result']) })
@@ -795,7 +799,7 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     if ((params.action === 'set-priority') !== (params.importance !== undefined)) throw sourceError('invalid-request', 'Only set-priority requires importance.');
   }
   if (method.endsWith('.routines.decide') && (params.action === 'defer') !== (params.until !== undefined)) throw sourceError('invalid-request', 'Only a deferred routine occurrence requires until.');
-  if (mutation && !isCanonicalUuid(params.logicalOperationId)) throw sourceError('invalid-request', 'Mutations require a canonical logicalOperationId.');
+  if (mutation && method !== 'command-center.v1.documents.attachment.action' && !isCanonicalUuid(params.logicalOperationId)) throw sourceError('invalid-request', 'Mutations require a canonical logicalOperationId.');
   return contract;
 }
 

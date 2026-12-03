@@ -59,18 +59,7 @@ export async function createRequestScopedConversationRuntime({ getRequestScope, 
   // testable fallback, but do not replace a host-owned facade with a caller
   // supplied or synthetic Session result.
   const request = gatewayRequest ?? createRequestScopedGatewayRequest(dispatchGatewayMethod);
-  let admitAttachment;
-  if (includeAttachmentAdmission) {
-    const sdk = await import('openclaw/plugin-sdk/session-transcript-runtime');
-    assertCurrent();
-    if (sdk.ACCEPTED_SESSION_ATTACHMENT_ADMISSION_VERSION === 1 && sdk.ACCEPTED_SESSION_ATTACHMENT_MAX_BYTES === 5 * 1024 * 1024 && typeof sdk.prepareAcceptedSessionAttachmentAdmission === 'function') {
-      admitAttachment = ({ agentId, sessionKey, sessionId, selection, mediaRef }) => {
-        assertCurrent();
-        return sdk.prepareAcceptedSessionAttachmentAdmission({ agentId, sessionKey, sessionId,
-          entryId: selection.entryId, generation: selection.generation, mediaIndex: selection.mediaIndex, mediaRef }, { assertCurrent });
-      };
-    }
-  }
+  const admitAttachment = includeAttachmentAdmission ? await loadScopedAttachmentAdmission(assertCurrent) : undefined;
   return Object.freeze({
     creationAuthority: Object.freeze({ principalId, assertCurrent }),
     ...(admitAttachment ? { admitAttachment } : {}),
@@ -81,6 +70,18 @@ export async function createRequestScopedConversationRuntime({ getRequestScope, 
       return request(method, scopedParams, options);
     }
   });
+}
+
+export async function loadScopedAttachmentAdmission(assertCurrent) {
+  const sdk = await import('openclaw/plugin-sdk/session-transcript-runtime');
+  assertCurrent();
+  if (sdk.ACCEPTED_SESSION_ATTACHMENT_ADMISSION_VERSION !== 1 || sdk.ACCEPTED_SESSION_ATTACHMENT_MAX_BYTES !== 5 * 1024 * 1024
+    || typeof sdk.prepareAcceptedSessionAttachmentAdmission !== 'function') return undefined;
+  return ({ agentId, sessionKey, sessionId, selection, mediaRef }) => {
+    assertCurrent();
+    return sdk.prepareAcceptedSessionAttachmentAdmission({ agentId, sessionKey, sessionId,
+      entryId: selection.entryId, generation: selection.generation, mediaIndex: selection.mediaIndex, mediaRef }, { assertCurrent });
+  };
 }
 
 // Construct only inside an authenticated plugin HTTP handler. The pinned

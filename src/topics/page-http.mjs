@@ -1,5 +1,6 @@
 import { readBoundedJson } from '../http/json-body.mjs';
 import { isCanonicalUuid } from '../sources/operation-journal.mjs';
+import { assertFirstLiveTopicAction, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { createRequestScopedGatewayRequest } from '../bridge/gateway-method-dispatch.mjs';
 
 const ROUTE = '/plugins/command-center/api/topic/actions';
@@ -28,6 +29,8 @@ const ACTION_FIELDS = Object.freeze({
   'notes.rename': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'destinationPath', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'notes.move': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'destinationPath', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId']
 });
+
+export const TOPIC_ATTACHMENT_ACTION_METHOD = 'command-center.v1.documents.attachment.action';
 
 const createsNote = (action) => action === 'notes.create' || action === 'notes.create.reconcile';
 export { ACTION_FIELDS as topicPageActionFields };
@@ -235,6 +238,29 @@ async function execute(service, body, createConversationRuntime, retainDocumentA
   const method = { 'notes.create': 'notesCreate', 'notes.create.reconcile': 'notesCreateReconcile', 'notes.edit': 'notesEdit', 'notes.edit.reconcile': 'notesEditReconcile', 'notes.rename': 'notesRename', 'notes.move': 'notesMove' }[action];
   const text = body.contentBase64 === undefined ? undefined : decodeNoteContent(body.contentBase64);
   return service[method]({ schemaVersion: 1, topicId: body.topicId, referenceId: body.referenceId, path: body.path, ...(text === undefined ? {} : { text }), ...(body.destinationPath === undefined ? {} : { destinationPath: body.destinationPath }), ...(body.expectedRevision === undefined ? {} : { expectedRevision: body.expectedRevision }), logicalOperationId: body.logicalOperationId });
+}
+
+export async function dispatchTopicAttachmentAction(service, body, runtime, deliver) {
+  if (!FIRST_LIVE_FEATURES.topicDocuments || !body?.action?.startsWith?.('documents.')) throw invalid('A native Topic attachment action is required.');
+  assertFirstLiveTopicAction(body);
+  validateBody(body);
+  if (Buffer.byteLength(JSON.stringify(body)) > MAX_RESPONSE_BYTES) throw invalid('Attachment review exceeds its bounded request limit.');
+  let authority;
+  let delivered = false;
+  const send = result => {
+    if (delivered) throw invalid('The original document response was already delivered.');
+    authority.assertCurrent();
+    const envelope = { schemaVersion: 1, status: result.status ?? 'ready', result };
+    if (Buffer.byteLength(JSON.stringify(envelope)) > MAX_RESPONSE_BYTES) throw invalid('Attachment review exceeds its bounded response limit.');
+    deliver(envelope);
+    delivered = true;
+  };
+  try {
+    const result = await execute(service, body, () => runtime, value => { authority = value; }, send);
+    if (!delivered) send(result);
+  } catch (error) {
+    if (!delivered) throw error;
+  }
 }
 
 export function createTopicPageActionsHandler(service, { assertAction, createConversationRuntime } = {}) {

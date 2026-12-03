@@ -1,9 +1,10 @@
 const route = '/plugins/command-center/api/topic/actions';
+const attachmentMethod = 'command-center.v1.documents.attachment.action';
 
 /** Review original native attachments inside the existing Topic Files surface. */
 export function mountTopicAttachmentReview(container, { host, signal, binding, verifyContext, onFiled, onSource, onSourceCancel }) {
   const document = container.ownerDocument;
-  if (typeof host.httpRequest !== 'function') {
+  if (typeof host.httpRequest !== 'function' && typeof host.request !== 'function') {
     const notice = document.createElement('p');
     notice.textContent = 'Chat attachment filing is unavailable on this Gateway.';
     container.append(notice);
@@ -40,8 +41,10 @@ export function mountTopicAttachmentReview(container, { host, signal, binding, v
   async function request(action, fields, pending) {
     await verifyContext();
     if (!current(pending)) throw new Error('The selected Conversation changed.');
-    const body = JSON.stringify({ schemaVersion: 1, action, topicId: binding.topicId, sessionKey: binding.sessionKey, sessionId: binding.sessionId, ...fields });
-    const response = await host.httpRequest({ method: 'POST', path: route, body }, { signal: activeSignal });
+    const input = { schemaVersion: 1, action, topicId: binding.topicId, sessionKey: binding.sessionKey, sessionId: binding.sessionId, ...fields };
+    const response = typeof host.httpRequest === 'function'
+      ? await host.httpRequest({ method: 'POST', path: route, body: JSON.stringify(input) }, { signal: activeSignal })
+      : { status: 200, body: JSON.stringify(await host.request(attachmentMethod, input)) };
     if (!current(pending)) throw new Error('The selected Conversation changed.');
     if (typeof response?.body !== 'string' || new TextEncoder().encode(response.body).length > 32 * 1024) throw new Error('Attachment review is unavailable.');
     const value = JSON.parse(response.body);

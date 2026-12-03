@@ -19,6 +19,7 @@ export const FIRST_LIVE_DEFERRED_NATIVE_TOOLS = Object.freeze({
 
 export const FIRST_LIVE_COMMANDS = Object.freeze({
   bridge: Object.freeze([
+    'command-center.v1.documents.attachment.action',
     'command-center.v1.conversation-plans.messages', 'command-center.v1.conversation-plans.track',
     'command-center.v1.conversation-plans.reconcile', 'command-center.v1.conversation-plans.list',
     'command-center.v1.bill-actions.list', 'command-center.v1.bill-actions.read',

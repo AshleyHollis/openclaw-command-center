@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { createTopicPageActionsHandler, topicPageActionRoute } from '../src/topics/page-http.mjs';
+import { createTopicPageActionsHandler, dispatchTopicAttachmentAction, topicPageActionRoute } from '../src/topics/page-http.mjs';
 import { createSessionAdapter } from '../src/sources/sessions.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from '../src/migration/service.mjs';
@@ -377,4 +377,23 @@ test('attachment review actions deliver causal result synchronously inside the o
   assert.equal(deliveredWhileHeld, true);
   assert.equal(sends, 1);
   assert.equal(res.body.result.source.entryId, 'fictional-message');
+});
+
+test('attachment Gateway delivery keeps the owner fence and rejects forged fields', async () => {
+  const body = base('documents.attachment.reopen', { sessionKey: 'agent:main:fictional', sessionId: 'fictional-incarnation' });
+  const received = [];
+  let owning = false;
+  const service = { async documentsReopenAttachment(input, runtime) {
+    assert.equal(input.logicalOperationId, body.logicalOperationId);
+    runtime.captureReviewFence(() => assert.equal(owning, true));
+    owning = true;
+    runtime.deliverResult({ status: 'filed', document: { path: 'Documents/fictional.pdf' } });
+    owning = false;
+    throw new Error('Fictional cleanup failure after send');
+  } };
+  const runtime = { creationAuthority: { principalId: 'fictional-operator', assertCurrent() {} } };
+  const deliver = envelope => { assert.equal(owning, true); received.push(envelope.result.document.path); };
+  await dispatchTopicAttachmentAction(service, body, runtime, deliver);
+  await assert.rejects(dispatchTopicAttachmentAction(service, { ...body, admitAttachment: 'caller-fabricated' }, runtime, deliver), { code: 'invalid-request' });
+  assert.deepEqual(received, ['Documents/fictional.pdf']);
 });

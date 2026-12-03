@@ -2,7 +2,8 @@ import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_ME
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { captureHistoryReadAuthority } from './read-authority.mjs';
-import { createRequestScopedConversationRuntime } from './gateway-method-dispatch.mjs';
+import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
+import { dispatchTopicAttachmentAction, TOPIC_ATTACHMENT_ACTION_METHOD } from '../topics/page-http.mjs';
 import { CHAT_CAPTURE_METHODS, invokeAcceptedChatCommand } from './chat-capture-contracts.mjs';
 import { NOTE_PROPOSAL_METHODS } from './note-proposal-contracts.mjs';
 
@@ -321,6 +322,19 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
         if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
         assertFirstLiveCommand('bridge', method);
+        if (method === TOPIC_ATTACHMENT_ACTION_METHOD) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope))) throw new SourceServiceError('unauthenticated', 'Current attachment review write authority is required.');
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated attachment request is no longer current.');
+          };
+          assertCurrent();
+          const admitAttachment = await loadScopedAttachmentAdmission(assertCurrent);
+          await dispatchTopicAttachmentAction(handlerService, params, { creationAuthority: { principalId: authority.principalId, assertCurrent }, admitAttachment }, envelope => respond(true, envelope));
+          return;
+        }
         if (FIRST_LIVE_FEATURES.notifications) service.notificationCaptureBinding?.();
         // The host profile is canonical across HTTP and WebSocket. An invalid
         // profile must not switch an approval to a login label or legacy owner.
