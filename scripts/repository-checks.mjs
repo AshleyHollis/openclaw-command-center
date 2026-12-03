@@ -39,12 +39,12 @@ export async function runRepositoryChecks({ purpose = 'qualification' } = {}) {
   if (Object.keys(pluginManifest.controlUi).some((key) => !['entry', 'httpRoutes'].includes(key))) throw new Error('Native Control UI declaration contains unsupported fields');
   assertNativeHttpRouteBoundary(pluginManifest.controlUi);
   if (!Array.isArray(packageJson.openclaw?.extensions) || !packageJson.openclaw.extensions.includes('./dist/plugin.mjs')) throw new Error('OpenClaw extension discovery must name the built plugin entry');
-  const pinnedPackageVersion = '2026.11.10';
+  const pinnedPackageVersion = '2026.12.1';
   const pinnedArchiveSpec = 'file:./openclaw-current.tgz';
   const lockedHost = packageLock.packages?.['node_modules/openclaw'];
   if (packageJson.peerDependencies?.openclaw !== pinnedPackageVersion || packageJson.devDependencies?.openclaw !== pinnedArchiveSpec) throw new Error('OpenClaw host peer and development packages must be pinned exactly');
   if (packageJson.openclaw?.compat?.pluginApi !== `=${pinnedPackageVersion}`) throw new Error('OpenClaw plugin API must match the current authenticated host exactly');
-  if (packageLock.packages?.['']?.peerDependencies?.openclaw !== pinnedPackageVersion || packageLock.packages?.['']?.devDependencies?.openclaw !== pinnedArchiveSpec || lockedHost?.version !== pinnedPackageVersion || lockedHost?.resolved !== 'file:openclaw-current.tgz' || lockedHost?.integrity !== 'sha512-wnom6VN32cRMvn5bAYiHAKjfkp5SR8rrcRJG+ZN2Wd6ZfuHU1htpeFfX2nZKSa0tuYSvk58vGoauN0E2rXt3MQ==') throw new Error('OpenClaw lockfile peer and development packages must match the pinned host package');
+  if (packageLock.packages?.['']?.peerDependencies?.openclaw !== pinnedPackageVersion || packageLock.packages?.['']?.devDependencies?.openclaw !== pinnedArchiveSpec || lockedHost?.version !== pinnedPackageVersion || lockedHost?.resolved !== 'file:openclaw-current.tgz' || lockedHost?.integrity !== 'sha512-Q7cZpHrc9cpDloKHQBMS05Lia0I6q3ZRn8QmFyOoDjs8oGCfb7apeFe8bMiR9U9Kwl+IHP52dSH+49V6QjJSeA==') throw new Error('OpenClaw lockfile peer and development packages must match the pinned host package');
   const hostDependencies = packageLock.packages['node_modules/openclaw'].dependencies;
   if (hostDependencies?.['@openclaw/ai'] !== pinnedPackageVersion) throw new Error('OpenClaw lockfile dependency graph must match the pinned host package');
   for (const [name, version] of Object.entries(hostDependencies)) {

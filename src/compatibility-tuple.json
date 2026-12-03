@@ -39,12 +39,12 @@
     }
   },
   "host": {
-    "range": "=2026.11.10",
-    "commit": "1798956652c089dc064ecdcb4ba68dfb00b7e657"
+    "range": "=2026.12.1",
+    "commit": "6a27c358fd6ccffdaa274b0760eb99085835b588"
   },
   "pluginApi": {
     "package": "openclaw",
-    "range": "=2026.11.10"
+    "range": "=2026.12.1"
   },
   "commandCenterSchema": {
     "readable": {
