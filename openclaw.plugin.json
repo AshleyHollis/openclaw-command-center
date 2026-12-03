@@ -115,7 +115,7 @@
         "minLength": 3,
         "maxLength": 200,
         "pattern": "^[^/\\s]+/[^/\\s]+$",
-        "description": "OpenClaw provider/model used for new Topic Conversations. Existing Conversations retain their authoritative model."
+        "description": "OpenClaw provider/model to pin for new Topic Conversations. When omitted, new Topic Conversations follow the target agent's model default."
       },
       "capacityReview": {
         "type": "object",

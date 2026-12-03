@@ -71,7 +71,10 @@ export default definePluginEntry({
       label: 'Command Center native Sessions',
       audience: 'gateway-operators',
       supportsProcessHomeIsolation: true,
-      resolveCreateSession: () => ({ model: api.pluginConfig?.conversationModel ?? 'openai/gpt-5.6-luna', agentRuntime: 'openclaw' }),
+      resolveCreateSession: () => {
+        const model = api.pluginConfig?.conversationModel;
+        return { ...(model == null ? {} : { model }), agentRuntime: 'openclaw' };
+      },
       list: async () => [],
       read: async () => ({ sessions: [] })
     });

@@ -15,6 +15,12 @@ This integration requires the matching host build with native plugin panels and 
 
 Groups are presentation, not an ownership boundary. A new Chat created with the native group **+** is not automatically linked to a Topic. Use the Topic's **New Conversation** form for a linked Conversation, then run group setup again. Unbound Chats show an explanation rather than guessing a Notes folder. Notes remain read-only; grouping does not create, move, or rename folders.
 
+### Conversation models
+
+On hosts that support inherited catalog models, new Topic Conversations follow the target agent’s default model, including later changes. Set `conversationModel` to a full `provider/model` to pin new Topic Conversations.
+
+Existing model-locked Conversations retain their selection, including Conversations created with the former GPT-5.6 Luna fallback. The Gateway currently refuses the Default selection for a locked Conversation, and there is no supported in-place unlock. Retain the original Conversation to keep its transcript and Topic placement. [Issue #426](https://github.com/AshleyHollis/openclaw-command-center/issues/426)
+
 ## Stock 2026.12.1 candidate limits
 
 Native Workboard owns ordinary card creation, start, status and evidence. **Track this plan** requires authenticated transcript source admission at Workboard's commit. Guarded bill actions require the original source and operator guard to reach the Workboard update transaction. The stock candidate refuses both writes. Completed-result review also needs the native Workboard result-review methods.

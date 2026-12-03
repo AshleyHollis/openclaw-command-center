@@ -771,15 +771,18 @@ test('native manifest uses the supported asset declaration while routes stay reg
   }
 });
 
-test('new Topic Conversations use the configured model while retaining the production default', () => {
+test('new Topic Conversations retain the configured model and runtime', () => {
   const configured = fakePublishedApi(path.join(os.tmpdir(), 'fictional-session-model-configured'), { pluginConfig: { conversationModel: 'fixture/fixture-model' } });
   plugin.register(configured.api);
   assert.equal(configured.sessionCatalogs.length, 1);
   assert.deepEqual(configured.sessionCatalogs[0].resolveCreateSession(), { model: 'fixture/fixture-model', agentRuntime: 'openclaw' });
+});
 
+test('new Topic Conversations leave model resolution to OpenClaw when unset', () => {
   const defaults = fakePublishedApi(path.join(os.tmpdir(), 'fictional-session-model-default'));
   plugin.register(defaults.api);
-  assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { model: 'openai/gpt-5.6-luna', agentRuntime: 'openclaw' });
+  assert.equal(defaults.sessionCatalogs.length, 1);
+  assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { agentRuntime: 'openclaw' });
 });
 
 test('production first-live plugin keeps deferred analysis unavailable without dispatch', async () => {
