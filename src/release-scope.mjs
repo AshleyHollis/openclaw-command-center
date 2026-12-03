@@ -30,6 +30,7 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.topics.get', 'command-center.v1.topics.recovery.status',
     'command-center.v1.topics.recovery.verify',
     'command-center.v1.notes.browse', 'command-center.v1.notes.read',
+    'command-center.v1.sessions.creation.inspect', 'command-center.v1.sessions.creation.reconcile', 'command-center.v1.sessions.creation.acknowledge',
     'command-center.v1.sessions.browse', 'command-center.v1.sessions.navigate', 'command-center.v1.sessions.create',
     'command-center.v1.sessions.resolve-native', 'command-center.v1.sessions.topic-context',
     'command-center.v1.sessions.group-preview', 'command-center.v1.sessions.group',

@@ -102,10 +102,9 @@ export function createNativeCreationForm({ host, state, document, signal, presen
   form.append(title, label, ...(conversation ? [] : [categoryLabel]), submit, ...(conversation ? [inspect, check, open, acknowledge] : []), status);
   const existing = operations.get(key);
   if (existing) { name.value = existing.input.label ?? existing.input.name ?? ''; category.value = existing.input.paraCategory ?? 'project'; }
-  // Frame grants are asset authority, not mutation authority. Retained writes
-  // are authenticated again by the declared HTTP route and the Session bridge
-  // owner, so the UI must not infer route write access from host frame flags.
-  const allowed = () => state.active && !disposed && !signal.aborted && !host.signal?.aborted && presented() && host.connection.connected && host.connection.canRead && host.connection.canWrite !== false && typeof host.httpRequest === 'function' && (!conversation || getTopic()?.topicId === topicId && topicSourceAvailable(getTopic(), 'session') && getTopic()?.lifecycle === 'active');
+  // Transport availability only gates the form. The server authenticates each action.
+  const browserHttp = typeof host.httpRequest === 'function';
+  const allowed = () => state.active && !disposed && !signal.aborted && !host.signal?.aborted && presented() && host.connection.connected && host.connection.canRead && host.connection.canWrite !== false && (browserHttp || conversation && typeof host.request === 'function') && (!conversation || getTopic()?.topicId === topicId && topicSourceAvailable(getTopic(), 'session') && getTopic()?.lifecycle === 'active');
   const restoreActionFocus = () => {
     if (!allowed() || !status.matches(':focus')) return;
     const target = (conversation ? [check, open, submit, inspect] : [submit]).find(button => !button.hidden && !button.disabled);
@@ -223,7 +222,7 @@ export function createNativeCreationForm({ host, state, document, signal, presen
     try {
       let result;
       if (conversation) {
-        await host.request('command-center.v1.sessions.create', {
+        const receipt = await host.request('command-center.v1.sessions.create', {
           schemaVersion: 1,
           logicalOperationId: input.logicalOperationId,
           topicId: input.topicId,
@@ -231,10 +230,18 @@ export function createNativeCreationForm({ host, state, document, signal, presen
           ...(input.label === undefined ? {} : { label: input.label }),
           isPrimary: false
         });
-        // Publish the completed native receipt through the declared POST
-        // boundary. The durable owner replays the exact operation here and
-        // therefore cannot redispatch a native Session creation.
-        result = await nativeMutation(host, '/plugins/command-center/api/topic/actions', input, submissionSignal);
+        if (browserHttp) {
+          // Existing hosts project the same completed operation through their HTTP receipt owner.
+          result = await nativeMutation(host, '/plugins/command-center/api/topic/actions', input, submissionSignal);
+        } else {
+          const value = receipt?.result?.value;
+          if (receipt?.schemaVersion !== 1 || receipt.status !== 'applied' ||
+              receipt.logicalOperationId !== input.logicalOperationId ||
+              receipt.result.logicalOperationId !== input.logicalOperationId) {
+            throw new Error('The exact Conversation creation receipt was not returned.');
+          }
+          result = { action: input.action, topicId: value?.sourceReference?.topicId, referenceId: value?.sourceReference?.referenceId };
+        }
       } else {
         result = await nativeMutation(host, '/plugins/command-center/api/topics/actions', input, submissionSignal);
       }

@@ -1,4 +1,4 @@
-import { BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
+import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { captureHistoryReadAuthority } from './read-authority.mjs';
@@ -229,6 +229,20 @@ const handlerMap = Object.freeze({
       ...(typeof runtime?.gatewayRequest === 'function' ? { gatewayRequest: runtime.gatewayRequest } : {})
     });
   },
+  ...Object.fromEntries(Object.entries(CONVERSATION_RECOVERY_METHODS).map(([method, owner]) => [
+    method, async (service, params, runtime) => {
+      const result = await service[owner](params, runtime);
+      const referenceId = result.value?.sourceReference?.referenceId ?? result.referenceId;
+      const logicalOperationId = result.logicalOperationId ?? params.logicalOperationId;
+      return {
+        status: result.status, topicId: params.topicId,
+        ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
+        ...(referenceId === undefined ? {} : { referenceId }),
+        ...(result.expectedTopicRevision === undefined ? {} : { expectedTopicRevision: result.expectedTopicRevision }),
+        ...(result.label === undefined || result.label === null ? {} : { label: result.label })
+      };
+    }
+  ])),
   'command-center.v1.sessions.send': (service, params, runtime) => service.sessionsSend(params, runtime),
   'command-center.v1.sessions.close': (service, params) => service.sessionsClose(params),
   'command-center.v1.sessions.reopen': (service, params) => service.sessionsReopen(params),
@@ -300,7 +314,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       const requestId = req?.id ?? null;
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
-        if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
+        if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
         assertFirstLiveCommand('bridge', method);
         if (FIRST_LIVE_FEATURES.notifications) service.notificationCaptureBinding?.();
         // The host profile is canonical across HTTP and WebSocket. An invalid
@@ -358,6 +372,17 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
                 sessionMutationAuthorization, sessionMutationCommitGuard: guard });
               return gateway.request(nativeMethod, nativeParams);
             } };
+        }
+        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope))) throw new SourceServiceError('unauthenticated', 'Current Conversation write authority is required.');
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated Conversation request is no longer current.');
+          };
+          assertCurrent();
+          runtime = { creationAuthority: { principalId: authority.principalId, assertCurrent } };
         }
         if (method === 'command-center.v1.sessions.create') {
           if (client && context) {
@@ -440,6 +465,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
         if (CHAT_CAPTURE_METHODS.includes(method)) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
+        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         respond(true, { schemaVersion: 1, status: result?.status ?? 'applied', requestId, logicalOperationId, result });
       } catch (error) {
         respond(false, null, errorResult(error, { requestId, logicalOperationId: params?.logicalOperationId ?? null }));

@@ -9,7 +9,14 @@ import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sou
 import { parseLexicalQuery } from '../search/query.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
+export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
+  'command-center.v1.sessions.creation.inspect': 'sessionsCreationInspect',
+  'command-center.v1.sessions.creation.reconcile': 'sessionsCreationReconcile',
+  'command-center.v1.sessions.creation.acknowledge': 'sessionsCreationAcknowledge'
+});
+
 export const READ_METHODS = Object.freeze([
+  'command-center.v1.sessions.creation.inspect',
   'command-center.v1.chat-capture.load',
   'command-center.v1.conversation-plans.messages',
   'command-center.v1.conversation-plans.list',
@@ -88,6 +95,8 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.notes.rename',
   'command-center.v1.notes.move',
   'command-center.v1.sessions.create',
+  'command-center.v1.sessions.creation.reconcile',
+  'command-center.v1.sessions.creation.acknowledge',
   'command-center.v1.sessions.group',
   'command-center.v1.sessions.assign-topic',
   'command-center.v1.sessions.send',
@@ -191,6 +200,15 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) return Object.freeze({
+    type: 'object', additionalProperties: false,
+    properties: {
+      status: { enum: ['clear', 'blocked', 'unknown', 'applied', 'acknowledged'] },
+      topicId: { type: 'string' }, logicalOperationId: { type: 'string' },
+      referenceId: { type: 'string' }, expectedTopicRevision: { type: 'integer' }, label: { type: 'string' }
+    },
+    required: ['status', 'topicId']
+  });
   if (CHAT_CAPTURE_METHODS.includes(method)) return acceptedChatResultSchema;
   if (NOTE_PROPOSAL_METHODS.includes(method)) return NOTE_PROPOSAL_RESULT;
   if (conversationPlanResultSchema(method)) return conversationPlanResultSchema(method);
@@ -493,6 +511,9 @@ const required = Object.freeze({
   'command-center.v1.sessions.group': ['topicId', 'referenceId', 'expectedSessionId', 'expectedLifecycleRevision', 'expectedTopicRevision', 'name'],
   'command-center.v1.sessions.assign-topic': ['topicId', 'sessionKey', 'expectedSessionId', 'expectedSessionRevision', 'expectedMembership', 'expectedTopicRevision'],
   'command-center.v1.sessions.create': ['topicId'],
+  'command-center.v1.sessions.creation.inspect': ['topicId'],
+  'command-center.v1.sessions.creation.reconcile': ['topicId'],
+  'command-center.v1.sessions.creation.acknowledge': ['topicId', 'referenceId'],
   'command-center.v1.sessions.send': ['topicId', 'referenceId', 'message'],
   'command-center.v1.sessions.close': ['topicId', 'referenceId'],
   'command-center.v1.sessions.reopen': ['topicId', 'referenceId'],
@@ -601,6 +622,9 @@ const fields = Object.freeze({
   'command-center.v1.sessions.group': ['topicId', 'referenceId', 'expectedSessionId', 'expectedLifecycleRevision', 'expectedTopicRevision', 'name'],
   'command-center.v1.sessions.assign-topic': ['topicId', 'sessionKey', 'expectedSessionId', 'expectedSessionRevision', 'expectedMembership', 'expectedTopicRevision'],
   'command-center.v1.sessions.create': ['topicId', 'label', 'isPrimary', 'expectedRevision', 'logicalOperationId', 'authoritativeSession'],
+  'command-center.v1.sessions.creation.inspect': ['topicId'],
+  'command-center.v1.sessions.creation.reconcile': ['topicId'],
+  'command-center.v1.sessions.creation.acknowledge': ['topicId', 'referenceId'],
   'command-center.v1.sessions.send': ['topicId', 'referenceId', 'message', 'logicalOperationId'],
   'command-center.v1.sessions.close': ['topicId', 'referenceId', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
   'command-center.v1.sessions.reopen': ['topicId', 'referenceId', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
@@ -657,7 +681,7 @@ export const BRIDGE_CONTRACTS = Object.freeze(Object.fromEntries([...READ_METHOD
   return [method, Object.freeze({
     method,
     version: 1,
-    scope: CHAT_CAPTURE_METHODS.includes(method) ? 'operator.write' : READ_METHODS.includes(method) ? 'operator.read' : ADMIN_METHODS.includes(method) ? 'operator.admin' : 'operator.write',
+    scope: CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method) ? 'operator.write' : READ_METHODS.includes(method) ? 'operator.read' : ADMIN_METHODS.includes(method) ? 'operator.admin' : 'operator.write',
     closed: true,
     fields: Object.freeze(contractFields),
     paramsSchema: Object.freeze({

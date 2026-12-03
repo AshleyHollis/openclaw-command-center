@@ -114,7 +114,21 @@ export async function nativeCreationRecovery(host, input, signal) {
     'conversations.creation.acknowledge': ['acknowledged']
   };
   if (!statuses[input.action]) throw new Error('Unsupported Conversation recovery action.');
-  const { value, unknown } = await nativeResponse(host, '/plugins/command-center/api/topic/actions', input, signal);
+  let value;
+  let unknown = () => Object.assign(new Error('The outcome is unknown. The Conversation recovery receipt could not be verified.'), { unknownOutcome: true });
+  if (typeof host.httpRequest === 'function') {
+    ({ value, unknown } = await nativeResponse(host, '/plugins/command-center/api/topic/actions', input, signal));
+  } else {
+    signal.throwIfAborted();
+    const { action, ...params } = input;
+    const receipt = await host.request(`command-center.v1.sessions.creation.${action.split('.').at(-1)}`, params);
+    signal.throwIfAborted();
+    if (receipt?.schemaVersion !== 1 || !receipt.result || receipt.status !== receipt.result.status) throw unknown();
+    value = {
+      status: receipt.status, logicalOperationId: receipt.result.logicalOperationId,
+      result: { ...receipt.result, action }
+    };
+  }
   if (!statuses[input.action].includes(value.status) || value.result?.action !== input.action || value.result?.topicId !== input.topicId) throw unknown();
   const owns = ['unknown', 'applied', 'acknowledged'].includes(value.status);
   if (owns && (typeof value.logicalOperationId !== 'string' || !value.logicalOperationId)) throw unknown();
