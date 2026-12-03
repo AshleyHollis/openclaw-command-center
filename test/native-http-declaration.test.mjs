@@ -3,22 +3,33 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { nativeMutation } from '../src/native-ui/mutations.mjs';
 import { assertDeclarativeMirror, compatibilityTuple, validateCompatibility } from '../src/compatibility.mjs';
-import { assertNativeHttpRouteBoundary } from '../scripts/repository-checks.mjs';
+import { mountTopicAttachmentReview } from '../src/native-ui/topic-attachment-review.mjs';
 
-test('repository boundary accepts only the exact packaged native path declarations', async () => {
+test('stock Control UI manifest declares only the browser entry', async () => {
   const manifest = JSON.parse(await readFile(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
-  assertNativeHttpRouteBoundary(manifest.controlUi);
-  for (const routes of [
-    undefined, [], manifest.controlUi.httpRoutes.slice(0, 1),
-    [...manifest.controlUi.httpRoutes, '/plugins/command-center/api/fictional-write'],
-    manifest.controlUi.httpRoutes.map((path) => ({ path, method: 'POST' }))
-  ]) assert.throws(() => assertNativeHttpRouteBoundary({ httpRoutes: routes }), /HTTP route boundary drift/u);
+  assert.deepEqual(manifest.controlUi, { entry: 'dist/native-ui/entry.mjs' });
 });
 
-test('Life 11.10 host binding agrees across canonical tuple and committed package metadata', async () => {
+test('attachment filing explains the missing relay without requesting a source or effect', () => {
+  let displayed;
+  const notice = { remove() { displayed = undefined; } };
+  const container = {
+    ownerDocument: { createElement: () => notice },
+    append(element) { displayed = element; }
+  };
+  const view = mountTopicAttachmentReview(container, {
+    host: { request() { assert.fail('attachment filing must not dispatch without the relay'); } },
+    verifyContext() { assert.fail('attachment filing must not acquire source authority'); }
+  });
+  assert.match(displayed.textContent, /filing is unavailable/u);
+  view.dispose();
+  assert.equal(displayed, undefined);
+});
+
+test('Life 2026.12.1 host binding agrees across the tuple and package metadata', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(compatibilityTuple.host.commit, '1798956652c089dc064ecdcb4ba68dfb00b7e657');
+  assert.equal(compatibilityTuple.host.commit, '6a27c358fd6ccffdaa274b0760eb99085835b588');
   assertDeclarativeMirror(packageJson.commandCenter.compatibilityTuple);
   assertDeclarativeMirror(lock.packages[''].commandCenter.compatibilityTuple);
   const previous = structuredClone(compatibilityTuple);
@@ -30,10 +41,8 @@ test('Life 11.10 host binding agrees across canonical tuple and committed packag
   assert.equal(validateCompatibility(retainedNext2).ok, false);
 });
 
-test('native mutation callers use the manifest-declared exact POST relay paths', async () => {
-  const manifest = JSON.parse(await readFile(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
+test('native mutation callers restrict the legacy relay to the exact POST paths', async () => {
   const paths = ['/plugins/command-center/api/topics/actions', '/plugins/command-center/api/topic/actions'];
-  assert.deepEqual(manifest.controlUi.httpRoutes, paths);
   const signal = new AbortController().signal;
   for (const path of paths) {
     const input = { logicalOperationId: 'fictional-operation' };
@@ -42,7 +51,6 @@ test('native mutation callers use the manifest-declared exact POST relay paths',
       calls++;
       assert.equal(request.method, 'POST');
       assert.equal(request.path, path);
-      assert.ok(manifest.controlUi.httpRoutes.includes(request.path));
       assert.equal(options.signal, signal);
       assert.equal(request.body, JSON.stringify(input));
       return { status: 200, body: JSON.stringify({ schemaVersion: 1, status: 'applied', logicalOperationId: input.logicalOperationId, result: { id: 'fictional-result' } }) };

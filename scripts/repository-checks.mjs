@@ -9,16 +9,6 @@ import { validateReleasePerformanceBaseline } from '../src/performance-baseline.
 import { repositoryArtifactCheckPhases, runIndependentCheckPhases } from './check-phases.mjs';
 import { checkMutationArchitecture } from './mutation-architecture.mjs';
 
-export function assertNativeHttpRouteBoundary(controlUi) {
-  // Native authority independently admits these exact POST paths against
-  // registered gateway-authenticated handlers and enforces transport limits.
-  const nativeHttpRoutes = [
-    '/plugins/command-center/api/topics/actions',
-    '/plugins/command-center/api/topic/actions'
-  ];
-  if (JSON.stringify(controlUi?.httpRoutes) !== JSON.stringify(nativeHttpRoutes)) throw new Error('Native Control UI HTTP route boundary drift');
-}
-
 export async function runRepositoryChecks({ purpose = 'qualification' } = {}) {
   if (!['qualification', 'capture-prerequisites'].includes(purpose)) throw new Error('Unsupported repository check purpose');
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,8 +26,7 @@ export async function runRepositoryChecks({ purpose = 'qualification' } = {}) {
   const pluginManifest = JSON.parse(await readFile(path.join(root, 'openclaw.plugin.json'), 'utf8'));
   if (pluginManifest.id !== 'command-center' || pluginManifest.controlUi?.entry !== 'dist/native-ui/entry.mjs') throw new Error('Plugin identity or native entry drift');
   if (pluginManifest.activation?.onStartup !== true) throw new Error('Route-registering plugin must activate at Gateway startup');
-  if (Object.keys(pluginManifest.controlUi).some((key) => !['entry', 'httpRoutes'].includes(key))) throw new Error('Native Control UI declaration contains unsupported fields');
-  assertNativeHttpRouteBoundary(pluginManifest.controlUi);
+  if (Object.keys(pluginManifest.controlUi).some((key) => key !== 'entry')) throw new Error('Native Control UI declaration contains unsupported fields');
   if (!Array.isArray(packageJson.openclaw?.extensions) || !packageJson.openclaw.extensions.includes('./dist/plugin.mjs')) throw new Error('OpenClaw extension discovery must name the built plugin entry');
   const pinnedPackageVersion = '2026.12.1';
   const pinnedArchiveSpec = 'file:./openclaw-current.tgz';

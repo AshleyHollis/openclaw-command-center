@@ -747,12 +747,12 @@ test('started plugin keeps authenticated Topic reads alive across Session delete
 
 test('native manifest uses the supported asset declaration while routes stay registered through the authenticated plugin API', async () => {
   const manifest = JSON.parse(await readFile(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.controlUi).sort(), ['entry', 'httpRoutes']);
+  assert.deepEqual(Object.keys(manifest.controlUi), ['entry']);
   assert.equal(manifest.controlUi.entry, 'dist/native-ui/entry.mjs');
-  assert.deepEqual(manifest.controlUi.httpRoutes, [
+  const retainedRoutes = [
     '/plugins/command-center/api/topics/actions',
     '/plugins/command-center/api/topic/actions'
-  ]);
+  ];
   assert.deepEqual(manifest.contracts.gatewayMethodDispatch, ['authenticated-request']);
   const host = fakePublishedApi(path.join(os.tmpdir(), 'fictional-native-registration'));
   delete host.api.session;
@@ -763,7 +763,7 @@ test('native manifest uses the supported asset declaration while routes stay reg
     assert.equal(route.match, 'exact');
   }
   assert.ok(host.routes.some((route) => route.path === '/plugins/command-center/api/topic/actions'));
-  for (const path of manifest.controlUi.httpRoutes) {
+  for (const path of retainedRoutes) {
     const registered = host.routes.filter(route => route.path === path);
     assert.equal(registered.length, 1, `the declared native HTTP capability must have exactly one registered owner: ${path}`);
     assert.equal(registered[0].auth, 'gateway');

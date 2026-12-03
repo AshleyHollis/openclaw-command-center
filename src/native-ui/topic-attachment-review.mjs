@@ -2,9 +2,15 @@ const route = '/plugins/command-center/api/topic/actions';
 
 /** Review original native attachments inside the existing Topic Files surface. */
 export function mountTopicAttachmentReview(container, { host, signal, binding, verifyContext, onFiled, onSource, onSourceCancel }) {
+  const document = container.ownerDocument;
+  if (typeof host.httpRequest !== 'function') {
+    const notice = document.createElement('p');
+    notice.textContent = 'Chat attachment filing is unavailable on this Gateway.';
+    container.append(notice);
+    return { dispose() { notice.remove(); } };
+  }
   const lifetime = new AbortController();
   const activeSignal = AbortSignal.any([signal, lifetime.signal]);
-  const document = container.ownerDocument;
   const open = document.createElement('button');
   open.type = 'button'; open.textContent = 'File Chat attachment';
   const region = document.createElement('section');
