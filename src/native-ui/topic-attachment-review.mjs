@@ -70,7 +70,15 @@ export function mountTopicAttachmentReview(container, { host, signal, binding, v
       review.disabled = attachments.length === 0;
       status.textContent = attachments.length ? `Choose an attachment to review filing in ${result.topicName || binding.name || 'this Topic'}.` : 'No accepted attachments on this message page.';
       select.focus();
-    } catch (error) { if (current(pending)) { status.textContent = host.redact(error.message); more.disabled = false; review.disabled = attachments.length === 0; } }
+    } catch (error) {
+      if (current(pending)) {
+        status.textContent = error?.details?.capability === 'accepted-session-attachments'
+          ? 'This Gateway cannot verify original Chat attachments for filing.'
+          : host.redact(error.message);
+        more.disabled = false;
+        review.disabled = attachments.length === 0;
+      }
+    }
   }
   open.addEventListener('click', () => {
     if (unavailable()) return;

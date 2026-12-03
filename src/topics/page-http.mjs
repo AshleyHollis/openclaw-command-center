@@ -1,4 +1,5 @@
 import { readBoundedJson } from '../http/json-body.mjs';
+import { sourceError } from '../sources/errors.mjs';
 import { isCanonicalUuid } from '../sources/operation-journal.mjs';
 import { assertFirstLiveTopicAction, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { createRequestScopedGatewayRequest } from '../bridge/gateway-method-dispatch.mjs';
@@ -41,7 +42,7 @@ const conversationRecoveryMethods = Object.freeze({
   'conversations.creation.acknowledge': 'sessionsCreationAcknowledge'
 });
 
-function invalid(message) { return Object.assign(new Error(message), { code: 'invalid-request' }); }
+function invalid(message) { return sourceError('invalid-request', message); }
 
 function nonBlank(value, field) {
   if (typeof value !== 'string' || value.trim() === '') throw invalid(`${field} is required.`);

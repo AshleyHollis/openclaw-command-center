@@ -28,7 +28,10 @@ test('selection refuses another entry, rewritten generation and unavailable or o
   const reader = createNativeAttachmentReader({ readPage: async () => value });
   const selection = (await reader.list(identity)).attachments[0].selection;
   await assert.rejects(() => reader.resolve(identity, { ...selection, entryId: 'other-conversation' }), { code: 'source-recovery' });
-  value = { ...value, generation: 'changed' };
+  const { generation, ...stockPage } = value;
+  value = stockPage;
+  await assert.rejects(() => reader.list(identity), { code: 'capability-unavailable', capability: 'accepted-session-attachments' });
+  value = { ...stockPage, generation: 'changed' };
   await assert.rejects(() => reader.resolve(identity, selection), { code: 'conflict' });
   for (const unavailable of [{ kind: 'missing' }, { kind: 'reset', reason: 'generation_mismatch' }, { kind: 'unavailable' }, { ...value, entries: [], requiredBytes: 2 * 1024 * 1024 }]) {
     value = unavailable;

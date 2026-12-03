@@ -57,7 +57,8 @@ export function createNativeAttachmentReader({ readPage } = {}) {
     const position = offset(input.offset);
     const page = await read({ ...exactIdentity(identity), offset: position, maxMessages: MAX_MESSAGES, maxBytes: MAX_BYTES });
     if (page?.kind !== 'page') throw sourceError('source-recovery', 'The exact native attachment page is unavailable or changed.');
-    if (typeof page.generation !== 'string' || !page.generation || !Array.isArray(page.entries) || page.entries.length > MAX_MESSAGES ||
+    if (typeof page.generation !== 'string' || !page.generation) throw sourceError('capability-unavailable', 'This Gateway does not expose accepted attachment generations.', { capability: 'accepted-session-attachments' });
+    if (!Array.isArray(page.entries) || page.entries.length > MAX_MESSAGES ||
         !Number.isSafeInteger(page.serializedBytes) || page.serializedBytes > MAX_BYTES || page.serializedBytes < 0 ||
         page.requiredBytes !== undefined || page.hasMore && page.entries.length === 0) {
       throw sourceError('response-too-large', 'The native attachment page cannot be safely read within its bounds.');
