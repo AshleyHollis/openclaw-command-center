@@ -136,6 +136,7 @@ export async function selectNativeCategoryGrouping(page) {
 // Gateway and fixture. No mocked transport, injected app state, or raw writes.
 export async function organizeNativeTopicConversations({ page, nativePage, fixture, observedRosters = () => [] }) {
   const row = nativePage.getByRole('listitem').filter({ has: page.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }) });
+  await row.locator('summary').filter({ hasText: 'More' }).click();
   await row.getByRole('button', { name: 'Organize Conversations in native group', exact: true }).click({ timeout: 30_000 });
   const status = row.getByRole('status');
   await status.filter({ hasText: /Conversations organized|Setup stopped/ }).waitFor({ timeout: 30_000 });
@@ -200,14 +201,14 @@ export async function openNativeTopicConversation({ page, fixture, referenceId, 
   await onStage?.('open-topic-conversation');
   const { sidebar, topic } = await revealNativeTopic({ page, fixture, actionLabel: 'Conversation' });
   const key = `conversation:${fixture.topicId}:${referenceId}`;
-  const conversationList = topic.locator(`[data-topic-control-key=${JSON.stringify(`conversations:${fixture.topicId}`)}]`);
+  const more = topic.locator(`[data-topic-control-key=${JSON.stringify(`more:${fixture.topicId}`)}]`);
   let conversation = topic.locator(`[data-topic-control-key=${JSON.stringify(key)}]`);
   try {
     await topic.locator('[data-topic-catalog-action]:not([aria-disabled="true"])').first().waitFor({ timeout: 10_000 });
-    if (await conversationList.count()) {
-      if (!(await conversationList.evaluate(node => node.parentElement.open))) await conversationList.click();
+    if (await conversation.count()) {
+      if (!(await more.evaluate(node => node.parentElement.open))) await more.click();
     } else if (referenceId === fixture.sessionReferenceId) {
-      conversation = topic.getByRole('button', { name: `Open Chat for ${fixture.name}`, exact: true });
+      conversation = topic.locator(`[data-topic-control-key=${JSON.stringify(`topic:${fixture.topicId}`)}]`);
     }
     await conversation.waitFor({ state: 'visible', timeout: 10_000 });
     await conversation.click({ timeout: 10_000 });

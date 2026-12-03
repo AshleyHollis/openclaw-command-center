@@ -6,8 +6,8 @@ import { createNativeState } from './mutations.mjs';
  * A retained projection may render during revalidation, but grants no authority. */
 export function createTopicSidebarState(signal) {
   const state = { expandedTopics: new Set(), collapsedCategories: new Set(['project', 'area', 'resource', 'archive']), lastConversations: new Map(), inboxOpen: false, nativeOpen: false, scrollTop: null, focusKey: null, active: !signal?.aborted,
-    topicProjection: null, expandedConversationLists: new Set(),
-    retire() { state.active = false; state.expandedTopics.clear(); state.collapsedCategories.clear(); state.lastConversations.clear(); state.expandedConversationLists.clear(); state.inboxOpen = false; state.nativeOpen = false; state.scrollTop = null; state.focusKey = null; state.topicProjection = null; signal?.removeEventListener('abort', state.retire); } };
+    topicProjection: null, expandedTopicActions: new Set(),
+    retire() { state.active = false; state.expandedTopics.clear(); state.collapsedCategories.clear(); state.lastConversations.clear(); state.expandedTopicActions.clear(); state.inboxOpen = false; state.nativeOpen = false; state.scrollTop = null; state.focusKey = null; state.topicProjection = null; signal?.removeEventListener('abort', state.retire); } };
   signal?.addEventListener('abort', state.retire, { once: true });
   return state;
 }
@@ -88,9 +88,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     .topic-sidebar p { font-size:12px; line-height:1.4; margin:4px 8px; color:var(--muted,inherit); }
     .topic-sidebar p:empty { display:none; }
     .topic-sidebar .topic-empty { font-size:12px; margin:4px 8px 8px; color:var(--muted,inherit); }
-    .topic-sidebar .topic-history-label { margin:6px 8px 2px 27px; font-size:11px; }
-    .topic-sidebar .topic-tools { display:flex; flex-wrap:wrap; gap:2px; }
+    .topic-sidebar .topic-tools { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:start; gap:2px; }
     .topic-sidebar .topic-tools button { width:auto; max-width:100%; white-space:normal; overflow-wrap:anywhere; font-size:12px; color:var(--muted,inherit); }
+    .topic-sidebar .topic-tools summary { width:fit-content; font-size:12px; color:var(--muted,inherit); }
+    .topic-sidebar .topic-tools .topic-conversation button { width:100%; white-space:nowrap; color:inherit; }
     .topic-sidebar [data-topic-catalog-action][aria-disabled=true] { cursor:default; }
     .topic-sidebar .topic-general { display:block; width:100%; }
     .topic-sidebar > details { margin-top:8px; border-top:1px solid var(--border,color-mix(in srgb,currentColor 12%,transparent)); }
@@ -342,40 +343,51 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
           if (selectedSessionIdValue === conversation.sessionId) control.setAttribute('aria-current', 'page');
           control.title = label;
         }
-        const chat = catalogButton('Chat', () => void openTopic(entry).catch(publishNavigationError));
-        chat.setAttribute('aria-label', `Open Chat for ${entry.topic.name}`); chat.setAttribute('data-topic-control-key', `chat:${entry.topic.topicId}`);
-        const openFiles = catalogButton('Open Topic Files', () => void openTopicFiles(entry).catch(publishNavigationError)); openFiles.setAttribute('data-topic-control-key', `files:${entry.topic.topicId}`);
-        openFiles.textContent = 'Files'; openFiles.setAttribute('aria-label', 'Open Topic Files');
+        const openFiles = catalogButton('Files', () => void openTopicFiles(entry).catch(publishNavigationError));
+        openFiles.setAttribute('data-topic-control-key', `files:${entry.topic.topicId}`);
+        openFiles.setAttribute('aria-label', 'Open Topic Files');
+        const more = document.createElement('details');
+        const moreLabel = document.createElement('summary'); moreLabel.textContent = 'More';
+        moreLabel.setAttribute('aria-label', `More options for ${entry.topic.name}`);
+        moreLabel.setAttribute('data-topic-control-key', `more:${entry.topic.topicId}`);
+        more.open = viewState.expandedTopicActions.has(entry.topic.topicId);
+        more.addEventListener('toggle', () => {
+          if (!more.isConnected || signal.aborted) return;
+          if (more.open) viewState.expandedTopicActions.add(entry.topic.topicId);
+          else viewState.expandedTopicActions.delete(entry.topic.topicId);
+        }, { signal });
+        more.append(moreLabel);
+        if (conversations.childElementCount) {
+          const label = document.createElement('p'); label.textContent = 'Conversations';
+          conversations.className = 'topic-conversation';
+          conversations.setAttribute('aria-label', `${entry.topic.name} conversations`);
+          more.append(label, conversations);
+        }
         const create = catalogButton('New Conversation', () => {
           if (!current(generation) || !host.connection.canWrite) return;
           creationDialog?.dispose(); navigation.cancel();
           creationDialog = mountTopicConversationDialog(dialogContainer, { host, state: creationState, signal, presented: () => presented,
             topicId: entry.topic.topicId, returnFocusTarget: create });
         }); create.setAttribute('aria-label', 'New Topic Conversation'); create.disabled = !host.connection.canWrite;
-        const actions = document.createElement('div'); actions.className = 'topic-tools'; actions.append(chat, openFiles, create); children.append(actions);
-        if (conversations.childElementCount) {
-          const alternate = document.createElement('details');
-          const label = document.createElement('summary'); label.textContent = 'Conversations';
-          label.setAttribute('data-topic-control-key', `conversations:${entry.topic.topicId}`);
-          alternate.open = viewState.expandedConversationLists.has(entry.topic.topicId);
-          alternate.addEventListener('toggle', () => {
-            if (!alternate.isConnected || signal.aborted) return;
-            if (alternate.open) viewState.expandedConversationLists.add(entry.topic.topicId); else viewState.expandedConversationLists.delete(entry.topic.topicId);
-          }, { signal });
-          conversations.setAttribute('aria-label', `${entry.topic.name} conversations`);
-          alternate.append(label, conversations); children.append(alternate);
-        }
+        create.setAttribute('data-topic-control-key', `create:${entry.topic.topicId}`);
+        more.append(create);
         if (entry.histories.length) {
-          const historyLabel = document.createElement('p'); historyLabel.className = 'topic-history-label'; historyLabel.textContent = 'Imported History · read-only'; children.append(historyLabel);
-          const histories = document.createElement('ul'); histories.setAttribute('aria-label', `${entry.topic.name} imported history`);
-          for (const history of entry.histories) { const child = document.createElement('li'); const control = catalogButton(history.title, () => { creationDialog?.cancel(); host.navigation.openPage({ id: 'histories', params: { topicId: entry.topic.topicId, historyId: history.historyId } }); }); control.title = history.title; control.setAttribute('aria-label', `${history.title} · Imported History (read-only)`); child.append(control); histories.append(child); }
-          children.append(histories);
+          const history = catalogButton('Imported History', () => {
+            creationDialog?.cancel();
+            host.navigation.openPage({ id: 'histories', params: { topicId: entry.topic.topicId,
+              ...(entry.histories.length === 1 ? { historyId: entry.histories[0].historyId } : {}) } });
+          });
+          history.setAttribute('aria-label', 'Imported History (read-only)');
+          history.setAttribute('data-topic-control-key', `history:${entry.topic.topicId}`);
+          more.append(history);
         }
         if (entry.historyUnavailable) {
           const notice = document.createElement('p');
           notice.textContent = 'Imported History is currently unavailable; existing preserved history remains unchanged.';
-          children.append(notice);
+          more.append(notice);
         }
+        const actions = document.createElement('div'); actions.className = 'topic-tools';
+        actions.append(openFiles, more); children.append(actions);
         item.append(details); list.append(item);
       }
       body.append(list); fragment.append(section);

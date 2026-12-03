@@ -1290,13 +1290,12 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       // deliberately opened only through the Topic sidebar entry; no native
       // Chat composer or active-session resolver is involved. Reopen the
       // exact original Topic via its visible disclosure before choosing it.
-      const originalTopicSummary = workspaceSidebar.locator('summary').filter({ hasText: fixture.name });
-      await originalTopicSummary.waitFor({ timeout: 30_000 });
-      const originalTopicDetails = originalTopicSummary.locator('xpath=..');
-      if (!await originalTopicDetails.evaluate((element) => element instanceof HTMLDetailsElement && element.open)) {
-        await originalTopicSummary.click({ timeout: 5_000 });
-        await page.waitForFunction((element) => element instanceof HTMLDetailsElement && element.open, await originalTopicDetails.elementHandle(), { timeout: 5_000 });
-      }
+      const originalTopicDetails = workspaceSidebar.locator(`[data-topic-id=${JSON.stringify(fixture.topicId)}]`);
+      const originalTopicToggle = originalTopicDetails.locator(`[data-topic-control-key=${JSON.stringify(`toggle:${fixture.topicId}`)}]`);
+      await originalTopicToggle.waitFor({ timeout: 30_000 });
+      if (await originalTopicToggle.getAttribute('aria-expanded') !== 'true') await originalTopicToggle.click({ timeout: 5_000 });
+      const more = originalTopicDetails.locator(`[data-topic-control-key=${JSON.stringify(`more:${fixture.topicId}`)}]`);
+      if (!await more.evaluate(element => element.parentElement.open)) await more.click({ timeout: 5_000 });
       await originalTopicDetails.getByRole('button', { name: /Imported History \(read-only\)/u }).press('Enter');
       await page.getByText('Read-only preserved history. Continue ongoing conversations in native Chat.', { exact: true }).waitFor({ timeout: 30_000 });
       await page.getByText('Fictional preserved imported history.', { exact: true }).waitFor({ timeout: 30_000 });

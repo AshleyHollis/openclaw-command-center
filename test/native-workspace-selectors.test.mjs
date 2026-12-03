@@ -73,7 +73,7 @@ test('native grouping journey selects a Topic row relative to its shadow-root pa
     });
     await page.evaluate(() => {
       const root = document.querySelector('openclaw-plugin-page').attachShadow({ mode: 'open' });
-      root.innerHTML = '<ul><li><button>View Notes for Sample</button><button id="organize">Organize Conversations in native group</button><p role="status"></p></li></ul>';
+      root.innerHTML = '<ul><li><button>View Notes for Sample</button><details><summary>More</summary><button id="organize">Organize Conversations in native group</button><p role="status"></p></details></li></ul>';
       root.querySelector('#organize').onclick = () => { root.querySelector('[role="status"]').textContent = '1 Conversations organized. 0 already grouped and preserved. 0 blocked and left unchanged. Existing groups and Notes bindings were preserved.'; };
     });
     await selectNativeCategoryGrouping(page);
@@ -227,7 +227,7 @@ test('native Conversation activation switches from Pages and finds the exact rec
       category.addEventListener('click', () => {
         category.setAttribute('aria-expanded', 'true');
         const projects = document.querySelector('#projects'); projects.hidden = false;
-        projects.innerHTML = '<section data-topic-id="topic-one" data-expanded="false"><button data-topic-control-key="toggle:topic-one">Topic One</button><div hidden><button data-topic-catalog-action>Chat</button><details><summary data-topic-control-key="conversations:topic-one">Conversations</summary><button data-topic-catalog-action data-topic-control-key="conversation:topic-one:created-ref">Created Conversation</button></details></div></section>';
+        projects.innerHTML = '<section data-topic-id="topic-one" data-expanded="false"><button data-topic-control-key="toggle:topic-one">Topic One</button><div hidden><button data-topic-catalog-action>Chat</button><details><summary data-topic-control-key="more:topic-one">More</summary><button data-topic-catalog-action data-topic-control-key="conversation:topic-one:created-ref">Created Conversation</button></details></div></section>';
         const topic = projects.querySelector('[data-topic-id="topic-one"]');
         topic.querySelector('[data-topic-control-key="toggle:topic-one"]').addEventListener('click', () => {
           topic.dataset.expanded = 'true'; topic.querySelector('div').hidden = false;

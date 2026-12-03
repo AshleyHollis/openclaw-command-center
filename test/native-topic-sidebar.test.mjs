@@ -122,15 +122,23 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true', 'Expand all opens every Topic child disclosure');
     const paraBox = await page.getByRole('button', { name: 'Projects', exact: true }).boundingBox();
     const topicBox = await project.boundingBox();
-    const primary = page.getByRole('button', { name: 'Open Chat for Fictional Project', exact: true });
+    const primary = page.locator('[data-topic-control-key="topic:topic-project"]');
     assert.ok(topicBox.x >= paraBox.x + 12, 'Topics are visibly indented under their PARA category');
-    assert.equal(await primary.innerText(), 'Chat');
-    assert.equal(await page.getByRole('button', { name: 'Primary Conversation', exact: true }).count(), 0, 'the expanded Topic has no prominent Primary Conversation row');
-    const alternate = page.locator('summary[data-topic-control-key="conversations:topic-project"]');
+    assert.equal(await page.getByRole('button', { name: 'Open Chat for Fictional Project', exact: true }).count(), 0, 'the Topic name is the single Chat shortcut');
+    const alternate = page.locator('summary[data-topic-control-key="more:topic-project"]');
+    assert.equal(await page.getByRole('button', { name: 'Open Topic Files', exact: true }).isVisible(), true);
+    for (const name of ['Primary', 'Linked Conversation', 'New Topic Conversation', 'Imported History (read-only)']) {
+      assert.equal(await page.getByRole('button', { name, exact: true }).isVisible(), false);
+    }
     await alternate.press('Enter');
     assert.equal(await page.getByRole('button', { name: 'Primary', exact: true }).isVisible(), true, 'a specific Primary remains reachable when alternate Conversations exist');
+    assert.equal(await page.getByRole('button', { name: 'New Topic Conversation', exact: true }).isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'Linked Conversation', exact: true }).getAttribute('title'), 'Linked Conversation', 'truncated Conversation labels retain their full hover label');
-    assert.equal(await page.getByText('Imported History · read-only', { exact: true }).isVisible(), true, 'history is distinguishable without reading a truncated row suffix');
+    const history = page.getByRole('button', { name: 'Imported History (read-only)', exact: true });
+    await history.press('Enter');
+    assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), ['page', {
+      id: 'histories', params: { topicId: 'topic-project', historyId: 'a'.repeat(64) }
+    }]);
     for (const name of ['Projects', 'Areas', 'Resources', 'Archives']) {
       const group = page.getByRole('button', { name, exact: true });
       if (await group.getAttribute('aria-expanded') !== 'true') await group.press('Enter');
@@ -195,7 +203,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     // The real host aborts/disposes the replacement on a sessionKey change.
     // A props-only update cannot catch this navigation regression.
     await page.getByRole('button', { name: 'Areas', exact: true }).click();
-    const secondChat = page.getByRole('button', { name: 'Open Chat for Another fictional Topic', exact: true });
+    const secondChat = second;
     await secondChat.focus();
     await page.locator('#scroll').evaluate(el => { el.scrollTop = 150; });
     const beforeScroll = await page.locator('#scroll').evaluate(el => el.scrollTop);
@@ -215,7 +223,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await page.evaluate(() => { window.holdCatalogOnRemount = false; window.releaseSidebarCatalog(); });
     await page.getByText('Inbox refreshed', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Areas', exact: true }).getAttribute('aria-expanded'), 'false', 'Conversation navigation retains collapsed PARA groups across the host remount');
-    assert.equal(await secondChat.isVisible(), true, 'Chat remains inside its expanded Topic after remount');
+    assert.equal(await secondChat.isVisible(), true, 'the Topic name remains a Chat shortcut after remount');
     assert.equal(await page.getByText('Native conversation fallback', { exact: true }).isVisible(), true, 'native fallback disclosure is retained');
     await page.waitForTimeout(300);
     assert.equal(await page.locator('#scroll').evaluate(el => el.scrollTop), beforeScroll, 'Conversation navigation restores the sidebar scroll position');

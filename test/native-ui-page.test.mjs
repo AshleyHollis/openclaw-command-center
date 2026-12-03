@@ -163,6 +163,9 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       window.disposeNative = () => { lifetime.abort(); view.dispose(); window.deactivate(); };
     }, scenario);
     if (scenario === 'Group setup') {
+      const organize = page.getByRole('button', { name: 'Organize Conversations in native group' });
+      assert.equal(await organize.isVisible(), false);
+      await page.locator('summary').filter({ hasText: 'More' }).press('Enter');
       await page.getByRole('button', { name: 'Organize Conversations in native group' }).waitFor();
       assert.deepEqual(await page.evaluate(() => window.groupCommands), []);
       await page.getByRole('button', { name: 'Organize Conversations in native group' }).click();

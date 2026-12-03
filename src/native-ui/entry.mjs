@@ -31,14 +31,27 @@ export function mountTopics(container, context, state = createNativeState()) {
   refresh.type = 'button';
   refresh.textContent = 'Refresh Topics';
   const list = document.createElement('div');
+  list.className = 'cc-topic-directory';
+  const styles = document.createElement('style');
+  styles.textContent = `
+    .cc-topic-directory ul { list-style:none; padding:0; margin:0; }
+    .cc-topic-directory li { padding-block:6px; }
+    .cc-topic-directory .cc-topic-row { display:flex; align-items:flex-start; gap:6px; flex-wrap:wrap; }
+    .cc-topic-directory .cc-topic-row > button { min-height:32px; }
+    .cc-topic-directory .cc-topic-title { font-weight:600; max-inline-size:100%; overflow-wrap:anywhere; }
+    .cc-topic-directory details { max-inline-size:100%; }
+    .cc-topic-directory summary { cursor:pointer; padding:7px; }
+    .cc-topic-directory :is(button,summary):focus-visible { outline:2px solid var(--accent,currentColor); outline-offset:2px; }
+  `;
   const creation = FIRST_LIVE_FEATURES.topicProvisioning ? createNativeCreationForm({ host, state, document, signal, presented: () => presented,
     onCreated: (_result, input) => { navigation.cancel(); host.navigation.openPage({ id: 'topic', params: { topicId: input.topicId } }); } }) : null;
   const scopeNotice = document.createElement('p');
   scopeNotice.textContent = 'Existing Topics are available. New Topic creation is not available in this release.';
-  container.replaceChildren(heading, status, refresh, ...(creation ? [creation.form] : [scopeNotice]), list);
+  container.replaceChildren(styles, heading, status, refresh, ...(creation ? [creation.form] : [scopeNotice]), list);
   let generation = 0;
   let groupSetups = [];
   let focusTargets = new Map();
+  const expandedOptions = new Set();
   const activeElement = () => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -82,9 +95,12 @@ export function mountTopics(container, context, state = createNativeState()) {
         const group = document.createElement('ul');
         for (const topic of topics) {
           const row = document.createElement('li');
+          const actions = document.createElement('div'); actions.className = 'cc-topic-row';
           const button = document.createElement('button');
           button.type = 'button';
-          button.textContent = `Open ${topic.name} in Chat`;
+          button.textContent = topic.name;
+          button.className = 'cc-topic-title';
+          button.setAttribute('aria-label', `Open ${topic.name} in Chat`);
           button.disabled = !topicSourceAvailable(topic, 'session') || mode === 'recovery-only';
           button.addEventListener('click', () => {
             if (!presented) return;
@@ -94,21 +110,33 @@ export function mountTopics(container, context, state = createNativeState()) {
             }).catch(report);
           }, { signal });
           nextFocusTargets.set(JSON.stringify(['chat', topic.topicId]), button);
-          row.append(button);
+          actions.append(button);
           const notes = document.createElement('button');
-          notes.type = 'button'; notes.textContent = `View Notes for ${topic.name}`;
+          notes.type = 'button'; notes.textContent = 'Notes';
+          notes.setAttribute('aria-label', `View Notes for ${topic.name}`);
           notes.addEventListener('click', () => {
             if (!presented) return;
             navigation.cancel();
             host.navigation.openPage({ id: 'topic', params: { topicId: topic.topicId } });
           }, { signal });
           nextFocusTargets.set(JSON.stringify(['notes', topic.topicId]), notes);
-          row.append(notes);
+          actions.append(notes);
           if (topicSourceAvailable(topic, 'session') && mode !== 'recovery-only') {
             const setup = createTopicGroupSetup({ host, document, topicId: topic.topicId, signal, presented: () => presented && pending === generation });
-            groupSetups.push(setup); row.append(setup.container);
+            const options = document.createElement('details');
+            const label = document.createElement('summary'); label.textContent = 'More';
+            label.setAttribute('aria-label', `More options for ${topic.name}`);
+            options.open = expandedOptions.has(topic.topicId);
+            options.addEventListener('toggle', () => {
+              if (!options.isConnected) return;
+              if (options.open) expandedOptions.add(topic.topicId); else expandedOptions.delete(topic.topicId);
+            }, { signal });
+            options.append(label, setup.container);
+            groupSetups.push(setup); actions.append(options);
+            nextFocusTargets.set(JSON.stringify(['more', topic.topicId]), label);
             nextFocusTargets.set(JSON.stringify(['group', topic.topicId]), setup.container.querySelector('button'));
           }
+          row.append(actions);
           if (button.disabled) row.append(document.createTextNode(' — Source Recovery required'));
           group.append(row);
           count += 1;
