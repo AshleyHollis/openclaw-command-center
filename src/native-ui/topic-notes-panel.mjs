@@ -4,7 +4,7 @@ import { mountTopicAttachmentReview } from './topic-attachment-review.mjs';
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
 
 /** The native pane supplies a locator; only the source owner resolves Topic identity. */
-export function mountTopicNotesPanel(container, context, state) {
+export function mountTopicNotesPanel(container, context, state, { docked = false } = {}) {
   const host = context.host;
   let sourceNavigation;
   const lifetime = new AbortController();
@@ -39,6 +39,9 @@ export function mountTopicNotesPanel(container, context, state) {
     select.addEventListener('change', () => { if (select.value === 'session') openDefaultFiles(); else void load(); }, { signal });
     return select;
   }
+  function showFilesLocation() {
+    if (!docked) controls.replaceChildren(filesLocation('topic'));
+  }
   function openDefaultFiles() {
     if (signal.aborted || !currentContext.presented || typeof currentContext.mountDefault !== 'function') return;
     sourceNavigation?.cancel(); attachmentReview?.dispose(); attachmentReview = undefined;
@@ -60,7 +63,7 @@ export function mountTopicNotesPanel(container, context, state) {
     if (!readable()) { message('Connect with read access to view Topic Files.'); return; }
     const sessionKey = key();
     if (!sessionKey) { message('Select a Conversation to view its Topic Files.'); return; }
-    if (!sessionKey.startsWith('agent:')) { controls.replaceChildren(filesLocation('topic')); message('This native Conversation has no exact Topic binding.', { sessionFiles: true }); return; }
+    if (!sessionKey.startsWith('agent:')) { showFilesLocation(); message('This native Conversation has no exact Topic binding.', { sessionFiles: true }); return; }
     message('Finding this Conversation’s Topic folder…');
     try {
       const response = await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey });
@@ -68,17 +71,17 @@ export function mountTopicNotesPanel(container, context, state) {
       const value = response?.result ?? response;
       if (value?.sessionKey !== sessionKey) throw new Error('The exact Conversation context is unavailable.');
       if (value.status === 'unbound') {
-        controls.replaceChildren(filesLocation('topic'));
+        showFilesLocation();
         message('No Topic assigned. Native groups organize Chats; they do not assign Notes.', { sessionFiles: true });
         return;
       }
       if (value.status !== 'bound' || !value.topicId || !value.sessionId || !value.referenceId) throw new Error('The exact Topic binding is unavailable.');
-      controls.replaceChildren(filesLocation('topic'));
+      showFilesLocation();
       childLifetime = new AbortController();
       childContext = { ...currentContext,
         signal: AbortSignal.any([signal, childLifetime.signal]), props: { topicId: value.topicId }
       };
-      child = mountTopicPage(content, childContext, state, { panel: true, proposalPanel: { sessionKey: value.sessionKey, sessionId: value.sessionId, referenceId: value.referenceId }, verifyContext: async () => {
+      child = mountTopicPage(content, childContext, state, { panel: true, docked, proposalPanel: { sessionKey: value.sessionKey, sessionId: value.sessionId, referenceId: value.referenceId }, verifyContext: async () => {
         const response = await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey });
         const latest = response?.result ?? response;
         if (!current(pending) || latest?.status !== 'bound' || latest.sessionKey !== value.sessionKey || latest.sessionId !== value.sessionId || latest.topicId !== value.topicId || latest.referenceId !== value.referenceId) throw new Error('The Conversation’s exact Topic binding changed. Refresh Topic Notes.');

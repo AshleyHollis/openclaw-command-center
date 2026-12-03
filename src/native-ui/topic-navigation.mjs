@@ -58,8 +58,9 @@ export function createNativeTopicNavigation(host) {
     const current = ++generation;
     const chosen = await selectOpenConversation(topicId, preferred, current);
     const target = await resolve({ topicId, referenceId: chosen.referenceId, expectedSessionId: chosen.sessionId }, current);
-    if (typeof host.sessions.openFiles !== 'function') throw new Error('This OpenClaw host cannot open the native Files pane.');
-    host.sessions.openFiles({ sessionKey: target.sessionKey, agentId: target.agentId });
+    if (typeof host.sessions.openFiles === 'function') host.sessions.openFiles(target);
+    else if (typeof host.ui?.openPanel === 'function') host.ui.openPanel('topic-files', target);
+    else throw new Error('This OpenClaw host cannot open Topic Files beside Chat.');
     return Object.freeze({ referenceId: chosen.referenceId, sessionId: chosen.sessionId });
   }
   return Object.freeze({

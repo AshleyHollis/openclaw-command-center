@@ -20,7 +20,7 @@ export function nativeExplorerCatalogEntries(allNotes, pageNotes, limit = native
 }
 
 /** Topic policy stays in the backend; OpenClaw owns routing and Chat. */
-export function mountTopicPage(container, context, state = createNativeState(), { panel = false, verifyContext, proposalPanel } = {}) {
+export function mountTopicPage(container, context, state = createNativeState(), { panel = false, docked = false, verifyContext, proposalPanel } = {}) {
   const host = context.host;
   let activeContext = context;
   const lifetime = new AbortController();
@@ -184,7 +184,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   }
   status.className = 'reader-status';
   const paneHelp = element('details'); paneHelp.append(element('summary', 'Workspace help'), element('p', 'Use the native pane controls alongside Chat to return Chat to the centre or change its docking. Hide or Show Files keeps this browser available. Session files are separate from Topic Notes; uploads are not automatically filed or incorporated into Notes.'));
-  paneHelp.className = 'reader-pane-help'; paneHelp.hidden = !panel;
+  paneHelp.className = 'reader-pane-help'; paneHelp.hidden = !panel || docked;
   const editorLabel = element('label', 'Note draft');
   const editor = element('textarea'); editor.rows = 18; editor.style.inlineSize = '100%'; editor.style.boxSizing = 'border-box'; editorLabel.append(editor);
   const noteState = element('p'); noteState.dataset.noteState = ''; noteState.setAttribute('role', 'status'); noteState.id = `native-note-state-${crypto.randomUUID()}`; noteState.tabIndex = -1;
@@ -205,7 +205,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     ...(FIRST_LIVE_FEATURES.noteWrite ? [editing] : [footer]));
   const readable = () => host.connection.connected && host.connection.canRead;
   function showPanelInMain() {
-    if (!panel) return true;
+    if (!panel || docked) return true;
     if (typeof activeContext.panel?.showInMain !== 'function') {
       status.textContent = 'This OpenClaw host cannot show Topic Notes in the centre pane.';
       return false;

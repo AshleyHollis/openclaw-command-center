@@ -38,7 +38,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   const assignmentPickers = [];
   let creationDialog;
   const dialogContainer = document.createElement('div');
-  const navigation = createNativeTopicNavigation({ signal, get connection() { return host.connection; }, request: (method, params) => host.request(method, params), sessions: host.sessions });
+  const navigation = createNativeTopicNavigation({ signal, get connection() { return host.connection; }, request: (method, params) => host.request(method, params), sessions: host.sessions, ui: host.ui });
   const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = 'Refresh Topic workspace';
   const status = document.createElement('p'); status.setAttribute('role', 'status');
   const projection = document.createElement('nav'); projection.setAttribute('aria-label', 'Topics and Conversations');

@@ -167,6 +167,20 @@ test('Files prefers the exact eligible linked Conversation without selecting Cha
   assert.equal(f.requests[1].params.referenceId, linked.referenceId);
 });
 
+test('Files opens the registered plugin panel for the exact Conversation on stock hosts', async () => {
+  const f = filesFixture();
+  const panels = [];
+  delete f.host.sessions.openFiles;
+  f.host.ui = { openPanel: (id, session) => panels.push({ id, session }) };
+  assert.deepEqual(await f.navigation.openPreferredFiles(input.topicId, linked), {
+    referenceId: linked.referenceId, sessionId: linked.sessionId
+  });
+  assert.deepEqual(panels, [{ id: 'topic-files', session: {
+    sessionKey: `agent:fictional-agent:${linked.sessionId}`, agentId: 'fictional-agent'
+  } }]);
+  assert.deepEqual(f.opened, []);
+});
+
 for (const stale of [
   { ...linked, status: 'closed' },
   { ...linked, sessionId: 'replacement' },

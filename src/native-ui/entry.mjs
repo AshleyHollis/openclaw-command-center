@@ -210,14 +210,17 @@ export default {
     // must not fail activation merely because they predate the optional native
     // Files/session-list replacement surface.
     const replacements = typeof host.ui.registerReplacement === 'function' && typeof host.ui.selectReplacement === 'function';
-    const topicFiles = replacements
+    const dockedTopicFiles = typeof host.sessions.openFiles !== 'function' && typeof host.ui.registerPanel === 'function' && typeof host.ui.openPanel === 'function';
+    const topicFiles = dockedTopicFiles
+      ? host.ui.registerPanel({ id: 'topic-files', label: 'Topic Files', icon: 'bookOpenText', mount: (container, context) => mountTopicNotesPanel(container, context, state, { docked: true }) })
+      : replacements
       ? host.ui.registerReplacement({ id: 'topic-files', label: 'Topic Files', surface: 'session-files', mount: (container, context) => mountTopicNotesPanel(container, context, state) })
       : () => {};
     const topicSidebar = replacements
       ? host.ui.registerReplacement({ id: 'topic-sidebar', label: 'Topics', surface: 'session-list', mount: (container, context) => mountTopicSidebar(container, context, sidebarState, state) })
       : () => {};
     if (replacements) {
-      host.ui.selectReplacement('session-files', 'topic-files');
+      if (!dockedTopicFiles) host.ui.selectReplacement('session-files', 'topic-files');
       host.ui.selectReplacement('session-list', 'topic-sidebar');
     }
     // Topic browsing now lives beside native Chat. Keep this page as the
@@ -233,6 +236,6 @@ export default {
     const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlannerPage }) : () => {};
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, group, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, group, order: 9 }) : () => {};
-    return () => { state.retire(); sidebarState.retire(); if (replacements) { host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); historyNavigation(); histories(); navigation(); topic(); page(); };
+    return () => { state.retire(); sidebarState.retire(); if (replacements) { if (!dockedTopicFiles) host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); historyNavigation(); histories(); navigation(); topic(); page(); };
   }
 };
