@@ -36,11 +36,18 @@ export function mountTopics(container, context, state = createNativeState()) {
   styles.textContent = `
     .cc-topic-directory ul { list-style:none; padding:0; margin:0; }
     .cc-topic-directory li { padding-block:6px; }
-    .cc-topic-directory .cc-topic-row { display:flex; align-items:flex-start; gap:6px; flex-wrap:wrap; }
-    .cc-topic-directory .cc-topic-row > button { min-height:32px; }
-    .cc-topic-directory .cc-topic-title { font-weight:600; max-inline-size:100%; overflow-wrap:anywhere; }
+    .cc-topic-directory .cc-topic-row { display:flex; align-items:flex-start; gap:4px; flex-wrap:wrap; }
+    .cc-topic-directory .cc-topic-row > button, .cc-topic-directory summary {
+      box-sizing:border-box; min-height:36px; padding:7px 9px; border:0; background:transparent;
+      border-radius:var(--radius-md,6px); color:inherit; font:inherit; text-align:start; cursor:pointer;
+    }
+    .cc-topic-directory .cc-topic-row > button:not(:disabled):hover, .cc-topic-directory summary:hover {
+      background:var(--bg-hover,color-mix(in srgb,currentColor 8%,transparent));
+    }
+    .cc-topic-directory .cc-topic-row > button:disabled { opacity:.65; cursor:default; }
+    .cc-topic-directory .cc-topic-row > .cc-topic-title { font-weight:600; max-inline-size:100%; overflow-wrap:anywhere; }
     .cc-topic-directory details { max-inline-size:100%; }
-    .cc-topic-directory summary { cursor:pointer; padding:7px; }
+    .cc-topic-directory summary { line-height:22px; }
     .cc-topic-directory :is(button,summary):focus-visible { outline:2px solid var(--accent,currentColor); outline-offset:2px; }
   `;
   const creation = FIRST_LIVE_FEATURES.topicProvisioning ? createNativeCreationForm({ host, state, document, signal, presented: () => presented,
