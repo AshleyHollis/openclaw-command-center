@@ -72,7 +72,7 @@ test('fictional rendered plan uses real CC journal owner, preserves draft/focus 
     const { mountConversationPlanWorkspace } = await import('/conversation-plan-workspace.mjs');
     const input = window.fixtureInput;
     window.workspaceLifetime = new AbortController();
-    window.fixtureHost = { connection: { connected: true, canRead: true, canWrite: true }, subscribe(callback) { window.changedAccess = callback; return () => {}; }, sessions: { openChat() { throw new Error('No execution navigation expected'); } },
+    window.fixtureHost = { connection: { connected: true, canRead: true, canWrite: true }, subscribe(callback) { window.changedAccess = callback; return () => {}; }, sessions: { open() { throw new Error('No execution navigation expected'); } },
       async request(method, params) {
         const action = method.split('.').at(-1);
         if (action === 'messages') return { result: { messages: [{ source: input.source, text: 'Draft a planting plan, then compare the budget.' }] } };
@@ -119,7 +119,7 @@ test('requested result review opens the exact native card; stale and revoked rev
     const human = { id: 'result-review:fictional', kind: 'requested-result-review', createdAtMs: 1000, expiresAtMs: null, requestRevision: 'immutable-native-snapshot', episodeId: 'episode-1', episodeRevision: 1 };
     const row = { availability: 'available', input: { logicalOperationId: 'fictional-operation', destination: { tenantId: 'fictional', boardId: 'garden' }, snapshot: { outcome: 'Review the planting plan' } }, card: { id: 'card-1', status: 'review', sessionKey: 'session-1', runId: 'run-1' }, progress: { availability: 'available', status: 'succeeded' }, attention: { eligible: true, requests: [human] } };
     window.requests = []; window.opened = []; window.chat = []; window.mode = 'current'; window.life = new AbortController();
-    window.host = { connection: { connected: true, canRead: true, canWrite: true }, subscribe(callback) { window.accessChanged = callback; return () => {}; }, navigation: { openPage: target => window.opened.push(target) }, sessions: { openChat: target => window.chat.push(target) }, async request(method) {
+    window.host = { connection: { connected: true, canRead: true, canWrite: true }, subscribe(callback) { window.accessChanged = callback; return () => {}; }, navigation: { openPage: target => window.opened.push(target) }, sessions: { open: target => window.chat.push(target) }, async request(method) {
       window.requests.push(method);
       if (method.endsWith('.list')) return { result: { rows: [row], coverage: 'tracked-plans' } };
       if (!method.endsWith('.reconcile')) throw new Error('No native execution or resolution allowed');

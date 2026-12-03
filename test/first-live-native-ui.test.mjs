@@ -38,7 +38,7 @@ async function fixture(run, options = {}) {
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,
         subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); },
-        sessions: { open: value => window.opened.push(value), openChat: value => window.opened.push(value) },
+        sessions: { open: value => window.opened.push(value) },
         navigation: { openPage(target) {
           scope?.abort(); view?.dispose(); scope = new AbortController();
           context = { host: { ...host, signal: AbortSignal.any([lifetime.signal, scope.signal]) }, signal: scope.signal, props: target.params ?? {}, presented: true };

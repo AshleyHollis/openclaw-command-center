@@ -46,8 +46,8 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         redact: (text) => text,
         subscribe: (listener) => { subscribers.add(listener); return () => subscribers.delete(listener); },
         // Match the public Control UI SDK exactly: native Chat receives only
-        // the resolver-authorized Session key and agent id through openChat.
-        sessions: { openChat: (value) => window.opened.push(value), normalizeKey: (key) => key, refresh: async () => {} },
+        // the resolver-authorized Session key and agent id through open.
+        sessions: { open: (value) => window.opened.push(value), normalizeKey: (key) => key, refresh: async () => {} },
         navigation: { openPage: (target) => {
           view.dispose();
           context = { ...context, props: target.params };

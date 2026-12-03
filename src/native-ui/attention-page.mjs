@@ -636,7 +636,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
               const resolved = unwrap(response);
               const agent = /^agent:([^:]+):.+$/.exec(resolved?.sessionKey ?? '');
               if (!agent || Object.keys(resolved ?? {}).some((key) => key !== 'sessionKey')) throw new Error('The exact Activity Conversation is unavailable.');
-              host.sessions.openChat({ sessionKey: resolved.sessionKey, agentId: agent[1] });
+              host.sessions.open({ sessionKey: resolved.sessionKey, agentId: agent[1] });
             } else if (target.kind === 'source') {
               const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: target.topicId });
               if (!current(pending) || !readable()) return;
@@ -681,7 +681,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const card = element('article'); card.className = 'cc-briefing-card'; card.append(element('h4', item.title), element('p', item.summary));
       const meta = element('p', `${formatInstant(item.publishedAt)} · Priority ${item.priority}`); meta.className = 'cc-kicker'; card.append(meta);
       const actions = element('div'); actions.className = 'cc-widget-actions';
-      const open = element('button', 'Open briefing'); open.type = 'button'; open.addEventListener('click', () => { if (current(pending)) host.sessions.openChat({ sessionKey: item.source.sessionKey }); }, { signal });
+      const open = element('button', 'Open briefing'); open.type = 'button'; open.addEventListener('click', () => { if (current(pending)) host.sessions.open({ sessionKey: item.source.sessionKey }); }, { signal });
       const read = element('button', 'Mark read'); read.type = 'button'; read.disabled = !writable(); read.addEventListener('click', async () => { const key = `briefing-read:${item.editionId}`; const operation = operations.get(key) ?? { method: 'command-center.v1.briefings.set-read', params: { schemaVersion: 1, logicalOperationId: crypto.randomUUID(), editionId: item.editionId, read: true } }; operations.set(key, operation); try { await host.request(operation.method, operation.params); operations.delete(key); if (current(pending)) await load('Briefing marked read. Use history to mark it unread again.'); } catch (error) { if (current(pending)) report(error?.message || 'Briefing was not changed. Retry to reconcile the same operation.'); } }, { signal });
       actions.append(open, read); card.append(actions); module.append(card);
     }
@@ -689,7 +689,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     const history = element('details'); history.append(element('summary', `Read history (${readRows.length})`));
     for (const item of readRows) {
       const row = element('article'); row.className = 'cc-briefing-history'; row.append(element('h4', item.title), element('p', formatInstant(item.publishedAt)));
-      const open = element('button', 'Open'); open.type = 'button'; open.addEventListener('click', () => { if (current(pending)) host.sessions.openChat({ sessionKey: item.source.sessionKey }); }, { signal });
+      const open = element('button', 'Open'); open.type = 'button'; open.addEventListener('click', () => { if (current(pending)) host.sessions.open({ sessionKey: item.source.sessionKey }); }, { signal });
       const undo = element('button', 'Mark unread'); undo.type = 'button'; undo.disabled = !writable(); undo.addEventListener('click', async () => { const key = `briefing-unread:${item.editionId}`; const operation = operations.get(key) ?? { method: 'command-center.v1.briefings.set-read', params: { schemaVersion: 1, logicalOperationId: crypto.randomUUID(), editionId: item.editionId, read: false } }; operations.set(key, operation); try { await host.request(operation.method, operation.params); operations.delete(key); if (current(pending)) await load('Briefing returned to the unread list.'); } catch (error) { if (current(pending)) report(error?.message || 'Briefing was not changed. Retry to reconcile the same operation.'); } }, { signal });
       const actions = element('div'); actions.className = 'cc-widget-actions'; actions.append(open, undo); row.append(actions); history.append(row);
     }

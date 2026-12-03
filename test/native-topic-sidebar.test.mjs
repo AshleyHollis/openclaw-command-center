@@ -23,7 +23,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
       const lifetime = new AbortController(); window.calls = []; window.opened = [];
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,
-        sessions: { openChat: value => { window.opened.push(value); if (window.remountOnOpen) window.remountSidebar(value.sessionKey); },
+        sessions: { open: value => { window.opened.push(value); if (window.remountOnOpen) window.remountSidebar(value.sessionKey); },
           openFiles: value => { window.filesOpened = value; window.fileRequests = [...(window.fileRequests ?? []), value]; } },
         ui: {
           registerReplacement: spec => { if (spec.id === 'topic-sidebar') window.mountSidebar = spec.mount; return () => {}; },

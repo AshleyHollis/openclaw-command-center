@@ -10,7 +10,7 @@ function fixture(request = async () => ({ result: resolverTarget() })) {
   const controller = new AbortController();
   const opened = [];
   const host = { signal: controller.signal, connection: { connected: true, canRead: true }, request,
-    sessions: { openChat: (value) => opened.push(value) } };
+    sessions: { open: (value) => opened.push(value) } };
   return { controller, opened, host, navigation: createNativeTopicNavigation(host) };
 }
 
@@ -159,7 +159,7 @@ test('Files prefers the exact eligible linked Conversation without selecting Cha
   const f = filesFixture();
   const draft = { text: 'Fictional unsent draft', selectedSession: 'another-conversation' };
   const before = structuredClone(draft);
-  f.host.sessions.openChat = value => { f.opened.push(value); draft.selectedSession = value.sessionKey; draft.text = ''; };
+  f.host.sessions.open = value => { f.opened.push(value); draft.selectedSession = value.sessionKey; draft.text = ''; };
   assert.deepEqual(await f.navigation.openPreferredFiles(input.topicId, linked), { referenceId: linked.referenceId, sessionId: linked.sessionId });
   assert.deepEqual(f.files, [{ sessionKey: `agent:fictional-agent:${linked.sessionId}`, agentId: 'fictional-agent' }]);
   assert.deepEqual(f.opened, []);

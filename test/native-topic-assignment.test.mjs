@@ -20,7 +20,7 @@ test('native picker assignment starts empty, disambiguates Topics and never repl
     const { mountTopicSidebar } = await import('/topic-sidebar.mjs'); window.assignments = []; window.pickers = [];
     window.topics = ['fictional-one', 'fictional-two'].map(topicId => ({ topicId, name: 'Fictional Topic', paraCategory: 'project', revision: 4, usable: true, health: 'ready', lifecycle: 'active' }));
     const signal = new AbortController().signal;
-    const host = window.host = { signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text, sessions: { openChat() {} },
+    const host = window.host = { signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text, sessions: { open() {} },
       navigation: { openPage() {} }, components: { mountSelectPicker(container, props) {
         window.pickers.push(props); const select = document.createElement('select'); select.setAttribute('aria-label', props.accessibleLabel); select.disabled = props.disabled;
         for (const option of props.options) { const node = document.createElement('option'); node.value = option.value; node.textContent = [option.label, option.description].filter(Boolean).join(' · '); select.append(node); }

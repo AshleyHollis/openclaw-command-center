@@ -38,7 +38,7 @@ async function fixture(run) {
       const host = { signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: (value) => value,
         agents: {}, components: {},
         subscribe: (fn) => { subscribers.add(fn); return () => subscribers.delete(fn); },
-        navigation: { openPage: (target) => window.opened.push(target) }, sessions: { openChat: (target) => window.opened.push({ session: target }), open() { throw new Error('Attention must not open arbitrary Sessions'); } },
+        navigation: { openPage: (target) => window.opened.push(target) }, sessions: { open: (target) => window.opened.push({ session: target }) },
         ui: { registerPanel: () => () => {}, registerPage: (page) => { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation: () => () => {} },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });

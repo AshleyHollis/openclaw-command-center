@@ -22,7 +22,7 @@ test('focused Topic creation preserves Chat on Cancel and recovers one original 
     const topic = { topicId: 'fictional-topic', revision: 4, name: 'Fictional Project', lifecycle: 'active', usable: true, health: 'ready' };
     const state = createNativeState(); window.created = []; window.opened = []; window.calls = []; window.loseResponse = true;
     const host = window.host = { signal: new AbortController().signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,
-      sessions: { openChat: target => window.opened.push(target) },
+      sessions: { open: target => window.opened.push(target) },
       components: { mountDialog(container, props) {
         const dialog = document.createElement('dialog'); dialog.setAttribute('aria-label', props.label); dialog.append(props.content); container.append(dialog); dialog.showModal();
         dialog.addEventListener('cancel', event => { event.preventDefault(); props.onCancel(); });

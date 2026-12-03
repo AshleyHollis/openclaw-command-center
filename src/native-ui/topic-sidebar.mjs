@@ -202,7 +202,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     for (const row of rows) {
       const item = document.createElement('li'); const name = row.displayName || row.title || row.key;
       const label = document.createElement('strong'); label.textContent = name; item.append(label, document.createElement('br'));
-      item.append(catalogButton('Open Chat', () => { creationDialog?.cancel(); host.sessions.openChat({ sessionKey: row.key }); }));
+      item.append(catalogButton('Open Chat', () => { creationDialog?.cancel(); host.sessions.open({ sessionKey: row.key }); }));
       const message = document.createElement('p'); message.textContent = 'No Topic assigned.';
       const targetLabel = document.createElement('label'); targetLabel.textContent = `Assign ${name} to Topic`;
       const options = allTopics().map(topic => ({ value: topic.topicId, label: topic.name, description: `${topic.paraCategory} · ${topic.topicId}` }));
@@ -298,7 +298,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     }
     const general = document.createElement('section');
     const main = activeContext.props.mainSessionKey;
-    if (typeof main === 'string' && main.trim()) { const control = button('General', () => { creationDialog?.cancel(); host.sessions.openChat({ sessionKey: main }); }); control.className = 'topic-general'; control.setAttribute('aria-label', 'Open General'); if (selectedKey === main) control.setAttribute('aria-current', 'page'); general.append(control); }
+    if (typeof main === 'string' && main.trim()) { const control = button('General', () => { creationDialog?.cancel(); host.sessions.open({ sessionKey: main }); }); control.className = 'topic-general'; control.setAttribute('aria-label', 'Open General'); if (selectedKey === main) control.setAttribute('aria-current', 'page'); general.append(control); }
     fragment.append(general, renderAssignment(generation));
     for (const [category, label] of [['project', 'Projects'], ['area', 'Areas'], ['resource', 'Resources'], ['archive', 'Archives']]) {
       const section = document.createElement('section'); const heading = document.createElement('h2');

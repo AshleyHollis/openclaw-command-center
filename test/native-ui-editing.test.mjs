@@ -36,7 +36,7 @@ async function fixture(run) {
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: (text) => text,
         subscribe: (fn) => { subscribers.add(fn); return () => subscribers.delete(fn); },
-        sessions: { openChat: (value) => window.opened.push(value) },
+        sessions: { open: (value) => window.opened.push(value) },
         navigation: { openPage: (target) => {
           scope?.abort(); view?.dispose(); scope = new AbortController();
           // The real host creates a distinct authority object for each mounted view.
