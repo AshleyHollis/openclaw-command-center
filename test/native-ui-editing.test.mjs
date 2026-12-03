@@ -328,6 +328,8 @@ test('healthy native Sessions remain usable when Notes are unavailable', { timeo
     window.changeTopicPolicy({ usable: false, recovery: [{ referenceId: 'folder:fictional', sourceKind: 'note_folder', state: 'required' }] });
   });
   await page.getByText('Notes capability is unavailable.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('searchbox', { name: 'Filter filenames' }).isDisabled(), true);
+  assert.equal(await page.getByText('0 Topic files available.', { exact: true }).isVisible(), false);
   assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
   await page.getByRole('button', { name: 'Open Topic in Chat' }).focus();

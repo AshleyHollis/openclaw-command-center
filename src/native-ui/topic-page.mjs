@@ -608,6 +608,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     searchResults.replaceChildren(); searchStatus.textContent = ''; searchInput.value = '';
     pendingCatalogOffset = null;
     showReaderPath(); status.title = '';
+    filter.disabled = true; filterStatus.textContent = '';
     conversationStatus.textContent = ''; historyStatus.textContent = '';
     creation?.dispose(); creation?.form.remove(); creation = undefined;
     noteCreation?.dispose(); noteCreation?.form.remove(); noteCreation = undefined;
@@ -672,6 +673,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         if (!currentCatalog(pending)) return;
         catalogAllNotes = firstPage.notes;
         catalogTotal = firstPage.total;
+        filter.disabled = false;
         presentCatalogPage(0);
         status.textContent = firstPage.complete ? '' : 'Loading remaining Topic files…';
       }, page => {
@@ -743,6 +745,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     } catch (error) {
       if (currentCatalog(pending)) {
         catalogAllNotes = []; catalogTotal = 0; fileTree.clear(); presentCatalogPage(0);
+        filter.disabled = true; filterStatus.textContent = '';
         report(error);
       }
     }
