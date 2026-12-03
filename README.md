@@ -15,6 +15,12 @@ This integration requires the matching host build with native plugin panels and 
 
 Groups are presentation, not an ownership boundary. A new Chat created with the native group **+** is not automatically linked to a Topic. Use the Topic's **New Conversation** form for a linked Conversation, then run group setup again. Unbound Chats show an explanation rather than guessing a Notes folder. Notes remain read-only; grouping does not create, move, or rename folders.
 
+## Stock 2026.12.1 candidate limits
+
+Native Workboard owns ordinary card creation, start, status and evidence. **Track this plan** requires authenticated transcript source admission at Workboard's commit. Guarded bill actions require the original source and operator guard to reach the Workboard update transaction. The stock candidate refuses both writes. Completed-result review also needs the native Workboard result-review methods.
+
+Existing Note Folder validation and Recall require the host's durable filesystem identity reader. Filing original Chat attachments also needs the accepted attachment admission contract and an authenticated browser action surface. These workflows require further qualification before the stock candidate can replace a Life release.
+
 ## Intended direction
 
 - A global Home dashboard

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateBridgeRequest, sanitizeBridgeResult, BRIDGE_CONTRACTS } from '../src/bridge/contracts.mjs';
-import { invokeBridgeMethod, createAuthenticatedCoreGateway } from '../src/bridge/register.mjs';
-import { FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../src/release-scope.mjs';
+import { invokeBridgeMethod, createAuthenticatedCoreGateway, registerBridgeMethods } from '../src/bridge/register.mjs';
+import { FIRST_LIVE_FEATURES } from '../src/release-scope.mjs';
 
 const logicalOperationId = '10000000-0000-4000-8000-000000000101';
 const loopId = 'fictional-BILL-101';
@@ -112,9 +112,21 @@ test('nested Workboard write cannot fabricate missing host mutation authority', 
   assert.throws(() => gateway.request('workboard.cards.create', {}), error => error.code === 'unauthenticated');
 });
 
-test('successor policy exposes only the six authenticated bill RPCs while notifications remain disabled', () => {
-  assert.equal(FIRST_LIVE_FEATURES.billActions, true);
+test('stock policy refuses guarded writes before requesting source authority or Workboard', async () => {
+  assert.equal(FIRST_LIVE_FEATURES.billActions, false);
   assert.equal(FIRST_LIVE_FEATURES.notifications, false);
-  assert.equal(FIRST_LIVE_COMMANDS.bridge.filter(value => value.startsWith('command-center.v1.bill-actions.')).length, 6);
-  for (const action of ['list', 'read', 'admit', 'handle', 'defer', 'reconcile']) assert.equal(FIRST_LIVE_COMMANDS.bridge.includes(method(action)), true);
+  const registered = new Map();
+  const api = { registerGatewayMethod: (name, handle) => registered.set(name, handle) };
+  const service = new Proxy({}, { get() { assert.fail('Guarded requests must stop before reaching a domain owner'); } });
+  registerBridgeMethods(api, service);
+  for (const name of [method('admit'), method('handle'), 'command-center.v1.conversation-plans.track']) {
+    let response;
+    await registered.get(name)({
+      context: { authenticated: true },
+      params: { schemaVersion: 1 },
+      respond: (...args) => { response = args; }
+    });
+    assert.equal(response[0], false);
+    assert.equal(response[2].code, 'capability-unavailable');
+  }
 });

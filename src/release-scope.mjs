@@ -6,8 +6,7 @@ export const FIRST_LIVE_FEATURES = Object.freeze({
   noteWrite: false, topicProvisioning: false, structuralChanges: false,
   search: false, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: false,
   notifications: false, noteMaintenance: false, acceptedChatCapture: true, noteProposals: true,
-  // Following Attention candidate: native admission prerequisite reviewed; isolated package qualification required before deployment.
-  billActions: true, conversationPlans: true
+  billActions: false, conversationPlans: true
 });
 
 // The ownership catalogue deliberately retains deferred tools so their domain
@@ -62,6 +61,12 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
 });
 
 export function assertFirstLiveCommand(surface, command) {
+  if (surface === 'bridge' && !FIRST_LIVE_FEATURES.billActions && command.startsWith('command-center.v1.bill-actions.')) {
+    throw new SourceServiceError('capability-unavailable', 'Guarded bill actions require Workboard commit-time source authorization.', { retryable: false });
+  }
+  if (surface === 'bridge' && command === 'command-center.v1.conversation-plans.track') {
+    throw new SourceServiceError('capability-unavailable', 'Track this plan requires native authenticated transcript source admission.', { retryable: false });
+  }
   if (surface === 'bridge' && FIRST_LIVE_FEATURES.acceptedChatCapture &&
       ['command-center.v1.chat-capture.accept', 'command-center.v1.chat-capture.load', 'command-center.v1.chat-capture.replay'].includes(command)) return;
   if (surface === 'bridge' && FIRST_LIVE_FEATURES.noteProposals && ['prepare', 'context', 'publish', 'inspect', 'discard'].some(action => command === `command-center.v1.notes.proposals.${action}`)) return;
