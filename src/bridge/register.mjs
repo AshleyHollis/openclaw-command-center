@@ -231,7 +231,12 @@ const handlerMap = Object.freeze({
   },
   ...Object.fromEntries(Object.entries(CONVERSATION_RECOVERY_METHODS).map(([method, owner]) => [
     method, async (service, params, runtime) => {
-      const result = await service[owner](params, runtime);
+      const { schemaVersion, topicId, logicalOperationId: requestedId, referenceId: requestedReference } = params;
+      const result = await service[owner]({
+        schemaVersion, topicId,
+        ...(requestedId === undefined ? {} : { logicalOperationId: requestedId }),
+        ...(requestedReference === undefined ? {} : { referenceId: requestedReference })
+      }, runtime);
       const referenceId = result.value?.sourceReference?.referenceId ?? result.referenceId;
       const logicalOperationId = result.logicalOperationId ?? params.logicalOperationId;
       return {
