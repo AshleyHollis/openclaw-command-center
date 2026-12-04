@@ -10,8 +10,7 @@ const supportedOpenClaw = Object.freeze({
   version: '2026.8.1-beta.3',
   commit: ['30f2924e437857935f03', '4ac349bae8cc22ef9fb0'].join('')
 });
-const controllerIntegrationCommit = '6a27c358fd6ccffdaa274b0760eb99085835b588';
-const upstreamCompatibilityCommit = controllerIntegrationCommit;
+const controllerIntegrationCommit = '6d7b13f49ab5bc5b9cb96129ab689acc96275ece';
 const controllerPackageVersion = '2026.12.1';
 const publishedSdkVersion = controllerPackageVersion;
 
@@ -36,7 +35,7 @@ test('pins product compatibility and the controller to the exact selected native
   assert.equal(canonical.priorRelease.host.range, `=${supportedOpenClaw.version}`);
   assert.equal(canonical.priorRelease.host.commit, supportedOpenClaw.commit);
   assert.equal(canonical.host.range, `=${controllerPackageVersion}`);
-  assert.equal(canonical.host.commit, upstreamCompatibilityCommit);
+  assert.equal(canonical.host.commit, controllerIntegrationCommit);
   assert.equal(canonical.pluginApi.range, `=${controllerPackageVersion}`);
   assert.equal(packageJson.peerDependencies.openclaw, publishedSdkVersion);
   assert.equal(packageJson.devDependencies.openclaw, 'file:./openclaw-current.tgz');
@@ -60,7 +59,6 @@ test('pins product compatibility and the controller to the exact selected native
   }
   assert.equal(pinnedHost.packageVersion, controllerPackageVersion);
   assert.equal(pinnedHost.commit, controllerIntegrationCommit);
-  assert.equal(canonical.host.commit, upstreamCompatibilityCommit);
   assert.equal(pinnedHost.commit, canonical.host.commit);
 });
 

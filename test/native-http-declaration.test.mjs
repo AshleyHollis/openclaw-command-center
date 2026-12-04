@@ -10,7 +10,7 @@ test('stock Control UI manifest declares only the browser entry', async () => {
   assert.deepEqual(manifest.controlUi, { entry: 'dist/native-ui/entry.mjs' });
 });
 
-test('attachment filing explains the missing relay without requesting a source or effect', () => {
+test('attachment filing explains the missing transport without acquiring source authority', () => {
   let displayed;
   const notice = { remove() { displayed = undefined; } };
   const container = {
@@ -18,7 +18,7 @@ test('attachment filing explains the missing relay without requesting a source o
     append(element) { displayed = element; }
   };
   const view = mountTopicAttachmentReview(container, {
-    host: { request() { assert.fail('attachment filing must not dispatch without the relay'); } },
+    host: {},
     verifyContext() { assert.fail('attachment filing must not acquire source authority'); }
   });
   assert.match(displayed.textContent, /filing is unavailable/u);
@@ -29,9 +29,12 @@ test('attachment filing explains the missing relay without requesting a source o
 test('Life 2026.12.1 host binding agrees across the tuple and package metadata', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(compatibilityTuple.host.commit, '6a27c358fd6ccffdaa274b0760eb99085835b588');
+  assert.equal(compatibilityTuple.host.commit, '6d7b13f49ab5bc5b9cb96129ab689acc96275ece');
   assertDeclarativeMirror(packageJson.commandCenter.compatibilityTuple);
   assertDeclarativeMirror(lock.packages[''].commandCenter.compatibilityTuple);
+  const stock = structuredClone(compatibilityTuple);
+  stock.host.commit = '6a27c358fd6ccffdaa274b0760eb99085835b588';
+  assert.equal(validateCompatibility(stock).ok, false);
   const previous = structuredClone(compatibilityTuple);
   previous.host.commit = '6cdebd0aba6e610455f775dced1c9df42d161fab';
   assert.equal(validateCompatibility(previous).ok, false);
