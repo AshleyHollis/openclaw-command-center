@@ -103,22 +103,24 @@ export class NoteRecovery {
     } finally { await parent.handle.close(); }
   }
 
-  async captureCreateCompletionFence(input) {
+  async captureCreateCompletionFence(input, detachedWitness) {
     if (!this.owned) throw sourceError('conflict', 'Note completion requires retained filesystem exclusion.');
     const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
     if (record?.state !== 'applied' || record.intent.operation !== 'create' || record.intent.destinationPath !== input.path || record.intent.desiredRevision !== input.contentRevision) throw sourceError('conflict', 'The original create proof is unavailable.');
-    const parent = await this.adapter.openParent(record.result.root, input.path, { operation: 'recovery', sourceKind: input.sourceKind });
+    const witness = detachedWitness ?? record.result;
+    if (detachedWitness && await this.adapter.resolveRoot() !== witness.root) throw sourceError("conflict", "The verified restored document is outside its current Note Folder.");
+    const parent = await this.adapter.openParent(witness.root, input.path, { operation: 'recovery', sourceKind: input.sourceKind });
     let active = true;
     return { assertCurrent: () => {
-      if (!active || !this.owned || !this.matchesBinding(record.result)) throw sourceError('conflict', 'The original create completion scope changed.');
-      this.adapter.assertCurrentRoot(record.result.root);
-      const savedChain = record.result.chains[1];
+      if (!active || !this.owned || !this.matchesBinding(witness)) throw sourceError('conflict', 'The original create completion scope changed.');
+      this.adapter.assertCurrentRoot(witness.root);
+      const savedChain = witness.chains[1];
       if (savedChain.length !== parent.chain.length || parent.chain.some((part, index) => !sameIdentity(identity(lstatSync(part.namedPath)), savedChain[index].identity))) throw sourceError('conflict', 'The original document directory changed.');
       const before = lstatSync(parent.target);
-      if (!before.isFile() || before.isSymbolicLink() || before.size > 100 * 1024 * 1024 || !sameIdentity(identity(before), record.result.publishedIdentity)) throw sourceError('conflict', 'The original document inode changed.');
+      if (!before.isFile() || before.isSymbolicLink() || before.size > 100 * 1024 * 1024 || !sameIdentity(identity(before), witness.publishedIdentity)) throw sourceError('conflict', 'The original document inode changed.');
       const fd = openSync(parent.target, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        if (!sameIdentity(identity(fstatSync(fd)), record.result.publishedIdentity)) throw sourceError('conflict', 'The original document descriptor changed.');
+        if (!sameIdentity(identity(fstatSync(fd)), witness.publishedIdentity)) throw sourceError('conflict', 'The original document descriptor changed.');
         const hash = createHash('sha256'); const buffer = Buffer.alloc(65536); let total = 0; let count;
         while ((count = readSync(fd, buffer, 0, Math.min(buffer.length, 100 * 1024 * 1024 + 1 - total), null)) > 0) {
           total += count;
@@ -126,16 +128,17 @@ export class NoteRecovery {
           hash.update(buffer.subarray(0, count));
         }
         const after = fstatSync(fd); const named = lstatSync(parent.target);
-        if (!sameIdentity(identity(named), record.result.publishedIdentity) || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || `sha256:${hash.digest('hex')}` !== record.intent.desiredRevision) throw sourceError('conflict', 'The original document bytes changed.');
+        if (!sameIdentity(identity(named), witness.publishedIdentity) || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || `sha256:${hash.digest('hex')}` !== record.intent.desiredRevision) throw sourceError('conflict', 'The original document bytes changed.');
       } finally { closeSync(fd); }
     }, async close() { active = false; await parent.handle.close(); } };
   }
 
-  async withCreateCompletionFence(input, action) {
+  async withCreateCompletionFence(input, action, detachedWitness) {
     const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
-    if (!record?.result?.folderBinding?.observedRevision) throw sourceError('conflict', 'The retained original Folder witness is unavailable.');
-    return withVerifiedNoteFolderIdentity(record.result.root, record.result.folderBinding.observedRevision, async folder => {
-      const file = await this.captureCreateCompletionFence(input);
+    const witness = detachedWitness ?? record?.result;
+    if (!witness?.folderBinding?.observedRevision) throw sourceError('conflict', 'The retained original Folder witness is unavailable.');
+    return withVerifiedNoteFolderIdentity(witness.root, witness.folderBinding.observedRevision, async folder => {
+      const file = await this.captureCreateCompletionFence(input, witness);
       try { return await action(() => { folder.assertCurrent(); file.assertCurrent(); }); }
       finally { await file.close(); }
     });

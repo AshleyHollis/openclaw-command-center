@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { verifiedRestoredDocument } from './verified-attachment-restore.mjs';
 import { createNativeAttachmentReader } from './native-attachments.mjs';
 import { sourceError, assertNoUnexpectedKeys, nonBlank } from '../sources/errors.mjs';
 import { revisionForBytes } from '../sources/reference.mjs';
@@ -248,7 +249,7 @@ export class TopicDocumentFilingService {
     return Object.freeze({ ...this.preparedReceipt(record), canFile: record.currentStep === 'prepared' && typeof runtime.admitAttachment === 'function' });
   }
 
-  async resolveOriginalFiling(input, runtime) {
+  async resolveOriginalFiling(input, runtime, { terminalRead = false } = {}) {
     assertNoUnexpectedKeys(input, ['logicalOperationId', 'topicId', 'sessionKey', 'sessionId'], 'Retained attachment filing');
     this.assertReviewCurrent(runtime);
     const id = assertLogicalOperationId(input.logicalOperationId);
@@ -257,8 +258,11 @@ export class TopicDocumentFilingService {
     const { request } = record.intent;
     if (request.principalId !== runtime?.principalId || request.topicId !== input.topicId || request.sessionKey !== input.sessionKey || request.sessionId !== input.sessionId) throw sourceError('cross-topic', 'The original filing principal and Conversation scope are required.');
     const binding = await this.resolveBoundConversation(request);
+    const capturedBasis = this.reviewTargetBasis(binding);
+    const restored = terminalRead && capturedBasis !== record.intent.targetBasis
+      ? verifiedRestoredDocument(this.metadata, record, capturedBasis) : null;
     const assertTarget = () => {
-      if (this.reviewTargetBasis(binding) !== record.intent.targetBasis) throw sourceError('conflict', 'The original filing destination changed.');
+      if (this.reviewTargetBasis(binding) !== (restored ? capturedBasis : record.intent.targetBasis)) throw sourceError('conflict', 'The original filing destination changed.');
       this.sourceService.assertDocumentReviewConversation?.(binding);
       this.readOwnedAttachmentReference({ topicId: record.topicId, mediaRef: record.intent.mediaRef });
     };
@@ -266,7 +270,7 @@ export class TopicDocumentFilingService {
     const assertCurrent = () => { this.assertReviewCurrent(runtime); assertTarget(); };
     assertCurrent();
     if (!binding.notes.recovery?.enabled) throw sourceError('capability-unavailable', 'Durable Note recovery is required for original filing.');
-    return { record, binding, assertCurrent };
+    return { record, binding, assertCurrent, restored };
   }
 
   noteIntent(record) {
@@ -275,9 +279,18 @@ export class TopicDocumentFilingService {
   }
 
   async checkPreparedAttachment(input, runtime, deliver = false) {
-    const { record, binding, assertCurrent } = await this.resolveOriginalFiling(input, runtime);
+    const { record, binding, assertCurrent, restored } = await this.resolveOriginalFiling(input, runtime, { terminalRead: true });
     const noteInput = this.noteIntent(record);
     return binding.notes.recovery.runExactReconciliation(noteInput, 'create', async () => {
+      if (restored) return binding.notes.recovery.withCreateCompletionFence(noteInput, fence => {
+        assertCurrent(); fence();
+        const result = Object.freeze({ schemaVersion: 2, status: 'applied', logicalOperationId: record.logicalOperationId, value: record.result.value });
+        if (deliver) {
+          const delivered = typeof deliver === 'function' ? deliver(result) : runtime.deliverResult?.(result);
+          if (delivered?.then) throw sourceError('unauthenticated', 'Synchronous document delivery is required.');
+        }
+        return result;
+      }, restored);
       const recovered = await binding.notes.recovery.reconcile(noteInput, 'create');
       assertCurrent();
       const outcome = recovered?.outcome ?? (record.currentStep === 'prepared' ? 'not-applied' : 'unknown');
@@ -328,23 +341,25 @@ export class TopicDocumentFilingService {
   }
 
   async reopenPreparedAttachment(input, runtime) {
-    const { record, binding, assertCurrent } = await this.resolveOriginalFiling(input, runtime);
+    const { record, binding, assertCurrent, restored } = await this.resolveOriginalFiling(input, runtime, { terminalRead: true });
     if (record.state !== 'applied' || !record.result?.value) throw sourceError('source-recovery', 'Only a completed original filing can be reopened.');
     return binding.notes.recovery.runExactReconciliation(this.noteIntent(record), 'create', async () => {
-    const checked = await this.checkPreparedAttachment(input, runtime);
-    if (checked.status !== 'applied') throw sourceError('source-recovery', 'The original document no longer has causal publication proof.');
-    const document = await binding.notes.read({ path: record.intent.documentPath, referenceId: record.result.value.document.referenceId, sourceKind: 'document', observe: false });
-    if (document.revision !== record.intent.sourceDigest) throw sourceError('conflict', 'The original filed document changed.');
-    const final = await binding.notes.recovery.reconcile(this.noteIntent(record), 'create');
-    if (final?.outcome !== 'applied') throw sourceError('conflict', 'The original document was replaced during reopening.');
-    const result = Object.freeze({ schemaVersion: 2, status: 'filed', logicalOperationId: record.logicalOperationId, source: record.result.value.source, document: record.result.value.document });
-    return binding.notes.recovery.withCreateCompletionFence(this.noteIntent(record), fence => {
-      assertCurrent(); fence();
-      if (runtime.deliverResult?.(result)?.then) throw sourceError('unauthenticated', 'Synchronous original document delivery is required.');
-    // Existing reader APIs own content/preview delivery. This command returns
-    // their exact Source Reference plus retained Conversation/message lineage.
-    return result;
-    });
+      const checked = await this.checkPreparedAttachment(input, runtime);
+      if (checked.status !== 'applied') throw sourceError('source-recovery', 'The original document no longer has causal publication proof.');
+      const document = await binding.notes.read({ path: record.intent.documentPath, referenceId: record.result.value.document.referenceId, sourceKind: 'document', observe: false });
+      if (document.revision !== record.intent.sourceDigest) throw sourceError('conflict', 'The original filed document changed.');
+      if (!restored) {
+        const final = await binding.notes.recovery.reconcile(this.noteIntent(record), 'create');
+        if (final?.outcome !== 'applied') throw sourceError('conflict', 'The original document was replaced during reopening.');
+      }
+      const result = Object.freeze({ schemaVersion: 2, status: 'filed', logicalOperationId: record.logicalOperationId, source: record.result.value.source, document: record.result.value.document });
+      return binding.notes.recovery.withCreateCompletionFence(this.noteIntent(record), fence => {
+        assertCurrent(); fence();
+        if (runtime.deliverResult?.(result)?.then) throw sourceError('unauthenticated', 'Synchronous original document delivery is required.');
+        // Existing reader APIs own content/preview delivery. This command returns
+        // their exact Source Reference plus retained Conversation/message lineage.
+        return result;
+      }, restored);
     });
   }
 
@@ -359,16 +374,20 @@ export class TopicDocumentFilingService {
     if (!service.notes.recovery?.enabled) throw sourceError('capability-unavailable', 'Causal original document access is unavailable.');
     return service.notes.recovery.runExactReconciliation(noteInput, 'create', async () => {
       const verified = await service.notes.recovery.reconcile(noteInput, 'create');
-      if (verified?.outcome !== 'applied') throw sourceError('conflict', 'The original document no longer has its causal publication identity.');
+      const restored = verified?.outcome === 'applied' ? null : verifiedRestoredDocument(this.metadata, record);
+      if (verified?.outcome !== 'applied' && !restored) throw sourceError('conflict', 'The original document no longer has its causal publication identity.');
       return service.notes.recovery.withCreateCompletionFence(noteInput, async fence => {
         fence();
         const result = await read(true);
         fence();
+        if (restored && JSON.stringify(verifiedRestoredDocument(this.metadata, record)) !== JSON.stringify(restored)) {
+          throw sourceError('conflict', 'The verified detached document changed during read.');
+        }
         if (result.revision !== record.intent.sourceDigest) throw sourceError('conflict', 'The original document read acquired a different revision.');
         // The existing reader owns bounded byte delivery; these are copied
         // source bytes verified under exclusion, not current-path authority.
         return result;
-      });
+      }, restored);
     });
   }
 
