@@ -1,8 +1,13 @@
+import { DatabaseSync } from 'node:sqlite';
 import { openProjectionStore, SEARCH_PROJECTION_VERSIONS } from './projection-store.mjs';
 import { validateSearchRequest } from './query.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { effectiveSourceLocator } from '../sources/reference.mjs';
 import { clearTopicSearchInvalidationMarker, hasTopicSearchInvalidationMarker, markTopicSearchInvalidated, readTopicSearchFreshness } from './freshness.mjs';
+
+const RECALL_PAGE_SIZE = 4;
+const MAX_UNINDEXED_NOTES = 32;
+const MAX_UNINDEXED_NOTE_BYTES = 1024 * 1024;
 
 function exactReference(metadata, topicId, referenceId) {
   const reference = metadata?.getSourceReference?.(referenceId);
@@ -301,6 +306,7 @@ export function createTopicSearchService({ stateDir, metadata, sourceService, no
       if (invalidated || hasTopicSearchInvalidationMarker(stateDir)) throw sourceError('projection-unavailable', 'Note recall projection is unavailable.');
       service.assertRecallAuthority(request.topicId);
       notes ??= await openProjectionStore({ stateDir, kind: 'note' });
+      if (notes.isMissing?.()) throw sourceError('projection-missing', 'The Note recall projection has not been installed.');
       const manifest = notes.manifest?.();
       const checkpoint = manifest && metadata?.getProjectionBookkeeping?.(manifest.projectionId);
       if (!manifest || !checkpoint || checkpoint.sourceRevision !== manifest.sourceRevision || checkpoint.inputDigest !== manifest.inputDigest
@@ -311,6 +317,65 @@ export function createTopicSearchService({ stateDir, metadata, sourceService, no
       const current = candidates.filter(result => isCurrentResult(metadata, request.topicId, scope, result));
       return Object.freeze({ results: Object.freeze(current.slice(0, request.limit).map(noteResult)),
         truncated: candidates.length > request.limit, stale: current.length !== candidates.length });
+    },
+    async prepareUnindexedNoteRecall(input, assertCurrent) {
+      const request = validateSearchRequest(input);
+      const matches = [];
+      const retainedLeases = new Set();
+      const index = new DatabaseSync(':memory:');
+      let stale = false;
+      let offset = 0;
+      let cursor;
+      try {
+        index.exec("CREATE VIRTUAL TABLE sections USING fts5(text, tokenize='unicode61 remove_diacritics 0')");
+        const insert = index.prepare('INSERT INTO sections(rowid, text) VALUES (?, ?)');
+        const find = index.prepare('SELECT rowid FROM sections WHERE sections MATCH ? ORDER BY rowid LIMIT ?');
+        const clear = index.prepare('DELETE FROM sections');
+        do {
+          assertCurrent();
+          const page = await sourceService.notesBrowse({ topicId: request.topicId, limit: RECALL_PAGE_SIZE, offset, ...(cursor ? { cursor } : {}) });
+          assertCurrent();
+          for (const entry of page.notes) {
+            if (matches.length > request.limit) break;
+            const descriptor = { kind: 'note', topicId: request.topicId, referenceId: entry.sourceReference.referenceId,
+              path: entry.path, observedRevision: entry.revision };
+            let lease;
+            try {
+              lease = await sourceService.prepareNotesRecall({ schemaVersion: 1, topicId: request.topicId,
+                referenceId: descriptor.referenceId, path: descriptor.path, observedRevision: descriptor.observedRevision });
+              assertCurrent();
+              lease.assertCurrent();
+              if (Buffer.byteLength(lease.note.text) > MAX_UNINDEXED_NOTE_BYTES) { stale = true; continue; }
+              const sections = authoritativeNoteSections(lease.note.text);
+              for (const [sectionIndex, section] of sections.entries()) insert.run(sectionIndex + 1, section.text);
+              for (const row of find.all(request.ftsQuery, request.limit + 1 - matches.length)) {
+                const section = sections[row.rowid - 1];
+                if (matches.length < request.limit) {
+                  retainedLeases.add(lease);
+                }
+                matches.push({ sourceReference: exactSourceReference(entry.sourceReference, { omitExternalId: true }),
+                  path: entry.path, heading: section.heading, navigation: { ...descriptor, heading: section.heading },
+                  lease: { ...lease, section } });
+              }
+            } catch (error) {
+              assertCurrent();
+              if (!['conflict', 'source-recovery', 'not-found', 'ENOENT', 'EACCES', 'source-unavailable'].includes(error.code)) throw error;
+              stale = true;
+            } finally {
+              clear.run();
+              if (!retainedLeases.has(lease)) lease?.close();
+            }
+          }
+          offset = page.nextOffset;
+          cursor = page.cursor;
+        } while (offset !== null && offset < MAX_UNINDEXED_NOTES && matches.length <= request.limit);
+        assertCurrent();
+        return { results: matches.slice(0, request.limit), stale: stale || offset !== null && offset >= MAX_UNINDEXED_NOTES,
+          truncated: matches.length > request.limit || offset !== null };
+      } catch (error) {
+        for (const lease of retainedLeases) lease.close();
+        throw error;
+      } finally { index.close(); }
     },
     async query(input = {}) {
       const request = validateSearchRequest(input);

@@ -17,7 +17,7 @@ import { verifyInstalledRecallEvidence, assertNotesQualificationReceipt } from '
 const release = installHostFileAccessFixture();
 test.after(release);
 const fsSafeRootFactory = async rootDir => ({ rootDir, rootReal: rootDir, resolve: async relative => path.join(rootDir, relative), open: async relative => ({ handle: await (await import('node:fs/promises')).open(path.join(rootDir, relative), 'r') }) });
-async function fixture(run, { count = 2, crlf = false, beforePathIo } = {}) {
+async function fixture(run, { count = 2, crlf = false, beforePathIo, withProjection = true } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cc-note-recall-'));
   const stateDir = path.join(root, 'state');
   const metadata = { ...openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true, search: true } }) };
@@ -42,8 +42,10 @@ async function fixture(run, { count = 2, crlf = false, beforePathIo } = {}) {
     const sessionKey = 'agent:main:fictional-recall';
     metadata.createSourceReference({ version: 1, referenceId: 'session:recall', topicId: 'topic-one', sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: sessionKey, observedRevision: null });
     metadata.setSessionState({ referenceId: 'session:recall', sessionId: 'fictional-incarnation', status: 'open', isPrimary: true });
-    const prepared = await prepareTopicSearchSnapshot({ stateDir, metadata, topicIds: ['topic-one', 'topic-two'], authoritativeSources: { readTopicSnapshot: async ({ topicId }) => ({ note: { notes: notes.filter(note => note.topicId === topicId), sourceRevision: `fixture:${topicId}` }, conversation: { conversations: [], sourceRevision: 'empty' }, notes: notes.filter(note => note.topicId === topicId), conversations: [] }) } });
-    await publishTopicSearchSnapshot({ stateDir, metadata, prepared });
+    if (withProjection) {
+      const prepared = await prepareTopicSearchSnapshot({ stateDir, metadata, topicIds: ['topic-one', 'topic-two'], authoritativeSources: { readTopicSnapshot: async ({ topicId }) => ({ note: { notes: notes.filter(note => note.topicId === topicId), sourceRevision: `fixture:${topicId}` }, conversation: { conversations: [], sourceRevision: 'empty' }, notes: notes.filter(note => note.topicId === topicId), conversations: [] }) } });
+      await publishTopicSearchSnapshot({ stateDir, metadata, prepared });
+    }
     sources = createAuthoritativeSourceService({ metadata, capabilities: { notes: true }, fsSafeRootFactory, beforePathIo, noteRecoveryEffects: false });
     search = createTopicSearchService({ stateDir, metadata, sourceService: sources });
     const policy = createCurrentTopicNoteRecallPolicy({ metadata, searchService: search });
@@ -174,6 +176,34 @@ test('empty result still requires an available Note owner', async () => {
   });
 });
 
+
+test('a missing projection falls back to verified Notes and returns an exact current citation', async () => {
+  await fixture(async ({ tool, metadata, root }) => {
+    const notePath = path.join(root, 'topic-one', 'shared.md');
+    const text = '# Restored Note\r\nAlpha restored from authoritative bytes.';
+    await writeFile(notePath, text);
+    const response = await tool.execute('recall', { query: 'alpha restored' });
+    assert.equal(response.details.status, 'available');
+    const [result] = response.details.groups.notes;
+    assert.equal(response.details.groups.notes.length, 1);
+    assert.equal(result.navigation.path, 'shared.md');
+    assert.equal(result.navigation.topicId, 'topic-one');
+    assert.equal(result.navigation.referenceId, 'note:topic-one:0');
+    assert.equal(result.citation.revision, revisionForBytes(Buffer.from(text)));
+    assert.equal(text.slice(result.citation.start, result.citation.end), result.excerpt);
+    assert.equal(metadata.getSourceReference('note:topic-one:0').observedRevision, result.citation.revision);
+    assert.equal((await tool.execute('recall', { query: 'not-present' })).details.status, 'no-matches');
+  }, { withProjection: false });
+});
+
+test('a missing projection reports partial coverage at the direct Note scan limit', async () => {
+  await fixture(async ({ tool }) => {
+    const response = await tool.execute('recall', { query: 'not-present' });
+    assert.equal(response.details.status, 'partial');
+    assert.equal(response.details.truncation.notes, true);
+    assert.deepEqual(response.details.groups.notes, []);
+  }, { withProjection: false, count: 34 });
+});
 
 test('unavailable committed projection returns an honest empty unavailable state', async () => {
   await fixture(async ({ search, tool }) => {

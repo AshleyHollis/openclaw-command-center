@@ -185,20 +185,26 @@ export function createCurrentTopicNoteRecallPolicy({ metadata, searchService, as
     };
     try {
       assertCurrent();
-      result = await searchService.queryNotes({ schemaVersion: 1, topicId: binding.topic.topicId, query: normalized, limit });
+      const request = { schemaVersion: 1, topicId: binding.topic.topicId, query: normalized, limit };
+      try { result = await searchService.queryNotes(request); }
+      catch (error) {
+        if (error.code !== 'projection-missing' || !searchService.prepareUnindexedNoteRecall) throw error;
+        result = await searchService.prepareUnindexedNoteRecall(request, assertCurrent);
+        for (const item of result.results) leases.push(item.lease);
+      }
       assertCurrent();
       const excerpts = [];
       let stale = result.stale === true;
       for (const item of result.results) {
         assertCurrent();
         let lease;
-        try { lease = await searchService.prepareNoteRecall(item.navigation); }
+        try { lease = item.lease ?? await searchService.prepareNoteRecall(item.navigation); }
         catch (error) {
           assertCurrent();
           if (!['conflict', 'source-recovery', 'not-found', 'ENOENT', 'EACCES', 'source-unavailable'].includes(error.code)) throw error;
           stale = true; continue;
         }
-        leases.push(lease);
+        if (!item.lease) leases.push(lease);
         assertCurrent(); lease.assertCurrent();
         const section = lease.section.text;
         const term = tokens[0].value.toLocaleLowerCase();
@@ -221,7 +227,7 @@ export function createCurrentTopicNoteRecallPolicy({ metadata, searchService, as
         groups: { notes: excerpts, conversations: [] }, truncation: { notes: result.truncated === true, conversations: false } }));
     } catch (error) {
       assertCurrent();
-      if (['projection-unavailable', 'capability-unavailable', 'ENOENT'].includes(error.code)) return publication(fitOutput({ schemaVersion: 1, status: 'unavailable',
+      if (['projection-missing', 'projection-unavailable', 'capability-unavailable', 'ENOENT'].includes(error.code)) return publication(fitOutput({ schemaVersion: 1, status: 'unavailable',
         currentTopic: identity(metadata, binding.topic), selectionBasis: 'current-topic-notes', groups: { notes: [], conversations: [] }, truncation: { notes: false, conversations: false } }));
       throw error;
     } finally { if (!retained) close(); }
