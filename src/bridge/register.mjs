@@ -321,7 +321,9 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
         if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
-        assertFirstLiveCommand('bridge', method);
+        const nativeGateway = api.runtime?.gateway;
+        assertFirstLiveCommand('bridge', method, { nativePlanAdmission: nativeGateway?.authenticatedSessionTranscriptSourceAdmissionVersion === 1
+          && nativeGateway.sessionTranscriptSourceAdmissionVersion === 1 });
         if (method === TOPIC_ATTACHMENT_ACTION_METHOD) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {

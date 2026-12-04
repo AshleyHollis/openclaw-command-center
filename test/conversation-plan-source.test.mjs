@@ -73,7 +73,10 @@ test('Life release scope admits only the four plan commands', () => {
   const method = 'command-center.v1.conversation-plans.messages';
   validateBridgeRequest(method, { schemaVersion: 1, topicId: 'fictional', referenceId: 'fictional-ref' });
   assert.throws(() => validateBridgeRequest(method, { schemaVersion: 1, topicId: 'fictional', referenceId: 'fictional-ref', dispatch: true }), /Unsupported/);
-  for (const name of ['messages', 'list', 'track', 'reconcile']) assert.doesNotThrow(() => assertFirstLiveCommand('bridge', `command-center.v1.conversation-plans.${name}`));
+  for (const name of ['messages', 'list', 'reconcile']) assert.doesNotThrow(() => assertFirstLiveCommand('bridge', `command-center.v1.conversation-plans.${name}`));
+  const track = 'command-center.v1.conversation-plans.track';
+  assert.throws(() => assertFirstLiveCommand('bridge', track), { code: 'capability-unavailable' });
+  assert.doesNotThrow(() => assertFirstLiveCommand('bridge', track, { nativePlanAdmission: true }));
   const result = sanitizeBridgeResult(method, { messages: [{ source: { topicId: 'fictional', messageId: 'exact', privatePath: 'hidden' }, text: 'Reviewed text', internalIdentity: 'hidden' }] });
   assert.equal(result.messages[0].source.privatePath, undefined); assert.equal(result.messages[0].internalIdentity, undefined);
 });

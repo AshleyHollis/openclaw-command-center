@@ -62,11 +62,11 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
   topicAction: Object.freeze(['documents.attachments.list', 'documents.attachment.review', 'documents.attachment.prepare', 'documents.attachment.file', 'documents.attachment.check', 'documents.attachment.reopen', 'conversations.create', 'conversations.creation.inspect', 'conversations.creation.reconcile', 'conversations.creation.acknowledge'])
 });
 
-export function assertFirstLiveCommand(surface, command) {
+export function assertFirstLiveCommand(surface, command, { nativePlanAdmission = false } = {}) {
   if (surface === 'bridge' && !FIRST_LIVE_FEATURES.billActions && command.startsWith('command-center.v1.bill-actions.')) {
     throw new SourceServiceError('capability-unavailable', 'Guarded bill actions require Workboard commit-time source authorization.', { retryable: false });
   }
-  if (surface === 'bridge' && command === 'command-center.v1.conversation-plans.track') {
+  if (surface === 'bridge' && command === 'command-center.v1.conversation-plans.track' && !nativePlanAdmission) {
     throw new SourceServiceError('capability-unavailable', 'Track this plan requires native authenticated transcript source admission.', { retryable: false });
   }
   if (surface === 'bridge' && FIRST_LIVE_FEATURES.acceptedChatCapture &&

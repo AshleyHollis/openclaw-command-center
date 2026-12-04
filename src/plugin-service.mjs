@@ -214,7 +214,9 @@ export function createMetadataService(api) {
       authorize: ({ source: origin, write }) => { assertCurrent(); if (write && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Workboard write access is required.'); source.inspect(origin, write, { nativeIdentity: false }); return { principalId: runtime.principalId }; } });
     const command = input => { if (input.input?.logicalOperationId !== input.logicalOperationId) throw new SourceServiceError('intent-mismatch', 'The plan must retain its original logical operation ID.'); return input.input; };
     return { messages: input => source.messages(input),
-      track: input => source.withSource(command(input).source, () => owner.track(command(input))),
+      // Native dispatch validates the exact message while holding the source writer.
+      // Retaining the legacy writer around dispatch would block that admission.
+      track: input => owner.track(command(input)),
       reconcile: input => source.withSource(command(input).source, () => owner.reconcile(command(input)), { write: false }),
       async list(input) {
         const rows = []; let unavailableCount = 0;
