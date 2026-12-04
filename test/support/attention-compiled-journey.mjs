@@ -211,9 +211,37 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
       const initialPlan = plan('fictional-message-100', 'v1', 'Bills/BILL-100.md', noteRevision, obligation);
       await cli(initialPlan);
       const firstAccepted = inspectAccepted('fictional-message-100', 'v1', 'BILL-100');
-      const firstIntent = { schemaVersion: 1, loopId: firstAccepted.loop.loopId, logicalOperationId: randomUUID(), tenantId: 'fictional-attention', boardId: 'default' };
+      let firstIntent = { schemaVersion: 1, loopId: firstAccepted.loop.loopId, logicalOperationId: randomUUID(), tenantId: 'fictional-attention', boardId: 'default' };
       let first;
-      try { first = await rpc('command-center.v1.bill-actions.admit', firstIntent); }
+      try {
+        if (exerciseWebPush || process.env.COMMAND_CENTER_ATTENTION_BROWSER === '0') {
+          first = await rpc('command-center.v1.bill-actions.admit', firstIntent);
+        } else {
+          page = await openBrowserPage();
+          let submitted;
+          page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
+            try {
+              const frame = JSON.parse(String(payload));
+              if (frame.method === 'command-center.v1.bill-actions.admit') submitted = frame.params;
+            } catch { /* Other traffic is unrelated to bill admission. */ }
+          }));
+          await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          const root = page.locator('openclaw-plugin-page');
+          const item = root.locator(`article[data-open-loop-id=${JSON.stringify(firstIntent.loopId)}]`);
+          await item.getByRole('button', { name: 'Review for Workboard', exact: true }).click({ timeout: 60_000 });
+          await root.getByRole('button', { name: 'Open exact retained Note', exact: true }).waitFor();
+          await root.getByLabel('Workboard tenant', { exact: true }).fill(firstIntent.tenantId);
+          await root.getByRole('button', { name: 'Add to Workboard', exact: true }).click();
+          await root.getByRole('button', { name: 'Handled', exact: true }).waitFor({ timeout: 60_000 });
+          assert.equal(submitted?.loopId, firstIntent.loopId);
+          assert.equal(submitted?.tenantId, firstIntent.tenantId);
+          assert.equal(submitted?.boardId, firstIntent.boardId);
+          assert.match(submitted?.logicalOperationId ?? '', /^[a-f0-9-]{36}$/u);
+          firstIntent = submitted;
+          first = await read(firstIntent.loopId);
+          milestones.push('attention-browser-creates-exact-backlog-card');
+        }
+      }
       catch (failure) {
         try {
           admissionFailureObservation = await captureAttentionAdmissionFailure({
@@ -294,6 +322,37 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         if (notificationTarget) focusUrl.hash = new URL(attentionUrl).hash;
         else focusUrl.searchParams.set('p.billAction', first.loopId);
         await page.setViewportSize({ width: 390, height: 844 });
+        let lostHandleResponse;
+        let handleRequest;
+        const gatewaySocket = new URL(world.gateway.url);
+        gatewaySocket.protocol = gatewaySocket.protocol === 'https:' ? 'wss:' : 'ws:';
+        await page.routeWebSocket(url => url.origin === gatewaySocket.origin, socket => {
+          const server = socket.connectToServer();
+          let request;
+          socket.onMessage(message => {
+            try {
+              const frame = JSON.parse(String(message));
+              if (frame.method === 'command-center.v1.bill-actions.handle' && !handleRequest) {
+                handleRequest = frame.params;
+                request = frame.id;
+              }
+            } catch { /* Pass unrelated traffic through unchanged. */ }
+            server.send(message);
+          });
+          server.onMessage(message => {
+            if (request) {
+              try {
+                const frame = JSON.parse(String(message));
+                if (frame.id === request && frame.ok === true) {
+                  lostHandleResponse = true;
+                  socket.close({ code: 1011, reason: 'Fictional transport loss after accepted Handle' });
+                  return;
+                }
+              } catch { /* Pass unrelated traffic through unchanged. */ }
+            }
+            socket.send(message);
+          });
+        });
         await page.goto(focusUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByRole('heading', { name: 'Bill action', exact: true }).waitFor({ timeout: 60_000 });
         const exactCard = root.locator('article[data-bill-action-id]');
@@ -357,8 +416,13 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         await page.goto(focusUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByRole('heading', { name: 'Bill action', exact: true }).waitFor({ timeout: 60_000 });
         await exactCard.getByRole('button', { name: 'Handled', exact: true }).click();
-        await waitForConsecutiveReadiness(async () => (await nativeCard(first)).status === 'done', host.earlyExit,
+        await waitForConsecutiveReadiness(async () => lostHandleResponse && (await nativeCard(first)).status === 'done', host.earlyExit,
           { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
+        assert.equal(handleRequest.loopId, first.loopId);
+        assert.equal(handleRequest.expectedUpdatedAt, first.native.updatedAt);
+        assert.equal((await rpc('command-center.v1.bill-actions.handle', handleRequest)).outcome, 'handled-observed');
+        milestones.push('installed-accepted-Handle-reply-lost-and-exact-replay');
+        await page.goto(focusUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByText('This bill action has already been handled. Open Dashboard to see current items.', { exact: true }).waitFor({ timeout: 30_000 });
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -445,7 +509,8 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         ccBuildDigest: buildReceipt.digest,
         fixtureDigest: createHash('sha256').update(JSON.stringify({ files: fixtureFiles, acceptedPlanDigests })).digest('hex'),
         fixtureFiles, acceptedPlanDigests, milestones, browserRequested: process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0',
-        lostResponseRace: 'not-run: no controlled accepted-response-loss seam', queuedAuthorityRace: 'native-owner-evidence-only', liveEmailRead: false };
+        lostResponseRace: milestones.includes('installed-accepted-Handle-reply-lost-and-exact-replay') ? 'passed' : 'browser-disabled',
+        queuedAuthorityRace: 'native-owner-evidence-only', liveEmailRead: false };
     } finally {
       await closeManagedBrowser(browser, signal).catch(() => {});
       if (host) await stopPinnedHost(host.child);

@@ -375,7 +375,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           };
           const nativeMethods = new Set(['workboard.cards.list', 'workboard.cards.create', 'workboard.cards.update', ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
           runtime = { assertCurrent, principalId: authority.principalId, sourceBoundGateway: method.startsWith('command-center.v1.conversation-plans.') ? api.runtime?.gateway : undefined, canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
-            ...(method === 'command-center.v1.bill-actions.admit' && typeof api.runtime?.gateway?.sendPrivateWebPush === 'function' ? {
+            ...(FIRST_LIVE_FEATURES.notifications && method === 'command-center.v1.bill-actions.admit' && typeof api.runtime?.gateway?.sendPrivateWebPush === 'function' ? {
               sendPrivateWebPush: (target, publication) => {
                 assertCurrent();
                 return api.runtime.gateway.sendPrivateWebPush(target, publication);

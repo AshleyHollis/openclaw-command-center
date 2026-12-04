@@ -6,7 +6,7 @@ export const FIRST_LIVE_FEATURES = Object.freeze({
   noteWrite: false, topicProvisioning: false, structuralChanges: false,
   search: false, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: false,
   notifications: false, noteMaintenance: false, acceptedChatCapture: true, noteProposals: true,
-  billActions: false, conversationPlans: true
+  billActions: true, conversationPlans: true
 });
 
 // The ownership catalogue deliberately retains deferred tools so their domain

@@ -41,6 +41,7 @@ export function renderBillActionCards(parent, projection, context) {
     if (!operations.has(key) && row.pendingOperation?.intent?.loopId === row.loopId && row.pendingOperation.intent.logicalOperationId === row.pendingOperation.logicalOperationId && ['handle', 'defer'].includes(row.pendingOperation.kind)) operations.set(key, { method: `command-center.v1.bill-actions.${row.pendingOperation.kind}`, params: Object.freeze({ ...row.pendingOperation.intent }), state: 'unknown', pending: false });
     const op = operations.get(key);
     const qualified = row.availability === 'available' && nonBlank(row.actionId) && nonBlank(row.topicId) && row.binding && Number.isFinite(row.native?.updatedAt) && Number.isSafeInteger(row.eligibility?.revision);
+    const admission = focused && row.admissionAvailable === true && nonBlank(row.topicId) && row.source;
     if (qualified && nonBlank(row.binding.cardId)) boundLoops.add(row.loopId);
     const done = qualified && row.native.status === 'done';
     const later = qualified && !op && row.native.status === 'todo' && row.eligibility.eligible === false && nonBlank(row.eligibility.reviewAt);
@@ -48,6 +49,51 @@ export function renderBillActionCards(parent, projection, context) {
     (focused ? active : done ? handled : later ? deferred : active).append(article);
     article.append(el('h3', row.title ?? 'Bill action'));
     const state = el('p'); state.setAttribute('role', 'status'); state.tabIndex = -1; article.append(state);
+    if (admission) {
+      state.textContent = 'Review the accepted source before adding a manual bill action.';
+      const source = row.source;
+      if (source.kind === 'note' && source.topicId === row.topicId && [source.referenceId, source.path, source.revision].every(nonBlank)) {
+        article.append(button('Open exact retained Note', () => {
+          if (current()) host.navigation.openPage({ id: 'topic', params: { topicId: source.topicId, sourceReferenceId: source.referenceId, sourcePath: source.path, evidenceSourceVersion: source.revision } });
+        }));
+      } else if (source.kind === 'outlook') {
+        const link = el('a', 'Open exact email in Outlook');
+        link.href = validatedOutlookWebLink(source.url); link.target = '_blank'; link.rel = 'noopener noreferrer';
+        link.addEventListener('click', event => { if (!current()) event.preventDefault(); });
+        article.append(link);
+      } else continue;
+      if (row.canWrite && writable()) {
+        const form = el('form');
+        const field = (label, value) => {
+          const wrapper = el('label', label); const input = el('input');
+          input.required = true; input.value = value; wrapper.append(input); form.append(wrapper); return input;
+        };
+        const key = `bill-action-admission:${row.loopId}`;
+        const existing = operations.get(key);
+        const tenant = field('Workboard tenant', existing?.params.tenantId ?? 'default');
+        const board = field('Workboard board', existing?.params.boardId ?? 'default');
+        tenant.readOnly = board.readOnly = Boolean(existing);
+        const add = el('button', existing ? 'Retry adding to Workboard' : 'Add to Workboard'); add.type = 'submit'; form.append(add);
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          if (!current() || !writable() || add.disabled) return;
+          const entry = operations.get(key) ?? { params: Object.freeze({ schemaVersion: 1, loopId: row.loopId,
+            logicalOperationId: crypto.randomUUID(), tenantId: tenant.value.trim(), boardId: board.value.trim() }) };
+          operations.set(key, entry); add.disabled = true; tenant.readOnly = board.readOnly = true;
+          try {
+            const saved = unwrap(await host.request('command-center.v1.bill-actions.admit', entry.params));
+            if (!current()) return;
+            if (saved?.loopId !== row.loopId || saved.availability !== 'available' || !nonBlank(saved.binding?.cardId)) throw new Error('The exact Workboard card could not be confirmed.');
+            operations.delete(key);
+            await reload('Bill action added to Workboard.');
+          } catch (error) {
+            if (current()) { add.textContent = 'Retry adding to Workboard'; report(error?.message || 'Workboard admission could not be confirmed.'); }
+          } finally { if (current()) add.disabled = false; }
+        }, { signal });
+        article.append(form);
+      }
+      continue;
+    }
     const status = () => { state.textContent = done ? messages['handled-observed'] : op ? (op.params?.reviewAt && op.state === 'unknown' ? 'Could not confirm whether Later was saved. Reconcile the original operation before choosing another action.' : op.params?.reviewAt ? messages[op.state] : op.state === 'unknown' ? 'Could not confirm whether this was handled. Reconcile the original operation before choosing another action.' : messages[op.state]) : !qualified ? messages.unavailable : row.outcome === 'conflict' ? messages.conflict : later ? 'Deferred. You can review or handle it early.' : 'Current native Backlog. Handling is manual and does not make a payment.'; };
     status();
     if (!qualified) continue;

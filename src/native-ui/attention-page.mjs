@@ -1067,6 +1067,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           finally { if (current(pending)) evidence.disabled = false; }
         }, { signal });
         row.append(evidence);
+        if (pageMode === 'dashboard' && FIRST_LIVE_FEATURES.billActions && writable() && card.kind === 'payment' && card.state === 'confirmed') {
+          const reviewBill = element('button', 'Review for Workboard'); reviewBill.type = 'button';
+          reviewBill.addEventListener('click', () => {
+            if (current(pending) && writable()) host.navigation.openPage({ id: 'attention', params: { billAction: card.loopId } });
+          }, { signal });
+          row.append(reviewBill);
+        }
         if (writable() && card.kind === 'payment' && card.state !== 'suggested' && !['resolved', 'cancelled'].includes(card.state) && !['paid', 'cancelled'].includes(card.paymentState)) {
           const form = element('form');
           const actionDisclosure = element('details'); actionDisclosure.append(element('summary', 'Record payment status'));
@@ -1304,7 +1311,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         try { row = unwrap(await host.request('command-center.v1.bill-actions.read', { schemaVersion: 1, ...target })); }
         catch { if (current(pending)) report(unavailable); return; }
         if (!current(pending)) return;
-        if (row?.schemaVersion !== 1 || (loopId !== undefined && row.loopId !== loopId) || row.availability !== 'available') {
+        const canReviewAdmission = loopId !== undefined && row?.admissionAvailable === true;
+        if (row?.schemaVersion !== 1 || (loopId !== undefined && row.loopId !== loopId) || (row.availability !== 'available' && !canReviewAdmission)) {
           report(unavailable); return;
         }
         if (row.native?.status === 'done') {

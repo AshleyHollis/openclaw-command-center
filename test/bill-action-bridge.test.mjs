@@ -112,21 +112,24 @@ test('nested Workboard write cannot fabricate missing host mutation authority', 
   assert.throws(() => gateway.request('workboard.cards.create', {}), error => error.code === 'unauthenticated');
 });
 
-test('stock policy refuses guarded writes before requesting source authority or Workboard', async () => {
-  assert.equal(FIRST_LIVE_FEATURES.billActions, false);
+test('enabled bill writes still require an authenticated caller before reaching Workboard', async () => {
+  assert.equal(FIRST_LIVE_FEATURES.billActions, true);
   assert.equal(FIRST_LIVE_FEATURES.notifications, false);
   const registered = new Map();
   const api = { registerGatewayMethod: (name, handle) => registered.set(name, handle) };
   const service = new Proxy({}, { get() { assert.fail('Guarded requests must stop before reaching a domain owner'); } });
   registerBridgeMethods(api, service);
-  for (const name of [method('admit'), method('handle'), 'command-center.v1.conversation-plans.track']) {
+  for (const [name, params] of [
+    [method('admit'), { schemaVersion: 1, loopId, logicalOperationId, tenantId: 'fixture', boardId: 'default' }],
+    [method('handle'), { schemaVersion: 1, loopId, logicalOperationId, expectedUpdatedAt: 100 }]
+  ]) {
     let response;
     await registered.get(name)({
       context: { authenticated: true },
-      params: { schemaVersion: 1 },
+      params,
       respond: (...args) => { response = args; }
     });
     assert.equal(response[0], false);
-    assert.equal(response[2].code, 'capability-unavailable');
+    assert.equal(response[2].code, 'unauthenticated');
   }
 });

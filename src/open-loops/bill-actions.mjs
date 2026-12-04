@@ -134,7 +134,9 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
   async function read({ loopId }) {
     const value = await current(loopId), binding = bindingFor(value);
     if (!binding?.cardId) {
-      const row = { schemaVersion: 1, loopId, title: value.obligation.title, topicId: value.loop.topicId, availability: 'unavailable', outcome: 'unavailable', source: value.evidence.source, reason: 'Native action is not admitted.' };
+      const row = { schemaVersion: 1, loopId, title: value.obligation.title, topicId: value.loop.topicId, availability: 'unavailable', outcome: 'unavailable',
+        admissionAvailable: !binding || binding.actorId === value.principalId,
+        source: sourceCurrent(value, value.evidence), reason: 'Native action is not admitted.' };
       publicationSnapshots.set(row, { value, binding });
       return row;
     }
