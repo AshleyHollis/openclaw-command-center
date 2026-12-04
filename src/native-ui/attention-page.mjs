@@ -1312,9 +1312,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         catch { if (current(pending)) report(unavailable); return; }
         if (!current(pending)) return;
         const canReviewAdmission = loopId !== undefined && row?.admissionAvailable === true;
-        if (row?.schemaVersion !== 1 || (loopId !== undefined && row.loopId !== loopId) || (row.availability !== 'available' && !canReviewAdmission)) {
+        if (row?.schemaVersion !== 1 || (loopId !== undefined && row.loopId !== loopId)) {
           report(unavailable); return;
         }
+        if (row.availability !== 'available' && !canReviewAdmission) { report(nonBlank(row.reason) ? row.reason : unavailable); return; }
         if (row.native?.status === 'done') {
           report('This bill action has already been handled. Open Dashboard to see current items.'); return;
         }

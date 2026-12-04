@@ -13,7 +13,7 @@ import { recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
 import { createBillActionAdapter } from '../src/open-loops/bill-actions.mjs';
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Review fictional BILL-101', afterCreate = () => {} } = {}) {
+function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Review fictional BILL-101', beforeCreate = () => {}, afterCreate = () => {} } = {}) {
   const stateDir = mkdtempSync(path.join(os.tmpdir(), 'bill-owner-fictional-'));
   let metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
   t.after(() => { metadata.close(); rmSync(stateDir, { recursive: true, force: true }); });
@@ -29,7 +29,7 @@ function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Revie
   let card, revoked = false, loseResponse = false, loseBefore = false, available = true, actor = 'fictional-operator', clock = '2026-10-05T22:00:00.000Z', beforeEffect = () => {}, beforeRead = () => {}, calls = 0;
   const adapter = () => createBillActionAdapter({ metadata, sendPrivateWebPush, now: () => clock, authorize: ({ observation }) => { if (observation && !available) throw Object.assign(new Error('source revoked'), { code: 'unavailable' }); if (revoked) throw Object.assign(new Error('revoked'), { code: 'unauthenticated' }); return { principalId: actor }; }, readEvidence: async ({ loop }) => ({ available, topicId: loop.topicId, source: { kind: 'note', topicId: loop.topicId, referenceId: 'fictional-note', path: 'Bills/101.md', revision: 'v1' } }), nativeRequest: async (method, params, options) => {
     calls++;
-    if (method === 'workboard.cards.create') { card ??= { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100, metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } }; afterCreate(); return { card }; }
+    if (method === 'workboard.cards.create') { beforeCreate(); card ??= { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100, metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } }; afterCreate(); return { card }; }
     if (method === 'workboard.cards.list') { beforeRead(); return { cards: card ? [card] : [] }; }
     if (method === 'workboard.cards.update') { beforeEffect(); options?.assertCurrent(); if (loseBefore) throw Object.assign(new Error('before acceptance'), { code: 'timeout' }); assert.equal(params.expectedUpdatedAt, 100); assert.deepEqual(params.patch, { status: 'done' }); card = { ...card, status: 'done', updatedAt: 101 }; if (loseResponse) throw Object.assign(new Error('lost'), { code: 'timeout' }); return { card }; }
     throw new Error('unexpected native method');
@@ -94,6 +94,23 @@ test('only the original operator can recover the exact non-default admission aft
   const recovered = await f.adapter().admit({ ...input, ...pending.pendingAdmission, previewDigest: pending.previewDigest });
   assert.equal(recovered.binding.cardId, f.card.id);
   assert.equal(f.metadata.listBillActionBindings().length, 1);
+});
+
+test('a pending admission cannot create a card after a newer accepted observation', async t => {
+  const f = fixture(t, undefined, { beforeCreate() { throw new Error('fictional interruption before create'); } });
+  const input = { schemaVersion: 1, loopId: f.loopId };
+  const intent = { ...input, logicalOperationId: id(2), tenantId: 'fictional-tenant', boardId: 'fictional-board' };
+  await assert.rejects(f.adapter().admit(intent), /fictional interruption/u);
+  f.reopen();
+  f.reminder({ version: 'v2' });
+  const current = await f.adapter().read(input);
+  assert.equal(current.admissionAvailable, false);
+  assert.equal(current.pendingAdmission, undefined);
+  assert.match(current.reason, /different accepted source/u);
+  await assert.rejects(f.adapter().admit(intent), { code: 'conflict' });
+  assert.equal(f.calls, 1);
+  assert.equal(f.card, undefined);
+  assert.equal(f.metadata.getBillActionBinding(f.loopId).source.version, 'v1');
 });
 
 test('urgent bill claims only one private alert across concurrent admission and a lost provider result', async t => {

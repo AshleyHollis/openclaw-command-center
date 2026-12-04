@@ -11,6 +11,7 @@ const urgentWindowMs = 24 * 60 * 60 * 1000;
 const linkLifetimeMs = 60 * 60 * 1000;
 const text = (value, name) => { if (typeof value !== 'string' || !value.trim() || value.length > 1000) fail('invalid-request', `${name} is invalid.`); return value; };
 const boardIdPattern = /^[a-z0-9][a-z0-9._-]{0,79}$/u;
+const pendingSourceChanged = 'The pending Workboard admission was reserved against a different accepted source. Review the original admission before retrying.';
 function envelope(input, fields) {
   if (!input || input.schemaVersion !== 1 || Object.keys(input).some(key => !['schemaVersion', 'loopId', ...fields].includes(key))) fail('invalid-request', 'Bill action request has unsupported fields.');
   text(input.loopId, 'loopId');
@@ -96,6 +97,14 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
   function admissionPreviewDigest(value, source) {
     return billActionDigest([value.principalId, value.loop.loopId, value.loop.topicId, value.observation.observationId, source]);
   }
+  function admissionSource(value) {
+    const { observation } = value;
+    return { externalId: observation.source.externalId, version: observation.facts.sourceVersion, outcomeId: observation.facts.obligationId };
+  }
+  function pendingAdmissionMatchesSource(binding, value) {
+    const source = admissionSource(value);
+    return Object.entries(source).every(([key, expected]) => binding.source?.[key] === expected);
+  }
   async function currentPredecessor(value) {
     const relation = value.obligation.paymentIdentity?.predecessor;
     if (!relation) return null;
@@ -139,11 +148,14 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     const value = await current(loopId), binding = bindingFor(value);
     if (!binding?.cardId) {
       const source = sourceCurrent(value, value.evidence);
-      const admissionAvailable = !binding || binding.actorId === value.principalId;
+      const owner = binding?.actorId === value.principalId;
+      const sourceChanged = binding && owner && !pendingAdmissionMatchesSource(binding, value);
+      const admissionAvailable = !binding || owner && !sourceChanged;
       const row = { schemaVersion: 1, loopId, title: value.obligation.title, topicId: value.loop.topicId, availability: 'unavailable', outcome: 'unavailable',
         admissionAvailable,
         ...(binding && admissionAvailable ? { pendingAdmission: { logicalOperationId: binding.logicalOperationId, tenantId: binding.tenantId, boardId: binding.boardId } } : {}),
-        previewDigest: admissionPreviewDigest(value, source), source, reason: 'Native action is not admitted.' };
+        ...(admissionAvailable ? { previewDigest: admissionPreviewDigest(value, source) } : {}),
+        source, reason: sourceChanged ? pendingSourceChanged : 'Native action is not admitted.' };
       publicationSnapshots.set(row, { value, binding });
       return row;
     }
@@ -193,10 +205,11 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
       const title = value.obligation.title.trim();
       const nativeTitle = title.length <= 180 ? title : `${title.slice(0, 179).replace(/[\uD800-\uDBFF]$/u, '').trimEnd()}…`;
       const createIntent = { title: nativeTitle, status: 'todo', tenant: tenantId, boardId, idempotencyKey: `cc-bill:${billActionDigest([value.semanticKey, tenantId, boardId])}` };
-      binding = metadata.reserveBillActionBinding({ schemaVersion: 1, actionId: value.loop.loopId, semanticKey: value.semanticKey, meaningDigest: meaning(value), tenantId, boardId, logicalOperationId: input.logicalOperationId, actorId: authority(input.loopId, true), createIntent, source: { externalId: value.observation.source.externalId, version: value.observation.facts.sourceVersion, outcomeId: value.observation.facts.obligationId } }, () => commitFence(value, true));
+      binding = metadata.reserveBillActionBinding({ schemaVersion: 1, actionId: value.loop.loopId, semanticKey: value.semanticKey, meaningDigest: meaning(value), tenantId, boardId, logicalOperationId: input.logicalOperationId, actorId: authority(input.loopId, true), createIntent, source: admissionSource(value) }, () => commitFence(value, true));
     }
     if (!binding?.cardId && value.obligation.paymentIdentity?.predecessor) value.admissionPredecessor = await currentPredecessor(value);
     if (!binding.cardId) {
+      if (!pendingAdmissionMatchesSource(binding, value)) fail('conflict', pendingSourceChanged);
       const result = await nativeRequest('workboard.cards.create', binding.createIntent, { assertCurrent: () => commitFence(value, true) });
       await current(input.loopId, true);
       const card = result?.card, automation = card?.metadata?.automation;
