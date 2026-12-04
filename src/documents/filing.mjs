@@ -83,12 +83,13 @@ function publicReceipt({ topicId, sourceReference, document, mediaRef, contentTy
  * delegates durable file publication/recovery to the existing Note owner.
  */
 export class TopicDocumentFilingService {
-  constructor({ sourceService, metadata, mediaLoader, attachmentReader } = {}) {
+  constructor({ sourceService, metadata, mediaLoader, attachmentReader, noteRoot } = {}) {
     if (!sourceService || !metadata || typeof mediaLoader !== 'function') throw new TypeError('Topic document filing requires source, metadata, and managed-media capabilities.');
     this.sourceService = sourceService;
     this.metadata = metadata;
     this.mediaLoader = mediaLoader;
     this.attachmentReader = attachmentReader ?? createNativeAttachmentReader();
+    this.noteRoot = noteRoot;
   }
 
   async resolveBoundConversation({ sessionKey, sessionId }) {
@@ -260,7 +261,7 @@ export class TopicDocumentFilingService {
     const binding = await this.resolveBoundConversation(request);
     const capturedBasis = this.reviewTargetBasis(binding);
     const restored = terminalRead && capturedBasis !== record.intent.targetBasis
-      ? verifiedRestoredDocument(this.metadata, record, capturedBasis) : null;
+      ? verifiedRestoredDocument(this.metadata, record, { currentBasis: capturedBasis, noteRoot: this.noteRoot }) : null;
     const assertTarget = () => {
       if (this.reviewTargetBasis(binding) !== (restored ? capturedBasis : record.intent.targetBasis)) throw sourceError('conflict', 'The original filing destination changed.');
       this.sourceService.assertDocumentReviewConversation?.(binding);
@@ -374,13 +375,14 @@ export class TopicDocumentFilingService {
     if (!service.notes.recovery?.enabled) throw sourceError('capability-unavailable', 'Causal original document access is unavailable.');
     return service.notes.recovery.runExactReconciliation(noteInput, 'create', async () => {
       const verified = await service.notes.recovery.reconcile(noteInput, 'create');
-      const restored = verified?.outcome === 'applied' ? null : verifiedRestoredDocument(this.metadata, record);
+      const restoreContext = { noteRoot: this.noteRoot };
+      const restored = verified?.outcome === 'applied' ? null : verifiedRestoredDocument(this.metadata, record, restoreContext);
       if (verified?.outcome !== 'applied' && !restored) throw sourceError('conflict', 'The original document no longer has its causal publication identity.');
       return service.notes.recovery.withCreateCompletionFence(noteInput, async fence => {
         fence();
         const result = await read(true);
         fence();
-        if (restored && JSON.stringify(verifiedRestoredDocument(this.metadata, record)) !== JSON.stringify(restored)) {
+        if (restored && JSON.stringify(verifiedRestoredDocument(this.metadata, record, restoreContext)) !== JSON.stringify(restored)) {
           throw sourceError('conflict', 'The verified detached document changed during read.');
         }
         if (result.revision !== record.intent.sourceDigest) throw sourceError('conflict', 'The original document read acquired a different revision.');

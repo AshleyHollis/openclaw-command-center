@@ -82,6 +82,7 @@ export class AuthoritativeSourceService {
     this.documents = options.documents ?? createTopicDocumentFilingService({
       sourceService: this,
       metadata: this.metadata,
+      noteRoot: options.api?.pluginConfig?.topics?.noteRoot,
       mediaLoader: options.api?.runtime?.media?.loadWebMedia ?? (async () => {
         throw sourceError('capability-unavailable', 'The host managed-media capability is unavailable.');
       }),

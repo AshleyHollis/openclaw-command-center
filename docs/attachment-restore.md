@@ -43,6 +43,10 @@ source, verify its exact exported membership, and issue the replacement
 identity after final staging. It must account for every eligible restored
 filing it claims to cover. The plugin verifies the existing explicit rebind,
 the saved source scope and terminal operations, and the current filesystem
-object before returning a receipt or file bytes. A copy with a matching path
-and digest requires this same verified restore evidence. A backup that never
+object before returning a receipt or file bytes. Workspace-relative paths are
+checked against the configured canonical Note root, including nested Topic
+folders. Unrelated Topic edits can advance the Topic revision while the
+original Session, Note Folder binding and exact restored file remain valid.
+A copy with a matching path and digest requires this same verified restore
+evidence. A backup that never
 captured the original witness cannot reconstruct it from the detached copy.

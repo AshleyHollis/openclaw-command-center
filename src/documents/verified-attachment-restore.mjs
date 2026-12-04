@@ -65,7 +65,7 @@ function operationShape(row) {
   return [row.logicalOperationId, row.topicId, row.operationKind, row.state, JSON.stringify(row.intent), JSON.stringify(row.result)];
 }
 
-export function verifiedRestoredDocument(metadata, filing, currentBasis) {
+export function verifiedRestoredDocument(metadata, filing, { currentBasis, noteRoot } = {}) {
   if (filing.state !== 'applied' || !filing.result?.value) return null;
   const entries = readAttachmentRestoreProof({ file: process.env.COMMAND_CENTER_ATTACHMENT_RESTORE_PROOF_PATH,
     expected: process.env.COMMAND_CENTER_ATTACHMENT_RESTORE_SHA256 });
@@ -82,11 +82,21 @@ export function verifiedRestoredDocument(metadata, filing, currentBasis) {
   const locator = metadata.getSourceLocator(intent.folderReferenceId);
   const old = effect.result.folderBinding;
   const root = effect.result.root;
-  if (proof.attachmentDigest !== intent.sourceDigest || proof.workspacePath !== path.join(path.basename(root), intent.documentPath) ||
+  if (proof.attachmentDigest !== intent.sourceDigest ||
       !locator || locator.locator !== root || locator.locatorVersion !== old.locatorVersion + 1 ||
       !isNoteFolderIdentity(locator.observedRevision) || locator.observedRevision === old.observedRevision ||
-      old.observedRevision.split(':')[2] !== locator.observedRevision.split(':')[2] ||
-      !samePersistentFilesystemIdentity(proof.restoredWorkspace, persistentFilesystemIdentity(lstatSync(path.dirname(root))))) throw invalid();
+      old.observedRevision.split(':')[2] !== locator.observedRevision.split(':')[2]) throw invalid();
+  try {
+    const workspace = realpathSync(noteRoot);
+    const folder = path.relative(workspace, root);
+    const workspaceStat = lstatSync(workspace);
+    if (!path.isAbsolute(noteRoot) || workspace !== noteRoot || realpathSync(root) !== root ||
+        !folder || folder === '..' || folder.startsWith(`..${path.sep}`) || path.isAbsolute(folder) ||
+        proof.workspacePath !== path.join(folder, intent.documentPath) || !workspaceStat.isDirectory() ||
+        !samePersistentFilesystemIdentity(proof.restoredWorkspace, persistentFilesystemIdentity(workspaceStat))) throw invalid();
+  } catch {
+    throw invalid();
+  }
 
   const previousBasis = JSON.parse(intent.targetBasis);
   if (previousBasis.length !== 18 || previousBasis[11] !== intent.folderReferenceId || previousBasis[14] !== root ||
@@ -95,11 +105,13 @@ export function verifiedRestoredDocument(metadata, filing, currentBasis) {
   const matching = metadata.listTopicOperations(filing.topicId).filter(row =>
     row.operationKind === 'topics.recovery.verify' && row.state === 'applied' &&
     row.intent.topicId === filing.topicId && row.intent.referenceId === intent.folderReferenceId &&
-    row.intent.expectedRevision === previousBasis[1] &&
+    Number.isSafeInteger(row.intent.expectedRevision) && row.intent.expectedRevision >= previousBasis[1] &&
     row.intent.expectedLocatorVersion === old.locatorVersion &&
     row.intent.expectedSourceRevision === old.observedRevision && row.intent.replacementLocator === root &&
-    row.result?.topicRevision === topic?.revision && row.result?.recovery?.state === 'replaced');
-  if (matching.length !== 1 || topic?.revision !== previousBasis[1] + 1) throw invalid();
+    (row.intent.expectedReplacementIdentity == null || row.intent.expectedReplacementIdentity === locator.observedRevision) &&
+    row.result?.topicRevision === row.intent.expectedRevision + 1 &&
+    topic?.revision >= row.result.topicRevision && row.result?.recovery?.state === 'replaced');
+  if (matching.length !== 1) throw invalid();
   if (currentBasis !== undefined) {
     const live = JSON.parse(currentBasis);
     const rebound = [1, 15, 16];
