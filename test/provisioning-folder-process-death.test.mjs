@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
-import { ensureConventionalFolder, setHostDurableDirectoryPublisher } from '../src/topics/conventions.mjs';
+import { ensureConventionalFolder } from '../src/topics/conventions.mjs';
 import { TopicProvisioningService } from '../src/topics/provisioning.mjs';
-import { setHostDurableFolderStager, setHostFilesystemIdentityReader } from '../src/sources/note-folder-identity.mjs';
+import { setHostFilesystemIdentityReader } from '../src/sources/note-folder-identity.mjs';
 import { setHostNoteFilesystemCoordinator } from '../src/sources/note-filesystem-owner.mjs';
 
 const supported = process.platform === 'linux' && process.env.COMMAND_CENTER_TEST_BTRFS_ROOT;
@@ -20,10 +20,8 @@ for (const mode of ['before-publication', 'after-publication']) test(`conditiona
   const operationId = randomUUID(); const topicId = randomUUID();
   const fileAccess = await import('openclaw/plugin-sdk/file-access-runtime');
   const sqlite = await import('openclaw/plugin-sdk/sqlite-runtime');
-  const releaseStager = setHostDurableFolderStager(fileAccess.stageDurableFileInDirectory);
   const releaseReader = setHostFilesystemIdentityReader(fileAccess.readDurableFilesystemIdentity);
   const releaseCoordinator = setHostNoteFilesystemCoordinator(sqlite.tryAcquireExclusiveSqliteCoordinator);
-  const releasePublisher = setHostDurableDirectoryPublisher(fileAccess.publishDurableDirectoryNoReplace);
   let metadata;
   try {
     const child = spawnSync(process.execPath, ['--import', './test/fixtures/note-runtime-loader.mjs',
@@ -51,7 +49,7 @@ for (const mode of ['before-publication', 'after-publication']) test(`conditiona
       error => error.code === 'source-recovery');
     }
   } finally {
-    metadata?.close(); releasePublisher(); releaseCoordinator(); releaseReader(); releaseStager();
+    metadata?.close(); releaseCoordinator(); releaseReader();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -64,10 +62,8 @@ test('conditional preparation resumes after process death following native Sessi
   const fileAccess = await import('openclaw/plugin-sdk/file-access-runtime');
   const sqlite = await import('openclaw/plugin-sdk/sqlite-runtime');
   const native = await import('openclaw/plugin-sdk/session-store-runtime');
-  const releaseStager = setHostDurableFolderStager(fileAccess.stageDurableFileInDirectory);
   const releaseReader = setHostFilesystemIdentityReader(fileAccess.readDurableFilesystemIdentity);
   const releaseCoordinator = setHostNoteFilesystemCoordinator(sqlite.tryAcquireExclusiveSqliteCoordinator);
-  const releasePublisher = setHostDurableDirectoryPublisher(fileAccess.publishDurableDirectoryNoReplace);
   let metadata;
   try {
     const child = spawnSync(process.execPath, ['--import', './test/fixtures/note-runtime-loader.mjs',
@@ -95,7 +91,7 @@ test('conditional preparation resumes after process death following native Sessi
     await assert.rejects(() => owner.prepare({ ...input, name: 'Changed Intent' },
       { env, provisioningAuthority: { assertCurrent: () => {} } }, 'resume'));
   } finally {
-    metadata?.close(); releasePublisher(); releaseCoordinator(); releaseReader(); releaseStager();
+    metadata?.close(); releaseCoordinator(); releaseReader();
     await rm(root, { recursive: true, force: true });
   }
 });

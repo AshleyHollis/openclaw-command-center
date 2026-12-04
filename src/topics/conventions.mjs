@@ -1,10 +1,10 @@
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { paraCategories } from '../metadata/schema.mjs';
 import { sourceError } from '../sources/errors.mjs';
-import { enrollNoteFolderIdentity, readNoteFolderIdentity, inspectNoteFolderCandidate, withBootstrapNoteFolder } from '../sources/note-folder-identity.mjs';
+import { enrollNoteFolderIdentity, readNoteFolderIdentity, inspectNoteFolderCandidate, withBootstrapNoteFolder, withVerifiedNoteFolderIdentity } from '../sources/note-folder-identity.mjs';
 import { ownsNoteFilesystem, withNoteFilesystemOwner } from '../sources/note-filesystem-owner.mjs';
 
 export const PARA_DIRECTORY_NAMES = Object.freeze({ project: 'Projects', area: 'Areas', resource: 'Resources', archive: 'Archive' });
@@ -20,6 +20,35 @@ export function setHostDurableDirectoryPublisher(publisher) {
     while (publisherBindings.at(-1)?.active === false) publisherBindings.pop();
     hostDirectoryPublisher = publisherBindings.at(-1)?.publisher;
   };
+}
+
+export async function publishConventionalFolder({ stagedDir, targetDir, expectedIdentity, assertBeforeMutation }) {
+  const parent = path.dirname(targetDir);
+  if (path.dirname(stagedDir) !== parent) throw sourceError('source-recovery', 'The operation staging folder must be a sibling of its destination.');
+  const { root: bindRoot } = await import('openclaw/plugin-sdk/file-access-runtime');
+  const directory = await open(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const held = await directory.stat({ bigint: true });
+    const assertParent = () => {
+      const named = lstatSync(parent, { bigint: true });
+      if (named.dev !== held.dev || named.ino !== held.ino) throw sourceError('source-recovery', 'The operation folder parent changed during publication.');
+    };
+    const native = await bindRoot(parent, { symlinks: 'reject', hardlinks: 'reject' });
+    await native.move(path.basename(stagedDir), path.basename(targetDir), {
+      overwrite: false,
+      mutationSymlinks: 'reject',
+      assertBeforeMutation() {
+        assertBeforeMutation();
+        assertParent();
+        const named = lstatSync(stagedDir, { bigint: true });
+        if (named.dev !== expectedIdentity.dev || named.ino !== expectedIdentity.ino) throw sourceError('source-recovery', 'The operation staging folder changed before publication.');
+      }
+    });
+    await directory.sync();
+    assertParent();
+  } finally {
+    await directory.close();
+  }
 }
 
 function nonBlank(value, field) {
@@ -214,14 +243,13 @@ async function ensureConditionalFolder(options) {
   else {
     if (current.phase === 'published') throw sourceError('source-recovery', 'The published operation folder is missing.');
     await exact(current.stagePath);
-    const stageStat = await lstat(current.stagePath, { bigint: true });
-    const publishDurableDirectoryNoReplace = hostDirectoryPublisher ??
-      (await import('openclaw/plugin-sdk/file-access-runtime')).publishDurableDirectoryNoReplace;
-    if (typeof publishDurableDirectoryNoReplace !== 'function')
-      throw sourceError('capability-unavailable', 'The native directory publication capability is unavailable.');
-    check();
-    publishDurableDirectoryNoReplace({ stagedDir: current.stagePath, targetDir: target,
-      expectedIdentity: { dev: stageStat.dev, ino: stageStat.ino }, assertBeforeMutation: check });
+    await withVerifiedNoteFolderIdentity(current.stagePath, current.markerIdentity, async ({ assertCurrent }) => {
+      const stageStat = await lstat(current.stagePath, { bigint: true });
+      const publish = hostDirectoryPublisher ?? publishConventionalFolder;
+      await publish({ stagedDir: current.stagePath, targetDir: target,
+        expectedIdentity: { dev: stageStat.dev, ino: stageStat.ino },
+        assertBeforeMutation() { check(); assertCurrent(); } });
+    });
     await exact(target);
   }
   if (current.phase !== 'published') current = metadata.publishConditionalFolderCreation({ parentOperationId,

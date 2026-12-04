@@ -344,7 +344,7 @@ export async function runConfiguredNoteFolderRecovery({ mode, planPath, expected
   const noteRoot = pluginConfig.topics?.noteRoot;
   if (typeof noteRoot !== 'string' || !path.isAbsolute(noteRoot)) fail('note-folder-recovery-note-root-invalid');
   signal?.throwIfAborted();
-  const releaseStager = identity.setHostDurableFolderStager(fileAccess.stageDurableFileInDirectory);
+  const releaseStager = identity.setHostDurableFolderStager(hostFileAccess?.stageDurableFileInDirectory);
   const releaseIdentityReader = identity.setHostFilesystemIdentityReader(fileAccess.readDurableFilesystemIdentity);
   const releaseCoordinator = filesystemOwner.setHostNoteFilesystemCoordinator(sqlite.tryAcquireExclusiveSqliteCoordinator);
   let metadata;

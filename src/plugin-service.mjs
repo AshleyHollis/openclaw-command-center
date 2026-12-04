@@ -401,9 +401,9 @@ export function createMetadataService(api) {
         import('openclaw/plugin-sdk/file-access-runtime'), import('openclaw/plugin-sdk/sqlite-runtime')
       ]);
       const fixtureFileAccess = api.runtime?.fileAccess ?? {};
-      releaseDurableFolderStager = setHostDurableFolderStager(fixtureFileAccess.stageDurableFileInDirectory ?? fileAccess.stageDurableFileInDirectory);
+      releaseDurableFolderStager = setHostDurableFolderStager(fixtureFileAccess.stageDurableFileInDirectory);
       releaseFilesystemIdentityReader = setHostFilesystemIdentityReader(fixtureFileAccess.readDurableFilesystemIdentity ?? fileAccess.readDurableFilesystemIdentity);
-      releaseDirectoryPublisher = setHostDurableDirectoryPublisher(fixtureFileAccess.publishDurableDirectoryNoReplace ?? fileAccess.publishDurableDirectoryNoReplace);
+      releaseDirectoryPublisher = setHostDurableDirectoryPublisher(fixtureFileAccess.publishDurableDirectoryNoReplace);
       releaseNoteFilesystemCoordinator = setHostNoteFilesystemCoordinator(fixtureFileAccess.tryAcquireExclusiveSqliteCoordinator ?? sqlite.tryAcquireExclusiveSqliteCoordinator);
       const stateDir = api.runtime.state.resolveStateDir(process.env);
       const gatewayAvailable = typeof api.runtime?.gateway?.request === 'function';

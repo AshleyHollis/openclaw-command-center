@@ -23,10 +23,8 @@ function installHostBinding(bindings, installed, assign) {
   };
 }
 
-// The host injects this during plugin activation. Unit-only callers retain
-// the published SDK fallback below; a real host must supply the live runtime
-// capability so its native binding, not the plugin dependency tree, owns the
-// durable publish operation.
+// Fixtures may observe the staging and publication boundary without replacing
+// the installed SDK used by normal folder enrollment.
 export function setHostDurableFolderStager(stager) {
   const installed = typeof stager === 'function' ? stager : undefined;
   return installHostBinding(durableStagerBindings, installed, value => { hostDurableStager = value; });
@@ -57,24 +55,30 @@ async function folderIdentity(root, enroll, bootstrap, retainedRead) {
     if (enroll) {
       const existing = await lstat(target).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
       if (!existing) {
-        // Exact fork runtime contract: the host owns native staging and its patched
-        // dependency. Never toggle global native mode or publish unfinished bytes.
-        const { stageDurableFileInDirectory } = hostDurableStager
-          ? { stageDurableFileInDirectory: hostDurableStager }
-          : await import('openclaw/plugin-sdk/file-access-runtime');
-        if (typeof stageDurableFileInDirectory !== 'function') throw sourceError('capability-unavailable', 'The host durable folder enrollment contract is unavailable.');
+        const content = `${JSON.stringify({ version: 1, id: bootstrap?.markerId ?? randomUUID() })}\n`;
+        const assertBeforeMutation = () => {
+          bootstrap?.assertCurrent();
+          if (!sameIdentity(held, lstatSync(canonical, { bigint: true })) || !sameIdentity(held, fstatSync(directory.fd, { bigint: true }))) {
+            throw sourceError('source-recovery', 'The approved Note Folder changed before marker publication.');
+          }
+        };
         let staged;
         try {
-          bootstrap?.assertCurrent();
-          staged = await stageDurableFileInDirectory({
-            directory: { path: canonical, realPath: canonical, identity: { dev: held.dev, ino: held.ino } },
-            content: `${JSON.stringify({ version: 1, id: bootstrap?.markerId ?? randomUUID() })}\n`, mode: 0o600
-          });
-          bootstrap?.assertCurrent();
-          if (!sameIdentity(held, lstatSync(canonical, { bigint: true })) || !sameIdentity(held, fstatSync(directory.fd, { bigint: true }))) throw sourceError('source-recovery', 'The approved Note Folder changed before marker publication.');
-          // The host's retained-directory publish performs its commit without an
-          // await, so this authority fence also guards the point of effect.
-          await staged.publish(NOTE_FOLDER_IDENTITY_FILE, { overwrite: false });
+          assertBeforeMutation();
+          if (hostDurableStager) {
+            staged = await hostDurableStager({
+              directory: { path: canonical, realPath: canonical, identity: { dev: held.dev, ino: held.ino } },
+              content, mode: 0o600
+            });
+            assertBeforeMutation();
+            await staged.publish(NOTE_FOLDER_IDENTITY_FILE, { overwrite: false });
+          } else {
+            const { root: bindRoot } = await import('openclaw/plugin-sdk/file-access-runtime');
+            const folder = await bindRoot(canonical, { symlinks: 'reject', hardlinks: 'reject', allowDrvfsRenameRecovery: false });
+            await folder.create(NOTE_FOLDER_IDENTITY_FILE, content, {
+              atomic: true, durable: 'file', private: true, mode: 0o600, mutationSymlinks: 'reject', assertBeforeMutation
+            });
+          }
         } catch (error) {
           if (!(error.code === 'already-exists' && error.details?.phase === 'publish' && error.details?.publication?.status === 'not-published')) throw error;
         } finally {
