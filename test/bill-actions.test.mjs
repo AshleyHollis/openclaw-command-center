@@ -13,13 +13,13 @@ import { recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
 import { createBillActionAdapter } from '../src/open-loops/bill-actions.mjs';
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush } = {}) {
+function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Review fictional BILL-101', afterCreate = () => {} } = {}) {
   const stateDir = mkdtempSync(path.join(os.tmpdir(), 'bill-owner-fictional-'));
   let metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
   t.after(() => { metadata.close(); rmSync(stateDir, { recursive: true, force: true }); });
   metadata.createTopic({ topicId: 'fictional-home', name: 'Fictional home', paraCategory: 'project', lifecycle: 'active' });
   metadata.createSourceReference({ version: 1, referenceId: 'fictional-note', topicId: 'fictional-home', sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Bills/101.md', observedRevision: 'v1' });
-  const obligation = { obligationId: 'BILL-101', title: 'Review fictional BILL-101', classification: 'obligation', obligationKind: 'payment', provenance: 'explicit', correlationNamespace: 'fictional-mailbox', correlationId: 'BILL-101', ...(paymentIdentity ? { paymentIdentity } : {}), ...(dueAt ? { dueAt } : {}) };
+  const obligation = { obligationId: 'BILL-101', title, classification: 'obligation', obligationKind: 'payment', provenance: 'explicit', correlationNamespace: 'fictional-mailbox', correlationId: 'BILL-101', ...(paymentIdentity ? { paymentIdentity } : {}), ...(dueAt ? { dueAt } : {}) };
   const instant = '2026-10-05T22:00:00.000Z';
   const { classification, ...captureObligation } = obligation;
   const capture = planCommitmentCapture({ ...captureObligation, schemaVersion: 1, logicalOperationId: id(1), sourceKind: 'email', sourceExternalId: 'namespaced:fictional-mail-101', sourceVersion: 'v1', sourceReferenceId: 'fictional-note', sourcePath: 'Bills/101.md', sourceReferenceVersion: 'v1', topicId: 'fictional-home', occurredAt: instant, observedAt: instant });
@@ -29,7 +29,7 @@ function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush } = {}) {
   let card, revoked = false, loseResponse = false, loseBefore = false, available = true, actor = 'fictional-operator', clock = '2026-10-05T22:00:00.000Z', beforeEffect = () => {}, beforeRead = () => {}, calls = 0;
   const adapter = () => createBillActionAdapter({ metadata, sendPrivateWebPush, now: () => clock, authorize: ({ observation }) => { if (observation && !available) throw Object.assign(new Error('source revoked'), { code: 'unavailable' }); if (revoked) throw Object.assign(new Error('revoked'), { code: 'unauthenticated' }); return { principalId: actor }; }, readEvidence: async ({ loop }) => ({ available, topicId: loop.topicId, source: { kind: 'note', topicId: loop.topicId, referenceId: 'fictional-note', path: 'Bills/101.md', revision: 'v1' } }), nativeRequest: async (method, params, options) => {
     calls++;
-    if (method === 'workboard.cards.create') { card ??= { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100, metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } }; return { card }; }
+    if (method === 'workboard.cards.create') { card ??= { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100, metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } }; afterCreate(); return { card }; }
     if (method === 'workboard.cards.list') { beforeRead(); return { cards: card ? [card] : [] }; }
     if (method === 'workboard.cards.update') { beforeEffect(); options?.assertCurrent(); if (loseBefore) throw Object.assign(new Error('before acceptance'), { code: 'timeout' }); assert.equal(params.expectedUpdatedAt, 100); assert.deepEqual(params.patch, { status: 'done' }); card = { ...card, status: 'done', updatedAt: 101 }; if (loseResponse) throw Object.assign(new Error('lost'), { code: 'timeout' }); return { card }; }
     throw new Error('unexpected native method');
@@ -46,6 +46,55 @@ function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush } = {}) {
   return { stateDir, reminder, clock: value => { clock = value; }, beforeEffect: hook => { beforeEffect = hook; }, get metadata() { return metadata; }, adapter, loopId: loop.loopId, get card() { return card; }, get calls() { return calls; }, revoke: () => { revoked = true; }, lose: () => { loseResponse = true; }, loseBefore: value => { loseBefore = value; }, removeEvidence: () => { available = false; }, actor: value => { actor = value; }, beforeRead: hook => { beforeRead = hook; }, done: () => { card = { ...card, status: 'done', updatedAt: 101 }; }, reopen: () => { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } }); } };
 }
 const admit = f => f.adapter().admit({ schemaVersion: 1, loopId: f.loopId, tenantId: 'fictional-tenant', boardId: 'fictional-board', logicalOperationId: id(2) });
+
+test('bill admission refuses a newer accepted observation until its exact source is reviewed', async t => {
+  const f = fixture(t);
+  const adapter = f.adapter();
+  const intent = { schemaVersion: 1, loopId: f.loopId, tenantId: 'fictional-tenant', boardId: 'fictional-board', logicalOperationId: id(2) };
+  const before = await adapter.read({ schemaVersion: 1, loopId: f.loopId });
+  assert.equal(before.admissionAvailable, true);
+  f.reminder({ version: 'v2' });
+  await assert.rejects(adapter.admit({ ...intent, previewDigest: before.previewDigest }), { code: 'conflict' });
+  assert.equal(f.calls, 0);
+  assert.equal(f.metadata.getBillActionBinding(f.loopId), null);
+  const after = await adapter.read({ schemaVersion: 1, loopId: f.loopId });
+  assert.notEqual(after.previewDigest, before.previewDigest);
+  assert.equal((await adapter.admit({ ...intent, previewDigest: after.previewDigest })).binding.cardId, 'fictional-card');
+});
+
+test('bill admission validates scope before reserving and fits an accepted title to the native limit', async t => {
+  const f = fixture(t, undefined, { title: 'Fictional bill '.repeat(14).trim() });
+  const adapter = f.adapter();
+  const intent = { schemaVersion: 1, loopId: f.loopId, tenantId: 'fictional-tenant', boardId: 'FICTIONAL-BOARD', logicalOperationId: id(2) };
+  await assert.rejects(adapter.admit({ ...intent, boardId: 'invalid/board' }), { code: 'invalid-request' });
+  await assert.rejects(adapter.admit({ ...intent, tenantId: 'x'.repeat(81) }), { code: 'invalid-request' });
+  assert.equal(f.calls, 0);
+  assert.equal(f.metadata.getBillActionBinding(f.loopId), null);
+  const saved = await adapter.admit(intent);
+  assert.equal(saved.binding.boardId, 'fictional-board');
+  assert.ok(f.card.title.length <= 180 && f.card.title.endsWith('…'));
+  assert.equal((await adapter.admit({ ...intent, boardId: 'fictional-board' })).binding.cardId, saved.binding.cardId);
+});
+
+test('only the original operator can recover the exact non-default admission after a lost reply', async t => {
+  let first = true;
+  const f = fixture(t, undefined, { afterCreate() { if (first) { first = false; throw new Error('fictional lost create reply'); } } });
+  const input = { schemaVersion: 1, loopId: f.loopId };
+  const intent = { ...input, logicalOperationId: id(2), tenantId: 'fictional-tenant', boardId: 'fictional-board' };
+  await assert.rejects(f.adapter().admit(intent), /fictional lost create reply/u);
+  f.reopen();
+  f.actor('other-operator');
+  const other = await f.adapter().read(input);
+  assert.equal(other.admissionAvailable, false);
+  assert.equal(other.pendingAdmission, undefined);
+  f.actor('fictional-operator');
+  const pending = await f.adapter().read(input);
+  assert.deepEqual(pending.pendingAdmission, { logicalOperationId: id(2), tenantId: 'fictional-tenant', boardId: 'fictional-board' });
+  await assert.rejects(f.adapter().admit({ ...intent, logicalOperationId: id(3) }), { code: 'intent-mismatch' });
+  const recovered = await f.adapter().admit({ ...input, ...pending.pendingAdmission, previewDigest: pending.previewDigest });
+  assert.equal(recovered.binding.cardId, f.card.id);
+  assert.equal(f.metadata.listBillActionBindings().length, 1);
+});
 
 test('urgent bill claims only one private alert across concurrent admission and a lost provider result', async t => {
   const attempts = [];

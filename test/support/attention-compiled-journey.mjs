@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createECDH, createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, writeFile, unlink, rm, lstat, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, unlink, rm, lstat, realpath, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import path from 'node:path';
@@ -96,6 +96,9 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
   try {
   const candidateRoot = await verifyPluginArtifact({ archivePath, expectedReceipt: packageReceipt,
     destinationDirectory: path.join(validationRoot, 'candidate') });
+  const peerDependencies = path.join(candidateRoot, 'node_modules');
+  await mkdir(peerDependencies);
+  await symlink(path.dirname(path.join(descriptor.runtimeRoot, descriptor.executable)), path.join(peerDependencies, 'openclaw'), 'dir');
   await assertCandidatePluginPermissions(candidateRoot);
   const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs'].map(async name => ({
     path: `test/${name}`, sha256: createHash('sha256').update(await readFile(new URL(`../${name}`, import.meta.url))).digest('hex')
@@ -230,12 +233,18 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
           const item = root.locator(`article[data-open-loop-id=${JSON.stringify(firstIntent.loopId)}]`);
           await item.getByRole('button', { name: 'Review for Workboard', exact: true }).click({ timeout: 60_000 });
           await root.getByRole('button', { name: 'Open exact retained Note', exact: true }).waitFor();
+          await root.getByLabel('Workboard tenant', { exact: true }).fill('   ');
+          await root.getByRole('button', { name: 'Add to Workboard', exact: true }).click();
+          await root.getByRole('status').filter({ hasText: 'Enter a Workboard tenant and a valid board ID.' }).waitFor();
+          assert.equal(submitted, undefined);
           await root.getByLabel('Workboard tenant', { exact: true }).fill(firstIntent.tenantId);
+          await root.getByLabel('Workboard board', { exact: true }).fill('DEFAULT');
           await root.getByRole('button', { name: 'Add to Workboard', exact: true }).click();
           await root.getByRole('button', { name: 'Handled', exact: true }).waitFor({ timeout: 60_000 });
           assert.equal(submitted?.loopId, firstIntent.loopId);
           assert.equal(submitted?.tenantId, firstIntent.tenantId);
           assert.equal(submitted?.boardId, firstIntent.boardId);
+          assert.match(submitted?.previewDigest ?? '', /^[a-f0-9]{64}$/u);
           assert.match(submitted?.logicalOperationId ?? '', /^[a-f0-9-]{36}$/u);
           firstIntent = submitted;
           first = await read(firstIntent.loopId);
@@ -359,6 +368,14 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         assert.equal(await exactCard.count(), 1);
         assert.equal(await exactCard.getAttribute('data-open-loop-id'), first.loopId);
         assert.equal(await exactCard.getByRole('button', { name: 'Handled', exact: true }).isEnabled(), true);
+        if (!notificationTarget) {
+          await exactCard.getByRole('button', { name: 'Open in Workboard', exact: true }).click();
+          await page.waitForFunction(cardId => new URL(location.href).searchParams.get('p.cardId') === cardId, first.binding.cardId);
+          await page.locator('#workboard-card-detail-drawer').getByRole('heading', { name: obligation.title, exact: true }).waitFor();
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+          await exactCard.getByRole('button', { name: 'Handled', exact: true }).waitFor();
+          milestones.push('installed-exact-native-card-and-return');
+        }
         if (notificationTarget) assert.match(await exactCard.innerText(), /Current native Backlog/u);
         if (process.env.COMMAND_CENTER_ATTENTION_EVIDENCE_DIR) {
           const directory = path.resolve(process.env.COMMAND_CENTER_ATTENTION_EVIDENCE_DIR);
@@ -511,6 +528,11 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         fixtureFiles, acceptedPlanDigests, milestones, browserRequested: process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0',
         lostResponseRace: milestones.includes('installed-accepted-Handle-reply-lost-and-exact-replay') ? 'passed' : 'browser-disabled',
         queuedAuthorityRace: 'native-owner-evidence-only', liveEmailRead: false };
+    } catch (error) {
+      if (host && error.category === 'readiness-timeout') {
+        console.error(`Attention startup fixture diagnostics: ${JSON.stringify({ stdout: host.diagnostics.stdout, stderr: host.diagnostics.stderr })}`);
+      }
+      throw error;
     } finally {
       await closeManagedBrowser(browser, signal).catch(() => {});
       if (host) await stopPinnedHost(host.child);

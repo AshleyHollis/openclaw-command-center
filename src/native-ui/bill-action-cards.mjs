@@ -1,4 +1,5 @@
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
+import { nativeWorkboardCardTarget } from './conversation-plan.mjs';
 import { billActionTimePresets, createBillActionTimeIntent, resolveBillActionLocalTime, formatBillActionTime } from './bill-action-time.mjs';
 
 const unwrap = response => response?.result ?? response;
@@ -41,7 +42,7 @@ export function renderBillActionCards(parent, projection, context) {
     if (!operations.has(key) && row.pendingOperation?.intent?.loopId === row.loopId && row.pendingOperation.intent.logicalOperationId === row.pendingOperation.logicalOperationId && ['handle', 'defer'].includes(row.pendingOperation.kind)) operations.set(key, { method: `command-center.v1.bill-actions.${row.pendingOperation.kind}`, params: Object.freeze({ ...row.pendingOperation.intent }), state: 'unknown', pending: false });
     const op = operations.get(key);
     const qualified = row.availability === 'available' && nonBlank(row.actionId) && nonBlank(row.topicId) && row.binding && Number.isFinite(row.native?.updatedAt) && Number.isSafeInteger(row.eligibility?.revision);
-    const admission = focused && row.admissionAvailable === true && nonBlank(row.topicId) && row.source;
+    const admission = focused && row.admissionAvailable === true && nonBlank(row.topicId) && nonBlank(row.previewDigest) && row.source;
     if (qualified && nonBlank(row.binding.cardId)) boundLoops.add(row.loopId);
     const done = qualified && row.native.status === 'done';
     const later = qualified && !op && row.native.status === 'todo' && row.eligibility.eligible === false && nonBlank(row.eligibility.reviewAt);
@@ -66,9 +67,12 @@ export function renderBillActionCards(parent, projection, context) {
         const form = el('form');
         const field = (label, value) => {
           const wrapper = el('label', label); const input = el('input');
-          input.required = true; input.value = value; wrapper.append(input); form.append(wrapper); return input;
+          input.required = true; input.maxLength = 80; input.value = value; wrapper.append(input); form.append(wrapper); return input;
         };
         const key = `bill-action-admission:${row.loopId}`;
+        if (row.pendingAdmission && !operations.has(key)) {
+          operations.set(key, { params: Object.freeze({ schemaVersion: 1, loopId: row.loopId, ...row.pendingAdmission, previewDigest: row.previewDigest }) });
+        }
         const existing = operations.get(key);
         const tenant = field('Workboard tenant', existing?.params.tenantId ?? 'default');
         const board = field('Workboard board', existing?.params.boardId ?? 'default');
@@ -77,8 +81,14 @@ export function renderBillActionCards(parent, projection, context) {
         form.addEventListener('submit', async event => {
           event.preventDefault();
           if (!current() || !writable() || add.disabled) return;
+          const tenantId = tenant.value.trim(), boardId = board.value.trim().toLowerCase();
+          if (!tenantId || !/^[a-z0-9][a-z0-9._-]{0,79}$/u.test(boardId)) {
+            state.textContent = 'Enter a Workboard tenant and a valid board ID.';
+            (tenantId ? board : tenant).focus();
+            return;
+          }
           const entry = operations.get(key) ?? { params: Object.freeze({ schemaVersion: 1, loopId: row.loopId,
-            logicalOperationId: crypto.randomUUID(), tenantId: tenant.value.trim(), boardId: board.value.trim() }) };
+            logicalOperationId: crypto.randomUUID(), tenantId, boardId, previewDigest: row.previewDigest }) };
           operations.set(key, entry); add.disabled = true; tenant.readOnly = board.readOnly = true;
           try {
             const saved = unwrap(await host.request('command-center.v1.bill-actions.admit', entry.params));
@@ -110,6 +120,19 @@ export function renderBillActionCards(parent, projection, context) {
       } else article.append(el('p', 'Native completion history is unavailable.'));
     }
     const controls = el('div'); controls.className = 'cc-card-actions'; article.append(controls);
+    if (focused) controls.append(button('Open in Workboard', async event => {
+      const open = event.currentTarget;
+      if (!current() || open.disabled) return;
+      open.disabled = true;
+      try {
+        const fresh = unwrap(await host.request('command-center.v1.bill-actions.read', { schemaVersion: 1, loopId: row.loopId }));
+        if (!current()) return;
+        if (fresh?.availability !== 'available' || fresh.binding?.cardId !== row.binding.cardId) throw new Error('The exact Workboard card is unavailable.');
+        host.navigation.openPage(nativeWorkboardCardTarget(fresh.binding));
+      } catch (error) {
+        if (current()) report(error?.message || 'The exact Workboard card is unavailable.');
+      } finally { if (current()) open.disabled = false; }
+    }));
     const review = button('Review source', async () => {
       if (!current() || review.disabled) return;
       review.disabled = true;

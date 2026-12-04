@@ -10,6 +10,7 @@ const fail = (code, message) => { throw sourceError(code, message); };
 const urgentWindowMs = 24 * 60 * 60 * 1000;
 const linkLifetimeMs = 60 * 60 * 1000;
 const text = (value, name) => { if (typeof value !== 'string' || !value.trim() || value.length > 1000) fail('invalid-request', `${name} is invalid.`); return value; };
+const boardIdPattern = /^[a-z0-9][a-z0-9._-]{0,79}$/u;
 function envelope(input, fields) {
   if (!input || input.schemaVersion !== 1 || Object.keys(input).some(key => !['schemaVersion', 'loopId', ...fields].includes(key))) fail('invalid-request', 'Bill action request has unsupported fields.');
   text(input.loopId, 'loopId');
@@ -92,6 +93,9 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     if (evidence.retainedNote?.kind === 'note') return evidence.retainedNote;
     fail('unavailable', 'The exact source destination changed during publication.');
   }
+  function admissionPreviewDigest(value, source) {
+    return billActionDigest([value.principalId, value.loop.loopId, value.loop.topicId, value.observation.observationId, source]);
+  }
   async function currentPredecessor(value) {
     const relation = value.obligation.paymentIdentity?.predecessor;
     if (!relation) return null;
@@ -134,9 +138,12 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
   async function read({ loopId }) {
     const value = await current(loopId), binding = bindingFor(value);
     if (!binding?.cardId) {
+      const source = sourceCurrent(value, value.evidence);
+      const admissionAvailable = !binding || binding.actorId === value.principalId;
       const row = { schemaVersion: 1, loopId, title: value.obligation.title, topicId: value.loop.topicId, availability: 'unavailable', outcome: 'unavailable',
-        admissionAvailable: !binding || binding.actorId === value.principalId,
-        source: sourceCurrent(value, value.evidence), reason: 'Native action is not admitted.' };
+        admissionAvailable,
+        ...(binding && admissionAvailable ? { pendingAdmission: { logicalOperationId: binding.logicalOperationId, tenantId: binding.tenantId, boardId: binding.boardId } } : {}),
+        previewDigest: admissionPreviewDigest(value, source), source, reason: 'Native action is not admitted.' };
       publicationSnapshots.set(row, { value, binding });
       return row;
     }
@@ -166,19 +173,27 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     return row;
   }
   async function admit(input) {
-    envelope(input, ['tenantId', 'boardId', 'logicalOperationId']);
-    text(input.tenantId, 'tenantId'); text(input.boardId, 'boardId');
+    envelope(input, ['tenantId', 'boardId', 'logicalOperationId', 'previewDigest']);
+    const tenantId = text(input.tenantId, 'tenantId').trim();
+    const boardId = text(input.boardId, 'boardId').trim().toLowerCase();
+    if (tenantId.length > 80 || !boardIdPattern.test(boardId)) fail('invalid-request', 'Enter a valid Workboard tenant and board ID.');
     const value = await current(input.loopId, true);
+    if (input.previewDigest !== undefined && input.previewDigest !== admissionPreviewDigest(value, sourceCurrent(value, value.evidence))) {
+      fail('conflict', 'The accepted bill source changed. Reopen it for review before adding.');
+    }
     let binding = bindingFor(value);
     if (binding) {
-      if (binding.tenantId !== input.tenantId || binding.boardId !== input.boardId) fail('intent-mismatch', 'The action already belongs to another native scope.');
+      if (binding.tenantId !== tenantId || binding.boardId !== boardId) fail('intent-mismatch', 'The action already belongs to another native scope.');
       const prior = metadata.getOperation(input.logicalOperationId);
       if (prior && (prior.operationKind !== 'bill-action.admit.v1' || JSON.parse(prior.resultIdentity).actionId !== binding.actionId || JSON.parse(prior.resultIdentity).actorId !== authority(input.loopId, true))) fail('intent-mismatch', 'The admission operation ID belongs to a different immutable intent.');
       if (!binding.cardId && binding.actorId !== authority(input.loopId, true)) fail('unavailable', 'The original operator must reconcile the pending admission.');
+      if (!binding.cardId && binding.logicalOperationId !== input.logicalOperationId) fail('intent-mismatch', 'Retry with the original pending admission.');
     } else {
       if (value.obligation.paymentIdentity?.predecessor) value.admissionPredecessor = await currentPredecessor(value);
-      const createIntent = { title: value.obligation.title, status: 'todo', tenant: input.tenantId, boardId: input.boardId, idempotencyKey: `cc-bill:${billActionDigest([value.semanticKey, input.tenantId, input.boardId])}` };
-      binding = metadata.reserveBillActionBinding({ schemaVersion: 1, actionId: value.loop.loopId, semanticKey: value.semanticKey, meaningDigest: meaning(value), tenantId: input.tenantId, boardId: input.boardId, logicalOperationId: input.logicalOperationId, actorId: authority(input.loopId, true), createIntent, source: { externalId: value.observation.source.externalId, version: value.observation.facts.sourceVersion, outcomeId: value.observation.facts.obligationId } }, () => commitFence(value, true));
+      const title = value.obligation.title.trim();
+      const nativeTitle = title.length <= 180 ? title : `${title.slice(0, 179).replace(/[\uD800-\uDBFF]$/u, '').trimEnd()}…`;
+      const createIntent = { title: nativeTitle, status: 'todo', tenant: tenantId, boardId, idempotencyKey: `cc-bill:${billActionDigest([value.semanticKey, tenantId, boardId])}` };
+      binding = metadata.reserveBillActionBinding({ schemaVersion: 1, actionId: value.loop.loopId, semanticKey: value.semanticKey, meaningDigest: meaning(value), tenantId, boardId, logicalOperationId: input.logicalOperationId, actorId: authority(input.loopId, true), createIntent, source: { externalId: value.observation.source.externalId, version: value.observation.facts.sourceVersion, outcomeId: value.observation.facts.obligationId } }, () => commitFence(value, true));
     }
     if (!binding?.cardId && value.obligation.paymentIdentity?.predecessor) value.admissionPredecessor = await currentPredecessor(value);
     if (!binding.cardId) {

@@ -574,7 +574,7 @@ const fields = Object.freeze({
   'command-center.v1.bill-actions.list': ['topicId', 'offset', 'limit'],
   'command-center.v1.bill-actions.read': ['loopId', 'notificationRecord'],
   'command-center.v1.bill-actions.reconcile': ['loopId', 'logicalOperationId'],
-  'command-center.v1.bill-actions.admit': ['loopId', 'tenantId', 'boardId'],
+  'command-center.v1.bill-actions.admit': ['loopId', 'tenantId', 'boardId', 'previewDigest'],
   'command-center.v1.bill-actions.handle': ['loopId', 'expectedUpdatedAt'],
   'command-center.v1.bill-actions.defer': ['loopId', 'expectedEligibilityRevision', 'reviewAt', 'timeZone', 'offsetMinutes'],
   'command-center.v1.histories.list': ['topicId'],
