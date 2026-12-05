@@ -20,7 +20,7 @@
     "playwright-core": "1.63.0"
   },
   "peerDependencies": {
-    "openclaw": "2026.12.1"
+    "openclaw": "2026.12.3"
   },
   "commandCenter": {
     "runtimeCapability": {
@@ -68,12 +68,12 @@
         }
       },
       "host": {
-        "range": "=2026.12.1",
-        "commit": "62a6f02b8127bb691a92fa734d8f2f5eacc89bcf"
+        "range": "=2026.12.3",
+        "commit": "04fd00bec63d26cd02330e47d3821cff1c49611e"
       },
       "pluginApi": {
         "package": "openclaw",
-        "range": "=2026.12.1"
+        "range": "=2026.12.3"
       },
       "commandCenterSchema": {
         "readable": {
@@ -100,7 +100,7 @@
       "./dist/plugin.mjs"
     ],
     "compat": {
-      "pluginApi": "=2026.12.1"
+      "pluginApi": "=2026.12.3"
     }
   }
 }
