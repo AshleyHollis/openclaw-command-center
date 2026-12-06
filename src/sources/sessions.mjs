@@ -8,6 +8,10 @@ import { createTopicConversation, inspectTopicConversation, reconcileTopicConver
 import { previewTopicSessionGroup, groupTopicSession } from './topic-session-groups.mjs';
 import { assignTopicConversation } from './topic-conversation-assignment.mjs';
 
+function isNativeArchived(row) {
+  return row?.archived === true || typeof row?.archivedAt === 'number';
+}
+
 function responseKey(value) {
   return value?.key ?? value?.sessionKey ?? value?.session?.key ?? null;
 }
@@ -268,13 +272,14 @@ export class SessionAdapter {
     const replacements = this.sessionStore?.listSessionEntries ? explicitSessionReplacements(this.metadata, this.topicId) : new Set();
     for (const reference of this.references()) {
       const unavailable = unavailableReplacedSession(this.metadata, reference, catalogRows, replacements);
-      const { state } = unavailable ? { state: this.metadata.getSessionState(reference.referenceId) } : await this.resolveStableState(reference.referenceId, { catalogRows });
+      const { state, exact } = unavailable ? { state: this.metadata.getSessionState(reference.referenceId) } : await this.resolveStableState(reference.referenceId, { catalogRows });
+      const availability = unavailable ? 'replaced-unavailable' : isNativeArchived(exact?.row) ? 'native-archived' : null;
       if (typeof state.updatedAt !== 'string' || state.updatedAt.trim() === '') throw sourceError('source-recovery', 'A linked Conversation has incomplete persisted presentation state.');
       if (status !== 'all' && state.status !== status) continue;
       conversations.push({
         referenceId: reference.referenceId,
         sessionId: state.sessionId,
-        ...(unavailable ? { availability: 'replaced-unavailable' } : {}),
+        ...(availability ? { availability } : {}),
         displayName: state.displayName || (state.isPrimary ? 'Primary Conversation' : 'Conversation'),
         status: state.status,
         isPrimary: state.isPrimary === true,
@@ -330,6 +335,7 @@ export class SessionAdapter {
     const reference = this.resolveReference(input);
     const { state, exact } = await this.resolveStableState(reference.referenceId);
     if (input.nativeChat === true && state.status !== 'open') throw sourceError('read-only', 'Closed Conversations are read-only. Reopen the Conversation before opening native Chat.');
+    if (input.nativeChat === true && isNativeArchived(exact.row)) throw sourceError('read-only', 'OpenClaw has archived this Conversation. Restore it in Sessions before opening Chat.');
     return Object.freeze({ schemaVersion: 1, status: 'applied', sessionKey: exact.sessionKey, sessionId: state.sessionId, sourceReference: reference });
   }
 

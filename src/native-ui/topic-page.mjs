@@ -373,6 +373,11 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const fragment = document.createDocumentFragment();
     for (const conversation of catalogConversations) {
       const row = element('li'); row.dataset.referenceId = conversation.referenceId; row.dataset.sessionId = conversation.sessionId; row.style.marginBlock = '2px';
+      if (conversation.availability) {
+        row.textContent = `${conversation.displayName} · ${conversation.availability === 'native-archived' ? 'Archived' : 'Unavailable'}`;
+        fragment.append(row);
+        continue;
+      }
       const button = element('button', conversation.displayName); button.type = 'button'; button.style.minBlockSize = '2.75rem'; button.style.maxInlineSize = '100%'; button.style.whiteSpace = 'normal'; button.style.overflowWrap = 'anywhere'; button.style.textAlign = 'start';
       button.addEventListener('click', () => {
         if (!presented || !readable()) return;
@@ -392,7 +397,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       fragment.append(row);
     }
     conversations.replaceChildren(fragment);
-    conversationStatus.textContent = catalogConversations.length ? '' : 'No active Conversations in this Topic.';
+    conversationStatus.textContent = catalogConversations.some(row => !row.availability) ? '' : 'No active Conversations in this Topic.';
   }
   function renderHistories() {
     const fragment = document.createDocumentFragment();
@@ -420,6 +425,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       identities.add(identity);
       if (row.status !== 'open') continue;
       active.push({ referenceId: row.referenceId, sessionId: row.sessionId, isPrimary: row.isPrimary,
+        availability: row.availability,
         displayName: typeof row.displayName === 'string' && row.displayName.trim() ? row.displayName : row.isPrimary ? 'Primary Conversation' : 'Linked Conversation' });
     }
     const primary = active.filter((row) => row.isPrimary);
@@ -658,6 +664,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       if (!panel) void loadConversations(pending).then((value) => {
         if (!currentCatalog(pending) || !value) return;
         catalogConversations = value;
+        if (value.some(row => row.isPrimary && row.availability)) chat.disabled = true;
         renderConversations();
       }).catch((error) => {
         if (currentCatalog(pending)) conversationStatus.textContent = host.redact(error?.message || 'Topic Conversations are unavailable.');

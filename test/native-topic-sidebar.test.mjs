@@ -42,6 +42,10 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
           if (method.endsWith('sessions.browse')) {
             if (window.sidebarCatalogHold) await window.sidebarCatalogHold;
             if (params.topicId === 'other-project') return { result: { topicId: params.topicId, conversations: [{ referenceId: 'other-ref', sessionId: 'other-id', isPrimary: true, status: 'open' }] } };
+            if (window.archivedPrimary) return { result: { topicId: 'topic-project', conversations: [
+              { referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', availability: 'native-archived' },
+              { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Fictional Reports' }
+            ] } };
             return { result: { topicId: 'topic-project', conversations: [{ referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', displayName: 'Primary Conversation' }, { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Linked Conversation' }] } };
           }
           if (method.endsWith('histories.list')) {
@@ -258,6 +262,21 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await topicOption('Refresh Topic workspace');
     await page.getByRole('button', { name: 'Fictional Project · Conversations unavailable', exact: true }).waitFor();
     await page.getByText('One or more Conversations require Source Recovery. Other independently verified Conversations remain available.', { exact: true }).waitFor();
+    await page.evaluate(() => { window.topicRecovery = null; window.archivedPrimary = true; window.historyUnavailable = false; });
+    await topicOption('Refresh Topic workspace');
+    await page.getByText('Primary · Archived', { exact: true }).waitFor();
+    const nativeOpens = await page.evaluate(() => window.opened.length);
+    await project.click();
+    assert.equal(await page.evaluate(() => window.opened.length), nativeOpens);
+    assert.deepEqual(await page.evaluate(() => window.calls.filter(([method]) => method === 'page').at(-1)), [
+      'page', { id: 'topic', params: { topicId: 'topic-project' } }
+    ]);
+    await page.getByRole('button', { name: 'Fictional Reports', exact: true }).click();
+    assert.equal(await page.evaluate(() => window.opened.at(-1)?.sessionKey), 'agent:main:linked');
+    await page.getByRole('button', { name: 'Imported history · Read-only', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.calls.filter(([method]) => method === 'page').at(-1)), [
+      'page', { id: 'histories', params: { topicId: 'topic-project', historyId: 'a'.repeat(64) } }
+    ]);
     await page.evaluate(() => window.closeSidebar());
   } finally {
     await browser?.close();

@@ -46,7 +46,7 @@ export function createNativeTopicNavigation(host) {
     const response = await request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: false }, current);
     assertCurrent(current); assertCurrentConnection();
     const catalog = response?.result ?? response;
-    const candidates = catalog?.conversations?.filter((item) => item?.status === 'open' && typeof item.referenceId === 'string' && typeof item.sessionId === 'string');
+    const candidates = catalog?.conversations?.filter((item) => item?.status === 'open' && !item.availability && typeof item.referenceId === 'string' && typeof item.sessionId === 'string');
     const primary = candidates?.filter((item) => item.isPrimary === true);
     if (catalog?.topicId !== topicId || primary?.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
     const match = preferred && candidates.find((item) => item.referenceId === preferred.referenceId && item.sessionId === preferred.sessionId);
