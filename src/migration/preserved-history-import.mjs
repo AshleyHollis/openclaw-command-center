@@ -62,10 +62,13 @@ async function resolveHistoryRedaction(options, row, readOnly) {
   if (typeof options.transcripts?.redactSessionTranscriptMessage === 'function') {
     return message => options.transcripts.redactSessionTranscriptMessage(message, options.config);
   }
-  // The pinned host exposes logging redaction instead of the old transcript
-  // preview. Use it only to check already-verified Discord JSON pages.
-  // If historical normalization used different bytes, exact comparison denies the read.
   if (!readOnly || options.readPage === undefined || row.intent.schemaVersion !== 1) fail('history-redaction-unavailable');
+  return loadVerifiedDiscordPageRedaction(options);
+}
+
+// Only already-verified Discord pages may have been stored under this older
+// projection. Fresh imports always use the native transcript redactor.
+async function loadVerifiedDiscordPageRedaction(options) {
   const load = options.loadHistoryRedaction ?? (() => import('openclaw/plugin-sdk/logging-core'));
   const { redactSensitiveFieldValue, redactToolPayloadText } = await load();
   if (typeof redactSensitiveFieldValue !== 'function' || typeof redactToolPayloadText !== 'function') fail('history-redaction-unavailable');
@@ -124,7 +127,15 @@ async function run(options, readOnly) {
       // visible count. Reading both facts with this bounded page in one SQLite
       // snapshot proves that durable anchor receipt still names this exact
       // projection; no process cache or presentation identity participates.
-      assertVerifiedPreservedHistoryPage({ row, prepared, page, request, matchesMessage: destination.matchesMessage });
+      try {
+        assertVerifiedPreservedHistoryPage({ row, prepared, page, request, matchesMessage: destination.matchesMessage });
+      } catch (error) {
+        if (error?.code !== 'history-prefix-conflict' || row.intent.schemaVersion !== 1
+            || typeof options.transcripts?.redactSessionTranscriptMessage !== 'function') throw error;
+        const redactLegacy = await loadVerifiedDiscordPageRedaction(options);
+        assertVerifiedPreservedHistoryPage({ row, prepared, page, request,
+          matchesMessage: (actual, expected) => isDeepStrictEqual(actual, redactLegacy(expected.message)) });
+      }
       destination.assertOwner();
       return freeze({ receipt: row, entries: page.entries });
     }

@@ -70,6 +70,10 @@ test('a bounded Discord history read still checks exact redacted rows when the o
     })
   };
   assert.deepEqual((await readVerifiedPreservedHistory(options)).entries, [actual]);
+  const withNativeProjection = { ...options, transcripts: { ...options.transcripts,
+    redactSessionTranscriptMessage: message => ({ ...message, content: 'Fictional current native projection' })
+  } };
+  assert.deepEqual((await readVerifiedPreservedHistory(withNativeProjection)).entries, [actual]);
   await assert.rejects(readVerifiedPreservedHistory({ ...options, readPage: undefined }), { code: 'history-redaction-unavailable' });
   await assert.rejects(runPreservedHistoryImport(options), { code: 'history-redaction-unavailable' });
   const unredactedNested = structuredClone(message);
@@ -77,5 +81,6 @@ test('a bounded Discord history read still checks exact redacted rows when the o
   for (const changed of [expected.message, unredactedNested, { ...message, content: 'Fictional replacement' }]) {
     page.entries = [{ ...actual, message: changed }];
     await assert.rejects(readVerifiedPreservedHistory(options), { code: 'history-prefix-conflict' });
+    await assert.rejects(readVerifiedPreservedHistory(withNativeProjection), { code: 'history-prefix-conflict' });
   }
 });
