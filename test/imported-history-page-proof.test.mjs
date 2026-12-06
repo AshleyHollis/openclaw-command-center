@@ -43,12 +43,14 @@ test('a bounded Discord history read still checks exact redacted rows when the o
   const source = preparePreservedHistoryMessages({ sourceManifestSha256: 'a'.repeat(64), attachments: [],
     channel: { channel: { id: 'fictional-channel' }, reactions: [], messages: [{
       id: 'fictional-message', channel_id: 'fictional-channel', author: { id: 'fictional-author' },
-      timestamp: '2026-01-01T00:00:00Z', content: 'Fictional sensitive phrase', attachments: []
+      timestamp: '2026-01-01T00:00:00Z', content: 'Fictional sensitive phrase', attachments: [],
+      '': { idempotencyKey: 'Fictional sensitive nested value' }
     }] } });
   const expected = source.entries[0];
   const message = structuredClone(expected.message);
   message.content = 'Fictional masked phrase';
   message.__openclaw.importedHistoryV1.rawMessage.content = message.content;
+  message.__openclaw.importedHistoryV1.rawMessage[''].idempotencyKey = 'Fictional masked nested value';
   const target = { agentId: 'main', sessionId: 'fictional-session', sessionKey: 'agent:main:fictional-session' };
   const receipt = { phase: 'verified', revision: 3, intent: { schemaVersion: 1, sourceChannelId: source.sourceChannelId,
     sourceDigest: source.sourceDigest, expectedCount: source.expectedCount }, target,
@@ -70,7 +72,9 @@ test('a bounded Discord history read still checks exact redacted rows when the o
   assert.deepEqual((await readVerifiedPreservedHistory(options)).entries, [actual]);
   await assert.rejects(readVerifiedPreservedHistory({ ...options, readPage: undefined }), { code: 'history-redaction-unavailable' });
   await assert.rejects(runPreservedHistoryImport(options), { code: 'history-redaction-unavailable' });
-  for (const changed of [expected.message, { ...message, content: 'Fictional replacement' }]) {
+  const unredactedNested = structuredClone(message);
+  unredactedNested.__openclaw.importedHistoryV1.rawMessage[''].idempotencyKey = 'Fictional sensitive nested value';
+  for (const changed of [expected.message, unredactedNested, { ...message, content: 'Fictional replacement' }]) {
     page.entries = [{ ...actual, message: changed }];
     await assert.rejects(readVerifiedPreservedHistory(options), { code: 'history-prefix-conflict' });
   }

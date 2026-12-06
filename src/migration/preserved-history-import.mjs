@@ -64,20 +64,21 @@ async function resolveHistoryRedaction(options, row, readOnly) {
   }
   // The pinned host exposes logging redaction instead of the old transcript
   // preview. Use it only to check already-verified Discord JSON pages.
+  // If historical normalization used different bytes, exact comparison denies the read.
   if (!readOnly || options.readPage === undefined || row.intent.schemaVersion !== 1) fail('history-redaction-unavailable');
   const load = options.loadHistoryRedaction ?? (() => import('openclaw/plugin-sdk/logging-core'));
   const { redactSensitiveFieldValue, redactToolPayloadText } = await load();
   if (typeof redactSensitiveFieldValue !== 'function' || typeof redactToolPayloadText !== 'function') fail('history-redaction-unavailable');
-  function project(value, key = '') {
+  function project(value, key) {
     if (typeof value === 'string') {
-      return /^(?:(?:next[_-]?)?page[_-]?token|page[_-]?cursor)$/iu.test(key)
+      return !key || /^(?:(?:next[_-]?)?page[_-]?token|page[_-]?cursor)$/iu.test(key)
         ? redactToolPayloadText(value)
         : redactSensitiveFieldValue(key, value);
     }
     if (Array.isArray(value)) return value.map(item => project(item, key));
     if (value === null || typeof value !== 'object') return value;
     return Object.fromEntries(Object.entries(value).map(([field, item]) =>
-      [field, key === '' && field === 'idempotencyKey' ? item : project(item, field)]));
+      [field, key === undefined && field === 'idempotencyKey' ? item : project(item, field)]));
   }
   return project;
 }
