@@ -21,6 +21,7 @@ import { createTopicMaintenanceCompletionSubscription } from './maintenance/comp
 import { createTopicPageActionsHandler } from './topics/page-http.mjs';
 import { createSearchRebuildHttpHandler, searchRebuildRoute } from './search/http-route.mjs';
 import { assertFirstLiveTopicAction, FIRST_LIVE_FEATURES } from './release-scope.mjs';
+import { sourceError, SOURCE_SERVICE_NOT_READY_MESSAGE } from './sources/errors.mjs';
 
 export { runNoteMaintenance } from './plugin-service.mjs';
 
@@ -101,9 +102,11 @@ export default definePluginEntry({
     const sourceProxy = new Proxy({}, {
       get(_target, property) {
         return (...args) => {
-          const implementation = service.sourceService?.[property];
-          if (typeof implementation !== 'function') throw new Error('Command Center source service is not ready.');
-          return implementation.apply(service.sourceService, args);
+          const owner = service.sourceService;
+          if (!owner) throw sourceError('source-not-ready', SOURCE_SERVICE_NOT_READY_MESSAGE);
+          const implementation = owner[property];
+          if (typeof implementation !== 'function') throw new TypeError('Command Center source method is unavailable.');
+          return implementation.apply(owner, args);
         };
       }
     });

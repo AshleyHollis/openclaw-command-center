@@ -261,11 +261,19 @@ test('first-live bootstrap status preserves failures without advertising a disab
   h.api.logger = {};
   h.api.pluginConfig = { legacyDiscordMigration: { schemaVersion: 1, exportPath: path.join(stateDir, 'missing-fictional-export.json'), channels: [{ channelId: 'fictional-channel', topicId: randomUUID(), paraCategory: 'project', noteFolderPath: path.join(stateDir, 'fictional-notes') }] } };
   plugin.register(h.api);
+  const read = async method => {
+    let response;
+    await h.methods.get(method)({ req: { id: 'fictional-status' }, params: { schemaVersion: 1 }, context: { authenticated: true }, respond: (ok, value, error) => { response = { ok, value, error }; } });
+    return response;
+  };
   try {
+    const waiting = await read('command-center.v1.migration.status');
+    assert.equal(waiting.ok, false);
+    assert.equal(waiting.error.code, 'source-not-ready');
+    assert.equal(waiting.error.message, 'Command Center source service is not ready.');
     await h.services[0].start();
     for (const method of ['command-center.v1.migration.status', 'command-center.v1.migration.review-failures']) {
-      let response;
-      await h.methods.get(method)({ req: { id: 'fictional-status' }, params: { schemaVersion: 1 }, context: { authenticated: true }, respond: (ok, value, error) => { response = { ok, value, error }; } });
+      const response = await read(method);
       assert.equal(response.ok, true, JSON.stringify(response.error));
       const result = response.value.result;
       assert.equal(result.phase, 'review');
