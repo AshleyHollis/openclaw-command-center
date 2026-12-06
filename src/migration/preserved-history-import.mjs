@@ -86,6 +86,20 @@ async function loadVerifiedDiscordPageRedaction(options) {
   return project;
 }
 
+function combineHistoryRedactions(legacy, current) {
+  if (isDeepStrictEqual(legacy, current)) return current;
+  if (Array.isArray(legacy) && Array.isArray(current) && legacy.length === current.length) {
+    return current.map((item, index) => combineHistoryRedactions(legacy[index], item));
+  }
+  if (legacy && current && typeof legacy === 'object' && typeof current === 'object'
+      && !Array.isArray(legacy) && !Array.isArray(current)) {
+    return Object.fromEntries(Object.entries(current)
+      .filter(([key]) => Object.hasOwn(legacy, key))
+      .map(([key, value]) => [key, combineHistoryRedactions(legacy[key], value)]));
+  }
+  return '[redacted]';
+}
+
 async function run(options, readOnly) {
   const { metadata, historyId, assertCurrent } = options;
   let prepared;
@@ -136,9 +150,13 @@ async function run(options, readOnly) {
         const redactLegacy = await loadVerifiedDiscordPageRedaction(options);
         assertVerifiedPreservedHistoryPage({ row, prepared, page, request,
           matchesMessage: (actual, expected) => isDeepStrictEqual(actual, redactLegacy(expected.message)) });
-        // Legacy equality proves custody. Returned messages still use the
-        // current redaction policy, even if the earlier projection allowed more.
-        entries = page.entries.map(entry => ({ ...entry, message: redactMessage(entry.message) }));
+        // Project the original source so an older mask cannot hide context
+        // needed by a current rule. Return only content both projections allow.
+        entries = page.entries.map((entry, index) => ({
+          ...entry,
+          message: combineHistoryRedactions(entry.message,
+            redactMessage(prepared.entries[request.offset + index].message))
+        }));
       }
       destination.assertOwner();
       return freeze({ receipt: row, entries });

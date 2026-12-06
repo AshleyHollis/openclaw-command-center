@@ -73,12 +73,14 @@ test('a bounded Discord history read still checks exact redacted rows when the o
   const withNativeProjection = { ...options, transcripts: { ...options.transcripts,
     redactSessionTranscriptMessage: message => {
       const copy = structuredClone(message);
+      if (copy.content === 'Fictional sensitive phrase') copy.content = '[masked by current pattern]';
       copy.__openclaw.importedHistoryV1.rawMessage[''].authorization = '[masked]';
       return copy;
     }
   } };
   const current = (await readVerifiedPreservedHistory(withNativeProjection)).entries[0];
-  assert.equal(current.message.__openclaw.importedHistoryV1.rawMessage[''].authorization, '[masked]');
+  assert.equal(current.message.content, '[redacted]');
+  assert.equal(current.message.__openclaw.importedHistoryV1.rawMessage[''].authorization, '[redacted]');
   assert.equal(actual.message.__openclaw.importedHistoryV1.rawMessage[''].authorization, 42);
   const { message: _message, ...identity } = actual;
   assert.deepEqual({ ...current, message: undefined }, { ...identity, message: undefined });
