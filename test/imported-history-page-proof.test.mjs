@@ -44,7 +44,7 @@ test('a bounded Discord history read still checks exact redacted rows when the o
     channel: { channel: { id: 'fictional-channel' }, reactions: [], messages: [{
       id: 'fictional-message', channel_id: 'fictional-channel', author: { id: 'fictional-author' },
       timestamp: '2026-01-01T00:00:00Z', content: 'Fictional sensitive phrase', attachments: [],
-      '': { idempotencyKey: 'Fictional sensitive nested value' }
+      '': { idempotencyKey: 'Fictional sensitive nested value', authorization: 42 }
     }] } });
   const expected = source.entries[0];
   const message = structuredClone(expected.message);
@@ -71,9 +71,17 @@ test('a bounded Discord history read still checks exact redacted rows when the o
   };
   assert.deepEqual((await readVerifiedPreservedHistory(options)).entries, [actual]);
   const withNativeProjection = { ...options, transcripts: { ...options.transcripts,
-    redactSessionTranscriptMessage: message => ({ ...message, content: 'Fictional current native projection' })
+    redactSessionTranscriptMessage: message => {
+      const copy = structuredClone(message);
+      copy.__openclaw.importedHistoryV1.rawMessage[''].authorization = '[masked]';
+      return copy;
+    }
   } };
-  assert.deepEqual((await readVerifiedPreservedHistory(withNativeProjection)).entries, [actual]);
+  const current = (await readVerifiedPreservedHistory(withNativeProjection)).entries[0];
+  assert.equal(current.message.__openclaw.importedHistoryV1.rawMessage[''].authorization, '[masked]');
+  assert.equal(actual.message.__openclaw.importedHistoryV1.rawMessage[''].authorization, 42);
+  const { message: _message, ...identity } = actual;
+  assert.deepEqual({ ...current, message: undefined }, { ...identity, message: undefined });
   await assert.rejects(readVerifiedPreservedHistory({ ...options, readPage: undefined }), { code: 'history-redaction-unavailable' });
   await assert.rejects(runPreservedHistoryImport(options), { code: 'history-redaction-unavailable' });
   const unredactedNested = structuredClone(message);

@@ -127,6 +127,7 @@ async function run(options, readOnly) {
       // visible count. Reading both facts with this bounded page in one SQLite
       // snapshot proves that durable anchor receipt still names this exact
       // projection; no process cache or presentation identity participates.
+      let entries = page.entries;
       try {
         assertVerifiedPreservedHistoryPage({ row, prepared, page, request, matchesMessage: destination.matchesMessage });
       } catch (error) {
@@ -135,9 +136,12 @@ async function run(options, readOnly) {
         const redactLegacy = await loadVerifiedDiscordPageRedaction(options);
         assertVerifiedPreservedHistoryPage({ row, prepared, page, request,
           matchesMessage: (actual, expected) => isDeepStrictEqual(actual, redactLegacy(expected.message)) });
+        // Legacy equality proves custody. Returned messages still use the
+        // current redaction policy, even if the earlier projection allowed more.
+        entries = page.entries.map(entry => ({ ...entry, message: redactMessage(entry.message) }));
       }
       destination.assertOwner();
-      return freeze({ receipt: row, entries: page.entries });
+      return freeze({ receipt: row, entries });
     }
     const anchors = [];
     function proof(count = anchors.length) {
