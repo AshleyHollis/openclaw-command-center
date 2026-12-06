@@ -275,7 +275,6 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   }
   async function openTopicFiles(entry) {
     creationDialog?.cancel();
-    if (entry.primaryArchived) return openTopic(entry);
     const opened = await navigation.openPreferredFiles(entry.topic.topicId, preferredConversation(entry));
     lastConversations.set(entry.topic.topicId, opened);
   }
@@ -345,21 +344,12 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         if (sessionsRecovering) { const notice = document.createElement('p'); notice.textContent = 'One or more Conversations require Source Recovery. Other independently verified Conversations remain available.'; children.append(notice); }
         const conversations = document.createElement('ul');
         for (const conversation of entry.conversations.length > 1 || entry.primaryArchived ? entry.conversations : []) {
-          if (conversation.availability && conversation.availability !== 'native-archived') continue;
+          if (conversation.availability) continue;
           const label = conversation.isPrimary ? 'Primary' : conversation.displayName || 'Linked Conversation';
-          if (conversation.availability === 'native-archived') {
-            const child = document.createElement('li');
-            child.textContent = `${label} · Archived`;
-            conversations.append(child);
-            continue;
-          }
           const child = document.createElement('li'); const control = catalogButton(label, () => void openConversation(entry, conversation).catch(publishNavigationError)); control.setAttribute('data-topic-control-key', `conversation:${entry.topic.topicId}:${conversation.referenceId}`); child.append(control); conversations.append(child);
           if (selectedSessionIdValue === conversation.sessionId) control.setAttribute('aria-current', 'page');
           control.title = label;
         }
-        const openFiles = catalogButton('Files', () => void openTopicFiles(entry).catch(publishNavigationError));
-        openFiles.setAttribute('data-topic-control-key', `files:${entry.topic.topicId}`);
-        openFiles.setAttribute('aria-label', 'Open Topic Files');
         const more = document.createElement('details');
         const moreLabel = document.createElement('summary'); moreLabel.textContent = 'More';
         moreLabel.setAttribute('aria-label', `More options for ${entry.topic.name}`);
@@ -372,10 +362,14 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         }, { signal });
         more.append(moreLabel);
         if (conversations.childElementCount) {
-          const label = document.createElement('p'); label.textContent = 'Conversations';
           conversations.className = 'topic-conversation';
           conversations.setAttribute('aria-label', `${entry.topic.name} conversations`);
-          (entry.primaryArchived ? children : more).append(label, conversations);
+          if (entry.primaryArchived) {
+            children.append(conversations);
+          } else {
+            const label = document.createElement('p'); label.textContent = 'Conversations';
+            more.append(label, conversations);
+          }
         }
         const create = catalogButton('New Conversation', () => {
           if (!current(generation) || !host.connection.canWrite) return;
@@ -385,24 +379,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         }); create.setAttribute('aria-label', 'New Topic Conversation'); create.disabled = !host.connection.canWrite;
         create.setAttribute('data-topic-control-key', `create:${entry.topic.topicId}`);
         more.append(create);
-        if (entry.primaryArchived && entry.histories.length) {
-          const historyList = document.createElement('ul');
-          historyList.setAttribute('aria-label', `${entry.topic.name} read-only history`);
-          for (const history of entry.histories) {
-            const item = document.createElement('li');
-            const link = catalogButton(`${history.title} · Read-only`, () => {
-              creationDialog?.cancel();
-              navigation.cancel();
-              host.navigation.openPage({ id: 'histories', params: { topicId: entry.topic.topicId, historyId: history.historyId } });
-            });
-            link.setAttribute('data-topic-control-key', `history:${entry.topic.topicId}:${history.historyId}`);
-            item.append(link);
-            historyList.append(item);
-          }
-          children.append(historyList);
-        } else if (entry.histories.length) {
+        if (entry.histories.length) {
           const history = catalogButton('Imported History', () => {
             creationDialog?.cancel();
+            navigation.cancel();
             host.navigation.openPage({ id: 'histories', params: { topicId: entry.topic.topicId,
               ...(entry.histories.length === 1 ? { historyId: entry.histories[0].historyId } : {}) } });
           });
@@ -416,7 +396,13 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
           more.append(notice);
         }
         const actions = document.createElement('div'); actions.className = 'topic-tools';
-        actions.append(openFiles, more); children.append(actions);
+        if (!entry.primaryArchived) {
+          const openFiles = catalogButton('Files', () => void openTopicFiles(entry).catch(publishNavigationError));
+          openFiles.setAttribute('data-topic-control-key', `files:${entry.topic.topicId}`);
+          openFiles.setAttribute('aria-label', 'Open Topic Files');
+          actions.append(openFiles);
+        }
+        actions.append(more); children.append(actions);
         item.append(details); list.append(item);
       }
       body.append(list); fragment.append(section);

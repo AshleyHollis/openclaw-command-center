@@ -44,16 +44,22 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
             if (params.topicId === 'other-project') return { result: { topicId: params.topicId, conversations: [{ referenceId: 'other-ref', sessionId: 'other-id', isPrimary: true, status: 'open' }] } };
             if (window.archivedPrimary) return { result: { topicId: 'topic-project', conversations: [
               { referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', availability: 'native-archived' },
-              { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Fictional Reports' }
+              { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Fictional Reports' },
+              { referenceId: 'films-ref', sessionId: 'films-id', isPrimary: false, status: 'open', displayName: 'Fictional Films' }
             ] } };
             return { result: { topicId: 'topic-project', conversations: [{ referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', displayName: 'Primary Conversation' }, { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Linked Conversation' }] } };
           }
           if (method.endsWith('histories.list')) {
             if (window.historyUnavailable) throw new Error('The requested authoritative source capability is unavailable.');
-            return { result: { histories: [{ topicId: 'topic-project', historyId: 'a'.repeat(64), title: 'Imported history', readOnly: true }] } };
+            const histories = [{ topicId: 'topic-project', historyId: 'a'.repeat(64), title: 'Imported history', readOnly: true }];
+            if (window.archivedPrimary) histories.push({ topicId: 'topic-project', historyId: 'b'.repeat(64), title: 'Imported films', readOnly: true });
+            return { result: { histories } };
           }
           if (method.endsWith('sessions.topic-context')) { if (window.failedMembership === params.sessionKey) throw new Error('membership unavailable'); return { result: { schemaVersion: 1, status: 'unbound', sessionKey: params.sessionKey } }; }
-          if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: params.referenceId === 'other-ref' ? 'agent:main:other-project' : params.referenceId === 'linked-ref' ? 'agent:main:linked' : 'agent:main:primary' } };
+          if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: ({
+            'other-ref': 'agent:main:other-project', 'linked-ref': 'agent:main:linked',
+            'films-ref': 'agent:main:films', 'primary-ref': 'agent:main:primary'
+          })[params.referenceId] } };
           if (method.endsWith('sessions.assign-topic')) return { result: { schemaVersion: 1, status: 'applied', logicalOperationId: params.sessionKey === 'agent:main:inbox' ? 'wrong-operation' : params.logicalOperationId, topicId: 'topic-project', referenceId: `conversation-assignment:${params.logicalOperationId}`, sessionKey: params.sessionKey, sessionId: params.expectedSessionId, topicRevision: 5 } };
           throw new Error(`unexpected ${method}`);
         }
@@ -262,9 +268,19 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await topicOption('Refresh Topic workspace');
     await page.getByRole('button', { name: 'Fictional Project · Conversations unavailable', exact: true }).waitFor();
     await page.getByText('One or more Conversations require Source Recovery. Other independently verified Conversations remain available.', { exact: true }).waitFor();
+    await page.setViewportSize({ width: 300, height: 800 });
+    const archiveSidebar = page.locator('#scroll');
+    await archiveSidebar.evaluate(sidebar => { sidebar.style.maxWidth = '100%'; });
+    assert.ok((await archiveSidebar.boundingBox()).width <= 300);
     await page.evaluate(() => { window.topicRecovery = null; window.archivedPrimary = true; window.historyUnavailable = false; });
     await topicOption('Refresh Topic workspace');
-    await page.getByText('Primary · Archived', { exact: true }).waitFor();
+    const activeChats = page.getByRole('list', { name: 'Fictional Project conversations' });
+    await activeChats.waitFor();
+    assert.deepEqual(await activeChats.getByRole('button').allTextContents(), ['Fictional Films', 'Fictional Reports']);
+    assert.equal(await activeChats.evaluate(list => list.scrollWidth <= list.clientWidth), true);
+    assert.equal(await page.getByText('Primary · Archived', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Open Topic Files', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Imported History (read-only)', exact: true }).isVisible(), false);
     const nativeOpens = await page.evaluate(() => window.opened.length);
     await project.click();
     assert.equal(await page.evaluate(() => window.opened.length), nativeOpens);
@@ -273,9 +289,12 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     ]);
     await page.getByRole('button', { name: 'Fictional Reports', exact: true }).click();
     assert.equal(await page.evaluate(() => window.opened.at(-1)?.sessionKey), 'agent:main:linked');
-    await page.getByRole('button', { name: 'Imported history · Read-only', exact: true }).click();
+    await page.getByRole('button', { name: 'Fictional Films', exact: true }).click();
+    assert.equal(await page.evaluate(() => window.opened.at(-1)?.sessionKey), 'agent:main:films');
+    await page.getByText('More', { exact: true }).and(page.locator('summary[aria-label="More options for Fictional Project"]')).click();
+    await page.getByRole('button', { name: 'Imported History (read-only)', exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.calls.filter(([method]) => method === 'page').at(-1)), [
-      'page', { id: 'histories', params: { topicId: 'topic-project', historyId: 'a'.repeat(64) } }
+      'page', { id: 'histories', params: { topicId: 'topic-project' } }
     ]);
     await page.evaluate(() => window.closeSidebar());
   } finally {
