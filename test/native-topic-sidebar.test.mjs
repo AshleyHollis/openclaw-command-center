@@ -7,8 +7,9 @@ import { chromium } from 'playwright';
 test('native Topic sidebar projects exact links, General and the loaded unassigned Conversation catalog', { timeout: 30_000 }, async () => {
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><style>#scroll{height:260px;width:360px;overflow:auto}</style><div id="scroll"><main id="mount"></main></div><input aria-label="Outside composer">'); return; }
-    if (!/^\/[a-z-]+\.mjs$/u.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
-    try { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(new URL(`../src/native-ui${req.url}`, import.meta.url))); }
+    const vendor = { '/vendor/markdown-it.mjs': '../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', '/vendor/purify.es.mjs': '../node_modules/dompurify/dist/purify.es.mjs' }[req.url];
+    if (!vendor && !/^\/[a-z-]+\.mjs$/u.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
+    try { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(new URL(vendor ?? `../src/native-ui${req.url}`, import.meta.url))); }
     catch { res.writeHead(404); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -23,8 +24,18 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
       const lifetime = new AbortController(); window.calls = []; window.opened = [];
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,
-        sessions: { open: value => { window.opened.push(value); if (window.remountOnOpen) window.remountSidebar(value.sessionKey); },
-          openFiles: value => { window.filesOpened = value; window.fileRequests = [...(window.fileRequests ?? []), value]; } },
+        subscribe: () => () => {},
+        sessions: { open: value => { window.opened.push(value); if (window.remountOnOpen) window.remountSidebar(value.sessionKey); } },
+        components: {
+          mountDialog: (container, { label, content, returnFocusTarget, onCancel }) => {
+            const dialog = document.createElement('dialog');
+            dialog.setAttribute('aria-label', label);
+            dialog.style.inlineSize = 'min(52rem, calc(100vw - 64px))';
+            dialog.addEventListener('cancel', event => { if (onCancel() === false) event.preventDefault(); });
+            dialog.append(content); container.append(dialog); dialog.showModal();
+            return { dispose: () => { dialog.close(); dialog.remove(); returnFocusTarget.focus(); } };
+          }
+        },
         ui: {
           registerReplacement: spec => { if (spec.id === 'topic-sidebar') window.mountSidebar = spec.mount; return () => {}; },
           selectReplacement() {}, registerPage: () => () => {}, registerNavigation: () => () => {}
@@ -34,14 +45,15 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
           window.calls.push([method, params]);
           if (method.endsWith('topics.list')) {
             const recovery = window.topicRecovery ? [{ referenceId: window.topicRecovery === 'sessions' ? 'session:fictional' : 'folder:fictional', sourceKind: window.topicRecovery === 'sessions' ? 'session' : 'note_folder', state: 'required' }] : [];
-            const topic = { topicId: 'topic-project', name: 'Fictional Project', paraCategory: 'project', lifecycle: 'active', usable: !window.topicRecovery, health: window.topicRecovery ? 'source-recovery' : 'ready', recovery, revision: 4 };
-            const project = window.topicRecovery ? [] : [topic];
+            const topic = { topicId: 'topic-project', name: 'Fictional Project', paraCategory: window.archivedTopic ? 'archive' : 'project', lifecycle: 'active', usable: !window.archivedTopic && !window.topicRecovery, health: window.topicRecovery ? 'source-recovery' : 'ready', recovery, revision: 4 };
+            const project = window.topicRecovery || window.archivedTopic ? [] : [topic];
             if (window.secondTopic) project.push({ ...topic, topicId: 'other-project', name: 'Another fictional Topic', recovery: [], usable: true, health: 'ready' });
-            return { result: { activeGroups: { project, area: [], resource: [] }, recovery: window.topicRecovery ? [topic] : [], archived: [] } };
+            return { result: { activeGroups: { project, area: [], resource: [] }, recovery: window.topicRecovery ? [topic] : [], archived: window.archivedTopic ? [topic] : [] } };
           }
           if (method.endsWith('sessions.browse')) {
             if (window.sidebarCatalogHold) await window.sidebarCatalogHold;
             if (params.topicId === 'other-project') return { result: { topicId: params.topicId, conversations: [{ referenceId: 'other-ref', sessionId: 'other-id', isPrimary: true, status: 'open' }] } };
+            if (window.noLiveChats) return { result: { topicId: 'topic-project', conversations: [] } };
             if (window.archivedPrimary) return { result: { topicId: 'topic-project', conversations: [
               { referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', availability: 'native-archived' },
               { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Fictional Reports' },
@@ -55,7 +67,18 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
             if (window.archivedPrimary) histories.push({ topicId: 'topic-project', historyId: 'b'.repeat(64), title: 'Imported films', readOnly: true });
             return { result: { histories } };
           }
-          if (method.endsWith('sessions.topic-context')) { if (window.failedMembership === params.sessionKey) throw new Error('membership unavailable'); return { result: { schemaVersion: 1, status: 'unbound', sessionKey: params.sessionKey } }; }
+          if (method.endsWith('topics.get')) return { result: { topic: { topicId: params.topicId, name: 'Fictional Project', paraCategory: window.archivedTopic ? 'archive' : 'project', lifecycle: 'active', revision: 4 } } };
+          if (method.endsWith('notes.browse')) return { result: { notes: [{ path: 'brief.md', revision: 'r1', sourceReference: { topicId: params.topicId, referenceId: 'fixture-note' } }], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: 'fixture-cursor' } };
+          if (method.endsWith('notes.read')) {
+            const text = 'Fictional Topic file';
+            return { result: { path: 'brief.md', revision: 'r1', sourceReference: { topicId: params.topicId, referenceId: 'fixture-note' },
+              contentEncoding: 'identity', contentBase64: btoa(text), byteOffset: 0, nextOffset: text.length, totalBytes: text.length, complete: true } };
+          }
+          if (method.endsWith('sessions.topic-context')) {
+            if (window.failedMembership === params.sessionKey) throw new Error('membership unavailable');
+            if (window.bindDeepLink && params.sessionKey === 'agent:main:linked') return { result: { schemaVersion: 1, status: 'bound', sessionKey: params.sessionKey, topicId: 'topic-project', referenceId: 'linked-ref', sessionId: 'linked-id' } };
+            return { result: { schemaVersion: 1, status: 'unbound', sessionKey: params.sessionKey } };
+          }
           if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: ({
             'other-ref': 'agent:main:other-project', 'linked-ref': 'agent:main:linked',
             'films-ref': 'agent:main:films', 'primary-ref': 'agent:main:primary'
@@ -73,14 +96,18 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
         async loadMoreNativeSessions() { context = { ...context, props: { ...context.props, nativeSessionsHaveMore: false, sessions: [...context.props.sessions, { key: 'agent:main:inbox-three', sessionId: 'inbox-three-id', updatedAt: 19, displayName: 'Inbox three' }] } }; window.sidebar.update(context); }
       }, mountDefault: element => { element.textContent = 'Native conversation fallback'; return () => element.replaceChildren(); } };
       window.sidebar = window.mountSidebar(document.querySelector('#mount'), context);
-      window.remountSidebar = sessionKey => {
+      window.remountSidebar = (sessionKey, delayRoster = false) => {
         viewLifetime.abort(); window.sidebar.dispose(); viewLifetime = new AbortController();
         const chosen = { 'agent:main:other-project': 'other-id', 'agent:main:primary': 'primary-id', 'agent:main:linked': 'linked-id' }[sessionKey];
         const sessions = context.props.sessions.filter(row => row.key !== sessionKey || !chosen);
-        if (chosen) sessions.push({ key: sessionKey, sessionId: chosen, updatedAt: 21 });
+        if (chosen && !delayRoster) sessions.push({ key: sessionKey, sessionId: chosen, updatedAt: 21 });
         context = { ...context, signal: viewLifetime.signal, props: { ...context.props, sessionKey, sessions } };
         if (window.holdCatalogOnRemount) window.sidebarCatalogHold = new Promise(resolve => { window.releaseSidebarCatalog = resolve; });
         window.sidebar = window.mountSidebar(document.querySelector('#mount'), context);
+      };
+      window.loadDeepLinkedRoster = () => {
+        context = { ...context, props: { ...context.props, sessions: [...context.props.sessions, { key: 'agent:main:primary', sessionId: 'primary-id', updatedAt: 22 }] } };
+        window.sidebar.update(context);
       };
       window.reactivateSidebar = () => {
         viewLifetime.abort(); window.sidebar.dispose(); window.deactivate(); window.deactivate = plugin.activate(host);
@@ -113,7 +140,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await page.waitForTimeout(300);
     assert.match(await page.locator('#mount').innerText(), /Fictional Project/);
     const project = page.getByRole('button', { name: 'Fictional Project', exact: true });
-    const projectToggle = page.locator('[data-topic-control-key="toggle:topic-project"]');
+    const projectToggle = page.locator('[data-topic-control-key="topic:topic-project"]');
     await project.waitFor();
     const inbox = page.getByRole('button', { name: 'Inbox / Unassigned (2)', exact: true });
     assert.equal(await inbox.getAttribute('aria-expanded'), 'false');
@@ -132,16 +159,22 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true', 'Expand all opens every Topic child disclosure');
     const paraBox = await page.getByRole('button', { name: 'Projects', exact: true }).boundingBox();
     const topicBox = await project.boundingBox();
-    const primary = page.locator('[data-topic-control-key="topic:topic-project"]');
+    const projectChats = page.getByRole('list', { name: 'Fictional Project conversations' });
+    const primary = projectChats.getByRole('button', { name: 'Primary Conversation', exact: true });
     assert.ok(topicBox.x >= paraBox.x + 12, 'Topics are visibly indented under their PARA category');
-    assert.equal(await page.getByRole('button', { name: 'Open Chat for Fictional Project', exact: true }).count(), 0, 'the Topic name is the single Chat shortcut');
+    const actionsBeforeToggle = await page.evaluate(() => window.opened.length + window.calls.filter(([method]) => method === 'page').length);
+    await project.click();
+    assert.equal(await primary.isVisible(), false);
+    await project.press('Space');
+    assert.equal(await primary.isVisible(), true);
+    assert.equal(await page.evaluate(() => window.opened.length + window.calls.filter(([method]) => method === 'page').length), actionsBeforeToggle, 'the Topic name only changes expansion');
     const alternate = page.locator('summary[data-topic-control-key="more:topic-project"]');
     assert.equal(await page.getByRole('button', { name: 'Open Topic Files', exact: true }).isVisible(), true);
-    for (const name of ['Primary', 'Linked Conversation', 'New Topic Conversation', 'Imported History (read-only)']) {
+    for (const name of ['Topic overview', 'New Topic Conversation', 'Imported History (read-only)']) {
       assert.equal(await page.getByRole('button', { name, exact: true }).isVisible(), false);
     }
     await alternate.press('Enter');
-    assert.equal(await page.getByRole('button', { name: 'Primary', exact: true }).isVisible(), true, 'a specific Primary remains reachable when alternate Conversations exist');
+    assert.equal(await primary.isVisible(), true, 'a specific Primary remains reachable when alternate Conversations exist');
     assert.equal(await page.getByRole('button', { name: 'New Topic Conversation', exact: true }).isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'Linked Conversation', exact: true }).getAttribute('title'), 'Linked Conversation', 'truncated Conversation labels retain their full hover label');
     const history = page.getByRole('button', { name: 'Imported History (read-only)', exact: true });
@@ -208,12 +241,11 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await topicOption('Refresh Topic workspace');
     const second = page.getByRole('button', { name: 'Another fictional Topic', exact: true });
     await second.waitFor();
-    const secondToggle = page.getByRole('button', { name: 'Expand Another fictional Topic', exact: true });
-    await secondToggle.press('Enter');
+    await second.press('Enter');
     // The real host aborts/disposes the replacement on a sessionKey change.
     // A props-only update cannot catch this navigation regression.
     await page.getByRole('button', { name: 'Areas', exact: true }).click();
-    const secondChat = second;
+    const secondChat = page.getByRole('list', { name: 'Another fictional Topic conversations' }).getByRole('button', { name: 'Primary Conversation', exact: true });
     await secondChat.focus();
     await page.locator('#scroll').evaluate(el => { el.scrollTop = 150; });
     const beforeScroll = await page.locator('#scroll').evaluate(el => el.scrollTop);
@@ -224,8 +256,8 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     assert.equal(await project.isVisible(), true, 'an open Topic must stay visible while the replacement catalog is loading');
     assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await second.isVisible(), true);
-    assert.equal(await second.getAttribute('aria-current'), 'page', 'the newly selected Topic is highlighted during loading');
-    assert.equal(await page.getByRole('button', { name: 'Collapse Another fictional Topic', exact: true }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await secondChat.getAttribute('aria-current'), 'page', 'the exact selected chat is highlighted during loading');
+    assert.equal(await second.getAttribute('aria-expanded'), 'true');
     assert.equal(await primary.getAttribute('aria-disabled'), 'true', 'the retained row must wait for current authority');
     const openCallsWhilePending = await page.evaluate(() => window.opened.length);
     await secondChat.press('Enter');
@@ -233,7 +265,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await page.evaluate(() => { window.holdCatalogOnRemount = false; window.releaseSidebarCatalog(); });
     await page.getByText('Inbox refreshed', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Areas', exact: true }).getAttribute('aria-expanded'), 'false', 'Conversation navigation retains collapsed PARA groups across the host remount');
-    assert.equal(await secondChat.isVisible(), true, 'the Topic name remains a Chat shortcut after remount');
+    assert.equal(await secondChat.isVisible(), true, 'a single live chat remains visible after remount');
     assert.equal(await page.getByText('Native conversation fallback', { exact: true }).isVisible(), true, 'native fallback disclosure is retained');
     await page.waitForTimeout(300);
     assert.equal(await page.locator('#scroll').evaluate(el => el.scrollTop), beforeScroll, 'Conversation navigation restores the sidebar scroll position');
@@ -248,9 +280,15 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await page.evaluate(() => { window.remountSidebar('agent:main:other'); document.querySelector('input').value = 'Fictional unsent draft'; });
     await primary.waitFor();
     const chatsBeforeFiles = await page.evaluate(() => window.opened.length);
-    await page.locator('[data-topic-control-key="files:topic-project"]').click();
-    await page.waitForFunction(() => window.fileRequests?.length === 1);
-    assert.deepEqual(await page.evaluate(() => window.filesOpened), { sessionKey: 'agent:main:linked', agentId: 'main' }, 'Files reuses the remembered verified linked Conversation, not Primary');
+    const files = page.locator('[data-topic-control-key="files:topic-project"]');
+    const fileDialog = page.getByRole('dialog', { name: 'Files for Fictional Project' });
+    await files.click();
+    await fileDialog.getByRole('button', { name: 'Read brief.md' }).click();
+    await fileDialog.getByText('Fictional Topic file', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.calls.filter(([method]) => method.endsWith('notes.read')).at(-1)?.[1]?.topicId), 'topic-project');
+    await page.keyboard.press('Escape');
+    await fileDialog.waitFor({ state: 'detached' });
+    assert.equal(await files.evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => window.opened.length), chatsBeforeFiles, 'Files does not select Chat or remount its transcript');
     assert.equal(await page.getByRole('textbox', { name: 'Outside composer' }).inputValue(), 'Fictional unsent draft');
     await page.evaluate(() => window.reactivateSidebar());
@@ -261,13 +299,13 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     await page.getByText('Fictional Project · Notes unavailable', { exact: true }).waitFor({ state: 'attached' });
     await page.getByRole('button', { name: 'Projects', exact: true }).click();
     await page.getByRole('button', { name: 'Fictional Project · Notes unavailable', exact: true }).waitFor();
-    await page.locator('[data-topic-control-key="toggle:topic-project"]').click();
+    await projectToggle.click();
     await page.getByText('Notes require Source Recovery. Independently verified Conversations remain available.', { exact: true }).waitFor();
     assert.equal(await primary.isVisible(), true);
     await page.evaluate(() => { window.topicRecovery = 'sessions'; });
     await topicOption('Refresh Topic workspace');
     await page.getByRole('button', { name: 'Fictional Project · Conversations unavailable', exact: true }).waitFor();
-    await page.getByText('One or more Conversations require Source Recovery. Other independently verified Conversations remain available.', { exact: true }).waitFor();
+    await page.getByText('Conversations require Source Recovery.', { exact: true }).waitFor();
     await page.setViewportSize({ width: 300, height: 800 });
     const archiveSidebar = page.locator('#scroll');
     await archiveSidebar.evaluate(sidebar => { sidebar.style.maxWidth = '100%'; });
@@ -279,11 +317,10 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     assert.deepEqual(await activeChats.getByRole('button').allTextContents(), ['Fictional Films', 'Fictional Reports']);
     assert.equal(await activeChats.evaluate(list => list.scrollWidth <= list.clientWidth), true);
     assert.equal(await page.getByText('Primary · Archived', { exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Open Topic Files', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Open Topic Files', exact: true }).isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'Imported History (read-only)', exact: true }).isVisible(), false);
-    const nativeOpens = await page.evaluate(() => window.opened.length);
-    await project.click();
-    assert.equal(await page.evaluate(() => window.opened.length), nativeOpens);
+    await page.getByText('More', { exact: true }).and(page.locator('summary[aria-label="More options for Fictional Project"]')).click();
+    await page.getByRole('button', { name: 'Topic overview', exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.calls.filter(([method]) => method === 'page').at(-1)), [
       'page', { id: 'topic', params: { topicId: 'topic-project' } }
     ]);
@@ -291,11 +328,51 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     assert.equal(await page.evaluate(() => window.opened.at(-1)?.sessionKey), 'agent:main:linked');
     await page.getByRole('button', { name: 'Fictional Films', exact: true }).click();
     assert.equal(await page.evaluate(() => window.opened.at(-1)?.sessionKey), 'agent:main:films');
-    await page.getByText('More', { exact: true }).and(page.locator('summary[aria-label="More options for Fictional Project"]')).click();
+    await files.click();
+    await fileDialog.getByRole('button', { name: 'Read brief.md' }).waitFor();
+    await fileDialog.getByRole('button', { name: 'Close Files', exact: true }).click();
     await page.getByRole('button', { name: 'Imported History (read-only)', exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.calls.filter(([method]) => method === 'page').at(-1)), [
       'page', { id: 'histories', params: { topicId: 'topic-project' } }
     ]);
+    await page.evaluate(() => { window.noLiveChats = true; });
+    await topicOption('Refresh Topic workspace');
+    await page.getByText('No live conversations', { exact: true }).waitFor();
+    assert.equal(await files.isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: 'New Topic Conversation', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Imported History (read-only)', exact: true }).isVisible(), true);
+    await projects.click();
+    assert.equal(await projects.getAttribute('aria-expanded'), 'false');
+    await page.evaluate(() => { window.noLiveChats = false; window.archivedPrimary = false; window.remountSidebar('agent:main:primary', true); });
+    await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached' });
+    assert.equal(await projects.getAttribute('aria-expanded'), 'false');
+    await page.evaluate(() => window.loadDeepLinkedRoster());
+    await primary.waitFor();
+    assert.equal(await projects.getAttribute('aria-expanded'), 'true', 'deep linked chat reveals its category');
+    assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true', 'deep linked chat reveals its Topic');
+    assert.equal(await primary.getAttribute('aria-current'), 'page');
+    await projectToggle.click();
+    await topicOption('Refresh Topic workspace');
+    await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached' });
+    assert.equal(await projectToggle.getAttribute('aria-expanded'), 'false', 'a refresh preserves an explicit collapse on the same chat');
+    await projects.click();
+    await page.evaluate(() => { window.bindDeepLink = true; window.remountSidebar('agent:main:linked', true); });
+    await projectChats.getByRole('button', { name: 'Linked Conversation', exact: true }).waitFor();
+    assert.equal(await projectChats.getByRole('button', { name: 'Linked Conversation', exact: true }).getAttribute('aria-current'), 'page', 'exact membership reveals a chat outside the loaded roster');
+    await projectToggle.click();
+    const catalogCalls = await page.evaluate(() => window.calls.filter(([method]) => method.endsWith('sessions.browse')).length);
+    await page.evaluate(() => { window.archivedTopic = true; window.secondTopic = false; });
+    await topicOption('Refresh Topic workspace');
+    await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached' });
+    const archives = page.getByRole('button', { name: 'Archives', exact: true });
+    if (await archives.getAttribute('aria-expanded') === 'false') await archives.click();
+    await project.click();
+    await page.getByText('No live conversations', { exact: true }).waitFor();
+    if (!await page.getByRole('button', { name: 'Topic overview', exact: true }).isVisible()) await alternate.click();
+    assert.equal(await page.getByRole('button', { name: 'Topic overview', exact: true }).isVisible(), true);
+    assert.equal(await history.isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: 'New Topic Conversation', exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => window.calls.filter(([method]) => method.endsWith('sessions.browse')).length), catalogCalls);
     await page.evaluate(() => window.closeSidebar());
   } finally {
     await browser?.close();

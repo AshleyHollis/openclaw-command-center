@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
-for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
+for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional native host</title><style>#mount{height:700px;width:900px}</style><main id="mount"></main></html>'); return; }
     // Serve the actual native module directory, including newly added siblings.
@@ -74,7 +74,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Primary Conversation', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
-          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', revision: 1, usable: true, lifecycle: 'active' } } };
+          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', revision: 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
           if (scenario === 'Archived primary with linked chats and histories') {
             const histories = ['TV Shows', 'Movies'].map((name, index) => ({
               historyId: ['a', 'b'][index].repeat(64), topicId: 'fictional-topic',
@@ -89,7 +89,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
               ] } };
             }
           }
-          if (method.endsWith('histories.list')) return { result: { histories: scenario === 'Topic histories' ? [{ historyId: 'a'.repeat(64), topicId: 'fictional-topic', title: 'Fictional preserved history', totalMessages: 2, readOnly: true }] : [] } };
+          if (method.endsWith('histories.list')) return { result: { histories: ['Topic histories', 'Read-only Archive overview', 'Topic overview without a primary'].includes(scenario) ? [{ historyId: 'a'.repeat(64), topicId: 'fictional-topic', title: 'Fictional preserved history', totalMessages: 2, readOnly: true }] : [] } };
           if (method.endsWith('histories.read')) return { result: { historyId: 'a'.repeat(64), title: 'Fictional preserved history', readOnly: true, totalMessages: 2, offset: 0, nextOffset: null, hasMore: false, messages: [
             { messageId: 'event-1', author: 'Fictional author', bot: false, timestamp: '2026-01-01T00:00:00Z', text: 'Preserved message 1', detailsJson: '{}', attachments: [] },
             { messageId: 'event-2', author: 'Fictional author', bot: false, timestamp: '2026-01-01T00:00:00Z', text: 'Preserved message 2', detailsJson: '{}', attachments: [] }
@@ -132,6 +132,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           }
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [{ topicId: 'fictional-topic', name: 'Fictional project', usable: true }], area: [], resource: [] } } };
           if (method.endsWith('sessions.browse')) {
+            if (scenario === 'Topic overview without a primary') return { result: { topicId: 'fictional-topic', conversations: [] } };
             if (scenario === 'Archived primary with linked chats and histories') return { result: { topicId: 'fictional-topic', conversations: [
               { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', availability: 'native-archived' },
               { referenceId: 'tv-shows', sessionId: 'tv-session', displayName: 'TV Shows', isPrimary: false, status: 'open' },
@@ -442,6 +443,30 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         assert.equal(await page.getByText('Read-only preserved history. Continue ongoing conversations in native Chat.').count(), 1);
       }
       assert.equal(await page.evaluate(() => window.opened.length), 2);
+      await page.evaluate(() => window.disposeNative());
+      return;
+    }
+    if (scenario === 'Topic overview without a primary') {
+      await page.evaluate(() => window.returnToFixtureTopic());
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
+      await page.getByText('No active Conversations in this Topic.', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+      assert.equal(await page.getByRole('region', { name: 'Topic Conversation actions' }).getByRole('button').count(), 0);
+      await page.getByRole('button', { name: 'Fictional preserved history', exact: true }).waitFor();
+      await page.evaluate(() => window.disposeNative());
+      return;
+    }
+    if (scenario === 'Read-only Archive overview') {
+      await page.evaluate(() => window.returnToFixtureTopic());
+      await page.getByRole('button', { name: 'Read brief.md' }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isVisible(), false);
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
+      await page.getByRole('button', { name: 'Fictional preserved history', exact: true }).waitFor();
+      assert.equal(await page.getByRole('region', { name: 'Topic Conversation actions' }).getByRole('button').count(), 0);
+      assert.equal(await page.evaluate(() => window.methods.some(method => method.endsWith('sessions.browse'))), false);
+      await page.getByRole('button', { name: 'Read brief.md' }).click();
+      await page.getByRole('region', { name: 'Note content' }).getByText(/Fictional Note/).waitFor();
+      assert.equal(await page.getByText('Note actions', { exact: true }).isVisible(), false);
       await page.evaluate(() => window.disposeNative());
       return;
     }
