@@ -58,6 +58,30 @@ export async function readVerifiedPreservedHistory(options) {
   return run(options, true);
 }
 
+async function resolveHistoryRedaction(options, row, readOnly) {
+  if (typeof options.transcripts?.redactSessionTranscriptMessage === 'function') {
+    return message => options.transcripts.redactSessionTranscriptMessage(message, options.config);
+  }
+  // The pinned host exposes logging redaction instead of the old transcript
+  // preview. Use it only to check already-verified Discord JSON pages.
+  if (!readOnly || options.readPage === undefined || row.intent.schemaVersion !== 1) fail('history-redaction-unavailable');
+  const load = options.loadHistoryRedaction ?? (() => import('openclaw/plugin-sdk/logging-core'));
+  const { redactSensitiveFieldValue, redactToolPayloadText } = await load();
+  if (typeof redactSensitiveFieldValue !== 'function' || typeof redactToolPayloadText !== 'function') fail('history-redaction-unavailable');
+  function project(value, key = '') {
+    if (typeof value === 'string') {
+      return /^(?:(?:next[_-]?)?page[_-]?token|page[_-]?cursor)$/iu.test(key)
+        ? redactToolPayloadText(value)
+        : redactSensitiveFieldValue(key, value);
+    }
+    if (Array.isArray(value)) return value.map(item => project(item, key));
+    if (value === null || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([field, item]) =>
+      [field, key === '' && field === 'idempotencyKey' ? item : project(item, field)]));
+  }
+  return project;
+}
+
 async function run(options, readOnly) {
   const { metadata, historyId, assertCurrent } = options;
   let prepared;
@@ -68,7 +92,7 @@ async function run(options, readOnly) {
   assertPrepared(row.intent, prepared);
   // Refuse an unsupported host before reserving the external creation effect;
   // a dispatched-but-missing destination cannot safely be recreated on resume.
-  if (typeof options.transcripts?.redactSessionTranscriptMessage !== 'function') fail('history-redaction-unavailable');
+  const redactMessage = await resolveHistoryRedaction(options, row, readOnly);
   const originalIntent = row.intent;
   const logicalOperationId = row.logicalOperationId;
   const assertOperation = () => {
@@ -88,7 +112,7 @@ async function run(options, readOnly) {
     row = metadata.dispatchImportedHistoryCreation({ historyId, logicalOperationId, expectedRevision: row.revision }, assertOperation);
     allowCreate = true;
   }
-  return withPreservedHistoryDestination({ ...options, allowCreate, reservation: row, assertCurrent: assertOperation }, async destination => {
+  return withPreservedHistoryDestination({ ...options, allowCreate, reservation: row, redactMessage, assertCurrent: assertOperation }, async destination => {
     if (readOnly && row.phase === 'verified' && options.readPage !== undefined) {
       const request = options.readPage;
       if (!request || !Number.isSafeInteger(request.offset) || request.offset < 0

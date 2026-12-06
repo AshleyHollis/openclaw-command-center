@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
-for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Topic histories', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
+for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional native host</title><style>#mount{height:700px;width:900px}</style><main id="mount"></main></html>'); return; }
     // Serve the actual native module directory, including newly added siblings.
@@ -19,6 +19,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
     const page = await browser.newPage();
+    if (scenario === 'Archived primary with linked chats and histories') page.setDefaultTimeout(5000);
     let downloadCount = 0;
     page.on('download', () => { downloadCount++; });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -74,6 +75,20 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Primary Conversation', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
           if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', revision: 1, usable: true, lifecycle: 'active' } } };
+          if (scenario === 'Archived primary with linked chats and histories') {
+            const histories = ['TV Shows', 'Movies'].map((name, index) => ({
+              historyId: ['a', 'b'][index].repeat(64), topicId: 'fictional-topic',
+              title: `${name} history`, totalMessages: 1, readOnly: true
+            }));
+            if (method.endsWith('histories.list')) return { result: { histories } };
+            if (method.endsWith('histories.read')) {
+              const history = histories.find((entry) => entry.historyId === params.historyId);
+              if (!history) throw new Error('Unexpected history target');
+              return { result: { ...history, offset: 0, nextOffset: null, hasMore: false, messages: [
+                { messageId: history.historyId, author: 'Fictional author', bot: false, timestamp: '2026-01-01T00:00:00Z', text: `Original ${history.title} message`, detailsJson: '{}', attachments: [] }
+              ] } };
+            }
+          }
           if (method.endsWith('histories.list')) return { result: { histories: scenario === 'Topic histories' ? [{ historyId: 'a'.repeat(64), topicId: 'fictional-topic', title: 'Fictional preserved history', totalMessages: 2, readOnly: true }] : [] } };
           if (method.endsWith('histories.read')) return { result: { historyId: 'a'.repeat(64), title: 'Fictional preserved history', readOnly: true, totalMessages: 2, offset: 0, nextOffset: null, hasMore: false, messages: [
             { messageId: 'event-1', author: 'Fictional author', bot: false, timestamp: '2026-01-01T00:00:00Z', text: 'Preserved message 1', detailsJson: '{}', attachments: [] },
@@ -117,6 +132,11 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           }
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [{ topicId: 'fictional-topic', name: 'Fictional project', usable: true }], area: [], resource: [] } } };
           if (method.endsWith('sessions.browse')) {
+            if (scenario === 'Archived primary with linked chats and histories') return { result: { topicId: 'fictional-topic', conversations: [
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', availability: 'native-archived' },
+              { referenceId: 'tv-shows', sessionId: 'tv-session', displayName: 'TV Shows', isPrimary: false, status: 'open' },
+              { referenceId: 'movies', sessionId: 'movies-session', displayName: 'Movies', isPrimary: false, status: 'open' }
+            ] } };
             if (scenario === 'Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [
               { referenceId: 'linked-beta', sessionId: 'linked-beta-session', displayName: 'Beta linked Conversation', isPrimary: false, status: 'open' },
               { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open' },
@@ -126,6 +146,10 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
             return { result: { topicId: 'fictional-topic', conversations: [{ topicId: 'fictional-topic', referenceId: 'fictional-reference', sessionId: 'fictional-session', isPrimary: true, status: 'open' }] } };
           }
           if (method.endsWith('sessions.resolve-native')) {
+            if (scenario === 'Archived primary with linked chats and histories') {
+              if (!['tv-shows', 'movies'].includes(params.referenceId)) throw new Error('Unexpected native chat target');
+              return { result: { sessionKey: `agent:fictional:${params.referenceId}` } };
+            }
             if (['hidden retained view', 'Note cancels Chat', 'Old Chat error'].includes(scenario)) {
               delayedNavigation = Promise.withResolvers();
               window.navigationAttempt = (window.navigationAttempt ?? 0) + 1;
@@ -160,6 +184,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       window.setPresented = (presented) => view.update?.({ ...context, presented });
       window.setConnected = (connected) => { host.connection = { ...host.connection, connected }; for (const listener of subscribers) listener(); };
       window.focusNative = () => view.focus?.();
+      window.returnToFixtureTopic = () => host.navigation.openPage({ id: 'topic', params: { topicId: 'fictional-topic' } });
       window.disposeNative = () => { lifetime.abort(); view.dispose(); window.deactivate(); };
     }, scenario);
     if (scenario === 'Group setup') {
@@ -393,6 +418,30 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       assert.equal(await page.evaluate(() => window.methods.filter((method) => method.endsWith('notes.read')).length), 2);
       assert.equal(await page.evaluate(() => window.noteBrowseInputs.every((input) => input.includeDocuments === true)), true);
       assert.equal(await page.locator('iframe,img,object,embed').count(), 0);
+      await page.evaluate(() => window.disposeNative());
+      return;
+    }
+    if (scenario === 'Archived primary with linked chats and histories') {
+      await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
+      await page.getByText('Primary Conversation · Archived', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+      for (const [index, name] of ['TV Shows', 'Movies'].entries()) {
+        await page.getByRole('button', { name, exact: true }).click();
+        await page.waitForFunction((count) => window.opened.length === count, index + 1);
+      }
+      assert.deepEqual(await page.evaluate(() => window.opened.map((entry) => entry.sessionKey)), ['agent:fictional:tv-shows', 'agent:fictional:movies']);
+      for (const name of ['TV Shows', 'Movies']) {
+        if (name === 'Movies') {
+          await page.evaluate(() => window.returnToFixtureTopic());
+          await page.locator('summary', { hasText: 'Conversations and history' }).click();
+        }
+        await page.getByRole('button', { name: `${name} history`, exact: true }).click();
+        await page.getByRole('heading', { name: `${name} history`, exact: true }).waitFor();
+        await page.getByText(`Original ${name} history message`, { exact: true }).waitFor();
+        assert.equal(await page.getByText('Read-only preserved history. Continue ongoing conversations in native Chat.').count(), 1);
+      }
+      assert.equal(await page.evaluate(() => window.opened.length), 2);
       await page.evaluate(() => window.disposeNative());
       return;
     }
