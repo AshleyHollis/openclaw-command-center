@@ -34,6 +34,22 @@ test('service Reminder transport fails closed without a current supported servic
     expectedConfigRevision: 'sha256:before' }), { code: 'capability-unavailable' });
 });
 
+test('service Reminder transport reports the native locked revision conflict', async () => {
+  const cron = {
+    getWithRevision() {},
+    async updateWithRevision() {
+      throw Object.assign(new Error('fictional stale revision'), {
+        name: 'CronJobConfigRevisionConflictError', actualConfigRevision: 'sha256:changed'
+      });
+    }
+  };
+  const transport = createReminderServiceCronTransport({ getCron: () => cron, assertCurrent() {} });
+  await assert.rejects(transport.request('cron.update', { id: 'reminder-1', patch: { enabled: false },
+    expectedConfigRevision: 'sha256:before' }), {
+    code: 'conflict', currentRevision: 'sha256:changed', expectedRevision: 'sha256:before'
+  });
+});
+
 test('service Reminder transport rejects a scheduler replacement during a read', async () => {
   let release;
   let entered;
