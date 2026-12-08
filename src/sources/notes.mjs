@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, linkSync, lstatSync, readFileSync, openSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, lstatSync, readFileSync, openSync, realpathSync } from 'node:fs';
 import { assertAcceptedChatNote } from '../open-loops/accepted-chat-scope.mjs';
 import { link, mkdir, open, readdir, rename, rmdir, writeFile, lstat, unlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -325,13 +325,12 @@ export class NoteAdapter {
       descriptors.push(fd);
       const stat = fstatSync(fd);
       if (!stat.isFile()) throw sourceError('unsafe-path', 'A Note must be a regular file.');
-      if (stat.nlink !== 1) {
-        // The durable Note writer retains its staging hard link as recovery proof.
-        // Every additional link must be owned by the current folder binding.
-        const aliases = await this.recovery.knownAliases(stat);
-        if (aliases.has(path.join(root, ...note.path.split('/'))) || aliases.size + 1 !== stat.nlink) {
-          throw sourceError('unsafe-path', 'The Note has an unproven hard link.');
-        }
+      // The durable Note writer retains its staging hard link as recovery proof.
+      // Every additional link must be owned by the current folder binding.
+      const notePath = path.join(root, ...note.path.split('/'));
+      const aliases = stat.nlink === 1 ? [] : [...await this.recovery.knownAliases(stat)];
+      if (aliases.includes(notePath) || aliases.length + 1 !== stat.nlink) {
+        throw sourceError('unsafe-path', 'The Note has an unproven hard link.');
       }
       if (revisionForBytes(readFileSync(fd)) !== note.revision) throw sourceError('conflict', 'The Note changed before recall publication.');
       const markerPath = this.descriptorPath({ fd: this.rootDescriptor }, '.command-center-folder-identity');
@@ -353,8 +352,13 @@ export class NoteAdapter {
           const named = lstatSync(component.namedPath);
           if (!named.isDirectory() || named.isSymbolicLink() || !sameIdentity(component.stat, named) || component.stat.mode !== named.mode || component.stat.uid !== named.uid || component.stat.gid !== named.gid || component.stat.ctimeMs !== named.ctimeMs) throw sourceError('source-recovery', 'The recall directory was replaced.');
         }
-        const named = lstatSync(path.join(root, ...note.path.split('/')));
+        const named = lstatSync(notePath);
         if (!sameStat(stat, fstatSync(fd)) || !sameStat(stat, named) || named.isSymbolicLink()) throw sourceError('conflict', 'The recall Note changed.');
+        try {
+          for (const alias of aliases) {
+            if (realpathSync(alias) !== alias || !sameStat(stat, lstatSync(alias))) throw new Error('changed');
+          }
+        } catch { throw sourceError('source-recovery', 'A retained Note recovery link changed before commit.'); }
         if (!sameStat(markerStat, fstatSync(markerFd)) || !sameStat(markerStat, lstatSync(markerPath))) throw sourceError('source-recovery', 'The recall folder witness changed.');
       };
       await parent.handle.close();
