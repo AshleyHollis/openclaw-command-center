@@ -798,6 +798,7 @@ export class NoteAdapter {
       await this.assertChainStable(parent.chain);
       if (!sameIdentity(sourceStat, await lstat(parent.target))) throw sourceError('conflict', 'The Note identity changed before its recovery claim was prepared.');
       recoveryRecord = await this.recovery.prepare({ input, operation: 'edit', root, sourceParent: parent, sourceStat, claim, temporary, temporaryStat, sourceReference });
+      input.assertPublication?.();
       await rename(parent.target, claim);
       claimed = true;
       claimStat = await lstat(claim);

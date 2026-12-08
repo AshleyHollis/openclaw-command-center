@@ -5,6 +5,7 @@ import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { readPoolLog } from '../../src/native-ui/pool-log-format.mjs';
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { requestAuthenticatedGateway } from './real-host-runtime.mjs';
+import { openTopicDetails } from './native-topic-workspace.mjs';
 
 const routineTitle = 'Check fictional pool water';
 const amountText = 'Fictional pool product · 1.5 mL';
@@ -122,6 +123,7 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   const replay = await gateway(world, signal, 'workboard.cards.list');
   assert.deepEqual(replay.cards.map(({ id, status, runId }) => ({ id, status, runId })),
     [{ id: card.id, status: 'todo', runId: undefined }]);
+  await openTopicDetails(nativePage);
   await nativePage.getByRole('button', { name: fixture.linkedConversation.label, exact: true }).click(deadline);
   await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key,
     fixture.linkedConversation.key, deadline);

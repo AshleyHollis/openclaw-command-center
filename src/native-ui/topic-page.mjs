@@ -748,7 +748,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         handledSourceRequest = requestedKey;
         const matches = typeof currentNoteReference === 'string' && currentNoteReference.trim() && currentNoteReference.length <= 500
           ? catalogAllNotes.filter(note => note.sourceReference?.topicId === topicId && note.sourceReference.referenceId === currentNoteReference && sourceKindFor(note) === 'note') : [];
-        if (matches.length === 1) await openNote(matches[0]);
+        if (matches.length === 1) await openNote(matches[0], { userInitiated: true });
         else status.textContent = poolLogReference === undefined ? 'The routine’s Note is unavailable in this Topic.' : 'The linked Pool Log Note is unavailable in this Topic.';
         return;
       }
@@ -868,19 +868,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       || source.searchParams.get('p.poolLogEntryId') !== entry.id || source.searchParams.get('p.poolLogSourceReferenceId') !== descriptor.referenceId) {
       throw new Error('The host did not provide a valid link to this Pool Log entry.');
     }
-    const identity = JSON.stringify([descriptor.topicId, descriptor.referenceId, entry.id]);
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
-    const idempotencyKey = `command-center:pool-restock:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`;
-    const observed = { ...descriptor };
-    const currentNote = await readNativeNote({ signal, request: (method, params) => host.request(method, params) }, observed);
-    if (!available() || observed.observedRevision !== descriptor.observedRevision
-      || !readPoolLog(currentNote.text)?.entries.some(item => item.id === entry.id && item.additions.length)) throw new Error('The selected Pool Log entry is unavailable.');
-    const title = 'Restock pool supplies';
+    const input = { schemaVersion: 1, topicId: descriptor.topicId, referenceId: descriptor.referenceId, path: descriptor.path,
+      expectedRevision: descriptor.observedRevision, poolLogEntryId: entry.id, sourceUrl: source.href };
     let timeout;
     try {
       const expiry = new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Workboard confirmation timed out.')), 30_000); });
-      const response = await Promise.race([expiry, host.request('workboard.cards.create', { title, status: 'todo', sourceUrl: source.href, idempotencyKey })]);
-      if (typeof response?.card?.id !== 'string' || !response.card.id || response.card.sourceUrl !== source.href) {
+      const response = await Promise.race([expiry, host.request('command-center.v1.pool-log.restock', input)]);
+      if (typeof response?.result?.cardId !== 'string' || !response.result.cardId) {
         throw new Error('Workboard did not confirm the linked card. Try the same action again to check.');
       }
     } finally { clearTimeout(timeout); }
@@ -970,7 +964,11 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const requested = sourceRequest(activeContext.props);
     const selectedEvidence = selected && requested?.path === selected.path &&
       requested.referenceId === selected.referenceId && requested.evidenceSourceVersion === selected.observedRevision;
-    setFilesVisible(!compact || !selected || (initialLayout && !selectedEvidence));
+    const selectedPoolLog = selected && (
+      activeContext.props?.routineSourceReferenceId === selected.referenceId ||
+      activeContext.props?.poolLogSourceReferenceId === selected.referenceId
+    );
+    setFilesVisible(!compact || !selected || (initialLayout && !selectedEvidence && !selectedPoolLog));
     if (movingFocus) toggleFiles.focus({ preventScroll: true });
   });
   resize.observe(notesWorkspace);

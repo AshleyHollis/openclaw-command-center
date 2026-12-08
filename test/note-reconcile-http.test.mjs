@@ -71,6 +71,39 @@ test('the admitted Pool Log save preserves surrounding Markdown and reconciles o
   }, { original, poolLog: true });
 });
 
+test('restock rechecks the exact treatment at native commit and replays one card', { skip: process.platform !== 'linux' }, () => {
+  const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'treatment',
+    additions: [{ product: 'Fictional product', amount: 1.25, unit: 'mL' }] };
+  const original = writePoolLogEntry('# Fictional pool\n\n```pool-log\n```\n', entry);
+  return fixture(async ({ input, service, root }) => {
+    const source = new URL('https://fictional.example/plugin');
+    for (const [key, value] of Object.entries({ plugin: 'command-center', id: 'topic',
+      'p.topicId': input.topicId, 'p.poolLogSourceReferenceId': input.referenceId, 'p.poolLogEntryId': entry.id })) {
+      source.searchParams.set(key, value);
+    }
+    const args = { topicId: input.topicId, referenceId: input.referenceId, path: input.path,
+      expectedRevision: input.expectedRevision, poolLogEntryId: entry.id, sourceUrl: source.href };
+    const cards = new Map();
+    let beforeCommit = async () => {};
+    const runtime = { canWrite: true, assertCurrent() {}, async nativeRequest(method, params, { assertCurrent }) {
+      assert.equal(method, 'workboard.cards.create');
+      await beforeCommit();
+      assertCurrent();
+      if (!cards.has(params.idempotencyKey)) cards.set(params.idempotencyKey, { id: randomUUID(), sourceUrl: params.sourceUrl });
+      return { card: cards.get(params.idempotencyKey) };
+    } };
+    const target = path.join(root, input.path);
+    beforeCommit = () => writeFile(target, original.replace('Fictional pool', 'Edited pool'));
+    await assert.rejects(service.poolLogRestock(args, runtime), { code: 'conflict' });
+    assert.equal(cards.size, 0);
+    await writeFile(target, original);
+    beforeCommit = async () => {};
+    const first = await service.poolLogRestock(args, runtime);
+    assert.deepEqual(await service.poolLogRestock(args, runtime), first);
+    assert.equal(cards.size, 1);
+  }, { original, poolLog: true });
+});
+
 test('reconcile-only classifies an unsubmitted save without writing it', { skip: process.platform !== 'linux' }, () => fixture(async ({ input, post, root, metadata }) => {
   const before = await stat(path.join(root, input.path));
   const response = await post({ ...input, action: 'notes.edit.reconcile' });

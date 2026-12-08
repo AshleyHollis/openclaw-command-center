@@ -57,7 +57,8 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.open-loops.renovation-stage-prerequisites',
     'command-center.v1.open-loops.renovation-decision-conflict',
     'command-center.v1.open-loops.renovation-decision-revise',
-    'command-center.v1.briefings.set-read', 'command-center.v1.routines.decide'
+    'command-center.v1.briefings.set-read', 'command-center.v1.routines.decide',
+    ...(FIRST_LIVE_FEATURES.poolLogWrite ? ['command-center.v1.pool-log.restock'] : [])
   ]),
   topicAction: Object.freeze(['documents.attachments.list', 'documents.attachment.review', 'documents.attachment.prepare', 'documents.attachment.file', 'documents.attachment.check', 'documents.attachment.reopen', 'conversations.create', 'conversations.creation.inspect', 'conversations.creation.reconcile', 'conversations.creation.acknowledge', ...(FIRST_LIVE_FEATURES.poolLogWrite ? ['notes.pool-log.edit', 'notes.pool-log.edit.reconcile'] : [])])
 });

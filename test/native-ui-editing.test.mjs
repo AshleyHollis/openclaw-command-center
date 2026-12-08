@@ -48,10 +48,10 @@ async function fixture(run, { viewport } = {}) {
         } },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
-          if (method === 'workboard.cards.create') {
-            const card = window.workboard[params.idempotencyKey] ??= { ...params, id: 'fictional-card-id' };
+          if (method === 'command-center.v1.pool-log.restock') {
+            const card = window.workboard[params.poolLogEntryId] ??= { ...params, status: 'todo', id: 'fictional-card-id' };
             if (window.loseWorkboardAck) { window.loseWorkboardAck = false; throw new Error('Fictional lost Workboard response'); }
-            return { card };
+            return { result: { cardId: card.id } };
           }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('sessions.create')) {
@@ -178,6 +178,7 @@ test('a routine opens the exact Pool Log Note and keeps general Note authoring u
 }));
 
 test('a phone Pool Log records a check, backdates two additions, and reconciles a correction without replay', () => fixture(async page => {
+  await page.getByRole('heading', { name: 'Fictional project' }).waitFor();
   await page.evaluate(() => {
     window.notes[0].text = '# Pool\n\n```pool-log\n```\n';
     window.linkedConversationTitle = 'Pool — replace the chlorinator';
@@ -227,15 +228,16 @@ test('a phone Pool Log records a check, backdates two additions, and reconciles 
   await history.getByText('Workboard did not confirm the to-do. You can retry this same entry.').waitFor();
   await restock.click();
   await history.getByText('Linked restock to-do is in Workboard.').waitFor();
-  const workboard = await page.evaluate(() => ({ cards: Object.values(window.workboard), requests: window.requests.filter(request => request.method.startsWith('workboard.')) }));
+  const workboard = await page.evaluate(() => ({ cards: Object.values(window.workboard), requests: window.requests.filter(request => request.method.endsWith('pool-log.restock')) }));
   assert.equal(workboard.cards.length, 1);
   assert.equal(workboard.cards[0].status, 'todo');
-  assert.deepEqual(workboard.requests, [{ method: 'workboard.cards.create', params: workboard.requests[0].params }, workboard.requests[0]]);
+  assert.deepEqual(workboard.requests, [{ method: 'command-center.v1.pool-log.restock', params: workboard.requests[0].params }, workboard.requests[0]]);
   const sourceParams = Object.fromEntries([...new URL(workboard.cards[0].sourceUrl).searchParams].map(([key, value]) => [key.slice(2), value]));
   assert.equal(sourceParams.poolLogEntryId, posts[2].poolLogEntryId);
   await page.evaluate(params => window.navigate('topic', params), sourceParams);
   await history.getByText('Linked entry').waitFor();
   await history.getByText('Fictional acid · 1.5 mL').waitFor();
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Pool — replace the chlorinator' }).click();
   await page.waitForFunction(() => window.opened.length > 0);
   assert.ok(await page.evaluate(() => window.requests.some(request => request.method.endsWith('sessions.resolve-native') && request.params.referenceId === 'session:new' && request.params.expectedSessionId === 'new-session')));

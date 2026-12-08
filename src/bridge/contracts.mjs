@@ -130,7 +130,8 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.open-loops.renovation-decision-conflict',
   'command-center.v1.open-loops.renovation-decision-revise',
   'command-center.v1.briefings.set-read',
-  'command-center.v1.routines.decide'
+  'command-center.v1.routines.decide',
+  'command-center.v1.pool-log.restock'
 ]);
 
 // The pinned host protects Cron mutations with operator.admin. These bridge
@@ -165,6 +166,7 @@ const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dep
 
 function parameterSchema(field, method) {
   if (field === 'selection' && method === 'command-center.v1.documents.attachment.action') return Object.freeze({ type: 'object' });
+  if (field === 'poolLogEntryId' || field === 'sourceUrl') return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'planId') return Object.freeze({ type: 'string', minLength: 1 });
   if (NOTE_PROPOSAL_METHODS.includes(method) && NOTE_PROPOSAL_PARAMS[field]) return NOTE_PROPOSAL_PARAMS[field];
   if (field === 'expectedUpdatedAt' || field === 'offsetMinutes') return Object.freeze({ type: 'number' });
@@ -202,6 +204,7 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method === 'command-center.v1.pool-log.restock') return Object.freeze({ type: 'object', additionalProperties: false, properties: { cardId: { type: 'string' } }, required: ['cardId'] });
   if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) return Object.freeze({
     type: 'object', additionalProperties: false,
     properties: {
@@ -543,6 +546,7 @@ const required = Object.freeze({
   'command-center.v1.dashboard.get': ['activityOffset', 'activityLimit'],
   'command-center.v1.briefings.set-read': ['editionId', 'read'],
   'command-center.v1.routines.decide': ['routineId', 'occurrenceDate', 'expectedRevision', 'action'],
+  'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
   'command-center.v1.open-loops.list': [],
   'command-center.v1.open-loops.get': ['loopId'],
   'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title', 'logicalOperationId'],
@@ -655,6 +659,7 @@ const fields = Object.freeze({
   'command-center.v1.dashboard.get': ['activityOffset', 'activityLimit'],
   'command-center.v1.briefings.set-read': ['editionId', 'read'],
   'command-center.v1.routines.decide': ['routineId', 'occurrenceDate', 'expectedRevision', 'action', 'until'],
+  'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
   'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor'],
   'command-center.v1.open-loops.get': ['loopId'],
   'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title'],

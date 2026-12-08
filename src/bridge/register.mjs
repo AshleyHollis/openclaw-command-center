@@ -274,6 +274,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
   'command-center.v1.routines.decide': (service, params) => service.routineDecide(params),
+  'command-center.v1.pool-log.restock': (service, params, runtime) => service.poolLogRestock(params, runtime),
   'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
   'command-center.v1.open-loops.get': (service, params) => service.openLoopsGet(params),
   'command-center.v1.open-loops.capture': (service, params) => service.openLoopsCapture(params),
@@ -366,7 +367,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             assertCurrent: () => { authority.assertCurrent(); sessionMutationCommitGuard?.();
               if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'Note proposal authority is no longer current.'); } } };
         }
-        if (method.startsWith('command-center.v1.bill-actions.') || method.startsWith('command-center.v1.conversation-plans.') || method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions) {
+        if (method === 'command-center.v1.pool-log.restock' || method.startsWith('command-center.v1.bill-actions.') || method.startsWith('command-center.v1.conversation-plans.') || method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {
             authority.assertCurrent();
