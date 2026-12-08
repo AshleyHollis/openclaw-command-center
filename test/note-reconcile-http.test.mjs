@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm, rename } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, stat, rm, rename, link } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -76,7 +76,7 @@ test('the admitted Pool Log save preserves surrounding Markdown and reconciles o
 test('the compact native Pool Log command changes one entry and recovers the exact revision', { skip: process.platform !== 'linux' }, () => {
   const original = '# Fictional pool\n\n```pool-log\n```\n' + 'Fictional prose.\n'.repeat(60000);
   return fixture(async ({ input, service, root }) => {
-    const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'check', additions: [] };
+    const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'treatment', additions: [{ product: 'Fictional product', amount: 1.25, unit: 'mL' }] };
     const expected = writePoolLogEntry(original, entry);
     const { action: _action, contentBase64: _content, ...fields } = input;
     const command = { ...fields, poolLogEntry: entry, contentRevision: revisionForBytes(Buffer.from(expected)) };
@@ -101,6 +101,23 @@ test('the compact native Pool Log command changes one entry and recovers the exa
     assert.equal(await readFile(target, 'utf8'), expected);
     assert.deepEqual(await invokeBridgeMethod(service, method + '.reconcile', command, null, null, runtime),
       { ...result, action: 'notes.pool-log.edit.reconcile' });
+    assert.ok((await stat(target)).nlink > 1);
+    const source = new URL('https://fictional.example/plugin');
+    for (const [key, value] of Object.entries({ plugin: 'command-center', id: 'topic', 'p.topicId': input.topicId,
+      'p.poolLogSourceReferenceId': input.referenceId, 'p.poolLogEntryId': entry.id })) source.searchParams.set(key, value);
+    const restock = { schemaVersion: 1, topicId: input.topicId, referenceId: input.referenceId, path: input.path,
+      expectedRevision: result.revision, poolLogEntryId: entry.id, sourceUrl: source.href, logicalOperationId: entry.id };
+    const requests = [];
+    const cardId = randomUUID();
+    const workboard = { ...runtime, canWrite: true, async nativeRequest(method, params, { assertCurrent }) {
+      assertCurrent();
+      requests.push(method);
+      return { card: { id: cardId, sourceUrl: params.sourceUrl } };
+    } };
+    assert.deepEqual(await invokeBridgeMethod(service, 'command-center.v1.pool-log.restock', restock, null, null, workboard), { cardId });
+    await link(target, path.join(path.dirname(root), 'foreign-alias.md'));
+    await assert.rejects(invokeBridgeMethod(service, 'command-center.v1.pool-log.restock', restock, null, null, workboard), { code: 'unsafe-path' });
+    assert.deepEqual(requests, ['workboard.cards.create']);
   }, { original, poolLog: true });
 });
 

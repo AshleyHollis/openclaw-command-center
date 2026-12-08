@@ -324,7 +324,16 @@ export class NoteAdapter {
       const fd = openSync(parent.target, constants.O_RDONLY | constants.O_NOFOLLOW);
       descriptors.push(fd);
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || revisionForBytes(readFileSync(fd)) !== note.revision) throw sourceError('conflict', 'The Note changed before recall publication.');
+      if (!stat.isFile()) throw sourceError('unsafe-path', 'A Note must be a regular file.');
+      if (stat.nlink !== 1) {
+        // The durable Note writer retains its staging hard link as recovery proof.
+        // Every additional link must be owned by the current folder binding.
+        const aliases = await this.recovery.knownAliases(stat);
+        if (aliases.has(path.join(root, ...note.path.split('/'))) || aliases.size + 1 !== stat.nlink) {
+          throw sourceError('unsafe-path', 'The Note has an unproven hard link.');
+        }
+      }
+      if (revisionForBytes(readFileSync(fd)) !== note.revision) throw sourceError('conflict', 'The Note changed before recall publication.');
       const markerPath = this.descriptorPath({ fd: this.rootDescriptor }, '.command-center-folder-identity');
       const markerFd = openSync(markerPath, constants.O_RDONLY | constants.O_NOFOLLOW);
       descriptors.push(markerFd);
@@ -345,7 +354,7 @@ export class NoteAdapter {
           if (!named.isDirectory() || named.isSymbolicLink() || !sameIdentity(component.stat, named) || component.stat.mode !== named.mode || component.stat.uid !== named.uid || component.stat.gid !== named.gid || component.stat.ctimeMs !== named.ctimeMs) throw sourceError('source-recovery', 'The recall directory was replaced.');
         }
         const named = lstatSync(path.join(root, ...note.path.split('/')));
-        if (!sameStat(stat, fstatSync(fd)) || !sameStat(stat, named) || named.isSymbolicLink() || named.nlink !== 1) throw sourceError('conflict', 'The recall Note changed.');
+        if (!sameStat(stat, fstatSync(fd)) || !sameStat(stat, named) || named.isSymbolicLink()) throw sourceError('conflict', 'The recall Note changed.');
         if (!sameStat(markerStat, fstatSync(markerFd)) || !sameStat(markerStat, lstatSync(markerPath))) throw sourceError('source-recovery', 'The recall folder witness changed.');
       };
       await parent.handle.close();
