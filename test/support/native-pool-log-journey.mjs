@@ -62,7 +62,8 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
         if (frame.type === 'res' && frame.id === faultRequestId) {
           applyStatus = frame.ok && frame.payload?.status === 'applied' ? 200 : 409;
           faultRequestId = undefined;
-          client.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: {} }));
+          client.send(JSON.stringify({ type: 'res', id: frame.id, ok: false,
+            error: { code: 'unauthenticated', message: 'Fictional connection authority ended after commit.' } }));
           return;
         }
       }
@@ -112,7 +113,7 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   faultPending = true;
   await submit.click(deadline);
   await nativePage.getByRole('button', { name: 'Check save outcome' }).click(deadline);
-  await history.getByText('Fictional pool product · 2 mL', { exact: true }).waitFor(deadline);
+  await history.getByText('Fictional pool product \u00b7 2 mL', { exact: true }).waitFor(deadline);
   assert.equal(applyStatus, 200);
   const entries = await readEntries();
   assert.equal(entries.length, 2);

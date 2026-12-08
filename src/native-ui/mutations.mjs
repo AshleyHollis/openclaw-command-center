@@ -117,7 +117,7 @@ async function nativePoolLogMutation(host, input, signal, reconcile) {
   try {
     receipt = await host.request(method, params);
   } catch (error) {
-    if (['conflict', 'invalid-request', 'intent-mismatch', 'unauthenticated'].includes(error.code)) {
+    if (['conflict', 'invalid-request', 'intent-mismatch'].includes(error.code)) {
       const message = error.code === 'conflict'
         ? 'Newer authoritative state conflicts with this draft. Reload the authoritative Note before trying again.'
         : 'The Pool Log action was refused.';
