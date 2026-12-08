@@ -331,7 +331,7 @@ export class NoteAdapter {
       readFileSync(markerFd);
       const rootRevision = this.rootObservedRevision;
       const locatorVersion = this.rootLocatorVersion;
-      const rootStat = this.rootStat;
+      const rootStat = fstatSync(this.rootDescriptor);
       const assertCurrent = () => {
         if (closed) throw sourceError('source-recovery', 'The Note recall lease ended.');
         this.assertCurrentRoot(root);

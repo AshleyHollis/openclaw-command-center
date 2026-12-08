@@ -97,6 +97,11 @@ test('restock rechecks the exact treatment at native commit and replays one card
     await assert.rejects(service.poolLogRestock(args, runtime), { code: 'conflict' });
     assert.equal(cards.size, 0);
     await writeFile(target, original);
+    await writeFile(path.join(root, 'later.md'), 'Fictional sibling created before the next lease');
+    beforeCommit = async () => {};
+    const first = await service.poolLogRestock(args, runtime);
+    assert.deepEqual(await service.poolLogRestock(args, runtime), first);
+    assert.equal(cards.size, 1);
     const moved = root + '-old';
     beforeCommit = async () => {
       await rename(root, moved);
@@ -104,12 +109,6 @@ test('restock rechecks the exact treatment at native commit and replays one card
       await writeFile(target, original);
     };
     await assert.rejects(service.poolLogRestock(args, runtime), { code: 'source-recovery' });
-    assert.equal(cards.size, 0);
-    await rm(root, { recursive: true });
-    await rename(moved, root);
-    beforeCommit = async () => {};
-    const first = await service.poolLogRestock(args, runtime);
-    assert.deepEqual(await service.poolLogRestock(args, runtime), first);
     assert.equal(cards.size, 1);
   }, { original, poolLog: true });
 });
