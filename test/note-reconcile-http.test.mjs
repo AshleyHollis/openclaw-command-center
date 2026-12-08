@@ -12,6 +12,8 @@ import { createTopicPageActionsHandler } from '../src/topics/page-http.mjs';
 import { enrollNoteFolderIdentity } from '../src/sources/note-folder-identity.mjs';
 import { installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
 import { assertFirstLiveTopicAction } from '../src/release-scope.mjs';
+import { revisionForBytes } from '../src/sources/reference.mjs';
+import { invokeBridgeMethod } from '../src/bridge/register.mjs';
 import { readPoolLog, writePoolLogEntry } from '../src/native-ui/pool-log-format.mjs';
 
 const releaseHostFileAccessFixture = installHostFileAccessFixture();
@@ -71,6 +73,28 @@ test('the admitted Pool Log save preserves surrounding Markdown and reconciles o
   }, { original, poolLog: true });
 });
 
+test('the compact native Pool Log command changes one entry and recovers the exact revision', { skip: process.platform !== 'linux' }, () => {
+  const original = '# Fictional pool\n\n```pool-log\n```\n' + 'Fictional prose.\n'.repeat(60000);
+  return fixture(async ({ input, service, root }) => {
+    const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'check', additions: [] };
+    const expected = writePoolLogEntry(original, entry);
+    const { action: _action, contentBase64: _content, ...fields } = input;
+    const command = { ...fields, poolLogEntry: entry, contentRevision: revisionForBytes(Buffer.from(expected)) };
+    const runtime = { assertCurrent() {} };
+    const target = path.join(root, input.path);
+    assert.ok(Buffer.byteLength(JSON.stringify(command)) < 1024);
+    const method = 'command-center.v1.pool-log.edit';
+    await assert.rejects(invokeBridgeMethod(service, method, { ...command, contentRevision: 'sha256:' + '0'.repeat(64) }, null, null, runtime),
+      { code: 'invalid-request' });
+    assert.equal(await readFile(target, 'utf8'), original);
+    const result = await invokeBridgeMethod(service, method, command, null, null, runtime);
+    assert.equal(result.revision, command.contentRevision);
+    assert.equal(await readFile(target, 'utf8'), expected);
+    assert.deepEqual(await invokeBridgeMethod(service, method + '.reconcile', command, null, null, runtime),
+      { ...result, action: 'notes.pool-log.edit.reconcile' });
+  }, { original, poolLog: true });
+});
+
 test('restock rechecks the exact treatment at native commit and replays one card', { skip: process.platform !== 'linux' }, () => {
   const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'treatment',
     additions: [{ product: 'Fictional product', amount: 1.25, unit: 'mL' }] };
@@ -81,8 +105,9 @@ test('restock rechecks the exact treatment at native commit and replays one card
       'p.topicId': input.topicId, 'p.poolLogSourceReferenceId': input.referenceId, 'p.poolLogEntryId': entry.id })) {
       source.searchParams.set(key, value);
     }
-    const args = { topicId: input.topicId, referenceId: input.referenceId, path: input.path,
-      expectedRevision: input.expectedRevision, poolLogEntryId: entry.id, sourceUrl: source.href };
+    const args = { schemaVersion: 1, topicId: input.topicId, referenceId: input.referenceId, path: input.path,
+      expectedRevision: input.expectedRevision, poolLogEntryId: entry.id, sourceUrl: source.href, logicalOperationId: entry.id };
+    const restock = runtime => invokeBridgeMethod(service, 'command-center.v1.pool-log.restock', args, null, null, runtime);
     const cards = new Map();
     let beforeCommit = async () => {};
     const runtime = { canWrite: true, assertCurrent() {}, async nativeRequest(method, params, { assertCurrent }) {
@@ -94,13 +119,13 @@ test('restock rechecks the exact treatment at native commit and replays one card
     } };
     const target = path.join(root, input.path);
     beforeCommit = () => writeFile(target, original.replace('Fictional pool', 'Edited pool'));
-    await assert.rejects(service.poolLogRestock(args, runtime), { code: 'conflict' });
+    await assert.rejects(restock(runtime), { code: 'conflict' });
     assert.equal(cards.size, 0);
     await writeFile(target, original);
     await writeFile(path.join(root, 'later.md'), 'Fictional sibling created before the next lease');
     beforeCommit = async () => {};
-    const first = await service.poolLogRestock(args, runtime);
-    assert.deepEqual(await service.poolLogRestock(args, runtime), first);
+    const first = await restock(runtime);
+    assert.deepEqual(await restock(runtime), first);
     assert.equal(cards.size, 1);
     const moved = root + '-old';
     beforeCommit = async () => {
@@ -108,7 +133,7 @@ test('restock rechecks the exact treatment at native commit and replays one card
       await mkdir(root);
       await writeFile(target, original);
     };
-    await assert.rejects(service.poolLogRestock(args, runtime), { code: 'source-recovery' });
+    await assert.rejects(restock(runtime), { code: 'source-recovery' });
     assert.equal(cards.size, 1);
   }, { original, poolLog: true });
 });

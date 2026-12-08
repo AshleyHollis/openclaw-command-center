@@ -9,7 +9,6 @@ import { openTopicDetails } from './native-topic-workspace.mjs';
 
 const routineTitle = 'Check fictional pool water';
 const amountText = 'Fictional pool product · 1.5 mL';
-const topicActions = '/plugins/command-center/api/topic/actions';
 const deadline = { timeout: 30_000 };
 
 async function gateway(world, signal, method, params = {}) {
@@ -42,10 +41,40 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   const routine = nativePage.locator('[data-routine-occurrence]').filter({ hasText: routineTitle });
   const dashboardUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'attention',
     fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
+  let faultPending = false;
+  let faultRequestId;
+  let applyStatus;
+  await page.routeWebSocket(url => url.host === new URL(world.gateway.url).host, client => {
+    const gatewaySocket = client.connectToServer();
+    client.onMessage(message => {
+      if (faultPending && typeof message === 'string') {
+        const frame = JSON.parse(message);
+        if (frame.method === 'command-center.v1.pool-log.edit') {
+          faultRequestId = frame.id;
+          faultPending = false;
+        }
+      }
+      gatewaySocket.send(message);
+    });
+    gatewaySocket.onMessage(message => {
+      if (faultRequestId && typeof message === 'string') {
+        const frame = JSON.parse(message);
+        if (frame.type === 'res' && frame.id === faultRequestId) {
+          applyStatus = frame.ok && frame.payload?.status === 'applied' ? 200 : 409;
+          faultRequestId = undefined;
+          client.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: {} }));
+          return;
+        }
+      }
+      client.send(message);
+    });
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(dashboardUrl, { waitUntil: 'domcontentloaded', ...deadline });
   await routine.getByRole('button', { name: 'Open source' }).click(deadline);
-  await openForm.click(deadline);
+  await openForm.click(deadline).catch(async error => {
+    throw new Error('The installed Pool Log form did not open. Visible plugin text: ' + (await nativePage.innerText()).slice(0, 1200), { cause: error });
+  });
   assert.equal(await history.getByLabel('Water was checked').isChecked(), true);
   await submit.click(deadline);
   await history.getByText('Check — no treatment').waitFor(deadline);
@@ -80,21 +109,10 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   await nativePage.getByText('Externally updated fictional equipment details.', { exact: true }).waitFor(deadline);
   await history.getByRole('button', { name: /Correct entry from/ }).last().click();
   await history.getByLabel('Amount').fill('2');
-  let applyStatus;
-  const fault = async route => {
-    const submitted = route.request().postDataJSON();
-    if (applyStatus !== undefined || submitted?.action !== 'notes.pool-log.edit') return route.fallback();
-    const response = await route.fetch({ maxRedirects: 0 });
-    applyStatus = response.status();
-    await route.abort('connectionreset');
-  };
-  const actionsUrl = new URL(topicActions, world.gateway.url).href;
-  await page.route(actionsUrl, fault);
-  try {
-    await submit.click(deadline);
-    await nativePage.getByRole('button', { name: 'Check save outcome' }).click(deadline);
-    await history.getByText('Fictional pool product · 2 mL', { exact: true }).waitFor(deadline);
-  } finally { await page.unroute(actionsUrl, fault); }
+  faultPending = true;
+  await submit.click(deadline);
+  await nativePage.getByRole('button', { name: 'Check save outcome' }).click(deadline);
+  await history.getByText('Fictional pool product � 2 mL', { exact: true }).waitFor(deadline);
   assert.equal(applyStatus, 200);
   const entries = await readEntries();
   assert.equal(entries.length, 2);

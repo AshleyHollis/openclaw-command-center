@@ -8,7 +8,7 @@ import { createAnalysisAdapter } from './analysis.mjs';
 import { createAttentionAdapter } from './attention.mjs';
 import { capabilityDiagnostics, normalizeSourceCapabilities, requireCapability } from './capabilities.mjs';
 import { sourceError, assertNoUnexpectedKeys } from './errors.mjs';
-import { effectiveSourceLocator, intentDigest as digestIntent } from './reference.mjs';
+import { effectiveSourceLocator, intentDigest as digestIntent, revisionForBytes } from './reference.mjs';
 import { createMutationCoordinator } from './mutation-coordinator.mjs';
 import { createNoteAdapter } from './notes.mjs';
 import { readNoteFolderIdentity } from './note-folder-identity.mjs';
@@ -373,7 +373,7 @@ export class AuthoritativeSourceService {
     }
     if (service.notes.recovery && !service.notes.recovery.owned) return service.notes.recovery.run(() => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked, assertCurrent }));
     this.assertExactNoteReference(input, { create: method === 'create' });
-    if (poolLog && !reconcileOnly && !priorPoolOperation) {
+    const poolText = async () => {
       const current = await service.notes.read({ path: input.path });
       if (current.revision !== input.expectedRevision) {
         throw sourceError('conflict', 'The Pool Log or its Topic changed before saving.');
@@ -381,15 +381,22 @@ export class AuthoritativeSourceService {
       assertPoolTopic();
       this.assertExactNoteReference(input);
       try {
-        const entry = readPoolLog(input.text)?.entries.find(item => item.id === input.poolLogEntryId);
-        if (!entry || writePoolLogEntry(current.text, entry) !== input.text) throw new Error();
+        const compact = input.poolLogEntry !== undefined;
+        const entry = compact ? input.poolLogEntry : readPoolLog(input.text)?.entries.find(item => item.id === input.poolLogEntryId);
+        if (!entry) throw new Error();
+        const after = writePoolLogEntry(current.text, entry);
+        if (compact ? revisionForBytes(Buffer.from(after)) !== input.contentRevision : after !== input.text) throw new Error();
+        return after;
       } catch {
         throw sourceError('invalid-request', 'Only one entry in an existing Pool Log can be changed.');
       }
-    }
-    const execute = () => {
+    };
+    const verifiedText = poolLog && !reconcileOnly && !priorPoolOperation ? await poolText() : undefined;
+    const execute = async () => {
       if (method === 'create') assertAcceptedChatNote(this.metadata, input);
-      return service.notes[method]({ ...adapterInput(input), ...(poolLog ? { assertPublication: assertPoolTopic } : {}) });
+      const compact = poolLog && input.poolLogEntry !== undefined;
+      return service.notes[method]({ ...adapterInput(input), ...(compact ? { text: verifiedText ?? await poolText() } : {}),
+        ...(poolLog ? { assertPublication: assertPoolTopic } : {}) });
     };
     if (!this.coordinator) {
       if (reconcileOnly) throw sourceError('unknown', 'The durable mutation coordinator is unavailable.');
@@ -548,6 +555,22 @@ export class AuthoritativeSourceService {
       }
       return { cardId: card.id };
     } finally { lease.close(); }
+  }
+  async poolLogNativeEdit(input, { assertCurrent } = {}, { reconcileOnly = false } = {}) {
+    if (typeof assertCurrent !== 'function') throw sourceError('unauthenticated', 'Pool Log write authority is required.');
+    assertCurrent();
+    const { poolLogEntry, contentRevision, topicId, path, referenceId } = input;
+    try { writePoolLogEntry('```pool-log\n```\n', poolLogEntry); }
+    catch { throw sourceError('invalid-request', 'The Pool Log entry is invalid.'); }
+    if (!/^sha256:[a-f0-9]{64}$/u.test(contentRevision)) throw sourceError('invalid-request', 'The Pool Log content revision is invalid.');
+    const receipt = await this.notesPoolLogEdit(input, { reconcileOnly, assertCurrent });
+    assertCurrent();
+    const note = receipt.value?.note ?? receipt.note;
+    if (receipt.status === 'applied' && (note?.sourceReference?.referenceId !== referenceId || note.path !== path || note.revision !== contentRevision)) {
+      throw sourceError('unknown', 'The exact Pool Log save could not be confirmed.');
+    }
+    return { status: receipt.status, action: reconcileOnly ? 'notes.pool-log.edit.reconcile' : 'notes.pool-log.edit',
+      topicId, path, referenceId, ...(note?.revision ? { revision: note.revision } : {}) };
   }
   async notesPoolLogEdit(input = {}, { reconcileOnly = false, assertCurrent } = {}) {
     const result = await this.noteMutationWithRecovery(input, 'notes.pool-log.edit', 'edit', { reconcileOnly, assertCurrent });

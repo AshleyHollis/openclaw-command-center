@@ -281,7 +281,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         fromRoutine: activeContext.props?.routineSourceReferenceId === descriptor?.referenceId,
         focusEntryId: activeContext.props?.poolLogSourceReferenceId === descriptor?.referenceId ? activeContext.props?.poolLogEntryId : undefined,
         saveEntry: FIRST_LIVE_FEATURES.poolLogWrite && !panel && descriptor && topicWritable()
-          && topicSourceAvailable(topic, 'note_folder') && host.connection.canWrite && typeof host.httpRequest === 'function'
+          && topicSourceAvailable(topic, 'note_folder') && host.connection.canWrite
           ? entry => savePoolEntry(descriptor, entry)
           : undefined,
         createFollowUp: !panel && descriptor && topicWritable() && host.connection.canWrite
@@ -514,7 +514,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     editor.readOnly = !topicWritable() || !topicSourceAvailable(topic, 'note_folder') || !readable();
     save.disabled = editor.readOnly || !host.connection.canWrite || typeof host.httpRequest !== 'function' || !!draft.operation;
     reconcile.hidden = !draft.operation?.unknown;
-    reconcile.disabled = !readable() || !host.connection.canWrite || typeof host.httpRequest !== 'function' || !!draft.operation?.attempt;
+    reconcile.disabled = !readable() || !host.connection.canWrite || (!draft.poolLog && typeof host.httpRequest !== 'function') || !!draft.operation?.attempt;
     discard.hidden = !!draft.operation || draft.text === draft.baseText;
     noteState.textContent = `${draft.baseRevision} · ${draft.text === draft.baseText ? 'saved' : 'unsaved draft'}${draft.operation ? draft.operation.checking ? ' · checking save outcome…' : draft.operation.unknown ? ` · outcome unknown (${draft.operation.input.logicalOperationId}); check save outcome` : ' · saving…' : ''}${save.disabled && !draft.operation ? ' · writing unavailable' : ''}${draft.error ? ` · ${draft.error}` : ''}`;
   }
@@ -801,21 +801,33 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }
     }
   }
-  async function saveNote({ reconcileOnly = false, poolLogEntryId } = {}) {
+  async function saveNote({ reconcileOnly = false, poolLogEntry } = {}) {
     if (!selected || !presented || !readable() || !host.connection.canWrite || (!reconcileOnly && (!topicWritable() || !topicSourceAvailable(topic, 'note_folder')))) return;
     const descriptor = { ...selected }; const key = draftKey(descriptor); const draft = drafts.get(key);
     if (!draft || (reconcileOnly ? !draft.operation?.unknown || draft.operation.attempt : draft.operation)) return;
-    const poolWrite = !!poolLogEntryId || (reconcileOnly && draft.operation.input.action === 'notes.pool-log.edit');
+    const poolWrite = !!poolLogEntry || (reconcileOnly && draft.operation.input.action === 'notes.pool-log.edit');
     if (poolWrite ? !FIRST_LIVE_FEATURES.poolLogWrite : !FIRST_LIVE_FEATURES.noteWrite) return;
     if (draft.path !== descriptor.path) { noteState.textContent = 'The Note moved while this draft was open. Source Recovery is required before saving.'; return; }
     const pending = generation;
     const focusControl = reconcileOnly ? reconcile : save;
     const restoreSaveFocus = document.activeElement === focusControl;
     try {
+      const compact = !!poolLogEntry && typeof host.httpRequest !== 'function';
+      let contentFields;
+      if (compact) {
+        const bytes = new TextEncoder().encode(draft.text);
+        if (bytes.length > 8 * 1024 * 1024 + 1) throw new Error('The Note exceeds the supported 8 MiB content limit.');
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        if (!current(pending) || !host.connection.canWrite || draftKey(selected) !== key) return;
+        const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        contentFields = { poolLogEntry, contentRevision: 'sha256:' + hex };
+      } else if (!reconcileOnly) {
+        contentFields = { contentBase64: encodeNoteText(draft.text), ...(poolWrite ? { poolLogEntryId: poolLogEntry.id } : {}) };
+      }
       const operation = reconcileOnly ? draft.operation : beginNativeNoteOperation(state, key, draft, {
         schemaVersion: 1, action: poolWrite ? 'notes.pool-log.edit' : 'notes.edit', topicId, referenceId: descriptor.referenceId,
-        path: draft.path, contentBase64: encodeNoteText(draft.text), expectedRevision: draft.baseRevision,
-        expectedTopicRevision: topic.revision, logicalOperationId: crypto.randomUUID(), ...(poolWrite ? { poolLogEntryId } : {})
+        path: draft.path, expectedRevision: draft.baseRevision,
+        expectedTopicRevision: topic.revision, logicalOperationId: crypto.randomUUID(), ...contentFields
       });
       if (restoreSaveFocus) noteState.focus();
       const settlement = settleNativeNoteOperation({ state, key, draft, operation, host, signal: AbortSignal.any([signal, writing.signal]), reconcile: reconcileOnly });
@@ -843,7 +855,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     }
   }
   async function savePoolEntry(descriptor, entry) {
-    if (selected !== descriptor || !presented || !readable() || !host.connection.canWrite || typeof host.httpRequest !== 'function'
+    if (selected !== descriptor || !presented || !readable() || !host.connection.canWrite
       || !topicWritable() || !topicSourceAvailable(topic, 'note_folder')) throw new Error('The Pool Log is no longer writable.');
     const draft = drafts.get(draftKey(descriptor));
     if (!draft?.poolLog || draft.operation || draft.text !== draft.baseText || draft.baseText !== noteText) {
@@ -852,7 +864,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const next = writePoolLogEntry(draft.baseText, entry);
     draft.text = next;
     draft.version++;
-    const receipt = await saveNote({ poolLogEntryId: entry.id });
+    const receipt = await saveNote({ poolLogEntry: entry });
     if (receipt?.status === 'applied') { content.focus(); return; }
     if (!draft.operation && draft.text === next && draft.baseText !== next) { draft.text = draft.baseText; draft.version++; showDraft(); }
     throw new Error(draft.error || 'The log entry has not been confirmed.');
@@ -869,7 +881,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       throw new Error('The host did not provide a valid link to this Pool Log entry.');
     }
     const input = { schemaVersion: 1, topicId: descriptor.topicId, referenceId: descriptor.referenceId, path: descriptor.path,
-      expectedRevision: descriptor.observedRevision, poolLogEntryId: entry.id, sourceUrl: source.href };
+      expectedRevision: descriptor.observedRevision, poolLogEntryId: entry.id, sourceUrl: source.href, logicalOperationId: entry.id };
     let timeout;
     try {
       const expiry = new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Workboard confirmation timed out.')), 30_000); });
