@@ -38,7 +38,7 @@ async function fixture(run, { viewport } = {}) {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: (text) => text,
         subscribe: (fn) => { subscribers.add(fn); return () => subscribers.delete(fn); },
         sessions: { openChat: (value) => window.opened.push(value) },
-        navigation: { pageHref: target => `/plugins/command-center/${target.id}?${new URLSearchParams(target.params)}`, openPage: (target) => {
+        navigation: { pageHref: target => `/plugins/command-center/${target.id}?${new URLSearchParams(Object.entries(target.params).map(([key, value]) => [`p.${key}`, value]))}`, openPage: (target) => {
           scope?.abort(); view?.dispose(); scope = new AbortController();
           // The real host creates a distinct authority object for each mounted view.
           const scopedHost = { ...host, signal: AbortSignal.any([lifetime.signal, scope.signal]) };
@@ -226,7 +226,7 @@ test('a phone Pool Log records a check, backdates two additions, and reconciles 
   assert.equal(workboard.cards.length, 1);
   assert.equal(workboard.cards[0].status, 'todo');
   assert.deepEqual(workboard.requests, [{ method: 'workboard.cards.create', params: workboard.requests[0].params }, workboard.requests[0]]);
-  const sourceParams = Object.fromEntries(new URL(workboard.cards[0].sourceUrl).searchParams);
+  const sourceParams = Object.fromEntries([...new URL(workboard.cards[0].sourceUrl).searchParams].map(([key, value]) => [key.slice(2), value]));
   assert.equal(sourceParams.poolLogEntryId, posts[2].poolLogEntryId);
   await page.evaluate(params => window.navigate('topic', params), sourceParams);
   await history.getByText('Linked entry').waitFor();
