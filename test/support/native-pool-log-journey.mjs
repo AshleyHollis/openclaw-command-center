@@ -44,12 +44,15 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   let faultPending = false;
   let faultRequestId;
   let applyStatus;
+  let restockRequestId;
+  let restockResponse;
   await page.routeWebSocket(url => url.host === new URL(world.gateway.url).host, client => {
     const gatewaySocket = client.connectToServer();
     client.onMessage(message => {
-      if (faultPending && typeof message === 'string') {
+      if (typeof message === 'string') {
         const frame = JSON.parse(message);
-        if (frame.method === 'command-center.v1.pool-log.edit') {
+        if (frame.method === 'command-center.v1.pool-log.restock') restockRequestId = frame.id;
+        if (faultPending && frame.method === 'command-center.v1.pool-log.edit') {
           faultRequestId = frame.id;
           faultPending = false;
         }
@@ -57,8 +60,11 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
       gatewaySocket.send(message);
     });
     gatewaySocket.onMessage(message => {
-      if (faultRequestId && typeof message === 'string') {
+      if (typeof message === 'string' && (faultRequestId || restockRequestId)) {
         const frame = JSON.parse(message);
+        if (frame.type === 'res' && frame.id === restockRequestId) {
+          restockResponse = frame.ok ? { ok: true } : { ok: false, error: frame.error };
+        }
         if (frame.type === 'res' && frame.id === faultRequestId) {
           applyStatus = frame.ok && frame.payload?.status === 'applied' ? 200 : 409;
           faultRequestId = undefined;
@@ -121,7 +127,10 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   assert.match(await readFile(target, 'utf8'), /Externally updated fictional equipment details/u);
 
   await history.getByRole('button', { name: 'Create restock to-do' }).click(deadline);
-  await history.getByText('Linked restock to-do is in Workboard.').waitFor(deadline);
+  await history.getByText('Linked restock to-do is in Workboard.').waitFor(deadline).catch(async error => {
+    const visible = await history.innerText();
+    throw new Error('Workboard acceptance failed: ' + JSON.stringify({ response: restockResponse, visible: visible.slice(0, 900) }), { cause: error });
+  });
   const { cards } = await gateway(world, signal, 'workboard.cards.list');
   assert.equal(cards.length, 1);
   const card = cards[0];
