@@ -109,7 +109,8 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   assert.equal(card.title, 'Restock pool supplies');
   assert.equal(card.status, 'todo');
   assert.equal(card.runId, undefined);
-  const source = new URL(card.sourceUrl);
+  assert.match(card.sourceUrl, /^\/plugin\?/u);
+  const source = new URL(card.sourceUrl, dashboardUrl);
   assert.equal(source.origin, new URL(world.gateway.url).origin);
   assert.equal(source.searchParams.get('p.poolLogEntryId'), treatment.id);
   await nativePage.getByRole('button', { name: 'Back to Dashboard' }).click(deadline);

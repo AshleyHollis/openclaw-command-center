@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, stat, rm, rename } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -97,6 +97,16 @@ test('restock rechecks the exact treatment at native commit and replays one card
     await assert.rejects(service.poolLogRestock(args, runtime), { code: 'conflict' });
     assert.equal(cards.size, 0);
     await writeFile(target, original);
+    const moved = root + '-old';
+    beforeCommit = async () => {
+      await rename(root, moved);
+      await mkdir(root);
+      await writeFile(target, original);
+    };
+    await assert.rejects(service.poolLogRestock(args, runtime), { code: 'source-recovery' });
+    assert.equal(cards.size, 0);
+    await rm(root, { recursive: true });
+    await rename(moved, root);
     beforeCommit = async () => {};
     const first = await service.poolLogRestock(args, runtime);
     assert.deepEqual(await service.poolLogRestock(args, runtime), first);

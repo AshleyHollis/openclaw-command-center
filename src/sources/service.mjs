@@ -3,13 +3,12 @@ import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertAcceptedChatNote } from '../open-loops/accepted-chat-scope.mjs';
 import { lstat, realpath } from 'node:fs/promises';
-import { constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createActivityService } from '../activity/service.mjs';
 import { createAnalysisAdapter } from './analysis.mjs';
 import { createAttentionAdapter } from './attention.mjs';
 import { capabilityDiagnostics, normalizeSourceCapabilities, requireCapability } from './capabilities.mjs';
 import { sourceError, assertNoUnexpectedKeys } from './errors.mjs';
-import { effectiveSourceLocator, intentDigest as digestIntent, revisionForBytes } from './reference.mjs';
+import { effectiveSourceLocator, intentDigest as digestIntent } from './reference.mjs';
 import { createMutationCoordinator } from './mutation-coordinator.mjs';
 import { createNoteAdapter } from './notes.mjs';
 import { readNoteFolderIdentity } from './note-folder-identity.mjs';
@@ -522,34 +521,33 @@ export class AuthoritativeSourceService {
     if (!FIRST_LIVE_FEATURES.poolLogWrite || runtime?.canWrite !== true || typeof runtime?.assertCurrent !== 'function' || typeof runtime?.nativeRequest !== 'function') throw sourceError('unauthenticated', 'Workboard write authority is required.');
     runtime.assertCurrent();
     const source = { topicId, referenceId, path, observedRevision: expectedRevision };
-    const note = await this.notesRead(source);
-    const entry = readPoolLog(note.text)?.entries.find(row => row.id === poolLogEntryId && row.additions.length);
-    if (!entry || note.revision !== expectedRevision) throw sourceError('conflict', 'The exact Pool Log treatment is unavailable.');
-    let link;
-    try { link = new URL(sourceUrl); } catch { throw sourceError('invalid-request', 'The Pool Log source link is invalid.'); }
-    const routeMatches = url => url.pathname === '/plugin' && url.searchParams.get('p.poolLogEntryId') === entry.id
-      && url.searchParams.get('p.poolLogSourceReferenceId') === referenceId && url.searchParams.get('p.topicId') === topicId
-      && url.searchParams.get('plugin') === 'command-center' && url.searchParams.get('id') === 'topic';
-    if (!['http:', 'https:'].includes(link.protocol) || link.username || link.password || link.hash || sourceUrl.length > 2048
-      || !routeMatches(link) || [...link.searchParams].length !== 5) throw sourceError('invalid-request', 'The Pool Log source link does not match the exact entry.');
-    const assertCurrent = () => {
-      runtime.assertCurrent();
-      const topic = this.metadata.getTopic(topicId);
-      if (this.closed || topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw sourceError('conflict', 'The Pool Log Topic is no longer writable.');
-      const reference = this.assertExactNoteReference(source, { read: true });
-      const location = effectiveSourceLocator(this.metadata, reference);
-      try {
-        const info = lstatSync(location);
-        if (!info.isFile() || info.size > 8_388_609 || realpathSync(location) !== location
-          || revisionForBytes(readFileSync(location, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })) !== expectedRevision) throw new Error();
-      } catch { throw sourceError('conflict', 'The Pool Log changed before Workboard commit.'); }
-    };
-    const key = digestIntent([topicId, referenceId, entry.id]);
-    const { card } = await runtime.nativeRequest('workboard.cards.create', {
-      title: 'Restock pool supplies', status: 'todo', sourceUrl: link.href, idempotencyKey: `command-center:pool-restock:${key}`
-    }, { assertCurrent });
-    if (typeof card?.id !== 'string' || !card.id || !URL.canParse(card.sourceUrl) || !routeMatches(new URL(card.sourceUrl))) throw sourceError('unknown', 'The exact Workboard card could not be confirmed.');
-    return { cardId: card.id };
+    const lease = await this.prepareNotesRecall(source);
+    try {
+      const entry = readPoolLog(lease.note.text)?.entries.find(row => row.id === poolLogEntryId && row.additions.length);
+      if (!entry || lease.note.revision !== expectedRevision) throw sourceError('conflict', 'The exact Pool Log treatment is unavailable.');
+      const canonicalPath = '/plugin?' + new URLSearchParams({ plugin: 'command-center', id: 'topic',
+        'p.topicId': topicId, 'p.poolLogSourceReferenceId': referenceId, 'p.poolLogEntryId': entry.id });
+      let link;
+      try { link = new URL(sourceUrl); } catch { throw sourceError('invalid-request', 'The Pool Log source link is invalid.'); }
+      if (!['http:', 'https:'].includes(link.protocol) || link.username || link.password || link.hash || sourceUrl.length > 2048
+        || link.pathname !== '/plugin' || [...link.searchParams].length !== 5
+        || [...new URLSearchParams(canonicalPath.split('?')[1])].some(([key, value]) => link.searchParams.get(key) !== value)) {
+        throw sourceError('invalid-request', 'The Pool Log source link does not match the exact entry.');
+      }
+      const assertCurrent = () => {
+        runtime.assertCurrent();
+        this.requireTopicService(source, { write: true, requiredSourceKinds: ['note_folder'] });
+        lease.assertCurrent();
+      };
+      const key = digestIntent([topicId, referenceId, entry.id]);
+      const { card } = await runtime.nativeRequest('workboard.cards.create', {
+        title: 'Restock pool supplies', status: 'todo', sourceUrl: canonicalPath, idempotencyKey: `command-center:pool-restock:${key}`
+      }, { assertCurrent });
+      if (typeof card?.id !== 'string' || !card.id || card.sourceUrl !== canonicalPath) {
+        throw sourceError('unknown', 'The exact Workboard card could not be confirmed.');
+      }
+      return { cardId: card.id };
+    } finally { lease.close(); }
   }
   async notesPoolLogEdit(input = {}, { reconcileOnly = false, assertCurrent } = {}) {
     const result = await this.noteMutationWithRecovery(input, 'notes.pool-log.edit', 'edit', { reconcileOnly, assertCurrent });
