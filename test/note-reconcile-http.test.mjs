@@ -87,8 +87,17 @@ test('the compact native Pool Log command changes one entry and recovers the exa
     await assert.rejects(invokeBridgeMethod(service, method, { ...command, contentRevision: 'sha256:' + '0'.repeat(64) }, null, null, runtime),
       { code: 'invalid-request' });
     assert.equal(await readFile(target, 'utf8'), original);
+    let checks = 0;
+    const revoked = { assertCurrent() {
+      checks++;
+      if (checks >= 3) throw Object.assign(new Error('Fictional write authorization revoked'), { code: 'unauthenticated' });
+    } };
+    await assert.rejects(invokeBridgeMethod(service, method, command, null, null, revoked), { code: 'unauthenticated' });
+    assert.equal(await readFile(target, 'utf8'), original);
     const result = await invokeBridgeMethod(service, method, command, null, null, runtime);
     assert.equal(result.revision, command.contentRevision);
+    await assert.rejects(invokeBridgeMethod(service, method, { ...command, poolLogEntry: { ...entry, readings: 'Fictional different intent' } },
+      null, null, runtime), { code: 'intent-mismatch' });
     assert.equal(await readFile(target, 'utf8'), expected);
     assert.deepEqual(await invokeBridgeMethod(service, method + '.reconcile', command, null, null, runtime),
       { ...result, action: 'notes.pool-log.edit.reconcile' });
