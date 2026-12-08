@@ -315,6 +315,7 @@ export class NoteAdapter {
   async prepareRecallRead(input = {}) {
     const note = await this.read({ ...input, observe: false });
     const root = this.fsSafeRoot.rootReal;
+    const rootStat = fstatSync(this.rootDescriptor);
     const parent = await this.openParent(root, input.path, { operation: 'read' });
     const descriptors = [];
     let closed = false;
@@ -331,12 +332,15 @@ export class NoteAdapter {
       readFileSync(markerFd);
       const rootRevision = this.rootObservedRevision;
       const locatorVersion = this.rootLocatorVersion;
-      const rootStat = fstatSync(this.rootDescriptor);
       const assertCurrent = () => {
         if (closed) throw sourceError('source-recovery', 'The Note recall lease ended.');
         this.assertCurrentRoot(root);
-        if (this.rootObservedRevision !== rootRevision || this.rootLocatorVersion !== locatorVersion || !sameStat(rootStat, lstatSync(root)) || rootStat.mode !== lstatSync(root).mode) throw sourceError('source-recovery', 'The recall folder was replaced.');
-        for (const component of parent.chain) {
+        const namedRoot = lstatSync(root);
+        if (this.rootObservedRevision !== rootRevision || this.rootLocatorVersion !== locatorVersion || !sameStat(rootStat, namedRoot)
+          || rootStat.mode !== namedRoot.mode || rootStat.uid !== namedRoot.uid || rootStat.gid !== namedRoot.gid) {
+          throw sourceError('source-recovery', 'The recall folder was replaced.');
+        }
+        for (const component of parent.chain.slice(1)) {
           const named = lstatSync(component.namedPath);
           if (!named.isDirectory() || named.isSymbolicLink() || !sameIdentity(component.stat, named) || component.stat.mode !== named.mode || component.stat.uid !== named.uid || component.stat.gid !== named.gid || component.stat.ctimeMs !== named.ctimeMs) throw sourceError('source-recovery', 'The recall directory was replaced.');
         }
