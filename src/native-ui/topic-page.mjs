@@ -865,7 +865,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     } }, { preserveSearch: false });
     const source = new URL(href, document.location.href);
     if (source.origin !== document.location.origin || !['https:', 'http:'].includes(source.protocol) || source.username || source.password
-      || source.searchParams.get('poolLogEntryId') !== entry.id || source.searchParams.get('poolLogSourceReferenceId') !== descriptor.referenceId) {
+      || source.searchParams.get('p.poolLogEntryId') !== entry.id || source.searchParams.get('p.poolLogSourceReferenceId') !== descriptor.referenceId) {
       throw new Error('The host did not provide a valid link to this Pool Log entry.');
     }
     const identity = JSON.stringify([descriptor.topicId, descriptor.referenceId, entry.id]);

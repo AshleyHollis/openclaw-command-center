@@ -110,7 +110,7 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   assert.equal(card.runId, undefined);
   const source = new URL(card.sourceUrl);
   assert.equal(source.origin, new URL(world.gateway.url).origin);
-  assert.equal(source.searchParams.get('poolLogEntryId'), treatment.id);
+  assert.equal(source.searchParams.get('p.poolLogEntryId'), treatment.id);
   await nativePage.getByRole('button', { name: 'Back to Dashboard' }).click(deadline);
   await routine.getByRole('button', { name: 'Done', exact: true }).click(deadline);
   await routine.waitFor({ state: 'hidden', ...deadline });
