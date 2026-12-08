@@ -8,9 +8,9 @@ const DISPATCH_TIMEOUT_MS = 45_000;
 // Capture the host's admitted identity and request lifetime, never request JSON.
 // The synchronous fence can run inside the owning metadata transaction after
 // native readback. It is not an independent credential reauthentication service.
-export async function createRequestScopedConversationRuntime({ getRequestScope, dispatchGatewayMethod, gatewayRequest, requiredGatewayMethods = [] } = {}) {
+export async function createRequestScopedOperatorAuthority({ getRequestScope, requiredGatewayMethods = [], requireDispatch = false } = {}) {
   const readScope = getRequestScope ?? (await import('openclaw/plugin-sdk/plugin-runtime')).getPluginRuntimeGatewayRequestScope;
-  const refuse = (reason = 'authority-changed') => { throw sourceError('unauthenticated', `The original authenticated Conversation request is no longer available (${reason}).`); };
+  const refuse = (reason = 'authority-changed') => { throw sourceError('unauthenticated', `The original authenticated operator request is no longer available (${reason}).`); };
   if (typeof readScope !== 'function') return refuse();
   const scope = readScope();
   const client = scope?.client;
@@ -25,34 +25,40 @@ export async function createRequestScopedConversationRuntime({ getRequestScope, 
   const dispatchPermitted = scope?.gatewayMethodDispatchAllowed === true
     || (requiredGatewayMethods.length > 0 && requiredGatewayMethods.every(method => dispatchAllowlist.includes(method)));
   if (scope?.pluginId !== 'command-center') return refuse('plugin-owner');
-  if (!dispatchPermitted) return refuse('dispatch-contract');
+  if (requireDispatch && !dispatchPermitted) return refuse('dispatch-contract');
   if (typeof principalId !== 'string' || !principalId.trim()) return refuse('principal');
-  if (typeof resolver !== 'function' && !directContext) return refuse('gateway-context');
+  if (requireDispatch && typeof resolver !== 'function' && !directContext) return refuse('gateway-context');
   if (role !== 'operator') return refuse('role');
   if (!Array.isArray(granted) || !granted.every(value => typeof value === 'string')
     || !granted.some(value => value === 'operator.write' || value === 'operator.admin')) return refuse('scope-grant');
   const scopes = JSON.stringify([...granted].sort());
-  const resolvedContext = typeof resolver === 'function' ? resolver() : undefined;
+  const resolvedContext = requireDispatch && typeof resolver === 'function' ? resolver() : undefined;
   // Current Gateway requests publish their admitted context directly. A
   // resolver can be present but intentionally closed when only the active
   // request frame may dispatch; in that case the exact scope-owned context is
   // the authority and must remain attached to this same frame.
   const context = resolvedContext ?? directContext;
   const usesDirectContext = resolvedContext === undefined && directContext !== undefined;
-  if (!context) return refuse('gateway-context');
+  if (requireDispatch && !context) return refuse('gateway-context');
   const assertCurrent = () => {
     const currentPrincipal = client?.authenticatedUserProfile?.profileId ?? client?.authenticatedUserId ?? client?.authenticatedOperatorId;
     if (readScope() !== scope) return refuse('request-frame');
     if (scope.client !== client || client.authenticatedUserProfile !== profile || currentPrincipal !== principalId) return refuse('principal');
     if (scope.pluginId !== 'command-center') return refuse('plugin-owner');
+    if (client.connect?.role !== role || !Array.isArray(client.connect?.scopes) || JSON.stringify([...client.connect.scopes].sort()) !== scopes) return refuse('scope-grant');
+    if (!requireDispatch) return;
     if (!(scope.gatewayMethodDispatchAllowed === true || (requiredGatewayMethods.length > 0 && requiredGatewayMethods.every(method => scope.gatewayMethodDispatchMethods?.includes(method))))) return refuse('dispatch-contract');
     if (scope.resolveGatewayContext !== resolver) return refuse('gateway-resolver');
-    if (client.connect?.role !== role || !Array.isArray(client.connect?.scopes) || JSON.stringify([...client.connect.scopes].sort()) !== scopes) return refuse('scope-grant');
     if (usesDirectContext
       ? scope.context !== context || (typeof resolver === 'function' && resolver() !== undefined)
       : typeof resolver !== 'function' || resolver() !== context) return refuse('gateway-context');
   };
   assertCurrent();
+  return Object.freeze({ principalId, assertCurrent });
+}
+
+export async function createRequestScopedConversationRuntime({ getRequestScope, dispatchGatewayMethod, gatewayRequest, requiredGatewayMethods = [] } = {}) {
+  const creationAuthority = await createRequestScopedOperatorAuthority({ getRequestScope, requiredGatewayMethods, requireDispatch: true });
   if (gatewayRequest !== undefined && typeof gatewayRequest !== 'function') throw new TypeError('gatewayRequest must be a function');
   // The published runtime facade carries the active plugin owner into the
   // host's sessions.create boundary. Keep the local dispatcher as the
@@ -60,9 +66,9 @@ export async function createRequestScopedConversationRuntime({ getRequestScope, 
   // supplied or synthetic Session result.
   const request = gatewayRequest ?? createRequestScopedGatewayRequest(dispatchGatewayMethod);
   return Object.freeze({
-    creationAuthority: Object.freeze({ principalId, assertCurrent }),
+    creationAuthority,
     gatewayRequest: async (...args) => {
-      assertCurrent();
+      creationAuthority.assertCurrent();
       const [method, params, options] = args;
       const scopedParams = method === 'sessions.create' ? { ...params, catalogId: 'command-center' } : params;
       return request(method, scopedParams, options);

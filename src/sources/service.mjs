@@ -6,7 +6,7 @@ import { createAnalysisAdapter } from './analysis.mjs';
 import { createAttentionAdapter } from './attention.mjs';
 import { capabilityDiagnostics, normalizeSourceCapabilities, requireCapability } from './capabilities.mjs';
 import { sourceError, assertNoUnexpectedKeys } from './errors.mjs';
-import { effectiveSourceLocator } from './reference.mjs';
+import { effectiveSourceLocator, intentDigest as digestIntent } from './reference.mjs';
 import { createMutationCoordinator } from './mutation-coordinator.mjs';
 import { createNoteAdapter } from './notes.mjs';
 import { readNoteFolderIdentity } from './note-folder-identity.mjs';
@@ -18,6 +18,7 @@ import { createSchedulerAdapter } from './scheduler.mjs';
 import { createTopicDocumentFilingService } from '../documents/filing.mjs';
 import { createTopicMaintenanceSchedule } from '../maintenance/schedule.mjs';
 import { getSessionEntry as readPublishedSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { readPoolLog, writePoolLogEntry } from '../native-ui/pool-log-format.mjs';
 
 function adapterInput(input = {}) {
   const { topicId: _topicId, ...rest } = input;
@@ -273,25 +274,51 @@ export class AuthoritativeSourceService {
       sourceReference: note.sourceReference
     };
   }
-  async guardedNoteMutation(input, operationKind, method, { reconcileOnly = false, recoveryChecked = false } = {}) {
+  async guardedNoteMutation(input, operationKind, method, { reconcileOnly = false, recoveryChecked = false, assertCurrent } = {}) {
     const service = this.requireTopicService(input, { write: !reconcileOnly, requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');
+    const { requestId: _requestId, schemaVersion: _schemaVersion, ...intentInput } = input;
+    const poolLog = operationKind === 'notes.pool-log.edit';
+    assertCurrent?.();
+    const priorPoolOperation = poolLog ? this.metadata.getOperation(input.logicalOperationId) : null;
+    const assertPoolTopic = () => {
+      assertCurrent?.();
+      const topic = this.metadata.getTopic(input.topicId);
+      if (topic?.revision !== input.expectedTopicRevision || topic?.lifecycle !== 'active') throw sourceError('conflict', 'The Pool Log Topic changed before saving.');
+    };
+    if (priorPoolOperation && (priorPoolOperation.operationKind !== operationKind
+      || priorPoolOperation.intentDigest !== digestIntent({ action: operationKind, topicId: null, referenceId: null, input: intentInput }))) {
+      throw sourceError('intent-mismatch', 'The Pool Log operation identity belongs to different work.');
+    }
     // Re-enter policy validation after obtaining cross-process ownership, and
     // keep it through coordinator reconciliation and the durable result receipt.
-    if (reconcileOnly && !recoveryChecked && service.notes.recovery && input.logicalOperationId) {
+    if (reconcileOnly && !recoveryChecked && service.notes.recovery && input.logicalOperationId && (!poolLog || priorPoolOperation)) {
       this.assertExactNoteReference(input, { create: method === 'create' });
       return service.notes.recovery.runExactReconciliation(adapterInput(input), method,
-        () => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked: true }));
+        () => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked: true, assertCurrent }), { assertCurrent });
     }
-    if (service.notes.recovery && !service.notes.recovery.owned) return service.notes.recovery.run(() => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked }));
+    if (service.notes.recovery && !service.notes.recovery.owned) return service.notes.recovery.run(() => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked, assertCurrent }));
     this.assertExactNoteReference(input, { create: method === 'create' });
-    const execute = () => service.notes[method](adapterInput(input));
+    if (poolLog && !reconcileOnly && !priorPoolOperation) {
+      const current = await service.notes.read({ path: input.path });
+      if (current.revision !== input.expectedRevision) {
+        throw sourceError('conflict', 'The Pool Log or its Topic changed before saving.');
+      }
+      assertPoolTopic();
+      this.assertExactNoteReference(input);
+      try {
+        const entry = readPoolLog(input.text)?.entries.find(item => item.id === input.poolLogEntryId);
+        if (!entry || writePoolLogEntry(current.text, entry) !== input.text) throw new Error();
+      } catch {
+        throw sourceError('invalid-request', 'Only one entry in an existing Pool Log can be changed.');
+      }
+    }
+    const execute = () => service.notes[method]({ ...adapterInput(input), ...(poolLog ? { assertPublication: assertPoolTopic } : {}) });
     if (!this.coordinator) {
       if (reconcileOnly) throw sourceError('unknown', 'The durable mutation coordinator is unavailable.');
       return execute();
     }
     const logicalOperationId = input.logicalOperationId;
-    const { requestId: _requestId, schemaVersion: _schemaVersion, ...intentInput } = input;
     return this.coordinator[reconcileOnly ? 'reconcile' : 'mutate']({
       operationKind,
       requestId: input.requestId ?? logicalOperationId,
@@ -410,6 +437,11 @@ export class AuthoritativeSourceService {
   async notesCreateReconcile(input = {}) { return this.noteMutationWithRecovery(input, 'notes.create', 'create', { reconcileOnly: true }); }
   async notesEdit(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.edit', 'edit'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async notesEditReconcile(input = {}) { return this.noteMutationWithRecovery(input, 'notes.edit', 'edit', { reconcileOnly: true }); }
+  async notesPoolLogEdit(input = {}, { reconcileOnly = false, assertCurrent } = {}) {
+    const result = await this.noteMutationWithRecovery(input, 'notes.pool-log.edit', 'edit', { reconcileOnly, assertCurrent });
+    if (!reconcileOnly) await this.refreshSearchAfterMutation(input.topicId);
+    return result;
+  }
   async notesRename(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.rename', 'rename'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async notesMove(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.move', 'move'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async sessionsHistory(input = {}) { const service = this.requireTopicService(input); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); return service.sessions.history(adapterInput(input)); }

@@ -19,13 +19,17 @@ const ACTION_FIELDS = Object.freeze({
   'notes.create.reconcile': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'contentBase64', 'expectedTopicRevision', 'logicalOperationId'],
   'notes.edit': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'contentBase64', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'notes.edit.reconcile': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'contentBase64', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
+  'notes.pool-log.edit': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'contentBase64', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId', 'poolLogEntryId'],
+  'notes.pool-log.edit.reconcile': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'contentBase64', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId', 'poolLogEntryId'],
   'notes.rename': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'destinationPath', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'notes.move': ['schemaVersion', 'action', 'topicId', 'referenceId', 'path', 'destinationPath', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId']
 });
 
 const createsNote = (action) => action === 'notes.create' || action === 'notes.create.reconcile';
 export { ACTION_FIELDS as topicPageActionFields };
-const reconcilesNote = (action) => action === 'notes.create.reconcile' || action === 'notes.edit.reconcile';
+const poolLogAction = action => action === 'notes.pool-log.edit' || action === 'notes.pool-log.edit.reconcile';
+const reconcilesNote = action => action === 'notes.create.reconcile' || action === 'notes.edit.reconcile' || action === 'notes.pool-log.edit.reconcile';
+const savesNote = action => createsNote(action) || action === 'notes.edit' || action === 'notes.edit.reconcile' || poolLogAction(action);
 const conversationRecoveryMethods = Object.freeze({
   'conversations.creation.inspect': 'sessionsCreationInspect',
   'conversations.creation.reconcile': 'sessionsCreationReconcile',
@@ -142,7 +146,8 @@ function validateBody(body) {
   if (body.action.startsWith('notes.')) {
     nonBlank(body.referenceId, 'referenceId');
     nonBlank(body.path, 'path');
-    if (createsNote(body.action) || body.action === 'notes.edit' || body.action === 'notes.edit.reconcile') {
+    if (poolLogAction(body.action) && !isCanonicalUuid(body.poolLogEntryId)) throw invalid('A canonical Pool Log entry identity is required.');
+    if (savesNote(body.action)) {
       decodeNoteContent(body.contentBase64);
     } else nonBlank(body.destinationPath, 'destinationPath');
   }
@@ -166,7 +171,7 @@ function mutationValue(value) {
   };
 }
 
-async function execute(service, body, createConversationRuntime) {
+async function execute(service, body, { createConversationRuntime, createPoolLogAuthority }) {
   const { action } = body;
   if (Object.hasOwn(conversationRecoveryMethods, action)) {
     if (!createConversationRuntime) throw invalid('Conversation recovery requires authenticated native request authority.');
@@ -191,6 +196,16 @@ async function execute(service, body, createConversationRuntime) {
     assertConversationReference(service, body);
     return service.sessionsSend({ schemaVersion: 1, topicId: body.topicId, referenceId: body.referenceId, message: body.message, logicalOperationId: body.logicalOperationId });
   }
+  if (poolLogAction(action)) {
+    const authority = await createPoolLogAuthority?.();
+    if (typeof authority?.assertCurrent !== 'function') throw Object.assign(new Error('Authenticated Pool Log write authority is required.'), { code: 'unauthenticated' });
+    authority.assertCurrent();
+    const reconcileOnly = reconcilesNote(action);
+    if (!reconcileOnly) assertTopicRevision(service, body.topicId, body.expectedTopicRevision);
+    assertNoteReference(service, body);
+    const { action: _action, contentBase64, ...input } = body;
+    return service.notesPoolLogEdit({ ...input, text: decodeNoteContent(contentBase64) }, { reconcileOnly, assertCurrent: authority.assertCurrent });
+  }
   // Confirmation uses current ownership, not the optimistic revision precondition
   // for a new write. The authenticated route still requires write authority.
   if (!reconcilesNote(action)) assertTopicRevision(service, body.topicId, body.action.startsWith('notes.') ? body.expectedTopicRevision : body.expectedRevision);
@@ -204,7 +219,7 @@ async function execute(service, body, createConversationRuntime) {
   return service[method]({ schemaVersion: 1, topicId: body.topicId, referenceId: body.referenceId, path: body.path, ...(text === undefined ? {} : { text }), ...(body.destinationPath === undefined ? {} : { destinationPath: body.destinationPath }), ...(body.expectedRevision === undefined ? {} : { expectedRevision: body.expectedRevision }), logicalOperationId: body.logicalOperationId });
 }
 
-export function createTopicPageActionsHandler(service, { assertAction, createConversationRuntime } = {}) {
+export function createTopicPageActionsHandler(service, { assertAction, createConversationRuntime, createPoolLogAuthority } = {}) {
   return async (req, res) => {
     if (req.method !== 'POST') { sendJson(res, 405, { schemaVersion: 1, status: 'error', code: 'method-not-allowed', message: 'Topic Page actions are POST-only.' }); return true; }
     let noteSave = false;
@@ -215,9 +230,9 @@ export function createTopicPageActionsHandler(service, { assertAction, createCon
       // domain validation, source lookup or dispatch and is never caller input.
       assertAction?.(request.body);
       const body = validateBody(request.body);
-      noteSave = createsNote(body.action) || body.action === 'notes.edit' || body.action === 'notes.edit.reconcile';
+      noteSave = savesNote(body.action);
       assertRequestBounds(body, request.bytes);
-      const result = await execute(service, body, createConversationRuntime);
+      const result = await execute(service, body, { createConversationRuntime, createPoolLogAuthority });
       if (body.action === 'conversations.creation.inspect') {
         // Only the closed owner projection is exposed. Never return the journal,
         // principal, native locator or a different operator's stored intent.
@@ -236,7 +251,7 @@ export function createTopicPageActionsHandler(service, { assertAction, createCon
         sendJson(res, 501, { schemaVersion: 1, status: 'error', code, retryable: false, message: 'This feature is not available in the first live release.' });
         return true;
       }
-      const status = code === 'invalid-request' ? 400 : code === 'conflict' || code === 'primary-session' ? 409 : 422;
+      const status = code === 'invalid-request' ? 400 : ['conflict', 'primary-session', 'intent-mismatch'].includes(code) ? 409 : code === 'unauthenticated' ? 403 : 422;
       const message = code === 'conflict' ? 'The Topic Page action conflicted with newer authoritative state.' : status === 422 ? noteSave ? 'The Note save outcome is still unknown.' : 'The Topic Page action outcome could not be confirmed.' : 'The Topic Page action was not applied.';
       sendJson(res, status, { schemaVersion: 1, status: 'error', code, message });
     }

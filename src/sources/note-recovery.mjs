@@ -37,13 +37,15 @@ export class NoteRecovery {
   // effect while automatic Note recovery is disabled. Check the saved intent
   // before touching the interrupted effect; unrelated pending Notes remain
   // blocked and this path never dispatches a fresh write.
-  async runExactReconciliation(input, operation, action) {
+  async runExactReconciliation(input, operation, action, { assertCurrent } = {}) {
     const reconcileExact = async () => {
       const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
       if (record && ['pending', 'unknown'].includes(record.state)) {
         const verified = await this.reconcile(input, operation);
         if (verified?.outcome !== 'unknown') throw sourceError('conflict', 'The interrupted Note effect no longer matches this recovery request.');
-        await this.recoverRecord(record, await this.adapter.resolveRoot());
+        const root = await this.adapter.resolveRoot();
+        assertCurrent?.();
+        await this.recoverRecord(record, root);
       }
       return action();
     };

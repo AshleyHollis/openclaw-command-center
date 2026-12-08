@@ -3,7 +3,7 @@ import { SourceServiceError } from './sources/errors.mjs';
 // ADR 0004: a build-owned policy, never a caller/configuration opt-in.
 export const FIRST_LIVE_FEATURES = Object.freeze({
   topics: true, noteRead: true, conversations: true, topicDocuments: false,
-  noteWrite: false, topicProvisioning: false, structuralChanges: false,
+  noteWrite: false, poolLogWrite: true, topicProvisioning: false, structuralChanges: false,
   search: false, dashboard: true, scheduler: true, analysis: false,
   notifications: false, noteMaintenance: false
 });
@@ -52,7 +52,8 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.open-loops.renovation-decision-revise',
     'command-center.v1.briefings.set-read', 'command-center.v1.routines.decide'
   ]),
-  topicAction: Object.freeze(['conversations.create', 'conversations.creation.inspect', 'conversations.creation.reconcile', 'conversations.creation.acknowledge'])
+  topicAction: Object.freeze(['conversations.create', 'conversations.creation.inspect', 'conversations.creation.reconcile', 'conversations.creation.acknowledge',
+    ...(FIRST_LIVE_FEATURES.poolLogWrite ? ['notes.pool-log.edit', 'notes.pool-log.edit.reconcile'] : [])])
 });
 
 export function assertFirstLiveCommand(surface, command) {

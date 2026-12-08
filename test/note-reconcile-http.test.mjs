@@ -11,30 +11,65 @@ import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
 import { createTopicPageActionsHandler } from '../src/topics/page-http.mjs';
 import { enrollNoteFolderIdentity } from '../src/sources/note-folder-identity.mjs';
 import { installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
+import { assertFirstLiveTopicAction } from '../src/release-scope.mjs';
+import { readPoolLog, writePoolLogEntry } from '../src/native-ui/pool-log-format.mjs';
 
 const releaseHostFileAccessFixture = installHostFileAccessFixture();
 test.after(() => releaseHostFileAccessFixture());
 
 // Actual SQLite, filesystem coordinator and TCP body/response seam. Authentication
 // remains the host relay's boundary; this fixture does not claim host activation.
-async function fixture(run) {
+async function fixture(run, { original = 'original', poolLog = false } = {}) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'note-reconcile-http-'));
-  const root = path.join(stateDir, 'vault'); await mkdir(root); await writeFile(path.join(root, 'brief.md'), 'original');
+  const root = path.join(stateDir, 'vault'); await mkdir(root); await writeFile(path.join(root, 'brief.md'), original);
   const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
   const topicId = randomUUID(); metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
   metadata.createSourceReference({ version: 1, referenceId: 'folder:fixture', topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: root });
   metadata.setSourceLocator({ referenceId: 'folder:fixture', locator: root, observedRevision: await enrollNoteFolderIdentity(root) });
   const service = createAuthoritativeSourceService({ metadata, root, capabilities: { notes: true },
+    ...(poolLog ? { noteRecoveryEffects: false } : {}),
     fsSafeRootFactory: async (rootDir) => ({ rootDir, rootReal: rootDir, resolve: async (relative) => path.join(rootDir, relative) }) });
   const note = await service.notesRead({ topicId, path: 'brief.md' });
   service.topics = { get: (id) => metadata.getTopic(id) };
-  const server = createServer(createTopicPageActionsHandler(service));
+  const server = createServer(createTopicPageActionsHandler(service, poolLog ? {
+    assertAction: assertFirstLiveTopicAction, createPoolLogAuthority: () => ({ assertCurrent() {} })
+  } : undefined));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const input = { schemaVersion: 1, action: 'notes.edit', topicId, referenceId: note.sourceReference.referenceId, path: 'brief.md', contentBase64: Buffer.from('submitted').toString('base64'), expectedRevision: note.revision, expectedTopicRevision: metadata.getTopic(topicId).revision, logicalOperationId: randomUUID() };
   const post = async (body) => { const response = await fetch(`http://127.0.0.1:${server.address().port}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: response.status, body: await response.json() }; };
   try { await run({ metadata, service, input, post, root, stateDir }); }
   finally { await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); for (const topic of service.topicServices.values()) topic.notes?.close(); metadata.close(); await rm(stateDir, { recursive: true, force: true }); }
 }
+
+test('the admitted Pool Log save preserves surrounding Markdown and reconciles one exact entry', { skip: process.platform !== 'linux' }, () => {
+  const original = '# Fictional pool\n\n```pool-log\n```\n\nService details.\n';
+  return fixture(async ({ input, post, root, service, metadata }) => {
+    const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'check', additions: [] };
+    const expected = writePoolLogEntry(original, entry);
+    const command = { ...input, action: 'notes.pool-log.edit', poolLogEntryId: entry.id, contentBase64: Buffer.from(expected).toString('base64') };
+    const target = path.join(root, input.path);
+    assert.equal((await post(input)).status, 501);
+    const changedProse = { ...command, contentBase64: Buffer.from(expected.replace('Service details.', 'Changed prose.')).toString('base64') };
+    assert.equal((await post(changedProse)).status, 400);
+    assert.equal(await readFile(target, 'utf8'), original);
+    const result = await post(command);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.status, 'applied');
+    const before = await stat(target);
+    const reconciled = await post({ ...command, action: 'notes.pool-log.edit.reconcile' });
+    assert.equal(reconciled.status, 200);
+    assert.equal(reconciled.body.result.revision, result.body.result.revision);
+    assert.equal((await stat(target)).ino, before.ino);
+    assert.deepEqual(readPoolLog(await readFile(target, 'utf8')).entries, [entry]);
+    const correction = { ...entry, readings: 'Fictional corrected observation' };
+    const current = await service.notesRead({ topicId: input.topicId, path: input.path });
+    const update = { ...command, expectedRevision: current.revision, logicalOperationId: randomUUID(), contentBase64: Buffer.from(writePoolLogEntry(expected, correction)).toString('base64') };
+    await writeFile(target, expected.replace('Service details.', 'New external detail.'));
+    assert.equal((await post(update)).status, 409);
+    assert.equal(metadata.getOperation(update.logicalOperationId), null);
+    assert.match(await readFile(target, 'utf8'), /New external detail/u);
+  }, { original, poolLog: true });
+});
 
 test('reconcile-only classifies an unsubmitted save without writing it', { skip: process.platform !== 'linux' }, () => fixture(async ({ input, post, root, metadata }) => {
   const before = await stat(path.join(root, input.path));

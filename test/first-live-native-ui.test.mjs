@@ -511,7 +511,9 @@ test('large Notes page through one cursor-pinned catalog and retain exact revisi
   await page.getByText('Notes 51–51 of 51.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Read note-50.md', exact: true }).click();
   await page.getByText('Note opened · r1', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('region', { name: 'Note content' }).textContent(), 'Large authoritative Note.\n'.repeat(50000));
+  const viewer = page.getByRole('region', { name: 'Note content' }).getByRole('textbox', { name: 'Large Note content' });
+  assert.equal(await viewer.inputValue(), 'Large authoritative Note.\n'.repeat(50000));
+  assert.equal(await viewer.isEditable(), false);
   const requests = await page.evaluate(() => window.requests);
   assert.ok(requests.some(row => row.method.endsWith('notes.browse') && row.params.offset === 50 && row.params.cursor === 'fictional-cursor'));
   const reads = requests.filter(row => row.method.endsWith('notes.read'));
@@ -521,7 +523,7 @@ test('large Notes page through one cursor-pinned catalog and retain exact revisi
   await page.getByText('Notes 1–50 of 51.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: /Previous Notes|Next Notes/ }).count(), 2);
-  assert.equal(await page.locator('textarea').count(), 0);
+  assert.equal(await page.getByRole('button', { name: /Save Note|Check save outcome|Create Note|Discard draft/ }).count(), 0);
 }, { start: 'topic', large: true, paginated: true }));
 
 test('wrong Note identity cannot publish content', { timeout: 30000 }, () => fixture(async page => {

@@ -10,6 +10,7 @@ import { createTopicPageActionsHandler, topicPageActionRoute } from '../src/topi
 import { createSessionAdapter } from '../src/sources/sessions.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from '../src/migration/service.mjs';
+import { assertFirstLiveTopicAction } from '../src/release-scope.mjs';
 
 const topicId = '11111111-1111-4111-8111-111111111111';
 const folderId = 'note-folder:fictional-topic';
@@ -55,6 +56,29 @@ async function invoke(service, { method = 'POST', body = {}, headers = { 'conten
 function base(action, fields = {}) {
   return { schemaVersion: 1, action, topicId, logicalOperationId: randomUUID(), ...fields };
 }
+
+test('only the closed Pool Log request gets the verified Note owner and operator authority', async () => {
+  const service = fixtureService();
+  const assertCurrent = () => {};
+  const options = { assertAction: assertFirstLiveTopicAction, createPoolLogAuthority: () => ({ assertCurrent }) };
+  const entry = { id: randomUUID(), at: '2026-08-17T03:30:00.000Z', kind: 'check', additions: [] };
+  const text = `# Fictional log\n\n\`\`\`pool-log\n${JSON.stringify(entry)}\n\`\`\`\n`;
+  const body = base('notes.pool-log.edit', { referenceId: noteId, path: 'brief.md', contentBase64: Buffer.from(text).toString('base64'),
+    expectedRevision: 'note-revision', expectedTopicRevision: 4, poolLogEntryId: entry.id });
+  service.notesPoolLogEdit = async (input, context) => {
+    service.calls.push({ input, context });
+    return { status: 'applied', note: { path: input.path, revision: 'note-revision-2' } };
+  };
+  assert.equal((await invoke(service, { body, handlerOptions: { assertAction: assertFirstLiveTopicAction } })).statusCode, 403);
+  assert.equal((await invoke(service, { body: { ...body, action: 'notes.edit' }, handlerOptions: options })).statusCode, 501);
+  assert.equal((await invoke(service, { body: { ...body, poolLogEntryId: 'wrong' }, handlerOptions: options })).statusCode, 400);
+  assert.equal(service.calls.length, 0);
+  assert.equal((await invoke(service, { body, handlerOptions: options })).statusCode, 200);
+  assert.equal((await invoke(service, { body: { ...body, action: 'notes.pool-log.edit.reconcile' }, handlerOptions: options })).statusCode, 200);
+  assert.deepEqual(service.calls[0].input, service.calls[1].input);
+  assert.equal(service.calls[0].input.text, text);
+  assert.deepEqual(service.calls.map(({ context }) => context), [{ reconcileOnly: false, assertCurrent }, { reconcileOnly: true, assertCurrent }]);
+});
 
 function conversationCreate(fields = {}) {
   const logicalOperationId = fields.logicalOperationId ?? randomUUID();

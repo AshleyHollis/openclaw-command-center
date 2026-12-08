@@ -1,6 +1,6 @@
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
 import { registerBridgeMethods, registerNativeSessionNavigation } from './bridge/register.mjs';
-import { createRequestScopedConversationRuntime } from './bridge/gateway-method-dispatch.mjs';
+import { createRequestScopedConversationRuntime, createRequestScopedOperatorAuthority } from './bridge/gateway-method-dispatch.mjs';
 import { pluginConfigSchema } from './plugin-config.mjs';
 import { createAttentionActionHandler } from './attention/http-route.mjs';
 import { createMetadataService } from './plugin-service.mjs';
@@ -196,7 +196,8 @@ export default definePluginEntry({
       match: 'exact',
       handler: gateControlUiMutation(createTopicPageActionsHandler(serviceProxy, {
         assertAction: assertFirstLiveTopicAction,
-        createConversationRuntime: () => createRequestScopedConversationRuntime()
+        createConversationRuntime: () => createRequestScopedConversationRuntime(),
+        createPoolLogAuthority: () => createRequestScopedOperatorAuthority()
       }), controlUiMutationsAllowed)
     });
     api.registerHttpRoute({

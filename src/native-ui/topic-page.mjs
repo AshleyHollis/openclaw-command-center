@@ -7,6 +7,8 @@ import { readerStyles } from './reader-layout.mjs';
 import { loadTopicCatalog, topicCatalogPageSize } from './topic-catalog.mjs';
 import { topicSourceAvailable } from './topic-source-availability.mjs';
 import { renderGroupedSearchResults } from './search-results.mjs';
+import { renderPoolLog } from './pool-log.mjs';
+import { readPoolLog, writePoolLogEntry } from './pool-log-format.mjs';
 
 export const nativeExplorerCompleteCatalogLimit = 500;
 
@@ -64,7 +66,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     if (values.some(value => typeof value !== 'string' || !value.trim()) || props.sourceReferenceId.length > 500 || props.sourcePath.length > 1000 || props.evidenceSourceVersion.length > 500) return Object.freeze({ invalid: true });
     return Object.freeze({ referenceId: props.sourceReferenceId, path: props.sourcePath, evidenceSourceVersion: props.evidenceSourceVersion });
   };
-  const sourceRequestKey = props => JSON.stringify([props?.sourceReferenceId ?? null, props?.sourcePath ?? null, props?.evidenceSourceVersion ?? null]);
+  const sourceRequestKey = props => JSON.stringify([props?.topicId ?? null, props?.sourceReferenceId ?? null, props?.sourcePath ?? null,
+    props?.evidenceSourceVersion ?? null, props?.routineSourceReferenceId ?? null, props?.poolLogSourceReferenceId ?? null, props?.poolLogEntryId ?? null]);
   const heading = element('h1', 'Topic');
   const status = element('p'); status.setAttribute('role', 'status');
   const announcement = element('p'); announcement.className = 'reader-announcement'; announcement.setAttribute('role', 'status');
@@ -154,14 +157,15 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const reload = element('button', 'Reload authoritative Note'); reload.type = 'button';
   const discard = element('button', 'Discard draft and use authoritative Note'); discard.type = 'button'; discard.hidden = true;
   const editing = element('section'); editing.hidden = true;
-  editing.append(editorLabel, noteState, save, reconcile, reload, discard, element('p', 'Drafts and uncertain save inputs are retained only during this plugin activation. Reloading or reconnecting loses these local drafts; reopening a Note reads authoritative content, not the lost draft. Ctrl+S or Cmd+S saves this Note.'));
+  const editorHelp = element('p', 'Drafts and uncertain save inputs are retained only during this plugin activation. Reloading or reconnecting loses these local drafts. Ctrl+S or Cmd+S saves this Note.');
+  editing.append(...(FIRST_LIVE_FEATURES.noteWrite ? [editorLabel, noteState, save, reconcile, reload, discard, editorHelp] : [noteState, reconcile, reload]));
   const footer = element('p', 'Read-only · Edit Notes in your external Note application.'); footer.className = 'reader-footer';
   // A native host may mount a page into a ShadowRoot. Keep the view marker on
   // its host in that case without assuming the supplied mount is an element.
   const pageMarker = container instanceof HTMLElement ? container : container.host;
   if (pageMarker?.dataset) pageMarker.dataset.topicReaderPage = panel ? 'panel' : 'page';
   container.replaceChildren(readerStyles(document), toolbar, ...(panel ? [] : [back, chat, history]), status, announcement, paneHelp, ...(panel ? [] : [creationActions, conversationsLabel, conversationStatus, conversations, historiesLabel, historyStatus, histories]), notesWorkspace, ...(FIRST_LIVE_FEATURES.search && !panel ? [searchPane] : []),
-    ...(FIRST_LIVE_FEATURES.noteWrite ? [editing] : [footer]));
+    ...(FIRST_LIVE_FEATURES.noteWrite || FIRST_LIVE_FEATURES.poolLogWrite ? [editing] : []), footer);
   const readable = () => host.connection.connected && host.connection.canRead;
   function showPanelInMain() {
     if (!panel) return true;
@@ -228,7 +232,22 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     try {
       const { renderReadOnlyMarkdown } = await import('./note-render.mjs');
       if (signal.aborted || !presented || noteView !== 'reading' || pending !== renderGeneration) return;
-      renderReadOnlyMarkdown(content, noteText);
+      const history = document.createElement('div');
+      const descriptor = selected;
+      const poolLog = renderPoolLog(history, noteText, {
+        fromRoutine: activeContext.props?.routineSourceReferenceId === descriptor?.referenceId,
+        focusEntryId: activeContext.props?.poolLogSourceReferenceId === descriptor?.referenceId ? activeContext.props?.poolLogEntryId : undefined,
+        saveEntry: FIRST_LIVE_FEATURES.poolLogWrite && !panel && descriptor && topic?.lifecycle === 'active'
+          && topicSourceAvailable(topic, 'note_folder') && host.connection.canWrite && typeof host.httpRequest === 'function'
+          ? entry => savePoolEntry(descriptor, entry)
+          : undefined,
+        createFollowUp: !panel && descriptor && topic?.lifecycle === 'active' && host.connection.canWrite
+          && typeof host.navigation.pageHref === 'function' ? entry => createPoolFollowUp(descriptor, entry) : undefined
+      });
+      if (!poolLog) { renderReadOnlyMarkdown(content, noteText); return; }
+      if (poolLog.markdown.trim()) renderReadOnlyMarkdown(content, poolLog.markdown);
+      else content.replaceChildren();
+      content.append(history);
     } catch (error) { if (!signal.aborted && presented && noteView === 'reading' && pending === renderGeneration) report(error); }
   }
   const sourceKindFor = (item) => item.sourceKind ?? item.sourceReference?.sourceKind ?? (item.path.toLocaleLowerCase().endsWith('.md') ? 'note' : 'document');
@@ -461,9 +480,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     presentCatalogPage(offset);
   }
   function showDraft() {
-    if (!FIRST_LIVE_FEATURES.noteWrite) return;
-    const draft = selected && drafts.get(draftKey(selected));
+    const draft = selected?.sourceKind === 'note' ? drafts.get(draftKey(selected)) : undefined;
     editing.hidden = !draft;
+    const rawEditor = FIRST_LIVE_FEATURES.noteWrite;
+    footer.hidden = rawEditor || !!draft?.poolLog;
     if (!draft) return;
     editor.value = draft.text;
     editor.readOnly = topic?.lifecycle !== 'active' || !topicSourceAvailable(topic, 'note_folder') || !readable();
@@ -478,7 +498,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     navigation.cancel(); reading.abort(); preview?.dispose(); preview = undefined; reading = new AbortController(); const pending = ++generation;
     const readSignal = AbortSignal.any([signal, reading.signal]);
     const descriptor = { topicId, referenceId: documentEntry.sourceReference.referenceId, path: documentEntry.path, observedRevision: documentEntry.revision, sourceKind: 'document' };
-    selected = descriptor; rememberSelection();
+    selected = descriptor; showDraft(); rememberSelection();
     noteText = ''; renderGeneration += 1; showReaderPath(documentEntry.path);
     content.hidden = false; source.hidden = true; source.textContent = ''; documentAction.hidden = false; documentAction.disabled = false;
     readingMode.hidden = true; sourceMode.hidden = true;
@@ -552,7 +572,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       noteText = result.text; await renderNoteView();
       if (readSignal.aborted || !current(pending)) return;
       // Read-only browsing must not create a local authoring/operation owner.
-      if (!FIRST_LIVE_FEATURES.noteWrite) {
+      let poolLog = false;
+      if (FIRST_LIVE_FEATURES.poolLogWrite && !panel) {
+        try { poolLog = !!readPoolLog(result.text); } catch { /* Reading displays malformed log records. */ }
+      }
+      if (!FIRST_LIVE_FEATURES.noteWrite && !poolLog && !existing?.operation) {
+        drafts.delete(key);
+        showDraft();
         announce(`Note opened · ${result.revision}`); status.title = result.revision;
         if (userInitiated) {
           if (panel && !showPanelInMain()) return;
@@ -562,7 +588,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }
       let draft = drafts.get(key);
       if (!draft || (!draft.operation && draft.version === version && (discardDraft || draft.text === draft.baseText))) {
-        draft = { text: result.text, baseText: result.text, baseRevision: result.revision, path: descriptor.path, version: (draft?.version ?? 0) + 1, operation: null };
+        draft = { text: result.text, baseText: result.text, baseRevision: result.revision, path: descriptor.path, version: (draft?.version ?? 0) + 1, operation: null, poolLog };
         drafts.set(key, draft);
       }
       showDraft();
@@ -573,12 +599,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   }
   async function load() {
     cancel(); const pending = catalogGeneration;
+    back.textContent = activeContext.props?.routineSourceReferenceId === undefined ? 'All Topics' : 'Back to Dashboard';
     searchResults.replaceChildren(); searchStatus.textContent = ''; searchInput.value = '';
     pendingCatalogOffset = null;
     showReaderPath(); status.title = '';
     creation?.dispose(); creation?.form.remove(); creation = undefined;
     noteCreation?.dispose(); noteCreation?.form.remove(); noteCreation = undefined;
-    tree.replaceChildren(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
+    tree.replaceChildren(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; showDraft(); topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
     if (signal.aborted || !presented) return;
     if (!readable()) { status.textContent = 'Connect with read access to view Notes.'; renderNativeExplorer(); return; }
     if (typeof topicId !== 'string' || !topicId.trim()) { status.textContent = 'Select a Topic from All Topics.'; renderNativeExplorer(); return; }
@@ -661,6 +688,17 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       status.textContent = catalogTotal ? '' : 'No Notes or filed attachments in this Topic.';
       const requested = sourceRequest(activeContext.props);
       const requestedKey = sourceRequestKey(activeContext.props);
+      const routineReference = activeContext.props?.routineSourceReferenceId;
+      const poolLogReference = activeContext.props?.poolLogSourceReferenceId;
+      const currentNoteReference = poolLogReference ?? routineReference;
+      if (!requested && currentNoteReference !== undefined && requestedKey !== handledSourceRequest) {
+        handledSourceRequest = requestedKey;
+        const matches = typeof currentNoteReference === 'string' && currentNoteReference.trim() && currentNoteReference.length <= 500
+          ? catalogAllNotes.filter(note => note.sourceReference?.topicId === topicId && note.sourceReference.referenceId === currentNoteReference && sourceKindFor(note) === 'note') : [];
+        if (matches.length === 1) await openNote(matches[0]);
+        else status.textContent = poolLogReference === undefined ? 'The routine’s Note is unavailable in this Topic.' : 'The linked Pool Log Note is unavailable in this Topic.';
+        return;
+      }
       if (requested && requestedKey !== handledSourceRequest) {
         handledSourceRequest = requestedKey;
         if (requested.invalid) {
@@ -709,17 +747,22 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }
     }
   }
-  async function saveNote({ reconcileOnly = false } = {}) {
-    if (!FIRST_LIVE_FEATURES.noteWrite) return;
+  async function saveNote({ reconcileOnly = false, poolLogEntryId } = {}) {
     if (!selected || !presented || !readable() || !host.connection.canWrite || (!reconcileOnly && (topic?.lifecycle !== 'active' || !topicSourceAvailable(topic, 'note_folder')))) return;
     const descriptor = { ...selected }; const key = draftKey(descriptor); const draft = drafts.get(key);
     if (!draft || (reconcileOnly ? !draft.operation?.unknown || draft.operation.attempt : draft.operation)) return;
+    const poolWrite = !!poolLogEntryId || (reconcileOnly && draft.operation.input.action === 'notes.pool-log.edit');
+    if (poolWrite ? !FIRST_LIVE_FEATURES.poolLogWrite : !FIRST_LIVE_FEATURES.noteWrite) return;
     if (draft.path !== descriptor.path) { noteState.textContent = 'The Note moved while this draft was open. Source Recovery is required before saving.'; return; }
     const pending = generation;
     const focusControl = reconcileOnly ? reconcile : save;
     const restoreSaveFocus = document.activeElement === focusControl;
     try {
-      const operation = reconcileOnly ? draft.operation : beginNativeNoteOperation(state, key, draft, { schemaVersion: 1, action: 'notes.edit', topicId, referenceId: descriptor.referenceId, path: draft.path, contentBase64: encodeNoteText(draft.text), expectedRevision: draft.baseRevision, expectedTopicRevision: topic.revision, logicalOperationId: crypto.randomUUID() });
+      const operation = reconcileOnly ? draft.operation : beginNativeNoteOperation(state, key, draft, {
+        schemaVersion: 1, action: poolWrite ? 'notes.pool-log.edit' : 'notes.edit', topicId, referenceId: descriptor.referenceId,
+        path: draft.path, contentBase64: encodeNoteText(draft.text), expectedRevision: draft.baseRevision,
+        expectedTopicRevision: topic.revision, logicalOperationId: crypto.randomUUID(), ...(poolWrite ? { poolLogEntryId } : {})
+      });
       if (restoreSaveFocus) noteState.focus();
       const settlement = settleNativeNoteOperation({ state, key, draft, operation, host, signal: AbortSignal.any([signal, writing.signal]), reconcile: reconcileOnly });
       showDraft();
@@ -729,15 +772,64 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       for (const note of catalogAllNotes) {
         if (receipt.status === 'applied' && note.sourceReference?.topicId === input.topicId && note.sourceReference?.referenceId === input.referenceId && note.path === input.path) note.revision = result.revision;
       }
-      if (receipt.status === 'applied') { noteText = receipt.text; renderNoteView(); }
+      if (receipt.status === 'applied') {
+        selected.observedRevision = result.revision;
+        noteText = receipt.text;
+        renderNoteView();
+      }
+      else if (poolWrite && draft.text === receipt.text) { draft.text = draft.baseText; draft.version++; }
       showDraft(); status.textContent = receipt.status === 'applied' ? 'Note saved.' : 'Save was not applied; no write was retried.';
+      return receipt;
     } catch (error) {
       draft.error = host.redact(error.message);
       if (current(pending) && selected && draftKey(selected) === key) showDraft();
     } finally {
-      const target = !focusControl.hidden && !focusControl.disabled ? focusControl : save;
+      const target = !focusControl.hidden && !focusControl.disabled ? focusControl : poolWrite ? content : save;
       if (current(pending) && selected && draftKey(selected) === key && restoreSaveFocus && document.activeElement === noteState && !target.disabled) target.focus();
     }
+  }
+  async function savePoolEntry(descriptor, entry) {
+    if (selected !== descriptor || !presented || !readable() || !host.connection.canWrite || typeof host.httpRequest !== 'function'
+      || topic?.lifecycle !== 'active' || !topicSourceAvailable(topic, 'note_folder')) throw new Error('The Pool Log is no longer writable.');
+    const draft = drafts.get(draftKey(descriptor));
+    if (!draft?.poolLog || draft.operation || draft.text !== draft.baseText || draft.baseText !== noteText) {
+      throw new Error('Resolve the current Note draft or check the outstanding save before logging another entry.');
+    }
+    const next = writePoolLogEntry(draft.baseText, entry);
+    draft.text = next;
+    draft.version++;
+    const receipt = await saveNote({ poolLogEntryId: entry.id });
+    if (receipt?.status === 'applied') { content.focus(); return; }
+    if (!draft.operation && draft.text === next && draft.baseText !== next) { draft.text = draft.baseText; draft.version++; showDraft(); }
+    throw new Error(draft.error || 'The log entry has not been confirmed.');
+  }
+  async function createPoolFollowUp(descriptor, entry) {
+    const available = () => selected === descriptor && presented && !signal.aborted && readable() && host.connection.canWrite && topic?.lifecycle === 'active';
+    if (!available() || !readPoolLog(noteText)?.entries.some(item => item.id === entry.id)) throw new Error('The selected Pool Log entry is unavailable.');
+    const href = host.navigation.pageHref({ id: 'topic', params: {
+      topicId: descriptor.topicId, poolLogSourceReferenceId: descriptor.referenceId, poolLogEntryId: entry.id
+    } }, { preserveSearch: false });
+    const source = new URL(href, document.location.href);
+    if (source.origin !== document.location.origin || !['https:', 'http:'].includes(source.protocol) || source.username || source.password
+      || source.searchParams.get('poolLogEntryId') !== entry.id || source.searchParams.get('poolLogSourceReferenceId') !== descriptor.referenceId) {
+      throw new Error('The host did not provide a valid link to this Pool Log entry.');
+    }
+    const identity = JSON.stringify([descriptor.topicId, descriptor.referenceId, entry.id]);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+    const idempotencyKey = `command-center:pool-restock:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+    const observed = { ...descriptor };
+    const currentNote = await readNativeNote({ signal, request: (method, params) => host.request(method, params) }, observed);
+    if (!available() || observed.observedRevision !== descriptor.observedRevision
+      || !readPoolLog(currentNote.text)?.entries.some(item => item.id === entry.id && item.additions.length)) throw new Error('The selected Pool Log entry is unavailable.');
+    const title = 'Restock pool supplies';
+    let timeout;
+    try {
+      const expiry = new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Workboard confirmation timed out.')), 30_000); });
+      const response = await Promise.race([expiry, host.request('workboard.cards.create', { title, status: 'todo', sourceUrl: source.href, idempotencyKey })]);
+      if (typeof response?.card?.id !== 'string' || !response.card.id || response.card.sourceUrl !== source.href) {
+        throw new Error('Workboard did not confirm the linked card. Try the same action again to check.');
+      }
+    } finally { clearTimeout(timeout); }
   }
   async function reloadNote(discardDraft = false) {
     if (!selected || !presented || !readable()) return;
@@ -819,7 +911,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   focusReader.addEventListener('click', () => (noteView === 'reading' ? content : source).focus({ preventScroll: true }), { signal });
   readingMode.addEventListener('click', () => { noteView = 'reading'; renderNoteView(); }, { signal });
   sourceMode.addEventListener('click', () => { noteView = 'source'; renderNoteView(); }, { signal });
-  back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: 'topics' }); }, { signal });
+  back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: activeContext.props?.routineSourceReferenceId === undefined ? 'topics' : 'attention' }); }, { signal });
   history.addEventListener('click', () => { if (presented && readable() && topic?.topicId === topicId) { cancel(); host.navigation.openPage({ id: 'histories', params: { topicId } }); } }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
   chat.addEventListener('click', () => { if (presented) { generation++; reading.abort(); void navigation.openPrimary(topicId).catch(report); } }, { signal });
