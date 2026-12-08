@@ -949,7 +949,7 @@ test('Dashboard reads a saved briefing and completes only the current routine oc
   await page.getByRole('heading', { name: 'Morning briefing' }).waitFor();
   await page.getByRole('heading', { name: 'Take the bins out' }).waitFor();
   await page.getByRole('button', { name: 'Open source' }).click();
-  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'routine-bins' } });
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', routineSourceReferenceId: 'routine-bins' } });
   await page.getByRole('button', { name: 'Done' }).click();
   assert.equal(await page.getByRole('heading', { name: 'Take the bins out' }).count(), 0);
   const decision = (await page.evaluate(() => window.requests)).findLast(row => row.method.endsWith('routines.decide'));

@@ -74,6 +74,8 @@
     {"route":"/plugins/command-center/api/topic/actions","action":"notes.create.reconcile","owner":"notes","mode":"reconcile"},
     {"route":"/plugins/command-center/api/topic/actions","action":"notes.edit","owner":"notes","mode":"write"},
     {"route":"/plugins/command-center/api/topic/actions","action":"notes.edit.reconcile","owner":"notes","mode":"reconcile"},
+    {"route":"/plugins/command-center/api/topic/actions","action":"notes.pool-log.edit","owner":"notes","mode":"write"},
+    {"route":"/plugins/command-center/api/topic/actions","action":"notes.pool-log.edit.reconcile","owner":"notes","mode":"reconcile"},
     {"route":"/plugins/command-center/api/topic/actions","action":"notes.rename","owner":"notes","mode":"write"},
     {"route":"/plugins/command-center/api/topic/actions","action":"notes.move","owner":"notes","mode":"write"},
     {"route":"/plugins/command-center/api/search/rebuild","action":"$request","owner":"search","mode":"write"},

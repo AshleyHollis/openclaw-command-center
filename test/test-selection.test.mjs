@@ -21,6 +21,10 @@ test('native release prerequisites have a distinct non-capture plan', () => {
   assert.deepEqual(resolveRealHostAcceptancePlan(), { kind: 'release', scenarioIds: null });
 });
 
+test('Pool Log qualification selects its own installed-host journey', () => {
+  assert.deepEqual(resolveRealHostAcceptancePlan('native-pool-log'), { kind: 'focused', scenarioIds: ['native-pool-log'] });
+});
+
 test('capture preflight excludes only the measured artifact and retains baseline rejection and browser coverage', () => {
   const entries = ['performance-baseline-artifact.test.mjs', 'performance-baseline.test.mjs',
     'first-live-native-ui.test.mjs', 'future-safety.test.mjs', 'real-host.acceptance.test.mjs', 'fixtures'];

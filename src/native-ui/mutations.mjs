@@ -93,7 +93,7 @@ async function nativeResponse(host, path, input, signal) {
     value = JSON.parse(response.body);
   } catch { throw unknown(); }
   if (value?.schemaVersion !== 1) throw unknown();
-  if (value.status === 'error' && [400, 403, 409].includes(response.status) && ['invalid-request', 'conflict', 'primary-session', 'forbidden', 'permission-denied'].includes(value.code)) {
+  if (value.status === 'error' && [400, 403, 409].includes(response.status) && ['invalid-request', 'conflict', 'primary-session', 'intent-mismatch', 'unauthenticated', 'forbidden', 'permission-denied'].includes(value.code)) {
     throw Object.assign(new Error(value.code === 'conflict' ? 'Newer authoritative state conflicts with this draft. Reload the authoritative Note or refresh the Topic before trying again.' : 'The action was refused. Check the fields and current write access.'), { code: value.code });
   }
   if (response.status !== 200) throw unknown();

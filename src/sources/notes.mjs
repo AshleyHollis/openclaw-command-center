@@ -811,6 +811,7 @@ export class NoteAdapter {
       }
       await this.afterSourceClaim?.({ operation: 'edit', path: relativePath, expectedRevision });
       await this.assertChainStable(parent.chain);
+      input.assertPublication?.();
       try {
         await link(temporary, parent.target);
         published = true;
