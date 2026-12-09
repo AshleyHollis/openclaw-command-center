@@ -86,3 +86,12 @@
 .cc-finance-topic input, .cc-finance-topic select { max-inline-size: 100%; }
 .cc-finance-topic input[type="text"] { inline-size: min(20rem, 100%); }
 .cc-finance-topic :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+
+.cc-finance-cash { margin-block: 1rem; }
+.cc-finance-cash label { display: inline-grid; gap: .25rem; margin: .25rem .75rem .25rem 0; }
+.cc-finance-cash fieldset { min-inline-size: 0; margin-block: .75rem; }
+.cc-finance-cash button { min-block-size: 2.75rem; }
+.cc-finance-cash [role="status"] { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+.cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
+.cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
+.cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }

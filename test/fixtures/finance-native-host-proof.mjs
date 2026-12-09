@@ -40,7 +40,7 @@ export default { id: 'fictional-finances', register(api) {
 `);
 await Promise.all([
   'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-csv.mjs',
-  'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs'
+  'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-projection.mjs'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
 import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
@@ -210,6 +210,25 @@ try {
   await page.getByRole('checkbox', { name: /Example Music/ }).check();
   const status = await page.getByRole('status').allTextContents();
   if (!status.some(line => line.includes('What-if: 9.3 months'))) throw new Error('Forecast did not update in installed Control UI');
+  await page.getByLabel('Projection start', { exact: true }).fill('2026-10-20');
+  await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1000');
+  await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('500');
+  await page.getByRole('button', { name: 'Add a bill or commitment' }).click();
+  const bill = page.getByRole('group', { name: 'Commitment', exact: true });
+  await bill.getByLabel('Name', { exact: true }).fill('Example renewal');
+  await bill.getByLabel('Amount (AUD)', { exact: true }).fill('700');
+  await page.getByText(/excludes commitments.*Example renewal/).waitFor();
+  await bill.getByLabel('Upper estimate (AUD, optional)').fill('850');
+  await bill.getByLabel('Repeats yearly').check();
+  await bill.getByLabel('Due date').fill('2026-11-11');
+  await page.getByLabel('Optional purchase (AUD)').fill('800');
+  await page.getByLabel('Later purchase date').fill('2027-02-03');
+  await page.getByText('Lowest first-year cash $300.00 on 2026-11-11', { exact: true }).waitFor();
+  await page.getByText('Lowest first-year cash -$500.00 on 2026-11-11', { exact: true }).waitFor();
+  await page.getByText('Lowest first-year cash -$260.00 on 2027-02-03', { exact: true }).waitFor();
+  await page.getByText('Goal funding · 2027-08-20', { exact: true }).waitFor();
+  await page.getByText('Goal funding · 2027-09-20', { exact: true }).first().waitFor();
+  await page.getByText('Goal funding · 2027-09-20 to 2027-10-20', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Open source for Example Supply Co' }).click();
   const link = page.getByRole('link', { name: 'Open Knowledge source record for CSV row 1' });
   const source = new URL(await link.getAttribute('href'));
@@ -222,7 +241,7 @@ try {
   await knowledge.getByRole('heading', { name: 'Fictional transaction export', exact: true }).waitFor({ timeout: 15_000 });
   await knowledge.close();
   if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) {
-    await page.getByRole('heading', { name: 'Spending changes' }).scrollIntoViewIfNeeded();
+    await page.getByRole('heading', { name: 'Expected plan' }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT, animations: 'disabled' });
   }
   await page.setViewportSize({ width: 390, height: 844 });
@@ -230,19 +249,20 @@ try {
     if (select.getBoundingClientRect().right > select.closest('fieldset').getBoundingClientRect().right) {
       throw new Error('Transaction group selector overflows the phone layout');
     }
-    select.scrollIntoView({ block: 'center' });
   });
   if (process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT) {
+    await page.getByRole('heading', { name: 'Expected plan' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
     await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, animations: 'disabled' });
   }
   await page.getByRole('button', { name: /^Remove statement fictional-transactions\.csv/ }).click();
   if (await page.getByRole('button', { name: /Household.*41\.00/ }).count()) throw new Error('Removed statement still contributes spending');
+  await page.getByText('Goal funding · 2027-08-20', { exact: true }).waitFor();
   await page.getByLabel('Knowledge record ID or link').evaluate(input => {
     if (input !== document.activeElement) throw new Error('Removing the last source lost focus');
   });
   await page.getByRole('button', { name: 'Back to Topic' }).click();
   await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
-  console.log('Stock OpenClaw Control UI classified a 1,708-row ANZ export from Knowledge, compared spending, and ran the what-if and source handoff.');
+  console.log('Stock OpenClaw Control UI verified import, spending, subscription what-if, purchase scenarios, and Knowledge source handoff.');
 } catch (error) {
   console.error(String(error.message).replaceAll(credential, '[redacted]'));
   console.error(JSON.stringify({ modelRequests, advertisedKnowledgeTool, seedModelCalls }));

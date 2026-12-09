@@ -1,5 +1,6 @@
 const dollars = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD', maximumFractionDigits: 2 });
-const money = cents => dollars.format(cents / 100);
+export const formatFinanceMoney = cents => dollars.format(cents / 100);
+const money = formatFinanceMoney;
 
 export function savingsDuration({ targetCents, savedCents, monthlyCents }, changesCents = 0) {
   const remaining = targetCents - savedCents;

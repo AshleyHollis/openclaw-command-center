@@ -1,5 +1,6 @@
 import { projectFinanceSpending, readFinanceKnowledgeSource } from './finance-knowledge-source.mjs';
 import { mountFinanceDashboard } from './finance-dashboard.mjs';
+import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
 
 /** Resolve the linked Topic under the current caller before offering its private analysis view. */
 export function mountLinkedFinanceTopicPage(container, context) {
@@ -186,6 +187,13 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   sourceLink.rel = 'noopener';
   sourceLink.hidden = true;
   for (const amount of [target, saved, monthly]) { amount.input.min = '0'; amount.input.step = '0.01'; }
+  function readGoal() {
+    const amounts = [target, saved, monthly].map(({ input }) => input.value && input.validity.valid ? Math.round(input.valueAsNumber * 100) : NaN);
+    const name = goal.input.value.trim();
+    return name && amounts.every(Number.isSafeInteger) && amounts[0] > 0
+      ? { name, targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
+  }
+  const cashPanel = mountFinanceCashPanel(doc, { readGoal, signal });
 
   function clearReport() {
     view?.dispose();
@@ -227,6 +235,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     throw new Error('The Knowledge store changed. Select the source again.');
   }
   function render() {
+    cashPanel.render();
     clearReport();
     if (!through.input.value || !sources.length) return;
     const cut = through.input.value;
@@ -235,10 +244,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
       return classification ? { ...row, ...classification } : row;
     }) }));
     const spending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
-    const amounts = [target, saved, monthly].map(({ input }) => input.value && input.validity.valid ? Math.round(input.valueAsNumber * 100) : NaN);
-    const goalReport = goal.input.value.trim() && amounts.every(Number.isSafeInteger) && amounts[0] > 0
-      ? { name: goal.input.value.trim(), targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
-    view = mountFinanceDashboard(result, { coverage: `Statement comparison through ${cut}`, goal: goalReport, spending, opportunities: spending.recurring }, {
+    view = mountFinanceDashboard(result, { coverage: `Statement comparison through ${cut}`, goal: readGoal(), spending, opportunities: spending.recurring }, {
       embedded: true,
       openSource(reference) {
         const url = new URL(pageUrl);
@@ -328,7 +334,11 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   const back = element('button', 'Back to Topic');
   back.type = 'button';
   listen(back, 'click', returnToTopic);
-  for (const control of [goal, target, saved, monthly, through]) listen(control.input, 'change', render);
+  for (const control of [goal, target, saved, monthly]) {
+    listen(control.input, 'input', cashPanel.render);
+    listen(control.input, 'change', render);
+  }
+  listen(through.input, 'change', render);
   const clearStatement = () => { selectionVersion += 1; statement = undefined; coverages.hidden = true; add.disabled = true; };
   listen(attachments, 'change', clearStatement);
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
@@ -347,7 +357,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, result, sourceLink);
+    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink);
   container.replaceChildren(page);
   return { dispose() { lifetime.abort(); unsubscribe(); clearReport(); page.remove(); } };
 }

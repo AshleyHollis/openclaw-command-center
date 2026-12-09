@@ -1,0 +1,148 @@
+import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
+import { formatFinanceMoney as money } from './finance-dashboard.mjs';
+
+export function mountFinanceCashPanel(doc, { readGoal, signal }) {
+  const node = (tag, text) => {
+    const element = doc.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+  const field = (type, text) => {
+    const input = node('input');
+    input.type = type;
+    if (type === 'number') input.step = '0.01';
+    const label = node('label', text);
+    label.append(input);
+    return { input, label };
+  };
+  const amount = input => input.value && input.validity.valid ? Math.round(input.valueAsNumber * 100) : NaN;
+  const asOf = field('date', 'Projection start');
+  const available = field('number', 'Available cash (AUD)');
+  const monthly = field('number', 'Monthly cash after regular income and costs (AUD)');
+  const purchase = field('number', 'Optional purchase (AUD)');
+  purchase.input.min = '0';
+  const later = field('date', 'Later purchase date');
+  const entries = node('div');
+  const add = node('button', 'Add a bill or commitment');
+  add.type = 'button';
+  const bills = [];
+  const result = node('div');
+  const summary = node('div');
+  summary.setAttribute('role', 'status');
+  const timeline = node('details');
+  const timelineLabel = node('summary', 'First-year cash and savings timeline');
+  timeline.append(timelineLabel);
+  result.append(summary, timeline);
+
+  function addBill() {
+    const name = field('text', 'Name');
+    const cost = field('number', 'Amount (AUD)');
+    const ceiling = field('number', 'Upper estimate (AUD, optional)');
+    const date = field('date', 'Due date');
+    const annual = field('checkbox', 'Repeats yearly');
+    cost.input.min = ceiling.input.min = '0';
+    const entry = node('fieldset');
+    const remove = node('button', 'Remove commitment');
+    remove.type = 'button';
+    const bill = { name, cost, ceiling, date, annual };
+    bills.push(bill);
+    remove.addEventListener('click', () => {
+      bills.splice(bills.indexOf(bill), 1);
+      entry.remove();
+      render();
+      add.focus();
+    });
+    entry.append(node('legend', 'Commitment'), name.label, cost.label, ceiling.label, date.label, annual.label, remove);
+    entries.append(entry);
+    name.input.focus();
+    render();
+  }
+
+  function describe(label, projection, upper, goal) {
+    const row = node('section');
+    const date = projection.fundedOn;
+    const upperDate = upper.fundedOn;
+    const funding = date ? (upperDate === date ? date : upperDate ? `${date} to ${upperDate}` : `${date} at the entered amount. No funding date at the upper estimate.`)
+      : `No funding date in the ${cashProjectionMonths / 12}-year projection`;
+    row.append(node('h3', label), node('p', `Lowest first-year cash ${money(projection.low.cashCents)} on ${projection.low.date}`));
+    if (upper.low.cashCents !== projection.low.cashCents || upper.low.date !== projection.low.date) {
+      row.append(node('p', `At upper estimates ${money(upper.low.cashCents)} on ${upper.low.date}`));
+    }
+    if (goal) row.append(node('p', `Goal funding · ${funding}`));
+    return row;
+  }
+
+  function render() {
+    const start = asOf.input.value;
+    later.input.min = start;
+    const cashCents = amount(available.input);
+    const monthlyCashCents = amount(monthly.input);
+    timeline.replaceChildren(timelineLabel);
+    timeline.hidden = true;
+    if (!start || ![cashCents, monthlyCashCents].every(Number.isSafeInteger)) {
+      summary.textContent = 'Enter a start date, available cash and monthly cash after regular costs to see your projection.';
+      return;
+    }
+    const goal = readGoal();
+    const expectedBills = [];
+    const upperBills = [];
+    const unresolved = [];
+    for (const { name, cost, ceiling, date, annual } of bills) {
+      const label = name.input.value.trim() || 'Unnamed commitment';
+      const cents = amount(cost.input);
+      const upper = ceiling.input.value ? amount(ceiling.input) : cents;
+      const due = date.input.value;
+      if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(upper) || upper < cents || !due || (due < start && !annual.input.checked)) {
+        unresolved.push(label);
+        continue;
+      }
+      expectedBills.push({ cents, date: due, annual: annual.input.checked });
+      upperBills.push({ cents: upper, date: due, annual: annual.input.checked });
+    }
+    const inputs = { asOf: start, cashCents, monthlyCashCents, goal };
+    const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
+    const upper = projectFinanceCash({ ...inputs, bills: upperBills });
+    const rows = [describe('Expected plan', expected, upper, goal)];
+    const cost = amount(purchase.input);
+    if (Number.isSafeInteger(cost) && cost > 0) {
+      for (const [label, date] of [['Buy now', start], ['Buy later', later.input.value]]) {
+        if (!date || date < start || date > expected.horizon) continue;
+        const option = { cents: cost, date };
+        rows.push(describe(label, projectFinanceCash({ ...inputs, bills: expectedBills, purchase: option }),
+          projectFinanceCash({ ...inputs, bills: upperBills, purchase: option }), goal));
+      }
+    }
+    if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
+    if (later.input.value > expected.horizon) rows.push(node('p', `The later purchase falls after ${expected.horizon}.`));
+    summary.replaceChildren(...rows);
+    const table = node('table');
+    const head = node('thead');
+    const heading = node('tr');
+    const columns = goal ? ['Date', 'Available cash', 'Saved toward goal'] : ['Date', 'Available cash'];
+    for (const column of columns) {
+      const cell = node('th', column);
+      cell.scope = 'col';
+      heading.append(cell);
+    }
+    head.append(heading);
+    const body = node('tbody');
+    for (const point of expected.timeline.filter(point => point.date <= expected.firstYear)) {
+      const row = node('tr');
+      row.append(node('td', point.date), node('td', money(point.cashCents)));
+      if (goal) row.append(node('td', money(point.goalCents)));
+      body.append(row);
+    }
+    table.append(head, body);
+    timeline.append(table);
+    timeline.hidden = false;
+  }
+
+  const panel = node('section');
+  panel.className = 'cc-finance-cash';
+  panel.append(node('h2', 'Cash projection'), node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions.'),
+    asOf.label, available.label, monthly.label, entries, add, node('h3', 'Compare an optional purchase'), purchase.label, later.label, result);
+  panel.addEventListener('input', render, { signal });
+  add.addEventListener('click', addBill, { signal });
+  render();
+  return { panel, render };
+}
