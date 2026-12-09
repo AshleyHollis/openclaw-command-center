@@ -11,7 +11,7 @@ const unwrap = (response) => response?.result ?? response;
 const privateAlertRecord = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', mountTitle, intakeResumes = new Map()) {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', { mountTitle, mountActivity } = {}, intakeResumes = new Map()) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -630,41 +630,61 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     disclosure.append(form); row.append(disclosure);
   }
 
-  function renderActivity(records, pending, parent = content) {
-    if (!records.length) return;
-    const activity = element('section'); activity.className = 'cc-module'; activity.dataset.dashboardSection = 'activity'; activity.append(element('h2', 'Recent Activity'));
-    for (const record of records) {
-      const row = element('article'); row.className = 'cc-activity-card';
-      const operation = nonBlank(record.operationKind) ? record.operationKind : nonBlank(record.actionId) ? record.actionId : 'Activity';
-      row.append(element('h3', operation), element('p', `${nonBlank(record.outcome) ? record.outcome : 'recorded'}${nonBlank(record.occurredAt) ? ` · ${record.occurredAt}` : ''}`));
-      const target = record.navigation;
-      if (target?.verified === true && target.topicId === record.topicId && target.referenceId === record.sourceReferenceId) {
-        const open = element('button', target.kind === 'session' ? 'Open Conversation' : 'Open Topic'); open.type = 'button';
-        open.addEventListener('click', async () => {
-          if (!current(pending) || !readable() || open.disabled) return;
-          open.disabled = true;
-          try {
-            if (target.kind === 'session' && nonBlank(target.sessionId)) {
-              const response = await host.request('command-center.v1.sessions.resolve-native', { schemaVersion: 1, topicId: target.topicId, referenceId: target.referenceId, expectedSessionId: target.sessionId });
-              if (!current(pending) || !readable()) return;
-              const resolved = unwrap(response);
-              const agent = /^agent:([^:]+):.+$/.exec(resolved?.sessionKey ?? '');
-              if (!agent || Object.keys(resolved ?? {}).some((key) => key !== 'sessionKey')) throw new Error('The exact Activity Conversation is unavailable.');
-              host.sessions.open({ sessionKey: resolved.sessionKey, agentId: agent[1] });
-            } else if (target.kind === 'source') {
-              const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: target.topicId });
-              if (!current(pending) || !readable()) return;
-              if (unwrap(response)?.topic?.topicId !== target.topicId) throw new Error('The exact Activity Topic is unavailable.');
-              host.navigation.openPage({ id: 'topic', params: { topicId: target.topicId } });
-            }
-          } catch (error) { if (current(pending)) report(error?.message || 'Activity navigation is unavailable.'); }
-          finally { if (current(pending)) open.disabled = false; }
-        }, { signal });
-        row.append(open);
+  let disposeActivity;
+  async function openActivityTarget(target, pending, button) {
+    if (!current(pending) || !readable() || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (target.kind === 'session') {
+        const response = await host.request('command-center.v1.sessions.resolve-native', { schemaVersion: 1, topicId: target.topicId, referenceId: target.referenceId, expectedSessionId: target.sessionId });
+        if (!current(pending) || !readable()) return;
+        const resolved = unwrap(response);
+        const agent = /^agent:([^:]+):.+$/.exec(resolved?.sessionKey ?? '');
+        if (!agent || Object.keys(resolved ?? {}).some(key => key !== 'sessionKey')) throw new Error('The exact Activity Conversation is unavailable.');
+        host.sessions.open({ sessionKey: resolved.sessionKey, agentId: agent[1] });
+      } else {
+        const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: target.topicId });
+        if (!current(pending) || !readable()) return;
+        if (unwrap(response)?.topic?.topicId !== target.topicId) throw new Error('The exact Activity Topic is unavailable.');
+        host.navigation.openPage({ id: 'topic', params: { topicId: target.topicId } });
       }
-      activity.append(row);
-    }
+    } catch (error) { if (current(pending)) report(error?.message || 'Activity navigation is unavailable.'); }
+    finally { if (current(pending)) button.disabled = false; }
+  }
+
+  function renderActivity(records, pending, parent) {
+    if (!records.length) return;
+    const activity = element('section'); activity.className = 'cc-module'; activity.dataset.dashboardSection = 'activity';
+    const rows = records.map(record => {
+      const target = record.navigation;
+      const exact = target?.verified === true && target.topicId === record.topicId && target.referenceId === record.sourceReferenceId;
+      const actionLabel = exact && target.kind === 'session' && nonBlank(target.sessionId) ? 'Open Conversation'
+        : exact && target.kind === 'source' ? 'Open Topic' : undefined;
+      return {
+        heading: nonBlank(record.operationKind) ? record.operationKind : nonBlank(record.actionId) ? record.actionId : 'Activity',
+        summary: (nonBlank(record.outcome) ? record.outcome : 'recorded') + (nonBlank(record.occurredAt) ? ' · ' + record.occurredAt : ''),
+        actionLabel,
+        focusIdentity: nonBlank(record.activityId) ? 'activity:' + record.activityId : undefined,
+        open: actionLabel && (button => openActivityTarget(target, pending, button))
+      };
+    });
     parent.append(activity);
+    if (mountActivity) {
+      disposeActivity = mountActivity(activity, rows);
+      return;
+    }
+    activity.append(element('h2', 'Recent Activity'));
+    for (const row of rows) {
+      const article = element('article'); article.className = 'cc-activity-card';
+      article.append(element('h3', row.heading), element('p', row.summary));
+      if (row.open) {
+        const button = element('button', row.actionLabel); button.type = 'button';
+        if (row.focusIdentity) button.dataset.focusIdentity = row.focusIdentity;
+        button.addEventListener('click', () => void row.open(button), { signal });
+        article.append(button);
+      }
+      activity.append(article);
+    }
   }
 
   function renderDashboardPreferences(parent, dashboard, pending) {
@@ -1304,6 +1324,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   async function load(message = '', removedLoopId, capture = true) {
     planWorkspace?.dispose(); planWorkspace = undefined;
     if (capture && content.childElementCount) captureTransientUiState();
+    disposeActivity?.(); disposeActivity = undefined;
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedBill = billTarget();
     const scopedAttention = pageMode === 'dashboard' && nonBlank(topicAttentionEpisode) && nonBlank(topicFilter) && !recordId && !attentionRecordId && !focusedBill;
@@ -1518,6 +1539,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     retireResponseWaiters();
     clearDrafts();
     unsubscribe();
+    disposeActivity?.();
     disposeTitle?.();
     container.inert = false;
     mountRoot.replaceChildren();
@@ -1541,8 +1563,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
 
 const openLoopsArray = value => Array.isArray(value) ? value : [];
 
-export function mountPlannerPage(container, context, operations = new Map(), mountTitle) {
-  return mountAttentionPage(container, context, operations, 'planner', mountTitle);
+export function mountPlannerPage(container, context, operations = new Map(), renderers) {
+  return mountAttentionPage(container, context, operations, 'planner', renderers);
 }
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountConversationPlanWorkspace } from './conversation-plan-workspace.mjs';

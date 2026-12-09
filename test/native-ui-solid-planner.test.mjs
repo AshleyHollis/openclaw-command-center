@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { build, distRoot } from '../src/build.mjs';
 
-test('the sealed Solid Planner mounts, updates, and retires through the native page registration', async () => {
+test('sealed Solid Planner and Dashboard views use the native lifecycle and retire late requests', async () => {
   const receipt = await build();
   const files = new Set(receipt.files.map(file => file.path));
   const server = createServer(async (request, response) => {
@@ -86,8 +86,60 @@ test('the sealed Solid Planner mounts, updates, and retires through the native p
         requestCount
       };
       second.dispose();
+      const navigation = [];
+      const topicReplies = [];
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+      host.navigation = { openPage: target => navigation.push(target) };
+      host.request = async (method, params) => {
+        if (method === 'command-center.v1.topics.get' && params.topicId === 'fictional-topic') {
+          const pending = Promise.withResolvers();
+          topicReplies.push(pending);
+          return pending.promise;
+        }
+        if (method === 'command-center.v1.open-loops.list') return { loops: [], offset: 0 };
+        if (method === 'command-center.v1.dashboard.get') {
+          return { attention: [], inProgress: [], topics: [], activity: { records: [
+            { activityId: 'fictional-activity', operationKind: 'Fictional plan update', outcome: 'recorded', topicId: 'fictional-topic', sourceReferenceId: 'fictional-source',
+              navigation: { kind: 'source', verified: true, topicId: 'fictional-topic', referenceId: 'fictional-source' } },
+            { operationKind: 'Unmatched source', topicId: 'fictional-topic', sourceReferenceId: 'other-source',
+              navigation: { kind: 'source', verified: true, topicId: 'fictional-topic', referenceId: 'fictional-source' } }
+          ] } };
+        }
+        throw new Error('Unexpected Dashboard request: ' + method);
+      };
+      const dashboardScope = new AbortController();
+      const dashboard = pages.get('attention').mount(root, { host, signal: dashboardScope.signal, props: {}, presented: true });
+      await tick();
+      const activity = root.querySelector('[data-dashboard-section=activity]');
+      const [action] = activity.querySelectorAll('button');
+      const oneExactAction = activity.querySelectorAll('button').length === 1 && action.textContent.trim() === 'Open Topic';
+      action.click();
+      const disabledWhilePending = action.disabled;
+      topicReplies[0].resolve({ topic: { topicId: 'fictional-topic' } });
+      await tick();
+      const refreshDashboard = [...root.querySelectorAll('button')].find(button => button.textContent === 'Refresh Dashboard');
+      action.focus();
+      refreshDashboard.click();
+      await tick();
+      const refreshedAction = root.querySelector('[data-focus-identity="activity:fictional-activity"]');
+      const exactFocusRestored = document.activeElement === refreshedAction && refreshedAction !== action;
+      refreshedAction.click();
+      refreshDashboard.click();
+      await tick();
+      topicReplies[1].resolve({ topic: { topicId: 'fictional-topic' } });
+      await tick();
+      const dashboardResult = {
+        title: root.querySelector('h1').textContent,
+        activityReplaced: !activity.isConnected && root.querySelectorAll('[data-dashboard-section=activity]').length === 1,
+        oneExactAction,
+        exactFocusRestored,
+        disabledWhilePending,
+        navigation
+      };
+      dashboardScope.abort();
+      dashboard.dispose();
       deactivate();
-      return { ...result, subscribers: subscribers.size, mountedChildren: root.childElementCount, registeredPages: pages.size };
+      return { ...result, dashboard: dashboardResult, subscribers: subscribers.size, mountedChildren: root.childElementCount, registeredPages: pages.size };
     });
     assert.deepEqual(finish, {
       firstTitle: 'Planner',
@@ -98,6 +150,14 @@ test('the sealed Solid Planner mounts, updates, and retires through the native p
       lateReplyDiscarded: true,
       focus: 'Refresh Planner',
       requestCount: 3,
+      dashboard: {
+        title: 'Command Center',
+        activityReplaced: true,
+        oneExactAction: true,
+        exactFocusRestored: true,
+        disabledWhilePending: true,
+        navigation: [{ id: 'topic', params: { topicId: 'fictional-topic' } }]
+      },
       subscribers: 0,
       mountedChildren: 0,
       registeredPages: 0

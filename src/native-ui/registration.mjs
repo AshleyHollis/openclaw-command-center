@@ -201,7 +201,10 @@ export function mountTopics(container, context, state = createNativeState()) {
 }
 
 /** @returns {import('openclaw/plugin-sdk/control-ui').ControlUiPluginV2} */
-export function createNativePlugin({ mountPlanner = mountPlannerPage } = {}) {
+export function createNativePlugin({
+  mountPlanner = mountPlannerPage,
+  mountDashboard = (container, context, intakeResumes) => mountAttentionPage(container, context, undefined, undefined, undefined, intakeResumes)
+} = {}) {
   function activate(host) {
     const state = createNativeState(host.signal);
     const sidebarState = createTopicSidebarState(host.signal);
@@ -231,7 +234,7 @@ export function createNativePlugin({ mountPlanner = mountPlannerPage } = {}) {
     const group = { id: 'workspace', label: 'Command Center' };
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });
     const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, group, order: 10 });
-    const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: (container, context) => mountAttentionPage(container, context, undefined, undefined, undefined, state.intakeResumes) }) : () => {};
+    const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: (container, context) => mountDashboard(container, context, state.intakeResumes) }) : () => {};
     const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlanner }) : () => {};
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, group, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, group, order: 9 }) : () => {};
