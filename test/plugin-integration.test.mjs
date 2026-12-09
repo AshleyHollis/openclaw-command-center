@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { chromium } from 'playwright';
 import plugin from '../src/plugin.mjs';
 import { createMetadataService } from '../src/plugin-service.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createNotificationService } from '../src/notifications/service.mjs';
-import { invokeBridgeMethod } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod, registerBridgeMethods } from '../src/bridge/register.mjs';
 import { createHostFileAccessFixture, installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
 import { withNoteFilesystemOwner } from '../src/sources/note-filesystem-owner.mjs';
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
@@ -40,6 +42,110 @@ const removePersistedSourceReference = (stateDir, referenceId) => {
     database.prepare('DELETE FROM source_references WHERE reference_id = ?').run(referenceId);
   } finally { database.close(); }
 };
+
+test('Supplier Requests reviews exact details and reconciles a lost result after page reload', { timeout: 60000 }, async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-supplier-panel-'));
+  const topicId = 'fictional-supplier-panel-topic';
+  const host = fakePublishedApi(stateDir);
+  const receipts = new Map();
+  const sent = [];
+  const supplierProvider = {
+    authorize: intent => intent.principalId === 'fictional-operator' && intent.draft.provider === 'fictional-provider' && intent.draft.mailboxBinding === 'fictional-account',
+    dispatch(intent, current) {
+      current();
+      sent.push(intent);
+      receipts.set(intent.operationId, { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider,
+        outcome: intent.draft.allowedOutcome, id: 'fictional-ticket-7', version: 'fixture-v1', caseId: 'fictional-case-7', acceptedAt: new Date().toISOString() });
+      throw new Error('Fictional provider response lost');
+    },
+    reconcile: intent => receipts.get(intent.operationId)
+  };
+  const service = createMetadataService(host.api, { supplierProvider });
+  const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css']);
+  const server = createServer(async (request, response) => {
+    try {
+      if (request.url === '/') {
+        response.setHeader('content-type', 'text/html');
+        response.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module">
+          import { mountLinkedSupplierOutbound } from '/supplier-outbound-page.mjs';
+          const host={connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(){}},async request(method,params){
+            const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
+            const body=await response.json(); if(!response.ok)throw new Error(body.message); return body;
+          }};
+          mountLinkedSupplierOutbound(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},signal:new AbortController().signal});
+        </script></html>`);
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/rpc') {
+        let raw = '';
+        for await (const part of request) raw += part;
+        const { method, params } = JSON.parse(raw);
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify(await host.authenticatedGatewayRequest(method, params)));
+        return;
+      }
+      const file = request.url?.slice(1);
+      if (!pageFiles.has(file)) { response.writeHead(404).end(); return; }
+      response.setHeader('content-type', file.endsWith('.css') ? 'text/css' : 'text/javascript');
+      response.end(await readFile(new URL(`../src/native-ui/${file}`, import.meta.url)));
+    } catch (error) { response.writeHead(400).end(JSON.stringify({ message: error?.message ?? String(error) })); }
+  });
+  let browser;
+  try {
+    const seed = openCommandCenterMetadataService({ stateDir });
+    try { seed.createTopic({ topicId, name: 'Fictional supplier panel', paraCategory: 'project', lifecycle: 'active' }); }
+    finally { seed.close(); }
+    await service.start();
+    registerBridgeMethods(host.api, new Proxy(service, { get(target, name) { return name === 'topics' ? service.topicService : target[name]; } }));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor();
+    await page.getByLabel('Request type').selectOption('support-request');
+    await page.getByLabel('Provider', { exact: true }).fill('fictional-provider');
+    await page.getByLabel('Provider account', { exact: true }).fill('fictional-account');
+    await page.getByLabel('Recipient', { exact: true }).fill('fictional-support-queue');
+    await page.getByLabel('Subject', { exact: true }).fill('Fictional support request');
+    await page.getByLabel('Message body', { exact: true }).fill('The fictional pump needs a service quote.');
+    await page.getByRole('button', { name: 'Review exact request' }).press('Enter');
+    const preview = page.getByRole('region', { name: 'Reviewed supplier request' });
+    await preview.getByText('The fictional pump needs a service quote.').waitFor();
+    await preview.getByText('Create one support ticket', { exact: true }).waitFor();
+    assert.equal(sent.length, 0);
+    await page.getByRole('button', { name: 'Approve and send' }).press('Enter');
+    await page.getByText('Outcome uncertain. Check the provider result before sending again.', { exact: true }).waitFor();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].draft.recipient, 'fictional-support-queue');
+    await page.reload();
+    await page.getByText('An earlier request needs reconciliation.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Approve and send' }).count(), 0);
+    await page.getByRole('button', { name: 'Reconcile provider result' }).press('Enter');
+    await page.getByText('Support ticket created · fictional-ticket-7', { exact: true }).waitFor();
+    assert.equal(sent.length, 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    const loops = (await host.authenticatedGatewayRequest('command-center.v1.open-loops.list', { schemaVersion: 1 })).result;
+    assert.equal(loops.items?.[0]?.state ?? loops.loops?.[0]?.state, 'waiting');
+    if (process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT });
+    await service.stop();
+    const productionHost = fakePublishedApi(stateDir);
+    plugin.register(productionHost.api);
+    const productionService = productionHost.services[0];
+    await productionService.start();
+    try {
+      const inspection = await productionHost.authenticatedGatewayRequest('command-center.v1.supplier-outbound.inspect', { schemaVersion: 1, topicId });
+      assert.deepEqual(inspection.result, { providerAvailable: false, approval: null });
+      await assert.rejects(productionHost.authenticatedGatewayRequest('command-center.v1.supplier-outbound.act', {
+        schemaVersion: 1, action: 'send', logicalOperationId: sent[0].operationId, input: sent[0].draft, previewDigest: sent[0].intentDigest
+      }), error => error?.code === 'capability-unavailable');
+    } finally { await productionService.stop(); }
+  } finally {
+    await browser?.close();
+    if (server.listening) await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
+    await service.stop();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
 
 function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess } = {}) {
   const declarations = [];

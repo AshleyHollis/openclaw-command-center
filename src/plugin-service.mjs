@@ -22,6 +22,7 @@ import { createClarificationWorker } from './open-loops/clarification-worker.mjs
 import { clarificationInterpretationStatus } from './open-loops/clarification-status.mjs';
 import { createCapacityReviewService } from './open-loops/capacity-review.mjs';
 import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
+import { createSupplierOutbound, reviewSupplierOutbound } from './open-loops/supplier-outbound.mjs';
 
 const activeTopicMaintenanceOwners = Symbol.for('openclaw.command-center.active-topic-maintenance-owners.v1');
 
@@ -87,7 +88,7 @@ async function readVisibleTranscript(input) {
   return readVisibleSessionTranscriptMessageEntries(input);
 }
 
-export function createMetadataService(api) {
+export function createMetadataService(api, { supplierProvider } = {}) {
   let metadataService;
   let sourceService;
   let attentionService;
@@ -148,6 +149,23 @@ export function createMetadataService(api) {
     if (!operatorId) throw new SourceServiceError('unauthenticated', `Authenticated operator identity is required for ${action}.`);
     return operatorId;
   };
+  const supplierProviderAvailable = typeof supplierProvider?.authorize === 'function' && typeof supplierProvider?.dispatch === 'function' && typeof supplierProvider?.reconcile === 'function';
+  function supplierContext(runtime, topicId) {
+    requireOperational();
+    if (!metadataService) throw new SourceServiceError('unavailable', 'Supplier request storage is unavailable.');
+    const authority = runtime?.supplierAuthority;
+    if (!authority?.principalId || typeof authority.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'An authenticated supplier request is required.');
+    const metadata = metadataService;
+    const current = () => {
+      authority.assertCurrent();
+      if (metadataService !== metadata) throw new SourceServiceError('unavailable', 'The supplier request activation changed.');
+    };
+    current();
+    const topic = metadata.getTopic(topicId);
+    if (topic?.lifecycle !== 'active') throw new SourceServiceError('not-found', 'The exact supplier Topic is unavailable.');
+    return { metadata, topic, principalId: authority.principalId, current };
+  }
+  const publicApproval = approval => approval && ({ operationId: approval.operationId, intentDigest: approval.intentDigest, draft: approval.draft });
   const reminderSummary = (status, plan) => Object.freeze({ status, action: plan.action, referenceId: plan.referenceId, ...(plan.reason ? { reason: plan.reason } : {}) });
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
@@ -557,6 +575,24 @@ export function createMetadataService(api) {
       const request = { ...input };
       delete request.requestId;
       return dashboardService.get(request);
+    },
+    supplierOutboundInspect(input, runtime) {
+      const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
+      return { providerAvailable: supplierProviderAvailable, approval: publicApproval(metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current)) };
+    },
+    supplierOutboundReview(input, runtime) {
+      const { principalId, topic } = supplierContext(runtime, input.input?.topicId);
+      if (input.input.expectedTopicRevision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Open it again before reviewing this request.');
+      const approval = reviewSupplierOutbound(input.input, { principalId, logicalOperationId: input.logicalOperationId });
+      return { providerAvailable: supplierProviderAvailable, approval: publicApproval(approval) };
+    },
+    async supplierOutboundAct(input, runtime) {
+      const { metadata, principalId, current } = supplierContext(runtime, input.input?.topicId);
+      if (!supplierProviderAvailable) throw new SourceServiceError('capability-unavailable', 'A supplier provider has not been authorized for this installation.');
+      const workflow = createSupplierOutbound({ metadata, provider: supplierProvider });
+      const operation = { operationId: input.logicalOperationId, approvedDigest: input.previewDigest, draft: input.input };
+      const authority = { principalId, isCurrent(intent) { current(); return supplierProvider.authorize(intent, input.action) === true; } };
+      return input.action === 'reconcile' ? workflow.reconcile(operation, authority) : workflow.send(operation, authority);
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },

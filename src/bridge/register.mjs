@@ -223,6 +223,9 @@ const handlerMap = Object.freeze({
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
   'command-center.v1.activity.get': (service, params) => service.activityGet(params),
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
+  'command-center.v1.supplier-outbound.inspect': (service, params, runtime) => service.supplierOutboundInspect(params, runtime),
+  'command-center.v1.supplier-outbound.review': (service, params, runtime) => service.supplierOutboundReview(params, runtime),
+  'command-center.v1.supplier-outbound.act': (service, params, runtime) => service.supplierOutboundAct(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
   'command-center.v1.routines.decide': (service, params) => service.routineDecide(params),
   'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
@@ -282,6 +285,13 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
         const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') ? authenticatedOperatorId : null;
         let runtime = {};
+        if (method.startsWith('command-center.v1.supplier-outbound.')) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (WRITE_METHODS.includes(method) && !client.connect.scopes?.some(scope => scope === 'operator.write' || scope === 'operator.admin')) {
+            throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot act on supplier requests.');
+          }
+          runtime = { supplierAuthority: authority };
+        }
         if (method === 'command-center.v1.sessions.create') {
           if (client && context) {
             const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });

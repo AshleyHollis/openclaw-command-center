@@ -37,6 +37,8 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.list',
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
+  'command-center.v1.supplier-outbound.inspect',
+  'command-center.v1.supplier-outbound.review',
   'command-center.v1.open-loops.list',
   'command-center.v1.open-loops.get',
   'command-center.v1.open-loops.renovation-stage-prerequisites'
@@ -84,6 +86,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.act',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
+  'command-center.v1.supplier-outbound.act',
   'command-center.v1.open-loops.intake-selected',
   'command-center.v1.open-loops.capture',
   'command-center.v1.open-loops.decide',
@@ -135,6 +138,7 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
 
 function parameterSchema(field, method) {
+  if (field === 'action' && method === 'command-center.v1.supplier-outbound.act') return { type: 'string', enum: ['send', 'reconcile'] };
   if (field === 'expectedRevisions') return Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ source: { enum: ['topic', 'reference'] }, id: { type: 'string', minLength: 1 }, revision: { type: ['string', 'integer'] } }), required: ['source', 'id', 'revision'] }) });
   if (field === 'expectedTopicRevision') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedSessionId') return Object.freeze({ type: 'string', minLength: 1 });
@@ -168,6 +172,25 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method === 'command-center.v1.supplier-outbound.inspect' || method === 'command-center.v1.supplier-outbound.review') {
+    const string = { type: 'string' };
+    const draft = { type: 'object', additionalProperties: false, properties: {
+      topicId: string, expectedTopicRevision: { type: 'integer' }, kind: string, provider: string, mailboxBinding: string,
+      recipient: string, subject: string, body: string, sendAfter: string, sendBefore: string, reviewAt: string, allowedOutcome: string,
+      attachments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { referenceId: string, revision: string, name: string } } }
+    } };
+    const properties = { providerAvailable: { type: 'boolean' }, approval: { type: ['object', 'null'], additionalProperties: false,
+      properties: { operationId: string, intentDigest: string, draft },
+      required: ['operationId', 'intentDigest', 'draft'] } };
+    return { type: 'object', additionalProperties: false, properties, required: ['providerAvailable', 'approval'] };
+  }
+  if (method === 'command-center.v1.supplier-outbound.act') {
+    return { type: 'object', additionalProperties: false, properties: {
+      operationId: { type: 'string' }, status: { enum: ['unknown', 'applied', 'not-applied'] }, loopId: { type: 'string' },
+      receipt: { type: 'object', additionalProperties: false, properties: { outcome: { type: 'string' }, id: { type: 'string' },
+        version: { type: 'string' }, caseId: { type: 'string' }, acceptedAt: { type: 'string' } } }
+    }, required: ['status', 'operationId'] };
+  }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
   if (method.startsWith('command-center.v1.open-loops.')) {
@@ -406,6 +429,9 @@ function actionResultSchema(method) {
   });
 }
 const required = Object.freeze({
+  'command-center.v1.supplier-outbound.inspect': ['topicId'],
+  'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
+  'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
   'command-center.v1.histories.list': [],
   'command-center.v1.histories.read': ['historyId'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset'],
@@ -499,6 +525,9 @@ const required = Object.freeze({
   'command-center.v1.open-loops.renovation-decision-revise': ['loopId', 'expectedRevision', 'chosenOption', 'rationale', 'decidedAt']
 });
 const fields = Object.freeze({
+  'command-center.v1.supplier-outbound.inspect': ['topicId'],
+  'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
+  'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
   'command-center.v1.histories.list': ['topicId'],
   'command-center.v1.histories.read': ['historyId', 'offset', 'limit'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset', 'observedRevision'],

@@ -41,6 +41,11 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     const prior = existing(db, intent);
     if (prior) return { dispatch: false, result: view(intent, prior) };
     assertDispatchBasis(db, intent.draft, clockTime);
+    if (db.prepare(`SELECT 1 FROM operation_journal WHERE operation_kind = ? AND state = 'unknown'
+      AND json_extract(result_identity, '$.intent.principalId') = ? AND json_extract(result_identity, '$.intent.draft') = json(?)`)
+      .get(supplierOutboundKind, intent.principalId, JSON.stringify(intent.draft))) {
+      fail('outbound-recovery-required', 'An identical request has an uncertain outcome. Recover it before sending again.');
+    }
     db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'unknown', 'dispatch-claimed', ?, ?, ?)`)
       .run(intent.operationId, intent.operationId, intent.intentDigest, supplierOutboundKind, JSON.stringify({ intent }), clockTime, clockTime);
@@ -57,6 +62,14 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
   service.readSupplierOutbound = (intent, assertCurrent) => inspect(db => {
     assertCurrent();
     return view(intent, existing(db, intent));
+  });
+
+  service.inspectSupplierOutbound = ({ topicId, principalId }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const row = db.prepare(`SELECT result_identity FROM operation_journal WHERE operation_kind = ? AND state = 'unknown'
+      AND json_extract(result_identity, '$.intent.principalId') = ? AND json_extract(result_identity, '$.intent.draft.topicId') = ?
+      ORDER BY created_at, logical_operation_id LIMIT 1`).get(supplierOutboundKind, principalId, topicId);
+    return row ? JSON.parse(row.result_identity).intent : null;
   });
 
   service.finishSupplierOutbound = (intent, receipt, assertCurrent) => mutate(null, db => {

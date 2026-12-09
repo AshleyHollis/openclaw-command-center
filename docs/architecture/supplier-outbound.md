@@ -8,4 +8,6 @@ An uncertain dispatch is reconciled by operation ID and digest. An empty search 
 
 The receipt and Waiting item publish together. The case identity uses the same provider account, Topic and case ID as scoped email intake. A matched quote can advance that case to Attention. An optional follow-up time brings a waiting case forward for review.
 
-The isolated fixture uses a separate SQLite provider store and fictional recipients. The production adapter, operator review controls, confirmation of completed check-ins, and standing permission require separate qualification before activation.
+Supplier Requests opens from the Topic Page. The authenticated review API returns the exact draft and approval digest. The authenticated action API applies or reconciles that digest. Reloading the page retrieves an uncertain draft owned by that operator and Topic. The page offers reconciliation until a definitive result is recorded.
+
+The isolated fixture uses a separate SQLite provider store and fictional recipients. The production adapter, confirmation of completed check-ins, and standing permission require separate qualification before activation.

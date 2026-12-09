@@ -62,6 +62,10 @@ test('a reviewed request enters Waiting only after a receipt and connects an exa
   await entered.promise;
   try {
     assert.equal((await owner.send(operation, current)).status, 'unknown');
+    await assert.rejects(owner.send(approve(operation.draft, 'different-fictional-operation'), current), { code: 'outbound-recovery-required' });
+    const recovering = metadata.inspectSupplierOutbound({ topicId, principalId }, () => {});
+    assert.equal(recovering.operationId, operation.operationId);
+    assert.equal(metadata.inspectSupplierOutbound({ topicId, principalId: 'another-fictional-operator' }, () => {}), null);
     assert.equal((await owner.reconcile(operation, current)).status, 'unknown');
     assert.equal(metadata.listOpenLoops().length, 0);
   } finally { gate.resolve(); }

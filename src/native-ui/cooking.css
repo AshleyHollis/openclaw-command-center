@@ -25,3 +25,8 @@
 .cc-research-comparison > section { border: 1px solid GrayText; border-radius: .5rem; padding-inline: 1rem; }
 .cc-research fieldset { min-inline-size: 0; }
 .cc-research fieldset label { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
+
+.cc-outbound form { max-inline-size: 54rem; }
+.cc-outbound textarea { inline-size: min(35rem, 75vw); min-inline-size: 0; max-inline-size: 100%; }
+.cc-outbound pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cc-outbound dd { margin-inline-start: 1rem; margin-block-end: .5rem; }

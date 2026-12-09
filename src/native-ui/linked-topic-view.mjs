@@ -20,7 +20,7 @@ export function mountLinkedTopicView(container, context, { label, mount }) {
       signal.throwIfAborted();
       const topic = (response?.result ?? response)?.topic;
       if (topic?.topicId !== topicId || topic.lifecycle !== 'active') throw new Error('The linked Topic is unavailable.');
-      view = mount(container, { ...next, signal }, { topicName: topic.name,
+      view = mount(container, { ...next, signal }, { topicName: topic.name, topicRevision: topic.revision,
         returnToTopic: () => host.navigation.openPage({ id: 'topic', params: { topicId } }) });
     } catch (error) {
       if (!signal.aborted) status.textContent = host.redact(error.message);
