@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { validateEntityHistoryReadParams } from '../src/bridge/entity-history.mjs';
-import { normalizeEntityAllocationIntent, normalizeEntityReviewIntent } from '../src/sources/entity-review-contract.mjs';
+import { normalizeEntityAllocationIntent, normalizeEntityReviewIntent, normalizeEntityReviewPublication } from '../src/sources/entity-review-contract.mjs';
 
 async function fixture(run) {
   const server = createServer(async (req, res) => {
@@ -75,6 +75,11 @@ async function fixture(run) {
               : { items: window.pendingEntityReviews ?? [] }) };
           }
           if (method.endsWith('entity-identity.confirm') && window.pendingEntityReviews) {
+            if (params.action === 'recover-review-publication') {
+              const card = window.entityReviewCards[params.requestId];
+              card.publication = 'available';
+              return { result: { requestId: params.requestId, requestRevision: params.expectedRevision, publication: 'available' } };
+            }
             if (params.action === 'request-review') {
               const receipt = { logicalOperationId: params.logicalOperationId, requestId: 'fictional-request',
                 requestRevision: (params.expectedRequestRevision ?? 0) + 1, planDigest: params.planDigest };
@@ -296,7 +301,8 @@ async function fixture(run) {
     await run(page);
     for (const { method, params } of await page.evaluate(() => window.requests)) {
       if (method.endsWith('entity-identity.confirm')) {
-        (params.action === 'answer-allocation' ? normalizeEntityAllocationIntent : normalizeEntityReviewIntent)(params);
+        if (params.action === 'recover-review-publication') normalizeEntityReviewPublication(params);
+        else (params.action === 'answer-allocation' ? normalizeEntityAllocationIntent : normalizeEntityReviewIntent)(params);
       } else if (method.includes('entity-identity.') || method.includes('entity-history.')) {
         validateEntityHistoryReadParams(params, method);
       } else if (!method.endsWith('sessions.resolve-native')) validateBridgeRequest(method, params);
@@ -405,7 +411,7 @@ test('Entity History previews separation of the exact active merge and updates i
     absorbed: { entityId: 'absorbed-fictional', entityRevision: 3, topologyRevision: 3 } });
 }));
 
-test('Entity review cards display the verified plan, recover a lost answer, and submit the exact allocation', () => fixture(async page => {
+test('Entity review cards recover a lost answer and rebuild an exact pending Attention publication', () => fixture(async page => {
   await page.setViewportSize({ width: 400, height: 780 });
   await page.clock.install();
   await page.evaluate(() => {
@@ -420,7 +426,7 @@ test('Entity review cards display the verified plan, recover a lost answer, and 
         plan: { planDigest: 'sha256:' + 'a'.repeat(64), selection: { action: 'preview-merge',
           survivor: { entityId: members[0].entityId }, absorbed: { entityId: members[1].entityId } },
           protectedDecisionIds: [], effects: [{ status: 'resolve-to-survivor', target, entityId: members[0].entityId }] } },
-      'allocation-one': { action: 'allocation-review', requestId: 'allocation-one', requestRevision: 3,
+      'allocation-one': { action: 'allocation-review', requestId: 'allocation-one', requestRevision: 3, publication: 'pending',
         allocationId: 'allocation-one', allocationRevision: 3, context: {
           members, effects: [{ target: emailTarget, type: 'Email' }], commitments: [{ loopId: 'fictional-reply', title: 'Confirm fictional appointment', state: 'confirmed', dueDate: '2026-12-15' }]
         },
@@ -447,6 +453,10 @@ test('Entity review cards display the verified plan, recover a lost answer, and 
   assert.equal(writes[0].params.expectedRevision, 2);
   await page.evaluate(() => { window.waitForMissingEntityResponse = false; });
   await panel.getByRole('button', { name: 'Placement review 1' }).click();
+  await panel.getByText('This review is waiting to be published in Attention.', { exact: true }).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Confirm placement' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')).length), 1);
+  await panel.getByRole('button', { name: 'Recover Attention publication' }).press('Enter');
   await panel.getByText('The evidence does not establish which Entity this link belongs to.', { exact: true }).waitFor();
   await panel.getByRole('heading', { name: 'Current commitments from this email' }).waitFor();
   await panel.getByText('Confirm fictional appointment · 2026-12-15', { exact: true }).waitFor();
@@ -454,7 +464,9 @@ test('Entity review cards display the verified plan, recover a lost answer, and 
   await panel.getByRole('button', { name: 'Confirm placement' }).click();
   await panel.getByText('Review answer saved.', { exact: true }).waitFor();
   requests = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
-  assert.deepEqual({ ...requests[1].params, logicalOperationId: null }, { schemaVersion: 1, action: 'answer-allocation',
+  assert.deepEqual(requests[1].params, { schemaVersion: 1, action: 'recover-review-publication', kind: 'allocation',
+    requestId: 'allocation-one', expectedRevision: 3 });
+  assert.deepEqual({ ...requests[2].params, logicalOperationId: null }, { schemaVersion: 1, action: 'answer-allocation',
     requestId: 'allocation-one', expectedRequestRevision: 3, allocationId: 'allocation-one', expectedAllocationRevision: 3,
     target: { id: 'fictional-slot', role: 'sender', kind: 'source-role', revision: 4 },
     decision: 'allocate', entityId: 'fictional-person-b', logicalOperationId: null });

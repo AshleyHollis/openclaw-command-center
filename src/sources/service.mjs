@@ -318,6 +318,10 @@ export class AuthoritativeSourceService {
   historiesAttachmentRead(input, runtime) { return this.readImportedHistory('attachmentRead', input, runtime); }
   entityIdentityConfirm(input, runtime) {
     const current = this.entityHistoryRuntime(runtime);
+    if (input?.action === 'recover-review-publication') {
+      if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity review requires the Attention owner.');
+      return this.entityReviews.recoverPublication(input, current);
+    }
     if (input?.action === 'answer-allocation') {
       if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity allocation requires the Attention owner.');
       return this.entityReviews.answerAllocation(input, current);

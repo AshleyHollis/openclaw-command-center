@@ -35,6 +35,13 @@ export function entityReviewPlanDigest(plan) {
   return digest({ selection: normalizeEntityReviewSelection(plan.selection), effects: plan.effects, protectedDecisionIds: plan.protectedDecisionIds });
 }
 
+export function normalizeEntityReviewPublication(input) {
+  if (!closed(input, ['schemaVersion', 'action', 'kind', 'requestId', 'expectedRevision'])
+    || input.schemaVersion !== 1 || input.action !== 'recover-review-publication'
+    || !['review', 'allocation'].includes(input.kind) || !text(input.requestId) || !revision(input.expectedRevision)) throw invalid();
+  return { kind: input.kind, requestId: input.requestId, expectedRevision: input.expectedRevision };
+}
+
 export function normalizeEntityReviewIntent(input) {
   const { schemaVersion, action, logicalOperationId, planDigest } = input ?? {};
   if (schemaVersion !== 1 || !text(logicalOperationId) || !isDigest(planDigest)) throw invalid();

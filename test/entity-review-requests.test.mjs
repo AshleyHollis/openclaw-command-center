@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createAttentionService } from '../src/attention/service.mjs';
+import { registerEntityHistoryBridge, registerEntityIdentityBridge } from '../src/bridge/entity-history.mjs';
 import { ENTITY_REVIEW_CAPABILITY } from '../src/attention/source-policy.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { entityReviewPlanDigest } from '../src/sources/entity-review-contract.mjs';
@@ -23,6 +24,8 @@ const requestIntent = (plan, logicalOperationId, original) => ({
   ...version, action: 'request-review', selection: plan.selection, planDigest: plan.planDigest, logicalOperationId,
   expectedRequestId: original?.requestId ?? null, expectedRequestRevision: original?.requestRevision ?? null
 });
+const recover = (requestId, expectedRevision, kind = 'review') =>
+  ({ ...version, action: 'recover-review-publication', kind, requestId, expectedRevision });
 
 async function fixture(t) {
   const stateDir = await mkdtemp(join(tmpdir(), 'fictional-entity-reviews-'));
@@ -208,7 +211,7 @@ test('competing merge approvals serialize and retain both Knowledge links', asyn
   await assert.rejects(f.owner.answer({ ...accepted, decision: 'reject' }, f.runtime), { code: 'conflict' });
 });
 
-test('request publication lost before acknowledgement is recovered by reading the exact pending review', async t => {
+test('interrupted publication stays observational on reads and requires an exact write-authorized repair', async t => {
   const f = await fixture(t);
   const plan = f.plan();
   const intent = requestIntent(plan, 'fictional-interrupted-publication');
@@ -233,20 +236,46 @@ test('request publication lost before acknowledgement is recovered by reading th
   const receipt = f.owner.reconcile(intent, f.runtime);
   assert.equal(receipt.requestRevision, 1);
   assert.deepEqual(await f.owner.request(intent, f.runtime), receipt);
-  assert.deepEqual(f.episodes(), [], 'receipt reconciliation leaves publication to the owning detail read');
+  assert.deepEqual(f.episodes(), [], 'receipt reconciliation leaves publication pending');
   assert.deepEqual((await f.owner.inbox({}, f.runtime)).items.map(item => item.requestId), [receipt.requestId]);
   f.setAvailable(false);
   await assert.rejects(f.owner.read(receipt.requestId, f.runtime), { code: 'conflict' });
   assert.deepEqual(f.episodes(), []);
   f.setAvailable(true);
 
-  const [first, replay] = await Promise.all([
-    f.owner.read(receipt.requestId, f.runtime), f.owner.read(receipt.requestId, f.runtime)
-  ]);
+  const methods = new Map();
+  const gateway = { registerGatewayMethod(method, handler) { methods.set(method, handler); } };
+  registerEntityHistoryBridge(gateway, {
+    entityReviewRead: ({ requestId }, runtime) => f.owner.read(requestId, runtime),
+    entityReviewInbox: (input, runtime) => f.owner.inbox(input, runtime)
+  });
+  registerEntityIdentityBridge(gateway, { entityIdentityConfirm: (input, runtime) => f.owner.recoverPublication(input, runtime) },
+    { mutationsAllowed: true });
+  const client = { connId: 'fixture', authenticatedOperatorId: principalId, connect: { role: 'operator', scopes: ['operator.read'] } };
+  let authorized = true;
+  async function call(method, params) {
+    let response;
+    await methods.get('command-center.v1.entity-identity.' + method)({ client, context: {}, params,
+      hasCurrentClientAuthority: () => authorized, respond(ok, result, error) { response = ok ? result.result : error; } });
+    return response;
+  }
+  const repair = recover(receipt.requestId, receipt.requestRevision);
+  assert.equal((await call('review.read', { ...version, requestId: receipt.requestId })).publication, 'pending');
+  assert.equal((await call('review.inbox', { ...version, requestId: receipt.requestId, kind: 'preview-merge' })).publication, 'pending');
+  assert.equal((await call('confirm', repair)).code, 'unauthenticated');
+  assert.deepEqual(f.episodes(), []);
+  client.connect.scopes = ['operator.write'];
+  assert.equal((await call('confirm', { ...repair, expectedRevision: 2 })).code, 'conflict');
+  authorized = false;
+  assert.equal((await call('confirm', repair)).code, 'unauthenticated');
+  assert.deepEqual(f.episodes(), []);
+  authorized = true;
+  const [first, replay] = await Promise.all([call('confirm', repair), call('confirm', repair)]);
   assert.deepEqual(first, replay);
   assert.equal(first.requestRevision, receipt.requestRevision);
+  assert.equal(first.publication, 'available');
   assert.equal(f.episodes().length, 1);
-  assert.equal(f.episodes()[0].episodeId, first.attentionEpisodeId);
+  assert.equal(f.episodes()[0].episodeId, (await f.owner.read(receipt.requestId, f.runtime)).attentionEpisodeId);
   const reject = receiptIntent(receipt.requestId, receipt.requestRevision, receipt.planDigest, 'fictional-published-rejection');
   const rejected = await f.owner.answer(reject, f.runtime);
   f.reopen();
@@ -296,6 +325,11 @@ test('merge interruption rolls back before commit and recovers after commit befo
   assert.equal(receipt.decision, 'approve');
   assert.equal(f.metadata.getEntityTopology(f.selection.absorbed.entityId).mergeId, receipt.mergeId);
   f.setAvailable(false);
+  assert.deepEqual(await f.owner.read(accepted.requestId, f.runtime), {
+    requestId: accepted.requestId, state: 'approved', publication: 'pending', requestRevision: 2
+  });
+  assert.equal(f.episodes()[0].state, 'Active');
+  await f.owner.recoverPublication(recover(accepted.requestId, 2), f.runtime);
   assert.deepEqual(await f.owner.read(accepted.requestId, f.runtime), { requestId: accepted.requestId, state: 'approved' });
   assert.equal(f.episodes()[0].state, 'Resolved');
   assert.deepEqual(await f.owner.answer(approve, f.runtime), receipt);
@@ -327,6 +361,9 @@ test('a separation closes the reviewed merge and records unresolved exact slots 
   assert.equal(f.episodes().some(episode => episode.stableSubjectId === allocationId), false);
   f.interruptAllocation(false);
   f.reopen();
+  assert.equal((await f.owner.readAllocation(allocationId, f.runtime)).publication, 'pending');
+  assert.equal(f.episodes().some(episode => episode.stableSubjectId === allocationId), false);
+  await f.owner.recoverPublication(recover(allocationId, 1, 'allocation'), f.runtime);
   const allocation = await f.owner.readAllocation(allocationId, f.runtime);
   assert.deepEqual((await f.owner.inbox({}, f.runtime)).items.map(item => ({ ...item })), [{ requestId: allocationId, kind: 'allocation' }]);
   assert.equal(f.episodes().filter(episode => episode.stableSubjectId === allocationId && episode.state === 'Active').length, 1);
@@ -379,6 +416,11 @@ test('a separation closes the reviewed merge and records unresolved exact slots 
   f.setAvailable(false);
   assert.deepEqual(await f.owner.answerAllocation(accepted, f.runtime), placed);
   assert.deepEqual(await f.owner.answerAllocation(defer, f.runtime), deferred);
+  assert.deepEqual(await f.owner.readAllocation(allocationId, f.runtime), {
+    allocationId, state: 'allocated', publication: 'pending', requestRevision: 3
+  });
+  assert.equal(f.episodes().find(episode => episode.stableSubjectId === allocationId).state, 'Active');
+  await f.owner.recoverPublication(recover(allocationId, 3, 'allocation'), f.runtime);
   assert.deepEqual(await f.owner.readAllocation(allocationId, f.runtime), { allocationId, state: 'allocated' });
   assert.equal(f.episodes().find(episode => episode.stableSubjectId === allocationId).state, 'Resolved');
   assert.deepEqual(await f.owner.inbox({}, f.runtime), { items: [] });

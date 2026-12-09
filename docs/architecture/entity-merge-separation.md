@@ -78,7 +78,10 @@ unresolved slot. The authenticated operator can read or recover it through
 ID from the separation receipt. The owner checks the closed merge, both
 Entity links, current authority and the specific original evidence before
 publication. An interrupted publication can recover from that durable
-allocation.
+allocation through `recover-review-publication` on
+`command-center.v1.entity-identity.confirm`. That command requires current
+write authority and the exact review or allocation revision. It retries
+Attention publication without reapplying the Entity decision.
 
 Submit an `answer-allocation` through
 `command-center.v1.entity-identity.confirm`. It requires the exact target,
@@ -87,8 +90,9 @@ revision and preserves the earlier assertion. Defer records when the same
 request becomes eligible again and leaves attribution unresolved. Both choices
 record a durable receipt that
 `command-center.v1.entity-identity.allocation.reconcile` reads by exact
-original intent. The allocation read repairs Attention publication and returns
-the current pending review, deferred time, or allocated state.
+original intent. Detail and inbox reads report the current pending review,
+deferred time or terminal state, with a pending publication indicator when
+Attention has not acknowledged that revision.
 
 The Attention dashboard opens pending Entity decisions through the
 authenticated review inbox. The inbox scopes request IDs to the operator

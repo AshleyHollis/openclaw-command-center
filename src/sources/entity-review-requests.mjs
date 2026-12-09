@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../attention/contracts.mjs';
 import { ENTITY_REVIEW_CAPABILITY, ENTITY_REVIEW_REASON } from '../attention/source-policy.mjs';
-import { assertEntityReviewPlan, normalizeEntityAllocationIntent, normalizeEntityReviewIntent } from './entity-review-contract.mjs';
+import { assertEntityReviewPlan, normalizeEntityAllocationIntent, normalizeEntityReviewIntent, normalizeEntityReviewPublication } from './entity-review-contract.mjs';
 import { sourceError } from './errors.mjs';
 
 const proofByAttention = new WeakMap();
@@ -116,6 +116,11 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
     return publishEpisode({ requestId: allocationId, revision, recordedAt, guard, facts, terminal,
       version: digest([record.effect, entityId, reviewAt]) });
   }
+  function publishedEpisode(id, revision, terminal, guard) {
+    return attention.ownerEpisodes(ENTITY_REVIEW_CAPABILITY, guard).find(episode =>
+      episode.stableSubjectId === id && episode.state === (terminal ? 'Resolved' : 'Active')
+      && episode.evidenceFacts.requestRevision === revision && episode.evidenceFacts.decisionPending === !terminal);
+  }
   async function withAllocationProof(record, runtime, apply, destination) {
     if (typeof prepareAllocation !== 'function') throw sourceError('capability-unavailable', 'The Entity allocation verifier is unavailable.');
     const proof = await prepareAllocation(record, runtime, destination);
@@ -127,37 +132,54 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
   }
   async function readAllocation(allocationId, runtime, includeContext = false) {
     const record = readAllocationLocal(allocationId, runtime);
+    const pending = guard => publishedEpisode(allocationId, record.revision, Boolean(record.entityId), guard)
+      ? {} : { publication: 'pending', requestRevision: record.revision };
     if (record.entityId) {
-      await publishAllocation(record, allocationGuard(record, runtime));
-      return { allocationId, state: 'allocated' };
+      return { allocationId, state: 'allocated', ...pending(allocationGuard(record, runtime)) };
     }
-    return withAllocationProof(record, runtime, async (guard, _source, context) => {
-      await publishAllocation(record, guard);
+    return withAllocationProof(record, runtime, (guard, _source, context) => {
+      const publication = pending(guard);
       if (record.reviewAt && Date.parse(record.reviewAt) > Date.now()) {
-        return { allocationId, state: 'deferred', reviewAt: record.reviewAt };
+        return { allocationId, state: 'deferred', reviewAt: record.reviewAt, ...publication };
       }
       return { schemaVersion: 1, action: 'allocation-review', requestId: allocationId, requestRevision: record.revision,
         mergeId: record.mergeId, allocationId, allocationRevision: record.revision, effect: record.effect,
-        ...(includeContext ? { context } : {}) };
+        ...publication, ...(includeContext ? { context } : {}) };
     });
+  }
+  function refreshAllocation(record, runtime) {
+    return record.entityId ? publishAllocation(record, allocationGuard(record, runtime))
+      : withAllocationProof(record, runtime, guard => publishAllocation(record, guard));
   }
   async function readReview(requestId, runtime, includeContext = false) {
     const record = readLocal(requestId, runtime);
     if (record.state !== 'pending') {
-      await publish(record, runtime);
-      return { requestId, state: record.state };
+      const episode = publishedEpisode(requestId, record.revision, true, () => currentRecord(record, runtime));
+      return { requestId, state: record.state, ...(episode ? {} : { publication: 'pending', requestRevision: record.revision }) };
     }
     const verified = await verify(record.plan.selection, record.plan.planDigest, runtime);
     try {
-      const episode = await publish(record, runtime, verified.assertCurrent);
+      const episode = publishedEpisode(requestId, record.revision, false, () => currentRecord(record, runtime, verified.assertCurrent));
       return { schemaVersion: 1, action: 'review-request', requestId, requestRevision: record.revision,
-        publication: 'available', attentionEpisodeId: episode.episodeId, plan: verified.plan,
+        ...(episode ? { publication: 'available', attentionEpisodeId: episode.episodeId } : { publication: 'pending' }), plan: verified.plan,
         ...(includeContext ? { context: verified.context } : {}) };
     } finally { verified.close(); }
   }
   return Object.freeze({
     readAllocation,
     read: readReview,
+    async recoverPublication(input, runtime) {
+      const { requestId, expectedRevision, kind } = normalizeEntityReviewPublication(input);
+      const record = kind === 'allocation' ? readAllocationLocal(requestId, runtime) : readLocal(requestId, runtime);
+      if (record.revision !== expectedRevision) throw sourceError('conflict', 'The Entity review changed before publication recovery.');
+      if (kind === 'allocation') await refreshAllocation(record, runtime);
+      else if (record.state !== 'pending') await publish(record, runtime);
+      else {
+        const verified = await verify(record.plan.selection, record.plan.planDigest, runtime);
+        try { await publish(record, runtime, verified.assertCurrent); } finally { verified.close(); }
+      }
+      return { requestId, requestRevision: expectedRevision, publication: 'available' };
+    },
     async inbox(input, runtime) {
       assertOperator(runtime);
       if (input.requestId !== undefined) {
@@ -189,7 +211,7 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
           ...runtime, assertCurrent: guard, assertReviewPending, allocationSource
         }));
       }, intent.entityId);
-      await readAllocation(record.allocationId, runtime);
+      await refreshAllocation(readAllocationLocal(record.allocationId, runtime), runtime);
       return receipt;
     },
     reconcileAllocation(input, runtime) {
@@ -229,7 +251,7 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
       finally { verified.close(); }
       await publish(readLocal(intent.requestId, runtime), runtime);
       if (prepareAllocation) {
-        for (const allocationId of receipt.allocationIds) await readAllocation(allocationId, runtime);
+        for (const allocationId of receipt.allocationIds) await refreshAllocation(readAllocationLocal(allocationId, runtime), runtime);
       }
       return receipt;
     },

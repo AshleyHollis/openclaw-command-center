@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$COMMAND_CENTER_SOURCE_COMMIT"
           source_archive="$RUNNER_TEMP/command-center-source.tar"
-          git archive --format=tar --output="$source_archive" "$COMMAND_CENTER_SOURCE_COMMIT"
+          git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$source_archive" "$COMMAND_CENTER_SOURCE_COMMIT"
           docker pull "$TOOLCHAIN"
           sudo install -d -o 10001 -g 10001 -m 0700 "$RUNNER_TEMP/candidate-package"
           # The interruption fixture executes a temporary npm wrapper. Exec is

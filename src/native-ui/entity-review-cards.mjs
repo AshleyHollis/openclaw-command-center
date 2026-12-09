@@ -103,6 +103,31 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
     try {
       const card = await request(inbox, item);
       if (!active(view)) return;
+      if (card.publication === 'pending' && (card.requestId ?? card.allocationId) === item.requestId
+        && Number.isSafeInteger(card.requestRevision)) {
+        show(card.state ? 'The saved decision is waiting for Attention to update.' : 'This review is waiting to be published in Attention.');
+        if (writable()) {
+          const repair = button('Recover Attention publication', async () => {
+            if (!active(view) || !writable() || repair.disabled) return;
+            repair.disabled = true;
+            try {
+              const result = await request(confirm, { action: 'recover-review-publication',
+                kind: item.kind === 'allocation' ? 'allocation' : 'review', requestId: item.requestId,
+                expectedRevision: card.requestRevision });
+              if (!active(view)) return;
+              if (result?.requestId !== item.requestId || result.requestRevision !== card.requestRevision
+                || result.publication !== 'available') throw new Error();
+              await openCard(item);
+            } catch {
+              if (!active(view)) return;
+              repair.disabled = false;
+              show('Attention publication could not be verified. Reopen the current review to try again.');
+            }
+          });
+          body.append(repair);
+        }
+        return;
+      }
       if (card.state) {
         show(card.state === 'deferred' ? 'This placement is deferred.' : 'This review has been answered.');
         return;
@@ -218,7 +243,9 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
         throw new Error('Unconfirmed answer');
       }
       operations.delete(key(item.requestId));
+      const listView = epoch + 1;
       await list(intent.decision === 'defer' ? 'Placement deferred.' : 'Review answer saved.');
+      if (reconcileOnly && active(listView) && module.open) body.append(button('Open saved review', () => void openCard(item)));
       if (current() && module.open) status.focus();
     } catch (error) {
       if (!active(view)) return;
