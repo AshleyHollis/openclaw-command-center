@@ -42,6 +42,14 @@ async function fixture(run) {
         ui: { registerPanel: () => () => {}, registerPage: (page) => { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation: () => () => {} },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
+          if (method.endsWith('intake-review.list')) {
+            const rows = (window.reviewRows ?? []).filter(row => !params.reason || row.status === params.reason);
+            if (window.delayReviewPage) await new Promise(resolve => { window.releaseReviewPage = resolve; });
+            return { result: { schemaVersion: 1, rows: rows.slice(params.cursor ? 1 : 0, params.cursor ? 2 : 1), total: rows.length, nextCursor: !params.cursor && rows.length > 1 ? 'second-page' : null } };
+          }
+          if (method.endsWith('intake-review.get')) {
+            return { result: { schemaVersion: 1, receipt: window.reviewRows.find(row => row.receiptId === params.receiptId), source: structuredClone(window.reviewSource) } };
+          }
           if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) } } };
           if (method.endsWith('briefings.set-read')) { const item = window.briefingHistory.find(row => row.editionId === params.editionId); item.read = params.read; window.briefings = window.briefingHistory.filter(row => !row.read); if (window.dailyMode === 'unknown-once') { window.dailyMode = 'success'; throw new Error('The transport outcome is unknown.'); } return { result: structuredClone(item) }; }
           if (method.endsWith('routines.decide')) { window.routineOccurrences = window.routineOccurrences.filter(row => !(row.routineId === params.routineId && row.occurrenceDate === params.occurrenceDate)); return { result: { schemaVersion: 1, ...params, revision: params.expectedRevision + 1 } }; }
@@ -737,6 +745,41 @@ test('Dashboard intake drill-through distinguishes accounted sources, pending de
   assert.equal((await page.evaluate(() => window.requests.filter(item => item.method.endsWith('open-loops.get')).at(-1).params.loopId)), 'loop-choose');
   await coverage.getByRole('button', { name: 'Open retained Note', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'note-fictional-reference', sourcePath: 'Inbox/reference.md', evidenceSourceVersion: 'note-v1' } });
+}));
+
+test('Intake Needs review pages and inspects exact receipts, withholding results after access loss', () => fixture(async (page) => {
+  await page.evaluate(() => {
+    window.cards = [];
+    window.reviewRows = [
+      { receiptId: 'first-fixture', recordedAt: '2026-11-19T00:00:00Z', sourceKind: 'email', status: 'unresolved-topic', summary: 'Older fictional outcome', reason: 'Topic ownership needs review.' },
+      { receiptId: 'second-fixture', recordedAt: '2026-11-20T00:00:00Z', sourceKind: 'note', status: 'failed', summary: 'Later fictional outcome', reason: 'The admitted outcome failed.' }
+    ];
+    window.reviewSource = { availability: 'available', topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Invoices/fixture.md', sourceVersion: 'fixture-v1' };
+    window.mountInbox();
+  });
+  const review = page.locator('details[data-intake-review]');
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByText('Showing 1 of 2 matching outcomes, oldest first.').waitFor();
+  assert.equal(await review.getByText('Later fictional outcome', { exact: true }).count(), 0);
+  await review.getByRole('button', { name: 'Inspect receipt for Older fictional outcome' }).click();
+  await review.getByRole('button', { name: 'Open exact source' }).click();
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: {
+    topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Invoices/fixture.md', evidenceSourceVersion: 'fixture-v1'
+  } });
+  await page.evaluate(() => { window.reviewSource = { availability: 'unavailable' }; });
+  await review.getByRole('button', { name: 'Open exact source' }).click();
+  await review.getByText('The exact source is no longer available.').waitFor();
+  await review.getByRole('button', { name: 'Next page' }).click();
+  await review.getByText('Later fictional outcome', { exact: true }).waitFor();
+  assert.equal(await review.getByRole('status').evaluate(node => document.activeElement === node), true);
+  await review.getByLabel('Reason').selectOption('unresolved-topic');
+  await review.getByText('Showing 1 of 1 matching outcomes, oldest first.').waitFor();
+  await page.evaluate(() => { window.delayReviewPage = true; });
+  await review.getByLabel('Reason').selectOption('');
+  await page.waitForFunction(() => typeof window.releaseReviewPage === 'function');
+  await page.evaluate(() => { window.setAccess({ canRead: false }); window.releaseReviewPage(); });
+  await page.getByText('Connect with read access to view Attention.').waitFor();
+  assert.equal(await page.getByText('Older fictional outcome', { exact: true }).count(), 0);
 }));
 
 test('Planner uses the full workspace and exposes every card in real Kanban lanes', () => fixture(async (page) => {

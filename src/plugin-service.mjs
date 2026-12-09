@@ -18,6 +18,7 @@ import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
+import { createIntakeReviewService } from './open-loops/intake-review.mjs';
 import { clarificationInterpretationOperationId, loadPendingClarificationContext } from './open-loops/clarification-context.mjs';
 import { createClarificationWorker } from './open-loops/clarification-worker.mjs';
 import { clarificationInterpretationStatus } from './open-loops/clarification-status.mjs';
@@ -587,6 +588,14 @@ export function createMetadataService(api) {
       const request = { ...input };
       delete request.requestId;
       return dashboardService.get(request);
+    },
+    intakeReviewList(input = {}, runtime = {}) {
+      requireOperational();
+      return createIntakeReviewService({ metadata: metadataService }).list(input, runtime.assertCurrent);
+    },
+    intakeReviewGet(input = {}, runtime = {}) {
+      requireOperational();
+      return createIntakeReviewService({ metadata: metadataService, sourceService }).get(input, runtime.assertCurrent);
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },

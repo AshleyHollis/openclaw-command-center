@@ -119,6 +119,8 @@ export default definePluginEntry({
         if (property === 'topics') return service.topicService;
         if (property === 'dashboard') return { get: (input, runtime) => service.dashboardGet(input, runtime) };
         if (property === 'dashboardGet') return (input, runtime) => service.dashboardGet(input, runtime);
+        if (property === 'intakeReviewList') return (input, runtime) => service.intakeReviewList(input, runtime);
+        if (property === 'intakeReviewGet') return (input, runtime) => service.intakeReviewGet(input, runtime);
         if (property === 'briefingSetRead') return (input) => service.briefingSetRead(input);
         if (property === 'routineDecide') return (input) => service.routineDecide(input);
         if (property === 'openLoopsList') return (input) => service.openLoopsList(input);

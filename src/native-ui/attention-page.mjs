@@ -1,5 +1,6 @@
 import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
+import { createIntakeReview } from './intake-review.mjs';
 
 const text = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null);
 const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -1385,6 +1386,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             coverage.append(article);
           }
           const coverageNote = element('p', 'Gateway availability is not treated as proof that email or Notes were processed.'); coverageNote.className = 'cc-coverage-note'; coverage.append(coverageNote); dashboards.append(coverage);
+          coverage.append(createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant }));
         } else if (nonBlank(topicFilter)) {
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));

@@ -38,6 +38,8 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
   'command-center.v1.intake-resume.reconcile',
+  'command-center.v1.intake-review.list',
+  'command-center.v1.intake-review.get',
   'command-center.v1.open-loops.list',
   'command-center.v1.open-loops.get',
   'command-center.v1.open-loops.renovation-stage-prerequisites'
@@ -138,6 +140,9 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
 
 function parameterSchema(field, method) {
+  if (field === 'reason' && method === 'command-center.v1.intake-review.list') return Object.freeze({ type: 'string', enum: ['unresolved-topic', 'failed', 'unknown'] });
+  if (field === 'limit' && method === 'command-center.v1.intake-review.list') return Object.freeze({ type: 'integer', minimum: 1, maximum: 50 });
+  if (field === 'receiptId' && method === 'command-center.v1.intake-review.get') return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'expectedRevisions') return Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ source: { enum: ['topic', 'reference'] }, id: { type: 'string', minLength: 1 }, revision: { type: ['string', 'integer'] } }), required: ['source', 'id', 'revision'] }) });
   if (field === 'expectedOutcomeRevision' && method.startsWith('command-center.v1.intake-resume.')) return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
   if (intakeResumeFields.includes(field) && ['sourceExternalId', 'sourceVersion', 'outcomeId'].includes(field)) return Object.freeze({ type: 'string', minLength: 1 });
@@ -178,6 +183,16 @@ function actionResultSchema(method) {
       status: { enum: ['applied', 'not-applied'] }, topicId: { type: 'string' }, loopId: { type: 'string' }, outcomeId: { type: 'string' }
     }), required: ['schemaVersion', 'status']
   });
+  if (method.startsWith('command-center.v1.intake-review.')) {
+    const string = { type: 'string' };
+    const closed = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
+    const schemaVersion = { const: 1 };
+    const receipt = closed({ receiptId: string, sourceKind: string, status: string, summary: string, reason: string, recordedAt: string });
+    if (method.endsWith('.list')) return closed({ schemaVersion, rows: { type: 'array', items: receipt }, total: { type: 'integer' }, nextCursor: { type: ['string', 'null'] } });
+    const source = closed({ availability: string, topicId: string, sourceReferenceId: string, sourcePath: string, sourceVersion: string }, ['availability']);
+    const selection = closed({ sourceExternalId: string, sourceVersion: string, outcomeId: string, expectedOutcomeRevision: string });
+    return closed({ schemaVersion, receipt, source, selection }, ['schemaVersion', 'receipt', 'source']);
+  }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
   if (method.startsWith('command-center.v1.open-loops.')) {
@@ -418,6 +433,7 @@ function actionResultSchema(method) {
 const required = Object.freeze({
   'command-center.v1.intake-resume.apply': intakeResumeFields,
   'command-center.v1.intake-resume.reconcile': intakeResumeFields,
+  'command-center.v1.intake-review.get': ['receiptId'],
   'command-center.v1.histories.list': [],
   'command-center.v1.histories.read': ['historyId'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset'],
@@ -586,6 +602,8 @@ const fields = Object.freeze({
   'command-center.v1.activity.list': ['topicId', 'episodeId', 'offset', 'limit'],
   'command-center.v1.activity.get': ['activityId'],
   'command-center.v1.dashboard.get': ['activityOffset', 'activityLimit'],
+  'command-center.v1.intake-review.list': ['reason', 'cursor', 'limit'],
+  'command-center.v1.intake-review.get': ['receiptId'],
   'command-center.v1.briefings.set-read': ['editionId', 'read'],
   'command-center.v1.routines.decide': ['routineId', 'occurrenceDate', 'expectedRevision', 'action', 'until'],
   'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor'],
