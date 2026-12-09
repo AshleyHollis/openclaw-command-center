@@ -27,6 +27,12 @@ export function createTopicKnowledgeReader(host, signal) {
       if (state?.store !== 'ready' || !state.agent || !state.vault) throw new Error('The current Knowledge store is unavailable.');
       return { agent: state.agent, vault: state.vault };
     },
+    async searchPages(queryText) {
+      const result = await query('grep', { query: queryText, kind: 'page', limit: 12 });
+      if (result?.index?.state !== 'ready' || !Array.isArray(result.hits)) throw new Error('Knowledge search is unavailable.');
+      return result.hits.map(hit => hit.record).filter(record =>
+        /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(record?.id ?? '') && typeof record.title === 'string' && record.title.trim());
+    },
     async attachments(id, extension) {
       const detail = await query('record_detail', { id, view: 'summary', metadataView: 'none', includeEvidence: true, maxEvidenceChars: 0 });
       if (detail.record?.id !== id) throw new Error('The selected Knowledge record is unavailable.');

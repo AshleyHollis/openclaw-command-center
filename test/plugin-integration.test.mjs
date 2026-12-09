@@ -223,6 +223,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           const file = files.find(entry => payload.sha256 === entry.sha256 && payload.path === filenameOf(entry));
           let result;
           if (actionId === 'status') result = { store: 'ready', agent: 'fictional-agent', vault: 'fictional-vault' };
+          if (actionId === 'grep') {
+            assert.equal(payload.kind, 'page');
+            assert.equal(payload.limit, 12);
+            result = { index: { state: payload.query === 'unavailable' ? 'unavailable' : 'ready' }, hits: payload.query === 'music statements'
+              ? [{ record: { id: 'fictional-music-first', title: 'Fictional music statements', updatedAt: '2026-10-20T12:00:00Z' } }] : [] };
+          }
           if (actionId === 'record_detail' && files.length) result = { record: { id: payload.id },
             sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
           if (actionId === 'attachment' && file) {
@@ -490,15 +496,31 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await expectedPlan.getByText(`Lowest first-year cash $400.00 on ${paymentOn}`, { exact: true }).waitFor();
     await page.getByText('Linked bills excluded from the projection', { exact: true }).waitFor();
     async function addStatement(id, from, through) {
-      await page.getByLabel('Knowledge record ID or link', { exact: true }).fill(id);
-      await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).click();
+      if (id) {
+        await page.getByLabel('Knowledge record ID or link', { exact: true }).fill(id);
+        await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).click();
+      }
       await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Read selected CSV', exact: true }).click();
       await page.getByLabel('fictional-subscriptions statement from', { exact: true }).fill(from);
       await page.getByLabel('fictional-subscriptions statement through', { exact: true }).fill(through);
       await page.getByRole('button', { name: 'Add statement', exact: true }).click();
     }
-    await addStatement('fictional-music-first', '2026-07-01', '2026-10-20');
+    const statementSearch = page.getByLabel('Search Knowledge for statements', { exact: true });
+    await statementSearch.fill('unavailable');
+    await statementSearch.press('Enter');
+    await page.getByText('Knowledge search is unavailable.', { exact: true }).waitFor();
+    await statementSearch.fill('no match');
+    await statementSearch.press('Enter');
+    await page.getByText('No matching records. Try another search.', { exact: true }).waitFor();
+    await statementSearch.fill('music statements');
+    await statementSearch.press('Enter');
+    const statementResult = page.getByRole('button', { name: 'Fictional music statements', exact: true });
+    await statementResult.waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Read selected CSV', exact: true }).isDisabled(), true);
+    await page.getByText('2026-10-20', { exact: true }).waitFor();
+    await statementResult.press('Enter');
+    await addStatement(null, '2026-07-01', '2026-10-20');
     await page.getByRole('checkbox', { name: /Example Music/ }).waitFor();
     await page.getByText('Saved subscription reviews', { exact: true }).press('Enter');
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });

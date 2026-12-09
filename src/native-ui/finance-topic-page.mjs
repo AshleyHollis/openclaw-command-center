@@ -301,10 +301,13 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     coverages.hidden = true;
     const selection = parseKnowledgeSelection(record.input.value, pageUrl);
     const selectedScope = await knowledge.scope();
+    if (version !== selectionVersion) return;
     requireSelectionScope(selection, selectedScope);
     if (knowledgeScope && !sameKnowledgeScope(knowledgeScope, selectedScope)) discardSources();
     knowledgeScope = selectedScope;
     const found = await knowledge.attachments(selection.id, '.csv');
+    if (version !== selectionVersion) return;
+    await requireCurrentStore();
     if (version !== selectionVersion) return;
     candidates = found;
     for (const [index, candidate] of candidates.entries()) {
@@ -373,22 +376,82 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const clearStatement = () => { selectionVersion += 1; statement = undefined; coverages.hidden = true; add.disabled = true; };
   listen(attachments, 'change', clearStatement);
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
+  const searchForm = element('form');
+  searchForm.setAttribute('role', 'search');
+  searchForm.setAttribute('aria-label', 'Find statement records');
+  const searchTerm = field('search', 'Search Knowledge for statements');
+  searchTerm.input.maxLength = 200;
+  searchTerm.input.required = true;
+  const searchButton = element('button', 'Search Knowledge');
+  searchButton.type = 'submit';
+  const searchStatus = element('p');
+  searchStatus.setAttribute('role', 'status');
+  const searchResults = element('ul');
+  let searchGeneration = 0;
+  const canRead = () => !signal.aborted && host.connection.connected && host.connection.canRead;
+  searchButton.disabled = !canRead();
+  searchForm.append(searchTerm.label, searchButton, searchStatus, searchResults);
+  listen(searchTerm.input, 'input', () => {
+    searchGeneration += 1;
+    searchResults.replaceChildren();
+    searchStatus.textContent = '';
+    searchButton.disabled = !canRead();
+  });
+  listen(searchForm, 'submit', async event => {
+    event.preventDefault();
+    const query = searchTerm.input.value.trim();
+    if (!query || searchButton.disabled) return;
+    const generation = ++searchGeneration;
+    const current = () => canRead() && generation === searchGeneration;
+    searchResults.replaceChildren();
+    searchButton.disabled = true;
+    searchStatus.textContent = 'Searching Knowledge…';
+    try {
+      const scope = await knowledge.scope();
+      const matches = await knowledge.searchPages(query);
+      if (!current()) return;
+      if (!sameKnowledgeScope(scope, await knowledge.scope())) throw new Error('The Knowledge store changed. Run the search again.');
+      if (!current()) return;
+      for (const match of matches) {
+        const item = element('li');
+        const choose = element('button', match.title);
+        choose.type = 'button';
+        listen(choose, 'click', () => {
+          record.input.value = knowledgeRecordUrl(pageUrl, scope, match.id);
+          record.input.dispatchEvent(new Event('input'));
+          record.input.focus();
+          inspect.click();
+        });
+        item.append(choose);
+        if (/^\d{4}-\d{2}-\d{2}T/u.test(match.updatedAt ?? '')) {
+          const updated = element('time', match.updatedAt.slice(0, 10));
+          updated.dateTime = match.updatedAt;
+          item.append(' · Record updated ', updated);
+        }
+        searchResults.append(item);
+      }
+      searchStatus.textContent = matches.length ? 'Choose a record to find its verified CSV attachments.' : 'No matching records. Try another search.';
+    } catch (error) {
+      if (current()) searchStatus.textContent = host.redact(error.message);
+    } finally {
+      if (current()) searchButton.disabled = false;
+    }
+  });
   const shoppingRefresh = element('button', 'Refresh linked shopping plans');
   shoppingRefresh.type = 'button';
   const shoppingContext = { schemaVersion: 1, topicId: context.props.topicId };
-  const canReadShopping = () => !signal.aborted && host.connection.connected && host.connection.canRead;
-  let hadShoppingAccess = canReadShopping();
+  let hadReadAccess = canRead();
   async function loadShopping() {
-    if (!canReadShopping()) return;
+    if (!canRead()) return;
     const generation = ++shoppingGeneration;
-    const current = () => canReadShopping() && generation === shoppingGeneration;
+    const current = () => canRead() && generation === shoppingGeneration;
     shoppingRefresh.disabled = true;
     try {
       const response = await host.request('command-center.v1.finance-plan.shopping-plans', shoppingContext);
       if (!current()) return;
       const plans = (response.result ?? response).plans.filter(plan => plan.financeTopicId === shoppingContext.topicId);
       cashPanel.setShoppingPlans(plans, (topicId, shoppingPlanId) => {
-        if (canReadShopping()) host.navigation.openPage({ id: 'cooking', params: { topicId, shoppingPlanId } });
+        if (canRead()) host.navigation.openPage({ id: 'cooking', params: { topicId, shoppingPlanId } });
       });
     } catch {
       if (current()) cashPanel.setShoppingPlans([], null, 'Linked shopping plans are unavailable.');
@@ -402,11 +465,13 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     void loadShopping();
   }
   const unsubscribe = host.subscribe(() => {
-    const canRead = canReadShopping();
-    if (hadShoppingAccess !== canRead) {
-      hadShoppingAccess = canRead;
-      if (canRead && Number.isSafeInteger(topicRevision)) void loadShopping();
-      else {
+    const readable = canRead();
+    if (hadReadAccess !== readable) {
+      hadReadAccess = readable;
+      searchButton.disabled = !readable;
+      if (readable) {
+        if (Number.isSafeInteger(topicRevision)) void loadShopping();
+      } else {
         shoppingGeneration += 1;
         shoppingRefresh.disabled = true;
         cashPanel.setShoppingPlans([]);
@@ -414,7 +479,11 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     }
     planControls?.connectionChanged();
     subscriptionControls?.connectionChanged();
-    if (host.connection.connected && host.connection.canRead) return;
+    if (readable) return;
+    searchGeneration += 1;
+    searchResults.replaceChildren();
+    searchStatus.textContent = '';
+    searchButton.disabled = true;
     billControls?.disconnect();
     clearStatement();
     candidates = [];
@@ -432,7 +501,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const styles = element('link');
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
-  page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
+  page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported,
     review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
     ...(subscriptionControls ? [subscriptionControls.area] : []), sourceLink, savings);
   container.replaceChildren(page);
