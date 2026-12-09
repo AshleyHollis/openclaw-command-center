@@ -63,16 +63,27 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     if (index === -1) continue;
     if (row.kind === 'unclassified') { unclassifiedCount += 1; continue; }
     const category = row.category || 'Uncategorised';
-    if (!byCategory.has(category)) byCategory.set(category, { totals: [0, 0, 0, 0], charges: [] });
+    if (!byCategory.has(category)) byCategory.set(category, { totals: [0, 0, 0, 0], charges: [], payees: new Map() });
     const aggregate = byCategory.get(category);
     const amount = Math.abs(row.amountCents) * (row.kind === 'refund' ? -1 : 1);
     aggregate.totals[index] += amount;
-    if (index === 0) aggregate.charges.push({ date: row.date, description: row.description, amountCents: amount, sourceReference: row.sourceReference });
+    const charge = { date: row.date, description: row.description, amountCents: amount, sourceReference: row.sourceReference };
+    if (index === 0) aggregate.charges.push(charge);
+    const payee = (row.recurringPayee || row.description || '').trim().replace(/\s+/gu, ' ') || 'Unidentified payee';
+    const payeeKey = payee.toLowerCase();
+    if (!aggregate.payees.has(payeeKey)) aggregate.payees.set(payeeKey, { name: payee, current: 0, prior: 0, charges: [] });
+    const payeeTotal = aggregate.payees.get(payeeKey);
+    if (index === 0) payeeTotal.current += amount;
+    else payeeTotal.prior += amount;
+    payeeTotal.charges.push(charge);
   }
-  const categories = Array.from(byCategory, ([name, { totals, charges }]) => ({
+  const newestFirst = (a, b) => b.date.localeCompare(a.date);
+  const categories = Array.from(byCategory, ([name, { totals, charges, payees }]) => ({
     id: name, name, currentCents: totals[0], previousCents: totals[1],
     baselineCents: Math.round((totals[1] + totals[2] + totals[3]) / 3),
-    charges: charges.sort((a, b) => b.date.localeCompare(a.date))
+    charges: charges.sort(newestFirst),
+    payees: Array.from(payees.values(), payee => ({ name: payee.name, currentCents: payee.current, baselineCents: Math.round(payee.prior / 3),
+      charges: payee.charges.sort(newestFirst) }))
   }));
   return { status: unclassifiedCount ? 'needs-classification' : 'ready', periods, categories, unclassifiedCount };
 }

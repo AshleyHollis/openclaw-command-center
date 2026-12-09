@@ -31,11 +31,10 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   const sourceList = element('div');
   sourceList.setAttribute('aria-live', 'polite');
   const categoryButtons = new Map();
-  function showCategory(category) {
-    for (const [id, button] of categoryButtons) button.setAttribute('aria-pressed', String(id === category.id));
+  function chargeList(charges) {
     const list = element('ul');
     list.className = 'cc-finance-charges';
-    for (const charge of category.charges) {
+    for (const charge of charges) {
       const entry = element('li');
       const date = element('time', charge.date);
       date.dateTime = charge.date;
@@ -47,15 +46,36 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
       entry.append(details, source);
       list.append(entry);
     }
+    return list;
+  }
+  const differenceFor = row => row.currentCents - row.baselineCents;
+  const signed = difference => `${difference > 0 ? '+' : ''}${money(difference)}`;
+  function showCategory(category) {
+    for (const [id, button] of categoryButtons) button.setAttribute('aria-pressed', String(id === category.id));
     const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month · ${money(category.baselineCents)} three-month average`);
-    sourceList.replaceChildren(element('h3', `${category.name} transactions`), summary, category.charges.length ? list : element('p', 'No charges in the current period.'));
+    sourceList.replaceChildren(element('h3', `${category.name} transactions`), summary);
+    const payees = (category.payees ?? []).filter(row => differenceFor(row) !== 0);
+    if (payees.length) {
+      sourceList.append(element('h4', 'Changes by payee'));
+      for (const payee of payees.sort((a, b) => Math.abs(differenceFor(b)) - Math.abs(differenceFor(a)) || a.name.localeCompare(b.name))) {
+        const detail = element('details');
+        detail.append(element('summary', `${payee.name} · ${signed(differenceFor(payee))}`));
+        listen(detail, 'toggle', () => {
+          if (detail.open && detail.children.length === 1) {
+            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} three-month average`), chargeList(payee.charges));
+          }
+        });
+        sourceList.append(detail);
+      }
+    }
+    sourceList.append(element('h4', 'Current period charges'), category.charges.length ? chargeList(category.charges) : element('p', 'No charges in the current period.'));
   }
   for (const category of categories) {
-    const difference = category.currentCents - category.baselineCents;
+    const difference = differenceFor(category);
     const row = element('li');
     const button = element('button');
     button.type = 'button';
-    const change = element('span', `${difference > 0 ? '+' : ''}${money(difference)}`);
+    const change = element('span', signed(difference));
     const bar = element('span');
     bar.className = 'cc-finance-bar';
     bar.setAttribute('aria-hidden', 'true');

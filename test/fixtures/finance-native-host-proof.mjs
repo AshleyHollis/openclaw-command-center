@@ -274,6 +274,12 @@ try {
   const knowledge = await opened;
   await knowledge.getByRole('heading', { name: 'Fictional transaction export', exact: true }).waitFor({ timeout: 15_000 });
   await knowledge.close();
+  const householdPayee = page.getByText('Example Supply Co · +$41.00', { exact: true });
+  await householdPayee.press('Enter');
+  const priorCharge = page.locator('details').filter({ has: householdPayee }).getByRole('listitem').filter({ hasText: '2026-09-14' });
+  await priorCharge.getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
+  await page.getByRole('link', { name: 'Open Knowledge source record for CSV row 4', exact: true }).waitFor();
+  await householdPayee.press('Enter');
   if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) {
     await page.getByRole('heading', { name: 'Expected plan' }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT, animations: 'disabled' });

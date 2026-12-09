@@ -49,6 +49,8 @@ test('monthly comparison requires equivalent coverage and keeps deduplication sc
   assert.equal(household.baselineCents, 8_300);
   assert.equal(household.previousCents, 8_300);
   assert.equal(household.charges.length, 3);
+  assert.deepEqual(household.payees.map(payee => [payee.name, payee.currentCents, payee.baselineCents, payee.charges.length]),
+    [['Example Supply Co', 24_700, 8_300, 6]]);
   const incomplete = compareFinanceSpending({ ...comparison, accounts: [{ accountId, coverage: [{ from: '2026-07-01', through: '2026-10-19' }] }] });
   assert.deepEqual(incomplete.periods.map(period => period.covered), [false, true, true, true]);
   assert.deepEqual(incomplete.categories, []);
@@ -106,6 +108,13 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await household.press('Enter');
     await page.getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
     assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2']);
+    const payee = page.getByText('Example Supply Co · +$41.00', { exact: true });
+    await payee.press('Enter');
+    const history = page.locator('details').filter({ has: payee });
+    await history.getByText('$124.00 this month · $83.00 three-month average', { exact: true }).waitFor();
+    await history.getByRole('listitem').filter({ hasText: '2026-09-14' }).getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
+    assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2', 'fictional-household-09']);
+    await payee.press('Enter');
     const music = page.getByRole('checkbox', { name: /Example Music/ });
     await music.press('Space');
     assert.match(await page.getByRole('status').textContent(), /\$360\.00 estimated per year/);
