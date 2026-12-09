@@ -465,6 +465,7 @@ export function createMetadataService(api) {
       }
       const historySource = structuredClone(api.pluginConfig?.preservedHistorySource);
       const nativeHistorySource = structuredClone(api.pluginConfig?.nativeHistorySource);
+      const messengerHistorySource = structuredClone(api.pluginConfig?.messengerHistorySource);
       let historyReaderPromise;
       const historyReader = async () => {
         const assertActive = () => {
@@ -472,9 +473,9 @@ export function createMetadataService(api) {
           if (stopPromise || metadataService !== activatedMetadata) throw new SourceServiceError('capability-unavailable', 'This history reader activation has ended.');
         };
         assertActive();
-        if (!historySource && !nativeHistorySource) throw new SourceServiceError('capability-unavailable', 'The preserved history source is not configured.');
+        if (!historySource && !nativeHistorySource && !messengerHistorySource) throw new SourceServiceError('capability-unavailable', 'The preserved history source is not configured.');
         historyReaderPromise ??= Promise.all([import('openclaw/plugin-sdk/session-store-runtime'), import('openclaw/plugin-sdk/session-transcript-runtime')])
-          .then(([sessionStore, transcripts]) => { assertActive(); return createPreservedHistoryReader({ metadata: activatedMetadata, sourceOptions: historySource, nativeSourceOptions: nativeHistorySource, sessionStore, transcripts, config: api.config }); })
+          .then(([sessionStore, transcripts]) => { assertActive(); return createPreservedHistoryReader({ metadata: activatedMetadata, sourceOptions: historySource, nativeSourceOptions: nativeHistorySource, messengerSourceOptions: messengerHistorySource, sessionStore, transcripts, config: api.config }); })
           .catch(error => { historyReaderPromise = undefined; throw error; });
         const reader = await historyReaderPromise;
         assertActive();

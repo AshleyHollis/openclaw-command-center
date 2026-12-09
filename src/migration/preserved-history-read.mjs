@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readDiscordPreservationInventory } from './preservation-inventory.mjs';
 import { preparePreservedHistoryMessages } from './preserved-history-transcript.mjs';
 import { readVerifiedPreservedHistory } from './preserved-history-import.mjs';
+import { readMessengerHistorySource, MESSENGER_HISTORY_KIND } from './messenger-history-source.mjs';
 import { readNativeHistoryInventory } from './native-history-source.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -23,7 +24,9 @@ export async function createPreservedHistoryReader(options) {
   const { metadata, sessionStore, transcripts, storePath, config, env } = options;
   const sourceOptions = structuredClone(options.sourceOptions);
   const nativeSourceOptions = structuredClone(options.nativeSourceOptions);
-  if (!sourceOptions && !nativeSourceOptions) fail('history-source-conflict');
+  const messengerSourceOptions = structuredClone(options.messengerSourceOptions);
+  if (!sourceOptions && !nativeSourceOptions && !messengerSourceOptions) fail('history-source-conflict');
+  const messenger = messengerSourceOptions ? await readMessengerHistorySource(messengerSourceOptions) : null;
   const inventory = sourceOptions ? await readDiscordPreservationInventory(sourceOptions) : null;
   const nativeInventory = nativeSourceOptions ? await readNativeHistoryInventory(nativeSourceOptions) : null;
   const nativePrepared = new Map(nativeInventory?.histories.map(item => [item.sourceFile.name, item]) ?? []);
@@ -33,6 +36,15 @@ export async function createPreservedHistoryReader(options) {
     if (!id(historyId)) fail('history-request-invalid');
     const receipt = metadata.getImportedHistory(historyId);
     if (!receipt || receipt.phase !== 'verified') fail('history-incomplete');
+    if (receipt.intent.schemaVersion === 3) {
+      const source = messenger?.source;
+      if (!source || receipt.intent.sourceManifestSha256 !== source.sourceManifestSha256
+        || receipt.intent.sourceThreadId !== source.sourceThreadId || receipt.intent.sourceSnapshotSha256 !== source.sourceSnapshotSha256
+        || receipt.intent.sourceDigest !== source.sourceDigest
+        || receipt.intent.expectedCount !== source.expectedCount) fail('history-source-conflict');
+      messenger.assertCurrent();
+      return { receipt, source };
+    }
     if (receipt.intent.schemaVersion === 2) {
       const source = nativePrepared.get(receipt.intent.sourceFile.name);
       if (!source || receipt.intent.sourceInventorySha256 !== nativeInventory.sourceInventorySha256
@@ -47,6 +59,7 @@ export async function createPreservedHistoryReader(options) {
   }
   function assertOwner(receipt, check) {
     authority(check);
+    if (receipt.intent.schemaVersion === 3) messenger.assertCurrent();
     if (!isDeepStrictEqual(metadata.getImportedHistory(receipt.historyId), receipt)) fail('history-source-conflict');
     const current = sessionStore.getSessionEntry({ ...receipt.target, ...(storePath ? { storePath } : {}), ...(env ? { env } : {}), readConsistency: 'latest' });
     if (current?.sessionId !== receipt.target.sessionId || current.lifecycleRevision !== receipt.logicalOperationId || current.sendPolicy !== 'deny') fail('history-destination-rebound');
@@ -70,11 +83,19 @@ export async function createPreservedHistoryReader(options) {
     const date = typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toISOString() : null;
     const nativeTitle = named ? label : `Preserved conversation${date ? ` — ${date}` : ''}`;
     return { historyId: receipt.historyId, topicId: receipt.intent.topicId,
-      title: source.sourceKind === 'native-jsonl-history-v1' ? nativeTitle : source.sourceChannel.name ?? 'Imported History',
+      title: source.sourceKind === MESSENGER_HISTORY_KIND ? source.title
+        : source.sourceKind === 'native-jsonl-history-v1' ? nativeTitle : source.sourceChannel.name ?? 'Imported History',
       totalMessages: receipt.verifiedCount, readOnly: true };
   }
   const attachmentId = (historyId, messageId, originalId) => hash(['history-attachment-v1', historyId, messageId, originalId]);
   function filesFor(historyId, entry) {
+    const original = entry.message.__openclaw.importedMessengerHistoryV1;
+    if (original) return original.attachmentReferences.flatMap(uri => {
+      const file = messenger.describeMedia(uri);
+      if (!file) return [];
+      return [{ file, descriptor: { attachmentId: attachmentId(historyId, entry.entryId, uri), filename: file.path.split('/').at(-1),
+        totalBytes: file.bytes, revision: file.sha256, declaredBytes: file.bytes, preservationStatus: 'verified-export-copy' } }];
+    });
     if (entry.message.__openclaw.importedNativeHistoryV1) return [];
     const provenance = entry.message.__openclaw.importedHistoryV1;
     return provenance.attachments.map(file => ({ file,
@@ -89,7 +110,9 @@ export async function createPreservedHistoryReader(options) {
       if (input.topicId !== undefined && (typeof input.topicId !== 'string' || !input.topicId.trim())) fail('history-request-invalid');
       const histories = [];
       for (const row of metadata.listImportedHistories()) {
-        const matchesSource = row.intent.schemaVersion === 2
+        const matchesSource = row.intent.schemaVersion === 3
+          ? messenger && row.intent.sourceManifestSha256 === messenger.source.sourceManifestSha256
+          : row.intent.schemaVersion === 2
           ? nativeInventory && row.intent.sourceInventorySha256 === nativeInventory.sourceInventorySha256
           : inventory && row.intent.sourceManifestSha256 === inventory.bundle.manifestSha256;
         if (row.phase !== 'verified' || !matchesSource || (input.topicId !== undefined && row.intent.topicId !== input.topicId)) continue;
@@ -114,7 +137,13 @@ export async function createPreservedHistoryReader(options) {
         const provenance = entry.message.__openclaw.importedHistoryV1;
         const native = entry.message.__openclaw.importedNativeHistoryV1;
         const original = provenance?.rawMessage;
-        const message = native ? { messageId: entry.entryId, author: entry.message.__openclaw.senderName,
+        const exported = entry.message.__openclaw.importedMessengerHistoryV1;
+        const message = exported ? { messageId: entry.entryId, author: entry.message.__openclaw.senderName, bot: false,
+          timestamp: new Date(entry.message.timestamp).toISOString(), text: entry.message.content,
+          detailsJson: JSON.stringify({ ...exported,
+            unavailableAttachments: exported.attachmentReferences.filter(uri => !messenger.describeMedia(uri)) }, null, 2),
+          attachments: filesFor(input.historyId, entry).map(item => item.descriptor) }
+          : native ? { messageId: entry.entryId, author: entry.message.__openclaw.senderName,
           bot: native.rawEntry.type === 'message' && native.rawEntry.message.role !== 'user',
           timestamp: native.rawEntry.timestamp, text: entry.message.content,
           detailsJson: JSON.stringify({ session: native.source.header, entry: native.rawEntry }, null, 2), attachments: [] }
@@ -145,10 +174,13 @@ export async function createPreservedHistoryReader(options) {
       if (!match) fail('history-attachment-unavailable');
       const { file, descriptor: attachment } = match;
       if ((offset > 0 || input.observedRevision !== undefined) && input.observedRevision !== attachment.revision) fail('history-source-conflict');
-      const bytes = inventory.bundle.readFile(file.path);
+      const messengerFile = receipt.intent.schemaVersion === 3 ? await messenger.readMedia(file.path) : null;
+      const bytes = receipt.intent.schemaVersion === 3 ? messengerFile?.bytes : inventory.bundle.readFile(file.path);
+      if (!bytes) fail('history-attachment-unavailable');
       if (offset > bytes.length) fail('history-request-invalid');
       const chunk = bytes.subarray(offset, offset + 262_144);
       assertOwner(receipt, check);
+      messengerFile?.assertCurrent();
       return { schemaVersion: 1, historyId: input.historyId, messageId: input.messageId, ...attachment,
         byteOffset: offset, contentBase64: chunk.toString('base64'), nextOffset: offset + chunk.length, complete: offset + chunk.length === bytes.length };
     }

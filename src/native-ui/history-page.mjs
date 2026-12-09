@@ -60,6 +60,10 @@ export function mountHistoryPage(container, context) {
       if (typeof embed.title === 'string') article.append(element('p', embed.title));
       if (typeof embed.description === 'string') article.append(element('p', embed.description));
     }
+    const unavailableCount = detailsValue.unavailableAttachments?.length;
+    if (unavailableCount) article.append(element('p', unavailableCount === 1
+      ? 'One attachment is unavailable in this export.'
+      : unavailableCount + ' attachments are unavailable in this export.'));
     for (const file of message.attachments) {
       if (file.preservationStatus === 'declared-representation-unverified') article.append(element('p',
         `Preserved export copy: ${file.totalBytes} bytes; source declared ${file.declaredBytes} bytes. The declared original representation is unverified.`));

@@ -3,6 +3,7 @@ import { isCanonicalUuid } from '../sources/operation-journal.mjs';
 import { readDiscordPreservationInventory } from './preservation-inventory.mjs';
 import { preparePreservedHistoryMessages } from './preserved-history-transcript.mjs';
 import { runPreservedHistoryImport } from './preserved-history-import.mjs';
+import { readMessengerHistorySource } from './messenger-history-source.mjs';
 import { readNativeHistoryInventory } from './native-history-source.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -92,6 +93,29 @@ export async function importNativePreservation(options) {
     accounting: { sourceFiles: admitted.counts.files, sourceHeaders: admitted.counts.headers,
       sourceMessages: admitted.counts.messages, sourceOtherRecords: admitted.counts.otherRecords, sourceEntries: admitted.counts.entries,
       verifiedHistories: histories.length, verifiedEntries: histories.reduce((total, history) => total + history.verifiedCount, 0) } });
+}
+
+export async function importMessengerPreservation(options) {
+  const { mode, logicalOperationId, agentId, assertCurrent } = options;
+  if (!['preflight', 'execute', 'resume', 'verify'].includes(mode)) fail('history-mode-invalid');
+  if (!isCanonicalUuid(logicalOperationId) || typeof agentId !== 'string' || !/^[a-z0-9_-]{1,64}$/u.test(agentId)) fail('history-mapping-invalid');
+  function check() {
+    if (typeof assertCurrent !== 'function' || assertCurrent()?.then) fail('history-authority-unavailable');
+  }
+  check();
+  const { source, assertCurrent: assertSource } = await readMessengerHistorySource(options.sourceOptions);
+  const assertAdmitted = () => { check(); assertSource(); };
+  assertAdmitted();
+  const { sourceKind, sourceManifestSha256, sourceSnapshotSha256, sourceThreadId, sourceDigest, expectedCount } = source;
+  const intent = { schemaVersion: 3, sourceKind, sourceManifestSha256, sourceSnapshotSha256, sourceThreadId, sourceDigest, expectedCount,
+    agentId, topicId: null, expectedTopicRevision: null };
+  const selection = { mapping: { logicalOperationId }, intent, prepared: source };
+  if (mode === 'preflight') {
+    const status = options.metadata.inspectImportedHistory({ logicalOperationId, intent }, assertAdmitted);
+    return { expectedCount, phase: status.receipt?.phase ?? 'unreserved' };
+  }
+  const [receipt] = await importPreparedHistories({ ...options, assertCurrent: assertAdmitted }, { selected: [selection] });
+  return { historyId: receipt.historyId, expectedCount, verifiedCount: receipt.verifiedCount, phase: receipt.phase };
 }
 
 async function importPreparedHistories(options, admitted) {

@@ -52,7 +52,7 @@ import {
 } from './recovery.mjs';
 import { canonicalJson, normalizeEvidenceFacts, proposalIdentity, sanitizedPublicValue } from '../topics/analysis-evidence.mjs';
 import { topicAnalysisCronDeclaration } from '../topics/analysis-schedule.mjs';
-import { IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION, installImportedHistoryMetadata } from './imported-history.mjs';
+import { isImportedHistoryOperation, installImportedHistoryMetadata } from './imported-history.mjs';
 import { TOPIC_BOOTSTRAP_OPERATION, installTopicBootstrapMetadata } from './topic-bootstrap.mjs';
 import { RECONCILIATION_OPERATION, installReconciliationMetadata } from './reconciliation.mjs';
 import { CONDITIONAL_PRIMARY_MODE, PROVISIONING_PRIMARY_OPERATION, installProvisioningPrimaryMetadata, assertConditionalFolderClaims } from './provisioning-primary.mjs';
@@ -1438,7 +1438,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const updatedAt = timestamp(value.updatedAt, 'updatedAt', now);
     return mutate(null, (db) => {
       const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
-      if ([IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(operationKind) || [IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(existing?.operation_kind)) throw new CommandCenterMetadataError('history-owner-required', 'Imported History receipts require their dedicated owner.');
+      if (isImportedHistoryOperation(operationKind) || isImportedHistoryOperation(existing?.operation_kind)) throw new CommandCenterMetadataError('history-owner-required', 'Imported History receipts require their dedicated owner.');
       if (operationKind === TOPIC_BOOTSTRAP_OPERATION || existing?.operation_kind === TOPIC_BOOTSTRAP_OPERATION) throw new CommandCenterMetadataError('bootstrap-owner-required', 'Topic bootstrap receipts require their dedicated owner.');
       if (operationKind === RECONCILIATION_OPERATION || existing?.operation_kind === RECONCILIATION_OPERATION) throw new CommandCenterMetadataError('reconciliation-owner-required', 'Reconciliation receipts require their dedicated owner.');
       if (operationKind === PROVISIONING_PRIMARY_OPERATION || existing?.operation_kind === PROVISIONING_PRIMARY_OPERATION) throw new CommandCenterMetadataError('provisioning-owner-required', 'Conditional provisioning receipts require their dedicated owner.');
