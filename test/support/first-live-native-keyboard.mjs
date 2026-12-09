@@ -394,11 +394,11 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
       assert.equal(response.response.ok, false);
       const refusal = response.response.error;
       assert.equal(refusal.code, 'capability-unavailable');
-      assert.equal(refusal.message, 'Control UI mutation grant is unavailable.');
-      // The native response owner intentionally does not render raw server
-      // messages. An unrecognized non-success keeps creation unavailable.
+      assert.equal(refusal.message, 'The requested authoritative source capability is unavailable.');
+      // The installed status identifies the missing grant, while the native
+      // RPC and UI expose the generic capability refusal.
       await announced(creation, /^Creation status is unavailable\./u);
-      await announced(creation, /Source Recovery is required before another write\./u);
+      await announced(creation, refusal.message);
       assert.equal(await createButton().isDisabled(), true);
       await ready(() => creation.getByRole('button', { name: 'Refresh creation status', exact: true }).isEnabled());
     }
