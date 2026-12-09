@@ -42,7 +42,8 @@ await Promise.all([
   'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-csv.mjs',
   'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-projection.mjs',
   'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-plan.mjs', 'cooking.css',
-  'research-topic-page.mjs', 'research-options.mjs', 'topic-purchase-preview.mjs'
+  'research-topic-page.mjs', 'research-options.mjs', 'topic-purchase-preview.mjs', 'topic-attachment-picker.mjs',
+  'savings-comparison-panel.mjs', 'savings-comparison.mjs'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
 import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
@@ -398,7 +399,41 @@ try {
   await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('500');
   await page.getByRole('region', { name: 'Buy now', exact: true }).getByText('Lowest first-year cash $200.00 on 2026-10-20', { exact: true }).waitFor();
   await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText('Lowest first-year cash $1,000.00 on 2026-10-20', { exact: true }).waitFor();
-  console.log('Stock OpenClaw Control UI verified Finances, Cooking and Pantry, and a Research-to-Finances quote preview.');
+  await page.getByRole('button', { name: 'Back to Topic', exact: true }).press('Enter');
+  await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
+  const pack = { productId: 'fictional-soda', size: 250, unit: 'ml', count: 4 };
+  const deal = (provider, cents) => ({ ...pack, provider, cents, available: true, checkedOn: '2026-10-18', expiresOn: '2026-10-22', evidence: evidence.id });
+  const savingsRecord = await seedKitchen({
+    review: { lastOn: '2026-10-06', everyDays: 14 },
+    products: [{ ...pack, name: 'Example soda', quantity: 3, usual: deal('Usual shop', 800),
+      offers: [deal('Exact shop', 650), { ...deal('Different pack', 500), count: 6 }] }],
+    policies: [{ name: 'Example home policy', renewalOn: '2026-11-06',
+      current: { provider: 'Example Mutual', premiumCents: 120000, excessCents: 50000, cover: ['Storm', 'Flood'], exclusions: [], endsOn: '2026-11-05' },
+      quotes: [{ provider: 'Example Cover', premiumCents: 98000, excessCents: 80000, cover: ['Storm'], exclusions: ['Flood'],
+        checkedOn: '2026-10-18', expiresOn: '2026-10-22', startsOn: '2026-11-08', evidence: evidence.id }] }]
+  }, 'fictional-savings.json', 'Fictional savings comparison');
+  await page.getByRole('button', { name: 'Open Finances', exact: true }).press('Enter');
+  await page.getByText('Watched deals and insurance renewals', { exact: true }).click();
+  await page.getByLabel('Savings review date').fill('2026-10-20');
+  await page.getByLabel('Knowledge record for savings comparisons').fill(savingsRecord.id);
+  await page.getByRole('button', { name: 'Find savings attachments' }).click();
+  await page.getByText('Select a verified savings attachment.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Load savings options' }).click();
+  await page.getByText('Review due 2026-10-20', { exact: true }).waitFor();
+  await page.getByText('$4.50 estimated saving', { exact: true }).waitFor();
+  await page.getByLabel('Planned packs for Example soda').fill('5');
+  await page.getByText('$7.50 estimated saving', { exact: true }).waitFor();
+  await page.getByText('Different product or pack size', { exact: true }).waitFor();
+  await page.getByText(/\$980\.00 per year.*\$800\.00 excess.*\$220\.00 lower/).waitFor();
+  await page.getByText(/Potential 2-day coverage gap/).waitFor();
+  await page.getByText('New exclusions · Flood', { exact: true }).waitFor();
+  const policyEvidence = page.getByRole('link', { name: 'Open insurance quote evidence', exact: true });
+  if (new URL(await policyEvidence.getAttribute('href')).searchParams.get('p.record') !== evidence.id) throw new Error('Insurance quote did not preserve its source');
+  if (process.env.COMMAND_CENTER_SAVINGS_PHONE_SCREENSHOT) {
+    await page.getByRole('heading', { name: 'Example home policy', exact: true }).evaluate(element => element.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: process.env.COMMAND_CENTER_SAVINGS_PHONE_SCREENSHOT, animations: 'disabled' });
+  }
+  console.log('Stock OpenClaw Control UI verified Finances, Cooking and Pantry, Research, and watched deals and renewals.');
 } catch (error) {
   console.error(String(error.message).replaceAll(credential, '[redacted]'));
   console.error(JSON.stringify({ modelRequests, advertisedKnowledgeTool, seedModelCalls }));

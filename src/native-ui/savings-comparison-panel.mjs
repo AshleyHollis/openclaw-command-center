@@ -1,0 +1,121 @@
+import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
+import { knowledgeRecordUrl } from './topic-knowledge.mjs';
+import { formatFinanceMoney as money } from './finance-dashboard.mjs';
+import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, savingsReviewTiming } from './savings-comparison.mjs';
+
+const timingLabel = { current: 'Current at review date', expired: 'Expired', future: 'Checked after review date', unverified: 'Current availability or expiry unverified' };
+const unitLabel = { ml: 'L', g: 'kg', each: 'item' };
+
+export function mountSavingsComparisonPanel(doc, context) {
+  const { host, signal } = context;
+  const pageUrl = doc.defaultView.location.href;
+  let selected;
+  const node = (tag, value) => {
+    const element = doc.createElement(tag);
+    if (value !== undefined) element.textContent = value;
+    return element;
+  };
+  const date = node('input');
+  date.type = 'date';
+  const today = new Date();
+  date.value = new Date(today.getTime() - today.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  const dateLabel = node('label', 'Savings review date');
+  dateLabel.append(date);
+  const output = node('div');
+  const container = node('details');
+  container.className = 'cc-savings-comparison';
+  const reviews = node('div');
+  const products = node('div');
+  const policies = node('div');
+  const source = (id, label) => {
+    const link = node('a', label);
+    link.href = knowledgeRecordUrl(pageUrl, selected.scope, id ?? selected.locator.id);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    return link;
+  };
+  const checkDate = item => `Checked ${item.checkedOn} · ${item.expiresOn ? `Expires ${item.expiresOn}` : 'Expiry unverified'}`;
+  const availability = item => item.available === true ? 'Available at check' : item.available === false ? 'Unavailable at check' : 'Availability unverified';
+  const pack = item => `${item.count} × ${item.size} ${item.unit}`;
+  const listText = (values, empty = 'None recorded') => values === null ? 'Unverified' : values.join(', ') || empty;
+
+  function productPanel(item) {
+    const section = node('section');
+    section.setAttribute('aria-label', item.name);
+    const quantity = node('input');
+    quantity.type = 'number';
+    quantity.min = '1';
+    quantity.step = '1';
+    quantity.value = String(item.quantity);
+    quantity.setAttribute('aria-label', `Planned packs for ${item.name}`);
+    const label = node('label', 'Planned packs');
+    label.append(quantity);
+    const options = node('ul');
+    function refresh() {
+      const planned = quantity.validity.valid ? quantity.valueAsNumber : NaN;
+      options.replaceChildren(...compareWatchedProduct(item, date.value, planned).map(offer => {
+        const row = node('li');
+        const saving = offer.savingCents === null ? 'Comparable saving unverified'
+          : offer.savingCents >= 0 ? `${money(offer.savingCents)} estimated saving` : `${money(-offer.savingCents)} more at planned quantity`;
+        row.append(node('strong', offer.provider), node('p', `${pack(offer)} · ${money(offer.cents)} per pack · ${money(offer.unitCents)} per ${unitLabel[offer.unit]}`),
+          node('p', `${checkDate(offer)} · ${availability(offer)} · ${timingLabel[offer.status]}`),
+          node('p', offer.match ? saving : 'Different product or pack size'), source(offer.evidence, 'Open offer evidence'));
+        return row;
+      }));
+    }
+    quantity.addEventListener('input', refresh);
+    refresh();
+    section.append(node('h4', item.name), node('p', `Watched pack ${pack(item)} · Usual price ${money(item.usual.cents)} at ${item.usual.provider}`),
+      source(item.usual.evidence, 'Open usual price evidence'), label, options);
+    return section;
+  }
+
+  function policyPanel(item) {
+    const section = node('section');
+    section.setAttribute('aria-label', item.name);
+    const excess = offer => offer.excessCents === null ? 'excess unverified' : `${money(offer.excessCents)} excess`;
+    const current = node('div');
+    current.append(node('p', `Current policy · ${item.current.provider} · ${money(item.current.premiumCents)} per year · ${excess(item.current)}`),
+      node('p', `Cover · ${listText(item.current.cover)}`), node('p', `Exclusions · ${listText(item.current.exclusions)}`), source(item.current.evidence, 'Open current policy evidence'));
+    const quotes = node('ul');
+    for (const quote of comparePolicyOptions(item, date.value)) {
+      const row = node('li');
+      const difference = quote.premiumDifference >= 0 ? `${money(quote.premiumDifference)} lower annual premium` : `${money(-quote.premiumDifference)} higher annual premium`;
+      const gap = quote.gapDays === null ? 'Coverage gap unverified' : quote.gapDays > 0 ? `Potential ${quote.gapDays}-day coverage gap` : 'No date gap in the recorded periods';
+      row.append(node('strong', quote.provider), node('p', `${money(quote.premiumCents)} per year · ${excess(quote)} · ${difference}`),
+        node('p', `${checkDate(quote)} · ${timingLabel[quote.status]}`), node('p', `Cover · ${listText(quote.cover)}`),
+        node('p', `Exclusions · ${listText(quote.exclusions)}`), node('p', `Current cover missing from quote · ${listText(quote.missingCover)}`),
+        node('p', `New exclusions · ${listText(quote.newExclusions)}`),
+        node('p', `Proposed start ${quote.startsOn ?? 'unverified'} · ${gap}`), source(quote.evidence, 'Open insurance quote evidence'));
+      quotes.append(row);
+    }
+    section.append(node('h4', item.name), node('p', `Renewal ${item.renewalOn}`), current, quotes);
+    return section;
+  }
+
+  function render() {
+    reviews.replaceChildren();
+    products.replaceChildren();
+    policies.replaceChildren();
+    if (!selected || !date.value) return;
+    const next = savingsReviewTiming(selected.data, date.value);
+    reviews.append(source(selected.locator.id, selected.locator.name));
+    if (next.dueOn) reviews.append(node('p', `${next.due ? 'Review due' : 'Next review'} ${next.dueOn}`));
+    if (next.timely.length) {
+      const notice = node('ul');
+      for (const event of next.timely) notice.append(node('li', `${event.name} · ${event.date}`));
+      reviews.append(node('h3', 'Coming up'), notice);
+    }
+    if (selected.data.products.length) products.append(node('h3', 'Watched products'), ...selected.data.products.map(productPanel));
+    if (selected.data.policies.length) policies.append(node('h3', 'Insurance renewals'), ...selected.data.policies.map(policyPanel));
+  }
+
+  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'savings', recordLabel: 'Knowledge record for savings comparisons',
+    onLoad({ text, locator, scope }) { selected = { locator, scope, data: parseSavingsComparisons(text) }; render(); },
+    onClear() { selected = undefined; render(); }
+  });
+  date.addEventListener('change', render, { signal });
+  output.append(reviews, products, policies);
+  container.append(node('summary', 'Watched deals and insurance renewals'), picker, dateLabel, output);
+  return container;
+}

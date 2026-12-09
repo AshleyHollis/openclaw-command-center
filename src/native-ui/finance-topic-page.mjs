@@ -4,6 +4,7 @@ import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
+import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
 
 export function mountLinkedFinanceTopicPage(container, context, purchases) {
   return mountLinkedTopicView(container, context, { label: 'Finances',
@@ -145,6 +146,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
       ? { name, targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
   }
   const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal });
+  const savings = mountSavingsComparisonPanel(doc, { host, signal });
 
   function clearReport() {
     view?.dispose();
@@ -313,7 +315,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink);
+    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink, savings);
   container.replaceChildren(page);
   if (purchasePreview) {
     cashPanel.checkPreview('Checking the selected purchase source…', true);

@@ -95,3 +95,10 @@
 .cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
 .cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }
+
+.cc-savings-comparison { margin-block-start: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
+.cc-savings-comparison label { display: inline-grid; gap: .25rem; grid-template-columns: minmax(0, 1fr); max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }
+.cc-savings-comparison button, .cc-savings-comparison summary { min-block-size: 2.75rem; }
+.cc-savings-comparison section { margin-block: 1rem; }
+.cc-savings-comparison ul { padding-inline-start: 1.4rem; }
+.cc-savings-comparison li p { margin-block: .35rem; }

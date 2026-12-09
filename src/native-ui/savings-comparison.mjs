@@ -1,0 +1,108 @@
+import { parseFinanceDate } from './finance-csv.mjs';
+
+const dayMillis = 86_400_000;
+const units = new Set(['ml', 'g', 'each']);
+
+function text(value) {
+  if (typeof value !== 'string' || !value.trim()) throw new TypeError('Use a label for each product, policy and provider.');
+  return value.trim();
+}
+
+function integer(value, minimum = 0) {
+  if (!Number.isSafeInteger(value) || value < minimum) throw new TypeError('Use exact amounts in cents and whole pack counts.');
+  return value;
+}
+
+function date(value, optional = false) {
+  if (optional && value == null) return null;
+  parseFinanceDate(value);
+  return value;
+}
+
+function entries(value, normalize) {
+  if (!Array.isArray(value)) throw new TypeError('Use an array for the listed comparisons.');
+  return value.map(normalize);
+}
+
+function pack(input) {
+  if (!units.has(input.unit)) throw new TypeError('Use ml, g or each to describe a pack.');
+  return { productId: text(input.productId), unit: input.unit, size: integer(input.size, 1), count: integer(input.count, 1) };
+}
+
+function check(input) {
+  const checkedOn = date(input.checkedOn);
+  const expiresOn = date(input.expiresOn, true);
+  if (expiresOn && expiresOn < checkedOn) throw new TypeError('Expiry cannot precede the checked date.');
+  return { checkedOn, expiresOn, evidence: input.evidence == null ? null : text(input.evidence) };
+}
+
+function deal(input) {
+  if (![true, false, null].includes(input.available)) throw new TypeError('Availability must be true, false or null.');
+  return { ...pack(input), ...check(input), provider: text(input.provider), cents: integer(input.cents), available: input.available };
+}
+
+function policy(input) {
+  const startsOn = date(input.startsOn, true);
+  const endsOn = date(input.endsOn, true);
+  if (startsOn && endsOn && endsOn < startsOn) throw new TypeError('Policy end cannot precede its start.');
+  return { provider: text(input.provider), premiumCents: integer(input.premiumCents), excessCents: input.excessCents == null ? null : integer(input.excessCents),
+    cover: input.cover == null ? null : entries(input.cover, text), exclusions: input.exclusions == null ? null : entries(input.exclusions, text), startsOn, endsOn };
+}
+
+export function parseSavingsComparisons(raw) {
+  const input = JSON.parse(raw);
+  if (input?.schemaVersion !== 1) throw new TypeError('Choose a version 1 savings comparison attachment.');
+  const products = entries(input.products ?? [], item => ({ ...pack(item), name: text(item.name), quantity: integer(item.quantity, 1),
+    usual: deal(item.usual), offers: entries(item.offers, deal) }));
+  const policies = entries(input.policies ?? [], item => ({ name: text(item.name), renewalOn: date(item.renewalOn),
+    current: { ...policy(item.current), evidence: item.current.evidence == null ? null : text(item.current.evidence) },
+    quotes: entries(item.quotes, quote => ({ ...policy(quote), ...check(quote) })) }));
+  if (!products.length && !policies.length) throw new TypeError('Add a watched product or policy to the savings comparison.');
+  const nextReview = input.review == null ? null
+    : new Date(parseFinanceDate(input.review.lastOn).getTime() + integer(input.review.everyDays, 1) * dayMillis);
+  const dueOn = nextReview?.toISOString().slice(0, 10) ?? null;
+  return { products, policies, dueOn };
+}
+
+function timing(offer, on) {
+  if (offer.checkedOn > on) return 'future';
+  if (!offer.expiresOn && offer.checkedOn !== on) return 'unverified';
+  if (offer.expiresOn && offer.expiresOn < on) return 'expired';
+  return 'current';
+}
+
+function samePack(item, offer) {
+  return offer.productId === item.productId && offer.unit === item.unit && offer.size === item.size && offer.count === item.count;
+}
+
+export function compareWatchedProduct(item, on, quantity = item.quantity) {
+  return item.offers.map(offer => {
+    const match = samePack(item, offer);
+    const status = timing(offer, on);
+    const valid = match && status === 'current' && offer.available === true;
+    const baseline = samePack(item, item.usual) && timing(item.usual, on) === 'current';
+    const savingCents = valid && baseline ? (item.usual.cents - offer.cents) * quantity : null;
+    return { ...offer, match, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
+      unitCents: offer.cents * (offer.unit === 'each' ? 1 : 1000) / offer.size / offer.count };
+  }).sort((left, right) => (right.savingCents ?? -Infinity) - (left.savingCents ?? -Infinity));
+}
+
+export function comparePolicyOptions(item, on) {
+  return item.quotes.map(quote => {
+    const end = item.current.endsOn;
+    const start = quote.startsOn;
+    const gapDays = end && start ? Math.max(0, (parseFinanceDate(start) - parseFinanceDate(end)) / dayMillis - 1) : null;
+    const missingCover = item.current.cover && quote.cover ? item.current.cover.filter(term => !quote.cover.includes(term)) : null;
+    const newExclusions = item.current.exclusions && quote.exclusions ? quote.exclusions.filter(term => !item.current.exclusions.includes(term)) : null;
+    return { ...quote, status: timing(quote, on), premiumDifference: item.current.premiumCents - quote.premiumCents, gapDays, missingCover, newExclusions };
+  });
+}
+
+export function savingsReviewTiming({ dueOn, products, policies }, on) {
+  const today = parseFinanceDate(on);
+  const soon = (value, days) => value && value >= on && parseFinanceDate(value) - today <= days * dayMillis;
+  const offers = products.flatMap(item => compareWatchedProduct(item, on)
+    .filter(offer => offer.savingCents > 0 && soon(offer.expiresOn, 7)).map(offer => ({ name: `${item.name} · ${offer.provider}`, date: offer.expiresOn })));
+  const renewals = policies.filter(policy => soon(policy.renewalOn, 30)).map(policy => ({ name: `${policy.name} renewal`, date: policy.renewalOn }));
+  return { dueOn, due: Boolean(dueOn && dueOn <= on), timely: [...offers, ...renewals].sort((left, right) => left.date.localeCompare(right.date)) };
+}

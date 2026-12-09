@@ -1,5 +1,6 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
-import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, readVerifiedKnowledgeText, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
+import { knowledgeRecordUrl } from './topic-knowledge.mjs';
+import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
 import { parseResearchOptions, researchQuoteStatus } from './research-options.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 
@@ -16,10 +17,6 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
   const lifetime = new AbortController();
   const signal = AbortSignal.any([lifetime.signal, context.signal]);
   const { host } = context;
-  const reader = createTopicKnowledgeReader(host, signal);
-  let generation = 0;
-  let scope;
-  let files = [];
   let selected;
   const comparing = new Set();
   const node = (tag, text) => {
@@ -43,10 +40,6 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
   date.type = 'date';
   const now = new Date();
   date.value = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
-  const record = node('input');
-  const attachments = node('select');
-  const status = node('p');
-  status.setAttribute('role', 'status');
   const comparison = node('div');
   comparison.className = 'cc-research-comparison';
   const equipment = node('div');
@@ -56,7 +49,7 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
 
   function source(id, label) {
     const link = node('a', label);
-    link.href = knowledgeRecordUrl(pageUrl, scope, id);
+    link.href = knowledgeRecordUrl(pageUrl, selected.scope, id);
     link.target = '_blank';
     link.rel = 'noopener';
     return link;
@@ -80,7 +73,7 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
       } else card.append(node('p', quoteStatus));
       if (quote && (quoteStatus === 'Current quote' || quoteStatus === 'Expiry unverified') && option.compatibility !== 'incompatible') {
         const preview = button(`Preview ${option.name} in Finances`, () => purchases.open(context.props.topicId, {
-          title: option.name, cents: quote.cents, locator: selected.locator, scope,
+          title: option.name, cents: quote.cents, locator: selected.locator, scope: selected.scope,
           note: `${compatibilityLabel[option.compatibility]} · ${quoteStatus} · Quote ${quote.version}`
         }));
         const actions = node('p');
@@ -130,89 +123,16 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
     renderComparison();
   }
 
-  function clearFiles() {
-    generation += 1;
-    files = [];
-    attachments.replaceChildren();
-    read.disabled = true;
-  }
-
-  function ensureScope(before, after) {
-    if (sameKnowledgeScope(before, after)) return;
-    files = [];
-    attachments.replaceChildren();
-    selected = undefined;
-    comparing.clear();
-    render();
-    throw new Error('The Knowledge store changed. Select the source again.');
-  }
-
-  async function run(action) {
-    const request = ++generation;
-    const current = () => request === generation && !signal.aborted;
-    find.disabled = read.disabled = true;
-    status.textContent = '';
-    try { await action(current); }
-    catch (error) { if (current()) status.textContent = host.redact(error.message); }
-    finally {
-      if (!signal.aborted) {
-        find.disabled = false;
-        read.disabled = !files.length;
-      }
-    }
-  }
-
-  const find = button('Find research attachments', () => {
-    clearFiles();
-    void run(async current => {
-      const selection = parseKnowledgeSelection(record.value, pageUrl);
-      const actual = await reader.scope();
-      requireSelectionScope(selection, actual);
-      if (!current()) return;
-      if (scope && !sameKnowledgeScope(scope, actual)) {
-        selected = undefined;
-        comparing.clear();
-        render();
-      }
-      scope = actual;
-      const candidates = await reader.attachments(selection.id, '.json');
-      if (!current()) return;
-      files = candidates;
-      attachments.replaceChildren(...files.map((file, index) => {
-        const option = node('option', file.name);
-        option.value = String(index);
-        return option;
-      }));
-      status.textContent = files.length ? 'Select a verified research attachment.' : 'This record has no verified JSON attachment.';
-    });
+  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research',
+    onLoad({ text, locator, scope }) {
+      selected = { locator, scope, data: parseResearchOptions(text) };
+      comparing.clear();
+      for (const option of selected.data.options.slice(0, 2)) comparing.add(option.id);
+      render();
+    },
+    onClear() { selected = undefined; comparing.clear(); render(); }
   });
-  const read = button('Load research options', () => void run(async current => {
-    const locator = files[Number(attachments.value)];
-    const before = await reader.scope();
-    if (!current()) return;
-    ensureScope(scope, before);
-    const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal });
-    const after = await reader.scope();
-    if (!current()) return;
-    ensureScope(before, after);
-    selected = { locator, data: parseResearchOptions(text) };
-    comparing.clear();
-    for (const option of selected.data.options.slice(0, 2)) comparing.add(option.id);
-    render();
-    status.textContent = `Loaded ${locator.name}.`;
-  }));
-  read.disabled = true;
-  record.addEventListener('input', clearFiles, { signal });
-  attachments.addEventListener('change', () => { generation += 1; }, { signal });
   date.addEventListener('change', renderComparison, { signal });
-  const unsubscribe = host.subscribe(() => {
-    if (host.connection.connected && host.connection.canRead) return;
-    clearFiles();
-    selected = undefined;
-    comparing.clear();
-    render();
-    status.textContent = 'Connect with read access to open the selected Knowledge source.';
-  });
 
   const page = node('section');
   page.className = 'cc-cooking cc-research';
@@ -220,8 +140,7 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
   styles.rel = 'stylesheet';
   styles.href = new URL('./cooking.css', import.meta.url).href;
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Research and Purchases · ${topicName}`),
-    field('Knowledge record ID or link', record), find, field('Verified research attachment', attachments), read, status, sourceHeading,
-    field('Review date', date), shortlist, comparison, equipment);
+    picker, sourceHeading, field('Review date', date), shortlist, comparison, equipment);
   container.replaceChildren(page);
-  return { dispose() { lifetime.abort(); unsubscribe(); page.remove(); } };
+  return { dispose() { lifetime.abort(); page.remove(); } };
 }
