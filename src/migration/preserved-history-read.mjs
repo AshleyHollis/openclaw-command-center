@@ -157,11 +157,12 @@ export async function createPreservedHistoryReader(options) {
         transcripts, storePath, config, env, assertCurrent,
         readPage: { offset: 0, limit: 1 } });
       const messages = input.messageIds.flatMap(messageId => {
-        if (messenger.originalPosition(messageId) < 0) return [];
+        const position = messenger.originalPosition(messageId);
+        if (position < 0) return [];
         const original = transcripts.redactSessionTranscriptMessage(messenger.original(messageId), config);
         const author = original.__openclaw.senderName;
         if (typeof author !== 'string' || !author.trim() || author === 'Sender unavailable') return [];
-        return [{ messageId, messageRevision: messengerRevision(receipt, messageId), author,
+        return [{ messageId, messageRevision: messengerRevision(receipt, messageId), position, author,
           timestamp: new Date(original.timestamp).toISOString(), text: original.content }];
       });
       assertCurrent();

@@ -176,6 +176,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     // A pinned link stays available. A link in Pages returns focus to its
     // owning control because the menu closes during navigation.
     await requireExactFocus(page, expectedFocus, 'Native return must retain visible focus on its owning navigation control');
+    progress('topics-return-focus:passed');
     await tabTo(button('Refresh Topics'));
     await requireExactFocus(page, button('Refresh Topics'), 'The mounted Topics page must remain keyboard reachable');
     await openNotes();
@@ -258,29 +259,44 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await verifyChat(primary);
   await complete('native-chat-handoff', chatPane);
   await returnFromChat();
-
-  await ready(() => createButton().isEnabled());
+  await openTopicDetails(nativePage, press);
+  await createButton().waitFor({ state: 'visible' });
+  try {
+    await ready(() => createButton().isEnabled());
+  } catch (error) {
+    const status = await creation.getByRole('status').textContent();
+    throw new Error(`Conversation creation did not become available. ${status}`, { cause: error });
+  }
   const label = 'Fictional keyboard Conversation';
   await type(creation.getByRole('textbox', { name: 'Conversation label', exact: true }), label);
   const creating = actionResponse('conversations.create');
   await press(createButton());
+  progress('conversation-create-submitted');
   const first = appliedReceipt(await creating(), 'conversations.create');
   assert.equal(first.input.label, label);
   assert.deepEqual(Object.keys(first.input).sort(), ['expectedRevision', 'isPrimary', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
   assert.equal(first.input.isPrimary, false);
   assert.match(first.input.logicalOperationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  progress('conversation-create-receipt:passed');
   const created = await exactConversation(first.receipt.result.referenceId, 2);
   assert.notEqual(created.sessionId, fixture.sessionId);
   await verifyChat(created);
   // Creation is authoritative before the host roster necessarily finishes
   // reconciling its new native row. Verify it before returning through Pages,
   // which owns a different sidebar view and may unmount the roster.
+  progress('conversation-created');
+  const expandSidebar = page.getByRole('button', { name: 'Expand sidebar', exact: true });
+  if (await expandSidebar.isVisible()) await press(expandSidebar);
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();
   await selectNativeSidebarView(sidebar, 'sessions', press);
-  await ready(() => sidebar.locator('[data-session-key]').evaluateAll(
-    (rows, sessionKey) => rows.some(row => row.getAttribute('data-session-key') === sessionKey),
-    created.sessionKey
-  ));
+  const createdRow = sidebar.locator(`[data-session-key=${JSON.stringify(created.sessionKey)}]`);
+  const nativeConversations = sidebar.locator('.topic-sidebar details[aria-label="All native conversations"]');
+  if (!await createdRow.isVisible() && await nativeConversations.isVisible()
+      && !await nativeConversations.evaluate(disclosure => disclosure.open)) {
+    await press(nativeConversations.locator('summary').first());
+  }
+  await createdRow.waitFor({ state: 'visible' });
+  progress('created-conversation-roster:passed');
   await returnFromChat();
   await openTopicDetails(nativePage, press);
   await announced(creation, first.input.logicalOperationId);

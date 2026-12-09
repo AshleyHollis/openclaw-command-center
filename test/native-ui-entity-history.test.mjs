@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createSmsRecipientEstablishment } from '../src/native-ui/sms-recipient-establishment.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mountNativeEntityHistory } from '../src/native-ui/entity-history-page.mjs';
+import { mountHistoryPage } from '../src/native-ui/history-page.mjs';
 
 class Element extends EventTarget {
   constructor(ownerDocument, tag = 'main') {
@@ -14,16 +15,17 @@ class Element extends EventTarget {
     this.style = {};
   }
   get childElementCount() { return this.children.length; }
+  get firstElementChild() { return this.children[0]; }
   get textContent() { return (this.text ?? '') + this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
   set textContent(text) { this.text = text; this.children = []; }
   get value() { return this.selectedValue ?? (this.tag === 'select' ? this.children[0]?.value ?? '' : ''); }
   set value(value) { this.selectedValue = value; }
   append(...nodes) { this.children.push(...nodes); }
   insertBefore(node, sibling) { this.children.splice(this.children.indexOf(sibling), 0, node); }
-  replaceChildren(...nodes) { this.text = undefined; this.children = nodes; }
+  replaceChildren(...nodes) { this.text = undefined; this.children = nodes.flatMap(node => node?.tag === 'fragment' ? node.children : [node]); }
   replaceWith(node) { this.replacement = node; }
   setAttribute(key, value) { this.attributes[key] = value; }
-  focus() {}
+  focus() { this.ownerDocument.activeElement = this; }
   find(predicate) {
     if (predicate(this)) return this;
     for (const child of this.children) {
@@ -70,6 +72,67 @@ test('the source filter continues through an empty bounded history window', asyn
     assert.match(container.textContent, /Later source window/u);
     assert.equal(more.hidden, true);
   } finally { mounted.dispose(); }
+});
+
+test('opens the exact noninitial Messenger message in its preserved reader', async () => {
+  const document = { createElement: tag => new Element(document, tag),
+    createDocumentFragment: () => new Element(document, 'fragment') };
+  const container = new Element(document);
+  const lifetime = new AbortController();
+  const historyId = 'a'.repeat(64);
+  const messageId = 'cc-messenger-history-' + 'b'.repeat(64);
+  const navigation = [];
+  const reads = [];
+  const source = { entityId: 'fixture-person', historyId, messageId, associationRevision: 1 };
+  const text = 'Fictional exact original.';
+  const author = 'Fictional sender';
+  const timestamp = '2026-12-01T00:00:00.000Z';
+  let returnedMessageId = messageId;
+  const host = {
+    connection: { connected: true, canRead: true }, signal: lifetime.signal, subscribe() { return () => {}; },
+    navigation: { openPage(target) { navigation.push(target); } },
+    redact(message) { return message; },
+    async request(method, input) {
+      if (method === 'command-center.v1.entity-history.list') return { configured: true,
+        entities: [{ entityId: source.entityId, label: author }] };
+      if (method === 'command-center.v1.entity-history.read') return { rows: [
+        { kind: 'message', id: 'fixture', label: author, date: '2026-12-01', messenger: source }], cursor: null };
+      if (method === 'command-center.v1.entity-history.messenger.read') {
+        assert.deepEqual(input, { schemaVersion: 1, ...source });
+        return { author, timestamp, text, position: 12 };
+      }
+      assert.equal(method, 'command-center.v1.histories.read');
+      reads.push(input);
+      return { historyId, readOnly: true, title: 'Fictional archive', offset: 12, totalMessages: 13,
+        nextOffset: null, hasMore: false, messages: [{ author, timestamp, text,
+          messageId: returnedMessageId, detailsJson: '{"unavailableAttachments":["fictional"]}', attachments: [] }] };
+    }
+  };
+  const context = { host, signal: lifetime.signal, presented: true };
+  const entityPage = mountNativeEntityHistory(container, context);
+  try {
+    await tick();
+    container.find(node => node.tag === 'button' && node.textContent === 'Open original').dispatchEvent(new Event('click'));
+    await tick();
+    container.find(node => node.tag === 'button' && node.textContent === 'Open in Imported History').dispatchEvent(new Event('click'));
+    assert.deepEqual(navigation, [{ id: 'histories', params: { historyId, messageId, position: '12' } }]);
+  } finally { entityPage.dispose(); }
+
+  const preservedPage = mountHistoryPage(container, { ...context, props: navigation[0].params });
+  try {
+    await tick();
+    assert.deepEqual(reads, [{ schemaVersion: 1, historyId, offset: 12, limit: 10 }]);
+    assert.equal(document.activeElement.tag, 'article');
+    assert.equal(container.find(node => node.tag === 'button' && node.textContent === 'Previous Messages').disabled, true);
+    assert.match(container.textContent, /Fictional exact original/u);
+    assert.match(container.textContent, /One attachment is unavailable/u);
+    assert.match(container.textContent, /Original message and provenance/u);
+    returnedMessageId = 'cc-messenger-history-' + 'c'.repeat(64);
+    container.find(node => node.tag === 'button' && node.textContent === 'Refresh History').dispatchEvent(new Event('click'));
+    await tick();
+    assert.match(container.textContent, /The exact preserved message is unavailable/u);
+    assert.doesNotMatch(container.textContent, /Fictional exact original/u);
+  } finally { preservedPage.dispose(); }
 });
 
 test('Entity view clears disclosure when read-capable connection is replaced', async () => {

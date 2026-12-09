@@ -10,7 +10,7 @@ const categories = { message: 'Message', quote: 'Quote', invoice: 'Invoice', rec
 const sourceNames = { messenger: 'Messenger', 'filed-documents': 'Filed documents', sms: 'SMS', email: 'Retained email and quote Notes' };
 
 /** Mount with an owner-authorized entity list and a request-scoped history reader. */
-export function mountEntityHistory(container, { entities, initialEntityId, read, claimScope, signal, refreshCatalog, readDocument, readEmail, readMessenger, readFiledDocument, readSms, reviewSms, openWorkboard, entityListTruncated, confirmation, reviewComposer, confirmQuoteCopy }) {
+export function mountEntityHistory(container, { entities, initialEntityId, read, claimScope, signal, refreshCatalog, readDocument, readEmail, readMessenger, openImportedMessage, readFiledDocument, readSms, reviewSms, openWorkboard, entityListTruncated, confirmation, reviewComposer, confirmQuoteCopy }) {
   const document = container.ownerDocument;
   const lifetime = new AbortController();
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
@@ -378,6 +378,14 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
         const sent = element('time', result.timestamp);
         sent.dateTime = result.timestamp;
         original.replaceChildren(element('h2', result.author), sent, text);
+        if (openImportedMessage && Number.isSafeInteger(result.position) && result.position >= 0) {
+          const imported = button('Open in Imported History');
+          imported.addEventListener('click', () => {
+            if (currentOpening()) openImportedMessage({ historyId: row.messenger.historyId,
+              messageId: row.messenger.messageId, position: String(result.position) });
+          }, { signal: active });
+          original.append(imported);
+        }
         original.focus();
         status.textContent = '';
         return;
@@ -786,6 +794,9 @@ export function mountNativeEntityHistory(container, context) {
           const response = await host.request('command-center.v1.entity-history.email.read', { schemaVersion: 1, ...input });
           if (!current()) throw new Error('Entity history is unavailable.');
           return response?.result ?? response;
+        },
+        openImportedMessage(params) {
+          if (current()) host.navigation.openPage({ id: 'histories', params });
         },
         readMessenger: async input => {
           if (!current()) throw new Error('Entity history is unavailable.');

@@ -308,25 +308,42 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   }
   onProgress('native-roster');
   const roster = await openNativeSessionRoster(page);
-  await roster.getByRole('button', { name: 'Filters', exact: true }).click();
-  await roster.locator('.sessions-filter-popover').getByRole('searchbox').fill('Fictional Native Scale');
-  await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
-  await page.keyboard.press('Escape');
+  const search = 'Fictional Native Scale';
+  const filters = roster.getByRole('button', { name: 'Filters', exact: true });
+  await filters.click();
+  await roster.locator('.sessions-filter-popover').getByRole('searchbox').fill(search);
   const rosterRows = new Map();
-  while (true) {
-    onProgress(`roster-load-${rosterRows.size}`);
-    assert.equal(observed().rosterOverflow, false, 'Native roster response evidence exceeded its bound');
-    for (const entry of observed().rosters.filter(entry => entry.input.search === 'Fictional Native Scale')) {
-      for (const row of entry.value.sessions) {
-        assert.equal(expectedSessions.get(row.key), row.sessionId, 'Native roster must preserve exact Topic-owned Session identities');
-        rosterRows.set(row.key, row.sessionId);
-      }
+  const loadMore = roster.getByRole('button', { name: 'Load more sessions', exact: true });
+  let requestedOffset = 0;
+  while (rosterRows.size < expectedSessions.size) {
+    onProgress(`roster-load-${requestedOffset}`);
+    let response;
+    await ready(() => {
+      assert.equal(observed().rosterOverflow, false, 'Native roster response evidence exceeded its bound');
+      response = observed().rosters.findLast(({ input, value }) =>
+        input.source === 'sessions-page' && input.search === search &&
+        (input.offset ?? 0) === requestedOffset && Array.isArray(value?.sessions));
+      return Boolean(response);
+    });
+    // Escape in the search field clears the active query.
+    if (requestedOffset === 0) await filters.click();
+    const { count, hasMore, nextOffset, totalCount } = response.value;
+    onProgress('roster-reply-' + requestedOffset);
+    assert.equal(totalCount, expectedSessions.size, 'The native roster search must count the exact fictional corpus');
+    assert.equal(count, response.value.sessions.length);
+    for (const row of response.value.sessions) {
+      assert.equal(expectedSessions.get(row.key), row.sessionId, 'Native roster must preserve exact Topic-owned Session identities');
+      assert.equal(rosterRows.has(row.key), false, 'Native roster pages must not repeat a Session');
+      rosterRows.set(row.key, row.sessionId);
     }
-    if (rosterRows.size === 101) break;
-    assert.ok(rosterRows.size < 101);
-    const before = observed().rosters.length;
-    await roster.getByRole('button', { name: 'Load more sessions', exact: true }).click();
-    await ready(async () => observed().rosters.length > before);
+    if (rosterRows.size === expectedSessions.size) {
+      assert.equal(response.value.hasMore, false);
+      break;
+    }
+    assert.equal(hasMore, true, 'The filtered native roster ended before all known Sessions were returned');
+    assert.ok(Number.isSafeInteger(nextOffset) && nextOffset > requestedOffset);
+    requestedOffset = nextOffset;
+    await loadMore.click();
   }
   assert.deepEqual(rosterRows, expectedSessions);
   await roster.getByRole('combobox', { name: 'Rows per page', exact: true }).selectOption('50');
@@ -335,17 +352,45 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   if (await keyHeader.getAttribute('aria-sort') !== 'ascending') await keyHeader.getByRole('button').click();
   assert.equal(await keyHeader.getAttribute('aria-sort'), 'ascending');
   const expectedKeys = [...expectedSessions.keys()].sort((left, right) => left.localeCompare(right));
-  const keysOnPage = () => roster.locator('tr.session-data-row input[type="checkbox"]').evaluateAll(inputs => inputs.map(input => input.getAttribute('aria-label').replace(/^Select session: /, '')));
+  const tableViewport = roster.locator('.data-table-container');
+  const rowsInWindow = () => roster.locator('tr.session-data-row input[type="checkbox"]').evaluateAll(inputs =>
+    inputs.map(input => ({
+      index: Number(input.closest('tr').getAttribute('aria-rowindex')) - 2,
+      key: input.getAttribute('aria-label').replace(/^Select session: /, ''),
+    })));
   const allKeys = [];
   const pageCounts = [];
   for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
     onProgress(`roster-page-${pageIndex}`);
-    const expectedPage = expectedKeys.slice(pageIndex * 50, (pageIndex + 1) * 50);
-    await ready(async () => JSON.stringify(await keysOnPage()) === JSON.stringify(expectedPage));
+    const firstRow = pageIndex * 50;
+    const expectedPage = expectedKeys.slice(firstRow, firstRow + 50);
+    await roster.getByText(`${firstRow + 1}-${firstRow + expectedPage.length} of ${expectedKeys.length} rows`, { exact: true }).waitFor();
+    await ready(async () => (await rowsInWindow()).some(row => row.index === 0 && row.key === expectedPage[0]));
     if (pageIndex === 1) observations.conversationNextPageMs = now() - started;
-    const actual = await keysOnPage();
-    pageCounts.push(actual.length); allKeys.push(...actual);
+    const seen = new Map();
+    const readWindow = async () => {
+      for (const { index, key } of await rowsInWindow()) {
+        assert.equal(key, expectedPage[index], 'The native roster must render the correct Session at each page row');
+        seen.set(index, key);
+      }
+    };
+    await readWindow();
+    // The host windows large pages. Scroll through rendered rows to verify
+    // every identity and its position outside the measured page transition.
+    while (seen.size < expectedPage.length) {
+      const prior = seen.size;
+      const moved = await tableViewport.evaluate(element => {
+        const before = element.scrollTop;
+        element.scrollBy(0, Math.max(1, Math.floor(element.clientHeight / 2)));
+        return element.scrollTop > before;
+      });
+      assert.ok(moved, 'The native table reached its scroll limit before exposing every expected row');
+      await ready(async () => { await readWindow(); return seen.size > prior; });
+    }
+    pageCounts.push(seen.size);
+    allKeys.push(...[...seen.entries()].sort(([left], [right]) => left - right).map(([, key]) => key));
     if (pageIndex < 2) {
+      await tableViewport.evaluate(element => element.scrollTo(0, 0));
       started = now();
       await roster.getByRole('button', { name: 'Next', exact: true }).click();
     }

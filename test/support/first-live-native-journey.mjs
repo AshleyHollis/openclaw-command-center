@@ -884,9 +884,13 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
             request.record.response = message;
             if (interruptKeyboardLabel && request.method === 'command-center.v1.sessions.create' && request.params.label === interruptKeyboardLabel) {
               interruptKeyboardLabel = undefined;
-              // Lose the browser reply after the real owner has completed. This
-              // isolated socket can reconnect without resending the mutation.
-              void socket.close({ code: 1011, reason: 'Fictional reply interruption' });
+              // The real owner already applied the operation. Give only this
+              // browser caller an unavailable delivery outcome while keeping
+              // the same form mounted for an explicit reconciliation.
+              socket.send(JSON.stringify({
+                type: 'res', id: message.id, ok: false,
+                error: { code: 'UNAVAILABLE', message: 'Fictional reply was unavailable after commit.' }
+              }));
               return;
             }
           }

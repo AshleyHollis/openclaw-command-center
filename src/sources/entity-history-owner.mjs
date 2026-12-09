@@ -602,7 +602,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       group.assertCurrent();
       if (message?.messageRevision !== binding.messageRevision || !isDeepStrictEqual(resolve(), binding) ||
         !isDeepStrictEqual(metadata.getEntityKnowledgeLink(entityId), link)) throw messengerUnavailable();
-      return { author: message.author, timestamp: message.timestamp, text: message.text };
+      return { author: message.author, timestamp: message.timestamp, text: message.text, position: message.position };
     },
     async reviewEmail(input, runtime) {
       const { assertCurrent, signal } = runtime;

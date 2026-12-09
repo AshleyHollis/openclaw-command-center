@@ -1,6 +1,8 @@
 const unwrap = response => response?.result ?? response;
 const boundedInteger = (value, maximum) => Number.isSafeInteger(value) && value >= 0 && value <= maximum;
 const messengerRevision = value => /^[a-f0-9]{64}$/u.test(value);
+const directPosition = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,15})$/u.test(value)
+  && boundedInteger(Number(value), Number.MAX_SAFE_INTEGER) ? Number(value) : null;
 
 /** Historical source view only. The host owns all active Chat composition. */
 export function mountHistoryPage(container, context) {
@@ -8,7 +10,10 @@ export function mountHistoryPage(container, context) {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([context.signal, host.signal, lifetime.signal]);
   let props = { ...context.props }; let presented = context.presented; let generation = 0;
-  let offset = 0; let nextOffset = null; let selected; const previousOffsets = []; const urls = new Set();
+  let position = directPosition(props.position);
+  let offset = position ?? 0;
+  let focusRequested = position !== null;
+  let nextOffset = null; let selected; const previousOffsets = []; const urls = new Set();
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   const button = text => { const node = element('button', text); node.type = 'button'; return node; };
   const title = element('h1', 'Imported History');
@@ -214,15 +219,28 @@ export function mountHistoryPage(container, context) {
       // transport budget.  Preserved histories are deliberately paginated;
       // asking for fifty full provenance records at once can block the browser
       // connection before the read-only view has a chance to render.
+      if ((props.position !== undefined || props.messageId !== undefined) &&
+        (position === null || typeof props.messageId !== 'string' || !/^cc-messenger-history-[a-f0-9]{64}$/u.test(props.messageId))) {
+        throw new Error('The exact preserved message is unavailable.');
+      }
       const result = unwrap(await host.request('command-center.v1.histories.read', { schemaVersion: 1, historyId: props.historyId, offset, limit: 10 }));
       if (!current(pending)) return;
       if (result?.historyId !== props.historyId || result.readOnly !== true || !Array.isArray(result.messages) || result.offset !== offset ||
           !boundedInteger(result.totalMessages, Number.MAX_SAFE_INTEGER) || typeof result.hasMore !== 'boolean' ||
           (result.hasMore ? !boundedInteger(result.nextOffset, result.totalMessages) || result.nextOffset <= offset || result.nextOffset !== offset + result.messages.length : result.nextOffset !== null || offset + result.messages.length !== result.totalMessages)) throw new Error('The preserved message page is incomplete.');
+      const exactPage = position !== null && offset === position;
+      if (exactPage && result.messages[0]?.messageId !== props.messageId) {
+        throw new Error('The exact preserved message is unavailable.');
+      }
       const page = result.messages.map(message => ({ message, details: JSON.parse(message.detailsJson) }));
       const fragment = document.createDocumentFragment();
       page.forEach(entry => fragment.append(renderMessage(entry, page)));
       messages.replaceChildren(fragment); selected = result.historyId; title.textContent = result.title;
+      if (exactPage && focusRequested) {
+        focusRequested = false;
+        messages.firstElementChild.tabIndex = -1;
+        messages.firstElementChild.focus();
+      }
       nextOffset = result.nextOffset; previous.disabled = previousOffsets.length === 0; next.disabled = !result.hasMore;
       status.textContent = result.messages.length ? `Messages ${offset + 1}–${offset + result.messages.length} of ${result.totalMessages}.` : 'No messages in this preserved history.';
     } catch (error) { if (current(pending)) { messages.replaceChildren(); report(error); } }
@@ -247,8 +265,11 @@ export function mountHistoryPage(container, context) {
   void load();
   return {
     update(next) {
-      if (props.historyId === next.props.historyId && props.topicId === next.props.topicId && presented === next.presented) return;
-      props = { ...next.props }; presented = next.presented; offset = 0; previousOffsets.length = 0; void load();
+      if (props.historyId === next.props.historyId && props.topicId === next.props.topicId &&
+        props.position === next.props.position && props.messageId === next.props.messageId && presented === next.presented) return;
+      props = { ...next.props }; presented = next.presented;
+      position = directPosition(props.position); offset = position ?? 0;
+      focusRequested = position !== null; previousOffsets.length = 0; void load();
     },
     focus() { all.focus(); },
     dispose() { generation++; lifetime.abort(); unsubscribe(); cleanDownloads(); container.replaceChildren(); }

@@ -71,7 +71,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const filedDocuments = new Map();
   const messengerSelector = { historyId: 'a'.repeat(64), messageId: 'cc-messenger-history-' + 'b'.repeat(64), messageRevision: 'c'.repeat(64) };
   let messengerCurrent = true;
-  const originalMessenger = { messageId: messengerSelector.messageId, messageRevision: messengerSelector.messageRevision,
+  const originalMessenger = { position: 12, messageId: messengerSelector.messageId, messageRevision: messengerSelector.messageRevision,
     author: 'Fictional sender', timestamp: '2026-12-01T02:00:00Z', text: 'Fictional exact conversation.' };
   const messengerOriginals = new Map([[originalMessenger.messageId, originalMessenger]]);
   const owner = () => createEntityHistoryOwner({ metadata, outlook, smsConfig, async prepareMessengerMessages(input) {
@@ -511,7 +511,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   });
   const messengerRead = { schemaVersion: 1, ...messageRow.messenger };
   assert.deepEqual(await call(messengerRead, readMessenger), { author: originalMessenger.author,
-    timestamp: originalMessenger.timestamp, text: originalMessenger.text });
+    timestamp: originalMessenger.timestamp, text: originalMessenger.text, position: originalMessenger.position });
   const correctedMessage = await call({ ...linkSender, logicalOperationId: 'correct-messenger-sender', expectedRevision: 1,
     entityId: established.entityId, entityRevision: 2 });
   assert.equal(correctedMessage.associationRevision, 2);
