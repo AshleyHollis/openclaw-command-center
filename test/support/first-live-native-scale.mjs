@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { RELEASE_FIXTURE_COUNTS, RELEASE_MEASUREMENTS } from '../../src/performance-baseline.mjs';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
-import { observeBrowserResponse, hasSuccessfulBrowserResponse } from '../../src/browser-evidence.mjs';
 import { requestAuthenticatedGateway, readAuthenticatedHistory, createGatewayDeviceIdentity } from './real-host-runtime.mjs';
 import { assertNativeScaleSourcesUnchanged, readNativeLegacyBootstrap } from './first-live-native-bootstrap.mjs';
 
@@ -82,11 +81,20 @@ export function rememberNativeScaleNotePage(pages, input, value) {
 
 export async function openNativeSessionRoster(page) {
   const sidebar = page.locator('openclaw-app-sidebar');
-  const sessions = sidebar.getByRole('link', { name: 'Sessions', exact: true });
+  let sessions = sidebar.getByRole('link', { name: 'Sessions', exact: true });
+  const nativeConversations = sidebar.locator('.topic-sidebar details[aria-label="All native conversations"]');
   // Native sidebar preferences need not pin Sessions. Open the host's own
   // overflow menu without changing preferences or bypassing its navigation.
   if (!await sessions.isVisible()) {
-    await sidebar.getByRole('button', { name: 'Edit pinned items', exact: true }).click();
+    if (await nativeConversations.isVisible()) {
+      if (!await nativeConversations.evaluate(disclosure => disclosure.open)) {
+        await nativeConversations.locator('summary').first().click();
+      }
+      await nativeConversations.locator('button.sidebar-session-sort:not(.sidebar-session-catalog-grouping):visible').first().click();
+      sessions = page.getByRole('link', { name: 'View all sessions', exact: true });
+    } else {
+      await sidebar.getByRole('button', { name: 'Edit pinned items', exact: true }).click();
+    }
   }
   await sessions.click();
   const roster = page.locator('openclaw-sessions-page');
@@ -138,12 +146,12 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
         footer: root.querySelector('.reader-footer')?.textContent ?? null,
       };
     });
-    return renderedNote.textLength === 8_388_609;
+      return renderedNote.viewerLength === 8_388_609;
   });
   onProgress('large-note-rendered');
   observations.largeNoteReadMs = now() - started;
   assert.deepEqual(renderedNote, {
-    textLength: 8_388_609,
+    textLength: 0,
     draftCount: 0,
     viewerCount: 1,
     viewerLength: 8_388_609,
@@ -204,10 +212,6 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
 
   await openTopicDetails(nativePage);
   onProgress('conversation-create');
-  const creationResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).origin === new URL(world.gateway.url).origin
-    && new URL(response.url()).pathname === '/plugins/command-center/api/topic/actions'
-    && response.request().postDataJSON()?.action === 'conversations.create', { timeout: 30_000 }), () => {});
   await contentHandle.evaluate((node, value) => {
     const form = [...node.getRootNode().querySelectorAll('form')]
       .find(candidate => candidate.querySelector('h2')?.textContent === 'New Conversation');
@@ -224,33 +228,32 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
     if (!submit || submit.textContent !== 'Create Conversation') throw new Error('Create Conversation is unavailable');
     submit.click();
   });
-  const response = await creationResponse;
-  assert.equal(hasSuccessfulBrowserResponse(response), true);
-  const input = response.value.request().postDataJSON();
+  await ready(() => Boolean(observed().creation));
+  const { input, response } = observed().creation;
+  assert.equal(response.ok, true);
   assert.equal(input.topicId, fixture.topicId);
   assert.equal(input.label, conversationLabel);
-  const requestHeaders = response.value.request().headers();
-  assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-  assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-  const receipt = await response.value.json();
+  assert.equal(input.isPrimary, false);
+  const receipt = response.payload;
   assert.equal(receipt.status, 'applied');
   assert.equal(receipt.logicalOperationId, input.logicalOperationId);
-  assert.equal(receipt.result.topicId, fixture.topicId);
-  assert.equal(receipt.result.action, 'conversations.create');
-  assert.equal(typeof receipt.result.referenceId, 'string');
+  const reference = receipt.result?.value?.sourceReference;
+  assert.equal(reference?.topicId, fixture.topicId);
+  const referenceId = reference?.referenceId;
+  assert.equal(typeof referenceId, 'string');
   onProgress('conversation-open');
   // Successful creation already calls the verified onCreated navigation.
   // The retained button is a recovery action; clicking it while that route is
   // detaching the plugin page makes Playwright wait on a duplicate handoff.
   try {
     await waitForConsecutiveReadiness(async () => {
-      return observed().navigation?.input?.referenceId === receipt.result.referenceId
+      return observed().navigation?.input?.referenceId === referenceId
         && typeof observed().navigation?.value?.sessionKey === 'string';
     }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
   } catch (error) {
     const navigation = observed().navigation;
     onProgress(`conversation-navigation-unavailable:${JSON.stringify({ observed: Boolean(navigation),
-      referenceMatches: navigation?.input?.referenceId === receipt.result.referenceId,
+      referenceMatches: navigation?.input?.referenceId === referenceId,
       expectedSessionId: typeof navigation?.input?.expectedSessionId === 'string',
       sessionKey: typeof navigation?.value?.sessionKey === 'string', valueKeys: Object.keys(navigation?.value ?? {}) })}`);
     throw error;
@@ -258,12 +261,12 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   const resolved = observed().navigation;
   const target = { sessionKey: resolved.value.sessionKey, sessionId: resolved.input.expectedSessionId };
   assert.equal(resolved.input.topicId, fixture.topicId);
-  assert.equal(resolved.input.referenceId, receipt.result.referenceId);
+  assert.equal(resolved.input.referenceId, referenceId);
   assert.deepEqual(Object.keys(resolved.value), ['sessionKey']);
-  const chat = page.locator('openclaw-chat-pane.chat-pane-cache__pane--visible');
+  const chat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
   try {
-    await waitForConsecutiveReadiness(async () => await page.locator('openclaw-chat-pane').evaluateAll((panes, key) => panes.some(pane =>
-      pane.classList.contains('chat-pane-cache__pane--visible') && pane.sessionKey === key), target.sessionKey),
+    await waitForConsecutiveReadiness(async () => await chat.evaluateAll((panes, key) =>
+      panes.some(pane => pane.sessionKey === key), target.sessionKey),
     host.earlyExit, { deadlineMs: 10_000, delayMs: 100, signal });
   } catch (error) {
     const state = await page.evaluate(key => ({
@@ -281,7 +284,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.notEqual(target.sessionId, fixture.sessionId);
   const catalog = await request(world, signal, 'sessions.browse', { topicId: fixture.topicId, includeClosed: false });
   assert.equal(catalog.conversations.length, 101);
-  assert.equal(catalog.conversations.find(row => row.referenceId === receipt.result.referenceId)?.sessionId, target.sessionId);
+  assert.equal(catalog.conversations.find(row => row.referenceId === referenceId)?.sessionId, target.sessionId);
   assert.equal(catalog.conversations.find(row => row.isPrimary)?.sessionId, fixture.sessionId);
 
   onProgress('chat-send');
@@ -318,8 +321,10 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   }
   onProgress('native-roster');
   const roster = await openNativeSessionRoster(page);
-  await roster.getByPlaceholder('Filter by key, agent, label, kind…', { exact: true }).fill('Fictional Native Scale');
+  await roster.getByRole('button', { name: 'Filters', exact: true }).click();
+  await roster.locator('.sessions-filter-popover').getByRole('searchbox').fill('Fictional Native Scale');
   await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
+  await page.keyboard.press('Escape');
   const rosterRows = new Map();
   while (true) {
     onProgress(`roster-load-${rosterRows.size}`);

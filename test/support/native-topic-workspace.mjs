@@ -60,6 +60,8 @@ export async function verifyNativeTopicFilesDialog({ page, fixture }) {
   const note = dialog.getByRole('region', { name: 'Note content', exact: true });
   await assertNativeFormattedNote(note, fixture);
   await assertNativeNoteSource(dialog, fixture);
+  assert.equal(await dialog.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
+  assert.equal(await dialog.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
   await dialog.getByRole('button', { name: 'Close Files', exact: true }).click();
   await dialog.waitFor({ state: 'hidden', timeout: 10_000 });
   const chat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
@@ -211,7 +213,9 @@ async function revealNativeTopic({ page, fixture, actionLabel }) {
     }
     await topic.waitFor({ state: 'visible', timeout: 10_000 });
     if (await topic.getAttribute('data-expanded') !== 'true') {
-      await topic.locator(`[data-topic-control-key=${JSON.stringify(`toggle:${fixture.topicId}`)}]`).click({ timeout: 10_000 });
+      const toggle = topic.locator(`[data-topic-control-key=${JSON.stringify(`topic:${fixture.topicId}`)}][aria-expanded]`);
+      const legacyToggle = topic.locator(`[data-topic-control-key=${JSON.stringify(`toggle:${fixture.topicId}`)}]`);
+      await toggle.or(legacyToggle).click({ timeout: 10_000 });
       await page.waitForFunction((entry) => entry.getAttribute('data-expanded') === 'true', await topic.elementHandle(), { timeout: 10_000 });
     }
     return { sidebar, topic };

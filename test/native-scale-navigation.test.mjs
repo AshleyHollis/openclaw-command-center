@@ -14,7 +14,7 @@ function navigation({ pinned = false, failure } = {}) {
     click: async () => { assert.equal(visible, true); events.push('sessions'); }
   };
   const roster = { waitFor: async () => events.push('roster-ready') };
-  const sidebar = { getByRole(role, options) {
+  const sidebar = { locator: () => ({ isVisible: async () => false }), getByRole(role, options) {
     assert.equal(options.exact, true);
     if (role === 'link' && options.name === 'Sessions') return sessions;
     assert.equal(role, 'button');

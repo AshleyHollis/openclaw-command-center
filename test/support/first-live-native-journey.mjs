@@ -21,7 +21,7 @@ import { runPreservedHistoryImport } from '../../src/migration/preserved-history
 import { NOTE_FOLDER_IDENTITY_FILE } from '../../src/sources/note-folder-identity.mjs';
 import { controlUiPluginUrl, isCommandCenterMetadataReady, isCommandCenterMigrationReady, readCommandCenterMigrationProgress, recordStartupObservation } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
-import { withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, redactBrowserEvidence, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory, isGatewayStartupPending } from './real-host-runtime.mjs';
+import { withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, redactBrowserEvidence, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory, isGatewayStartupPending, waitForGatewayCoreReady } from './real-host-runtime.mjs';
 import { exerciseNativeKeyboardStates } from './first-live-native-keyboard.mjs';
 import { tabTo } from './keyboard-navigation.mjs';
 import { prepareNativeLegacyBootstrap, readNativeLegacyBootstrap } from './first-live-native-bootstrap.mjs';
@@ -211,6 +211,7 @@ function isCommandCenterMaintenanceJob(job, sessionKey) {
 export async function seedNativeExistingTopic({ world, host, signal, catalog = false, poolLog = false }) {
   const stateDir = path.join(world.root, '.openclaw');
   await waitForConsecutiveReadiness(async () => isCommandCenterMetadataReady(resolveCommandCenterDatabasePath(stateDir)), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+  await waitForGatewayCoreReady({ world, host, signal });
   const topicId = '44444444-4444-4444-8444-444444444444';
   const name = poolLog ? 'Fictional Home Maintenance' : 'Fictional Native Journey';
   const paraCategory = 'area';
@@ -837,6 +838,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let browserCreation;
       let browserChatSend;
       let browserChatAcknowledgement;
+      const keyboardConversationRequests = [];
+      let interruptKeyboardLabel;
       const scaleResponses = { notePages: new Map(), rosters: [], rosterOverflow: false };
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
       const messageText = 'Fictional native Conversation message for exact Session readback.';
@@ -863,14 +866,31 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           if (message?.type === 'req' && message.method === 'chat.send' && [messageText, attachmentMessageText].includes(message.params?.message)) {
             browserChatSend = message;
           }
+          if (keyboard && message?.type === 'req' && (message.method === 'command-center.v1.sessions.create'
+            || message.method?.startsWith('command-center.v1.sessions.creation.'))) {
+            assert.ok(keyboardConversationRequests.length < 48, 'Too many keyboard Conversation requests');
+            const record = { method: message.method, input: message.params };
+            keyboardConversationRequests.push(record);
+            requests.set(message.id, { method: message.method, params: message.params, record });
+          }
         });
         server.onMessage((payload) => {
-          socket.send(payload);
-          let message; try { message = JSON.parse(String(payload)); } catch { return; }
-          if (message?.type !== 'res') return;
+          let message; try { message = JSON.parse(String(payload)); } catch { socket.send(payload); return; }
+          if (message?.type !== 'res') { socket.send(payload); return; }
           if (browserChatSend?.id === message.id) browserChatAcknowledgement = message;
           const request = requests.get(message.id);
           requests.delete(message.id);
+          if (request?.record) {
+            request.record.response = message;
+            if (interruptKeyboardLabel && request.method === 'command-center.v1.sessions.create' && request.params.label === interruptKeyboardLabel) {
+              interruptKeyboardLabel = undefined;
+              // Lose the browser reply after the real owner has completed. This
+              // isolated socket can reconnect without resending the mutation.
+              void socket.close({ code: 1011, reason: 'Fictional reply interruption' });
+              return;
+            }
+          }
+          socket.send(payload);
           if (request?.method === 'command-center.v1.sessions.create') {
             browserCreation = { input: request.params, response: message };
           }
@@ -1428,7 +1448,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         // authenticated public route rather than copying the stripped URL.
         const nativeUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics',
           fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
-        result = await exerciseNativeKeyboardStates({ page, world, host, fixture, native, signal, restartHost, browserGuard,
+        result = await exerciseNativeKeyboardStates({ page, world, host, fixture, native, signal, restartHost,
+          conversationRequests: keyboardConversationRequests, interruptCreationReply: label => { interruptKeyboardLabel = label; },
           reopenPage: async previous => {
             const next = await createPage();
             await next.goto(nativeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -1439,7 +1460,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       } else if (scale) {
         result = await exerciseNativeScaleStates({ page, world, host, signal, fixture, bootstrap, conversationLabel, messageText,
           startupReadinessMs, topicsStarted, measure: !scaleDiagnostic, onProgress: progress,
-          observed: () => ({ topics: browserTopics, navigation: browserNavigation, chatSend: browserChatSend, chatAcknowledgement: browserChatAcknowledgement, ...scaleResponses }) });
+          observed: () => ({ topics: browserTopics, navigation: browserNavigation, creation: browserCreation, chatSend: browserChatSend, chatAcknowledgement: browserChatAcknowledgement, ...scaleResponses }) });
         const playwrightPackage = JSON.parse(await readFile(new URL(import.meta.resolve('playwright-core/package.json')), 'utf8'));
         result = { ...result, browser: { engine: 'chromium', playwrightVersion: playwrightPackage.version, version: managedBrowser.browser.version() }, viewport: page.viewportSize() };
         if (!scaleDiagnostic && descriptor.schemaVersion === 2) {

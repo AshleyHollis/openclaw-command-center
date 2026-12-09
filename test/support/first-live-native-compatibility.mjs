@@ -16,7 +16,7 @@ import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { prepareNativeRestoredRuntimeState } from './first-live-native-restoration.mjs';
-import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
+import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, waitForCommandCenterSourceStatus, waitForGatewayCoreReady, withDeadline } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
 const unwrap = response => response?.result ?? response;
@@ -221,11 +221,10 @@ async function nativeSessionIdentities(gatewayRead) {
 }
 
 async function observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, gatewayRead, openPage }) {
-  const refusalMessage = `plugin requires plugin API ${requiredPluginApi}, but this host is ${hostVersion}; skipping `;
   // Rejection may end the Gateway or leave it alive without this plugin. The
   // exact loader diagnostic is mandatory before either outcome is accepted.
   await withDeadline('native plugin API compatibility refusal', async probeSignal => {
-    while (!['discovery', 'load'].some(phase => `${host.diagnostics.stdout}\n${host.diagnostics.stderr}`.includes(`${refusalMessage}${phase}`))) {
+    while (host.diagnostics.pluginApiRefusal?.required !== requiredPluginApi || host.diagnostics.pluginApiRefusal.host !== hostVersion) {
       probeSignal.throwIfAborted(); signal?.throwIfAborted();
       if (host.child.exitCode !== null || host.child.signalCode !== null) throw new Error('Host exited without the expected plugin API refusal');
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -260,14 +259,16 @@ async function observeNativePluginApiRefusal({ world, host, signal, topicId, exp
   }
   assert.equal(bootstrap.parseError, undefined);
   assert.equal(bootstrap.body.pluginFrameGrants?.some(grant => grant.pluginId === 'command-center') ?? false, false);
+  await waitForGatewayCoreReady({ world, host, signal });
   const catalog = await gatewayRead('plugins.controlUi.list', {});
   assert.ok(Array.isArray(catalog.plugins));
   assert.equal(catalog.plugins.some(plugin => plugin.pluginId === 'command-center'), false);
   const sessions = await nativeSessionIdentities(gatewayRead);
   const refused = await attempt();
-  assert.ok(refused.parseError instanceof SyntaxError);
-  assert.equal(refused.rawBody === 'Not Found', true, 'The absent relay route must return the pinned generic refusal body');
   assert.equal(refused.response.status, 404, 'An unloaded plugin has no registered relay route even with valid operator credentials');
+  assert.ok(refused.parseError instanceof SyntaxError);
+  assert.match(refused.response.headers.get('content-type') ?? '', /^text\/plain(?:;|$)/iu);
+  assert.equal(/^not found$/iu.test(refused.rawBody?.trim() ?? ''), true, 'The absent relay route must return a generic refusal');
   assert.deepEqual(await nativeSessionIdentities(gatewayRead), sessions);
   const page = await openPage();
   await page.goto(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }), { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -334,7 +335,7 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
     assert.equal(bootstrap.body?.pluginAssetsRequireAuth, true);
     assert.equal(bootstrap.body?.pluginFrameGrants?.some(grant => grant.pluginId === 'command-center' && grant.match === 'prefix' && grant.path === grantPrefix), true);
     assert.equal(JSON.stringify(bootstrap.body).includes(world.gatewayCredential), false);
-    const status = await gatewayRead('command-center.v1.sources.status');
+    const status = await waitForCommandCenterSourceStatus({ world, host, signal });
     const topics = await gatewayRead('command-center.v1.topics.list');
     assert.ok(topics?.activeGroups && Array.isArray(topics.recovery));
     if (kind === 'binding') {

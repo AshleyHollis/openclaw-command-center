@@ -986,7 +986,9 @@ async function exerciseSecureHostVariant({ descriptor, buildReceipt, signal, onF
           const request = requests.get(frame.id); requests.delete(frame.id);
           if (!request || frame.ok !== true) return;
           if (request.method === 'plugins.controlUi.list') nativeCatalog = frame.payload;
-          if (request.method === 'plugins.controlUi.report' && request.params.pluginId === 'command-center' && request.params.status === 'activated') activation = request.params;
+          if (request.method === 'plugins.controlUi.report') {
+            activation = request.params.reports?.find(report => report.pluginId === 'command-center' && report.status === 'activated') ?? activation;
+          }
         });
         server.on('error', error => { recordBounded(evidence.errors, redactBrowserEvidence(error.message)); void socket.close(); });
         socket.onClose((code, reason) => server.close(code, reason));
