@@ -3346,10 +3346,13 @@ test('mounts the built plugin through the isolated authenticated external tab', 
           signal
         });
         const created = Boolean((response?.result ?? response)?.value?.job?.id);
+        const deviceIdentity = createGatewayDeviceIdentity();
+        const controlUiBuildId = releaseState.parentBootstrapConfig.serverBuildId;
+        assert.ok(typeof controlUiBuildId === 'string' && controlUiBuildId.trim());
         const request = async (method, params) => {
           const reply = await requestAuthenticatedGateway({ gatewayUrl, credential: world.gatewayCredential,
             scopes: ['operator.read', 'operator.write', 'operator.admin'], method: `command-center.v1.${method}`,
-            params: { schemaVersion: 1, topicId: RELEASE_ALPHA_TOPIC_ID, ...params }, signal });
+            params: { schemaVersion: 1, topicId: RELEASE_ALPHA_TOPIC_ID, ...params }, signal, deviceIdentity, controlUiBuildId });
           return reply?.result ?? reply;
         };
         const { topic } = await request('topics.get', {});
