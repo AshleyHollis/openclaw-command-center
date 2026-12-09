@@ -238,8 +238,28 @@ function renderTopicOverview(root: HTMLElement, controls: {
   ), root);
 }
 
+type TopicReader = NonNullable<NonNullable<Parameters<typeof mountTopicPage>[3]>['renderReader']>;
+
+const renderTopicReader: TopicReader = (root, controls) => {
+  let readerBody!: HTMLDivElement;
+  const dispose = render(() => (
+    <>
+      {controls.breadcrumb}
+      <div class="reader-document-header">
+        {controls.noteTitle}{controls.noteModes}{controls.documentAction}
+        {controls.suggestionMenu}{controls.backToOverview}
+      </div>
+      <div class="reader-body" ref={node => { readerBody = node; }}>
+        {controls.content}{controls.source}
+      </div>
+      {controls.suggestionDialog}
+    </>
+  ), root);
+  return { readerBody, dispose };
+};
+
 const mountTopicWorkspace: typeof mountTopicPage = (container, context, state, options) =>
-  mountTopicPage(container, context, state, { ...options, renderOverview: renderTopicOverview });
+  mountTopicPage(container, context, state, { ...options, renderOverview: renderTopicOverview, renderReader: renderTopicReader });
 
 function mountPlannerLanes(container: HTMLElement, lanes: { key: string; heading: string; empty: string; rows: HTMLElement[] }[]) {
   return render(() => lanes.map(lane => (

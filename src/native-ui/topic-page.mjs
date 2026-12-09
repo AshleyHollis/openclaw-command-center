@@ -22,7 +22,20 @@ export function nativeExplorerCatalogEntries(allNotes, pageNotes, limit = native
 }
 
 /** Topic policy stays in the backend; OpenClaw owns routing and Chat. */
-export function mountTopicPage(container, context, state = createNativeState(), { panel = false, docked = false, useNativeExplorer = true, verifyContext, proposalPanel, lastConversations = new Map(), renderOverview } = {}) {
+function mountReaderChrome(reader, { breadcrumb, noteTitle, noteModes, documentAction, content, source,
+  suggestionMenu, suggestionDialog, backToOverview }) {
+  const documentHeader = reader.ownerDocument.createElement('div'); documentHeader.className = 'reader-document-header';
+  const readerBody = reader.ownerDocument.createElement('div'); readerBody.className = 'reader-body';
+  documentHeader.append(noteTitle, noteModes, documentAction);
+  if (suggestionMenu) documentHeader.append(suggestionMenu);
+  if (backToOverview) documentHeader.append(backToOverview);
+  readerBody.append(content, source);
+  reader.append(breadcrumb, documentHeader, readerBody);
+  if (suggestionDialog) reader.append(suggestionDialog);
+  return { readerBody, dispose: () => reader.replaceChildren() };
+}
+
+export function mountTopicPage(container, context, state = createNativeState(), { panel = false, docked = false, useNativeExplorer = true, verifyContext, proposalPanel, lastConversations = new Map(), renderOverview, renderReader } = {}) {
   const host = context.host;
   let activeContext = context;
   const lifetime = new AbortController();
@@ -155,14 +168,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     refresh.hidden = true;
   }
   const reader = element('section'); reader.className = 'reader-document'; reader.setAttribute('aria-label', 'Reader');
-  const readerBody = element('div'); readerBody.className = 'reader-body'; readerBody.append(content, source);
-  const documentHeader = element('div'); documentHeader.className = 'reader-document-header'; documentHeader.append(noteTitle, noteModes, documentAction);
-  reader.append(breadcrumb, documentHeader, readerBody);
   const suggestion = FIRST_LIVE_FEATURES.noteProposals ? createNoteSuggestionActions(document, signal) : undefined;
-  if (suggestion) {
-    documentHeader.append(suggestion.menu);
-    reader.append(suggestion.dialog);
-  }
+
   notesWorkspace.append(files, reader);
   const toggleFiles = element('button', 'Hide Files'); toggleFiles.type = 'button'; toggleFiles.setAttribute('aria-expanded', 'true'); toggleFiles.setAttribute('aria-controls', tree.id);
   const focusReader = element('button', 'Go to reader'); focusReader.type = 'button';
@@ -177,7 +184,9 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     onNote: note => openNote(note, { userInitiated: true }),
     onConversation: conversation => void openOverviewConversation(conversation)
   });
-  if (overview) documentHeader.append(overview.back);
+  const readerControls = { breadcrumb, noteTitle, noteModes, documentAction, content, source,
+    suggestionMenu: suggestion?.menu, suggestionDialog: suggestion?.dialog, backToOverview: overview?.back };
+  const { readerBody, dispose: disposeReader } = (renderReader ?? mountReaderChrome)(reader, readerControls);
   const toolbar = element('div'); toolbar.className = 'reader-toolbar';
   const sections = [];
   if (panel) {
@@ -1031,6 +1040,6 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const nativeSearch = nativeExplorerHost.querySelector('input[type="search"]');
       (nativeSearch ?? (selected ? (noteView === 'reading' ? content : source) : refresh)).focus();
     },
-    dispose() { resize.disconnect(); cancel(); clearDocumentUrls(); nativeExplorer?.dispose(); creation?.dispose(); noteCreation?.dispose(); lifetime.abort(); overview?.dispose(); unsubscribe(); unsubscribeDraft(); container.replaceChildren(); }
+    dispose() { resize.disconnect(); cancel(); clearDocumentUrls(); nativeExplorer?.dispose(); creation?.dispose(); noteCreation?.dispose(); lifetime.abort(); disposeReader(); overview?.dispose(); unsubscribe(); unsubscribeDraft(); container.replaceChildren(); }
   };
 }
