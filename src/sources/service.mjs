@@ -1,4 +1,5 @@
 import { gzipSync } from 'node:zlib';
+import { readBoundEntityHistory } from './entity-history.mjs';
 import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertAcceptedChatNote } from '../open-loops/accepted-chat-scope.mjs';
@@ -295,6 +296,22 @@ export class AuthoritativeSourceService {
   historiesList(input, runtime) { return this.readImportedHistory('list', input, runtime); }
   historiesRead(input, runtime) { return this.readImportedHistory('read', input, runtime); }
   historiesAttachmentRead(input, runtime) { return this.readImportedHistory('attachmentRead', input, runtime); }
+  entityHistoryRead(input, runtime) {
+    const assertCurrent = () => {
+      if (this.closed || typeof runtime?.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+        throw sourceError('unauthenticated', 'Current Entity history read authority is required.');
+      }
+    };
+    assertCurrent();
+    if (typeof this.defaults.entityHistoryBindings !== 'function' || typeof this.defaults.entityHistoryKnowledgeRead !== 'function') {
+      throw sourceError('capability-unavailable', 'Entity history bindings are unavailable.');
+    }
+    return readBoundEntityHistory({
+      input, assertCurrent, loadBindings: this.defaults.entityHistoryBindings,
+      readKnowledge: this.defaults.entityHistoryKnowledgeRead,
+      prepareOriginal: source => this.prepareNotesRecall(source)
+    });
+  }
   assertNotesRecallAuthority(topicId) {
     if (this.closed) throw sourceError('capability-unavailable', 'The Note source activation ended.');
     requireCapability(this.capabilities, 'notes');
