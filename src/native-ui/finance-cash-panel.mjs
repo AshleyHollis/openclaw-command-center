@@ -23,6 +23,11 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   const purchase = field('number', 'Optional purchase (AUD)');
   purchase.input.min = '0';
   const later = field('date', 'Later purchase date');
+  const purchaseSource = node('p');
+  purchaseSource.hidden = true;
+  const purchaseStatus = node('p');
+  purchaseStatus.setAttribute('role', 'status');
+  purchaseStatus.hidden = true;
   const entries = node('div');
   const add = node('button', 'Add a bill or commitment');
   add.type = 'button';
@@ -158,9 +163,35 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   const heading = node('h2', 'Cash projection');
   heading.tabIndex = -1;
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
-    asOf.label, available.label, monthly.label, entries, add, node('h3', 'Compare an optional purchase'), purchase.label, later.label, result);
+    asOf.label, available.label, monthly.label, entries, add, node('h3', 'Compare an optional purchase'), purchaseStatus, purchaseSource, purchase.label, later.label, result);
   panel.addEventListener('input', render, { signal });
   add.addEventListener('click', addBill, { signal });
+  purchase.input.addEventListener('input', () => { purchaseSource.hidden = true; purchaseSource.replaceChildren(); }, { signal });
   render();
-  return { panel, render, focus: () => heading.focus() };
+  return {
+    panel, render, focus: () => heading.focus(),
+    checkPreview(message, pending = false) {
+      purchase.input.disabled = pending;
+      purchaseStatus.hidden = !message;
+      purchaseStatus.textContent = message;
+    },
+    setPreview(preview, href) {
+      purchase.input.value = (preview.cents / 100).toFixed(2);
+      const link = node('a', 'Open purchase evidence');
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.href = href;
+      purchaseSource.replaceChildren(`${preview.title} · ${preview.note} · `, link);
+      purchaseSource.hidden = false;
+      render();
+      heading.focus();
+    },
+    clearPreview() {
+      if (purchaseSource.hidden) return;
+      purchase.input.value = '';
+      purchaseSource.hidden = true;
+      purchaseSource.replaceChildren();
+      render();
+    }
+  };
 }

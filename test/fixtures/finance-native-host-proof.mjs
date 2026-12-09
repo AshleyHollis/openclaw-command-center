@@ -41,14 +41,19 @@ export default { id: 'fictional-finances', register(api) {
 await Promise.all([
   'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-csv.mjs',
   'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-projection.mjs',
-  'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-plan.mjs', 'cooking.css'
+  'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-plan.mjs', 'cooking.css',
+  'research-topic-page.mjs', 'research-options.mjs', 'topic-purchase-preview.mjs'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
 import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
 import { mountLinkedCookingTopicPage } from './cooking-topic-page.mjs';
+import { mountLinkedResearchTopicPage } from './research-topic-page.mjs';
+import { createTopicPurchasePreview } from './topic-purchase-preview.mjs';
 export default { id: 'fictional-finances', activate(host) {
-  const removeFinances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: mountLinkedFinanceTopicPage });
+  const purchases = createTopicPurchasePreview(host);
+  const removeFinances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: (surface, context) => mountLinkedFinanceTopicPage(surface, context, purchases) });
   const removeCooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry', mount: mountLinkedCookingTopicPage });
+  const removeResearch = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: (surface, context) => mountLinkedResearchTopicPage(surface, context, purchases) });
   const removeTopic = host.ui.registerPage({ id: 'topic', label: 'Fictional Topic', mount(container, context) {
     const doc = container.ownerDocument;
     const title = doc.createElement('h1');
@@ -59,6 +64,9 @@ export default { id: 'fictional-finances', activate(host) {
     const cook = doc.createElement('button');
     cook.textContent = 'Open Cooking and Pantry';
     cook.onclick = () => context.host.navigation.openPage({ id: 'cooking', params: { topicId: 'fictional-topic' } });
+    const research = doc.createElement('button');
+    research.textContent = 'Open Research and Purchases';
+    research.onclick = () => context.host.navigation.openPage({ id: 'research', params: { topicId: 'fictional-topic' } });
     const read = async (actionId, payload) => {
       context.signal.throwIfAborted();
       const response = await context.host.request('plugins.sessionAction', { pluginId: 'knowledge', actionId, payload });
@@ -90,10 +98,10 @@ export default { id: 'fictional-finances', activate(host) {
       if (saved.state !== 'published') throw new Error('Knowledge did not publish the fictional record');
       return { id: saved.id, path: attachment.evidence.path, sha256: attachment.evidence.sha256 };
     };
-    container.replaceChildren(title, open, cook);
+    container.replaceChildren(title, open, cook, research);
     return { dispose() { delete window.financeFixtureSeed; } };
   } });
-  return () => { removeTopic(); removeCooking(); removeFinances(); };
+  return () => { purchases.dispose(); removeTopic(); removeResearch(); removeCooking(); removeFinances(); };
 } };
 `);
 const socket = createServer();
@@ -348,7 +356,49 @@ try {
   }
   await page.getByRole('button', { name: 'Back to Topic' }).press('Enter');
   await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
-  console.log('Stock OpenClaw Control UI verified Finances and a sourced Cooking and Pantry meal swap.');
+  const evidence = await seedKitchen({ detail: 'Fictional equipment receipt and manual.' }, 'fictional-equipment-evidence.json', 'Fictional equipment evidence');
+  const shortlist = await seedKitchen({
+    options: [
+      { id: 'example-a', name: 'Example water system A', compatibility: 'verified', finding: 'Supplier documentation fits the recorded dimensions.', evidence: evidence.id,
+        quote: { version: 'Q-17', cents: 80000, checkedOn: '2026-10-18', expiresOn: '2026-10-25', deliveryOn: '2026-11-22', evidence: evidence.id } },
+      { id: 'example-b', name: 'Example water system B', compatibility: 'uncertain', finding: 'The supplier has yet to confirm the connection size.',
+        quote: { version: 'Q-5', cents: 65000, checkedOn: '2026-10-12', expiresOn: '2026-10-19' } }
+    ],
+    equipment: [
+      { name: 'Existing example system', purchased: { date: '2024-05-13', evidence: evidence.id },
+        installed: { date: '2024-05-22', evidence: evidence.id }, manual: evidence.id }
+    ]
+  }, 'fictional-research.json', 'Fictional equipment shortlist');
+  await page.getByRole('button', { name: 'Open Research and Purchases' }).click();
+  await page.getByRole('heading', { name: 'Research and Purchases · Fictional Topic', exact: true }).waitFor();
+  await page.getByLabel('Review date').fill('2026-10-20');
+  await page.getByLabel('Knowledge record ID or link').fill(shortlist.id);
+  await page.getByRole('button', { name: 'Find research attachments' }).click();
+  await page.getByText('Select a verified research attachment.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Load research options' }).click();
+  await page.getByRole('region', { name: 'Example water system B', exact: true }).getByText(/Expired quote/).waitFor();
+  if (await page.getByRole('button', { name: 'Preview Example water system B in Finances' }).count()) throw new Error('Expired quote can enter the cash preview');
+  await page.getByRole('link', { name: 'Installed 2024-05-22', exact: true }).waitFor();
+  if (await page.getByRole('link', { name: /Delivered/ }).count()) throw new Error('The equipment view inferred delivery from installation');
+  if (new URL(await page.getByRole('link', { name: 'Manual', exact: true }).getAttribute('href')).searchParams.get('p.record') !== evidence.id) {
+    throw new Error('Equipment manual lost its exact Knowledge record');
+  }
+  if (process.env.COMMAND_CENTER_RESEARCH_PHONE_SCREENSHOT) {
+    await page.getByRole('heading', { name: 'Example water system A', exact: true }).evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: process.env.COMMAND_CENTER_RESEARCH_PHONE_SCREENSHOT, animations: 'disabled' });
+  }
+  await page.getByRole('button', { name: 'Preview Example water system A in Finances' }).press('Enter');
+  await page.getByRole('heading', { name: 'Finances · Fictional Topic', exact: true }).waitFor();
+  const purchaseSource = page.getByRole('link', { name: 'Open purchase evidence', exact: true });
+  await purchaseSource.waitFor();
+  if (await page.getByLabel('Optional purchase (AUD)').inputValue() !== '800.00') throw new Error('Finances did not receive the verified quote amount');
+  if (new URL(await purchaseSource.getAttribute('href')).searchParams.get('p.record') !== shortlist.id) throw new Error('Finances lost the quoted source version');
+  await page.getByLabel('Projection start', { exact: true }).fill('2026-10-20');
+  await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1000');
+  await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('500');
+  await page.getByRole('region', { name: 'Buy now', exact: true }).getByText('Lowest first-year cash $200.00 on 2026-10-20', { exact: true }).waitFor();
+  await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText('Lowest first-year cash $1,000.00 on 2026-10-20', { exact: true }).waitFor();
+  console.log('Stock OpenClaw Control UI verified Finances, Cooking and Pantry, and a Research-to-Finances quote preview.');
 } catch (error) {
   console.error(String(error.message).replaceAll(credential, '[redacted]'));
   console.error(JSON.stringify({ modelRequests, advertisedKnowledgeTool, seedModelCalls }));

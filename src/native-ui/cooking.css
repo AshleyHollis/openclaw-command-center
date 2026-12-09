@@ -20,3 +20,8 @@
 .cc-cooking :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 .cc-cooking ul { padding-inline-start: 1.5rem; }
 .cc-cooking li { margin-block: .45rem; }
+
+.cc-research-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+.cc-research-comparison > section { border: 1px solid GrayText; border-radius: .5rem; padding-inline: 1rem; }
+.cc-research fieldset { min-inline-size: 0; }
+.cc-research fieldset label { display: inline-flex; align-items: center; min-block-size: 2.75rem; }

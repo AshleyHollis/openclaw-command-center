@@ -150,7 +150,7 @@ async function fixture(run, options = {}) {
 }
 
 test('Topic dashboards open and return to the exact Topic under current read access', { timeout: 30000 }, () => fixture(async page => {
-  for (const name of ['Finances', 'Cooking and Pantry']) {
+  for (const name of ['Finances', 'Cooking and Pantry', 'Research and Purchases']) {
     await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
     await page.getByRole('heading', { name: `${name} · Fictional project`, exact: true }).waitFor();
     await page.getByRole('button', { name: 'Back to Topic', exact: true }).click();

@@ -73,6 +73,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const chat = element('button', 'Open Topic in Chat'); chat.type = 'button'; chat.disabled = true;
   const finances = element('button', 'Open Finances'); finances.type = 'button'; finances.disabled = true;
   const cooking = element('button', 'Open Cooking and Pantry'); cooking.type = 'button'; cooking.disabled = true;
+  const research = element('button', 'Open Research and Purchases'); research.type = 'button'; research.disabled = true;
   const history = element('button', 'View Imported History'); history.type = 'button';
   const refresh = element('button', 'Refresh Notes'); refresh.type = 'button';
   const creationActions = element('section'); creationActions.setAttribute('aria-label', 'Topic Conversation actions');
@@ -144,7 +145,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const focusFiles = element('button', 'Go to Files'); focusFiles.type = 'button'; noteModes.append(focusFiles);
   focusReader.classList.add('reader-skip'); focusFiles.classList.add('reader-skip');
   const toolbar = element('div'); toolbar.className = 'reader-toolbar'; toolbar.append(heading, refresh, toggleFiles, focusReader);
-  if (!panel) toolbar.append(finances, cooking);
+  if (!panel) toolbar.append(finances, cooking, research);
   status.className = 'reader-status';
   const paneHelp = element('details'); paneHelp.append(element('summary', 'Workspace help'), element('p', 'Use the native pane controls alongside Chat to return Chat to the centre or change its docking. Hide or Show Files keeps this browser available. Session files are separate from Topic Notes; uploads are not automatically filed or incorporated into Notes.'));
   paneHelp.className = 'reader-pane-help'; paneHelp.hidden = !panel;
@@ -603,6 +604,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       chat.disabled = !topicSourceAvailable(topic, 'session') || topic.lifecycle !== 'active';
       finances.disabled = topic.lifecycle !== 'active';
       cooking.disabled = topic.lifecycle !== 'active';
+      research.disabled = topic.lifecycle !== 'active';
       if (!panel) creation = createNativeCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic,
         beginNavigation: () => { reading.abort(); navigation.cancel(); const selection = ++generation; return () => current(selection); },
         captureNavigation: () => { const selection = generation; return () => current(selection); },
@@ -825,7 +827,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   readingMode.addEventListener('click', () => { noteView = 'reading'; renderNoteView(); }, { signal });
   sourceMode.addEventListener('click', () => { noteView = 'source'; renderNoteView(); }, { signal });
   back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: 'topics' }); }, { signal });
-  for (const [button, id] of [[finances, 'finances'], [cooking, 'cooking']]) button.addEventListener('click', () => {
+  for (const [button, id] of [[finances, 'finances'], [cooking, 'cooking'], [research, 'research']]) button.addEventListener('click', () => {
     if (!presented || !readable() || topic?.topicId !== topicId || topic.lifecycle !== 'active') return;
     cancel();
     host.navigation.openPage({ id, params: { topicId } });

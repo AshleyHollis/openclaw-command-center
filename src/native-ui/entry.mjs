@@ -2,6 +2,8 @@ import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicPage } from './topic-page.mjs';
 import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
 import { mountLinkedCookingTopicPage } from './cooking-topic-page.mjs';
+import { mountLinkedResearchTopicPage } from './research-topic-page.mjs';
+import { createTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountTopicNotesPanel } from './topic-notes-panel.mjs';
 import { createTopicGroupSetup } from './topic-group-setup.mjs';
 import { mountHistoryPage } from './history-page.mjs';
@@ -153,6 +155,7 @@ export default {
   id: 'command-center',
   activate(host) {
     const state = createNativeState(host.signal);
+    const purchases = createTopicPurchasePreview(host);
     const sidebarState = createTopicSidebarState(host.signal);
     // Older compatible hosts still render the established Topics pages. They
     // must not fail activation merely because they predate the optional native
@@ -173,8 +176,9 @@ export default {
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopics(container, context, state) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state) });
-    const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: mountLinkedFinanceTopicPage });
+    const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: (surface, context) => mountLinkedFinanceTopicPage(surface, context, purchases) });
     const cooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry', mount: mountLinkedCookingTopicPage });
+    const research = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: (surface, context) => mountLinkedResearchTopicPage(surface, context, purchases) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistoryPage });
     const group = { id: 'workspace', label: 'Command Center' };
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });
@@ -183,6 +187,6 @@ export default {
     const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlannerPage }) : () => {};
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, group, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, group, order: 9 }) : () => {};
-    return () => { state.retire(); sidebarState.retire(); if (replacements) { host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); historyNavigation(); histories(); navigation(); cooking(); finances(); topic(); page(); };
+    return () => { state.retire(); sidebarState.retire(); purchases.dispose(); if (replacements) { host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); historyNavigation(); histories(); navigation(); research(); cooking(); finances(); topic(); page(); };
   }
 };

@@ -3,13 +3,15 @@ import { mountFinanceDashboard } from './finance-dashboard.mjs';
 import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
+import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 
-export function mountLinkedFinanceTopicPage(container, context) {
-  return mountLinkedTopicView(container, context, { label: 'Finances', mount: mountFinanceTopicPage });
+export function mountLinkedFinanceTopicPage(container, context, purchases) {
+  return mountLinkedTopicView(container, context, { label: 'Finances',
+    mount: (surface, current, topic) => mountFinanceTopicPage(surface, current, topic, purchases?.take(current.props.topicId)) });
 }
 
 /** Mount the source selection and session-local Finances dashboard for the current Topic. */
-export function mountFinanceTopicPage(container, context, { topicName, returnToTopic }) {
+export function mountFinanceTopicPage(container, context, { topicName, returnToTopic }, purchasePreview) {
   const doc = container.ownerDocument;
   const pageUrl = doc.defaultView.location.href;
   const host = context.host;
@@ -301,6 +303,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     candidates = [];
     attachments.replaceChildren();
     discardSources();
+    cashPanel.clearPreview();
     read.disabled = true;
     status.textContent = 'Connect with read access to open the selected Knowledge source.';
   });
@@ -312,5 +315,13 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
     review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink);
   container.replaceChildren(page);
+  if (purchasePreview) {
+    cashPanel.checkPreview('Checking the selected purchase source…', true);
+    void verifyTopicPurchasePreview(host, signal, purchasePreview).then(preview => {
+      if (signal.aborted || !host.connection.connected || !host.connection.canRead) return;
+      cashPanel.checkPreview('');
+      cashPanel.setPreview(preview, knowledgeRecordUrl(pageUrl, preview.scope, preview.locator.id));
+    }).catch(error => { if (!signal.aborted) cashPanel.checkPreview(host.redact(error.message)); });
+  }
   return { dispose() { lifetime.abort(); unsubscribe(); clearReport(); page.remove(); } };
 }
