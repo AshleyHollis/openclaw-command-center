@@ -7,7 +7,7 @@ const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0
 const unwrap = (response) => response?.result ?? response;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', mountTitle) {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', mountTitle, intakeResumes = new Map()) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -31,8 +31,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   // Timeout does not cancel the write or discard its immutable recovery intent.
   const responseWaiters = new Set();
   const retireResponseWaiters = () => { for (const cancel of [...responseWaiters]) cancel(); };
-  const requestSubmittedOpenLoop = operation => {
-    if (!['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify'].includes(operation.method)) return host.request(operation.method, operation.params);
+  const requestSubmittedMutation = operation => {
+    if (!['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.intake-resume.apply'].includes(operation.method)) return host.request(operation.method, operation.params);
     return new Promise((resolve, reject) => {
       let settled = false; let timer;
       const settle = (complete, value) => {
@@ -385,7 +385,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     const operation = prior ?? { method, params: { logicalOperationId: crypto.randomUUID(), ...proposed } };
     operations.set(key, operation);
-    const envelope = await requestSubmittedOpenLoop(operation);
+    const envelope = await requestSubmittedMutation(operation);
     const response = unwrap(envelope);
     if (envelope?.schemaVersion !== 1 || envelope.status !== 'applied' || envelope.logicalOperationId !== operation.params.logicalOperationId || response?.loop?.loopId !== card.loopId) throw new Error('The action outcome is not confirmed. Retry to reconcile the same operation.');
     if (!current(pending)) return false;
@@ -1386,7 +1386,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             coverage.append(article);
           }
           const coverageNote = element('p', 'Gateway availability is not treated as proof that email or Notes were processed.'); coverageNote.className = 'cc-coverage-note'; coverage.append(coverageNote); dashboards.append(coverage);
-          coverage.append(createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant }));
+          coverage.append(createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant, operations: intakeResumes,
+            requestMutation: (method, params) => requestSubmittedMutation({ method, params }) }));
         } else if (nonBlank(topicFilter)) {
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));

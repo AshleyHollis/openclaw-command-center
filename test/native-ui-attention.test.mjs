@@ -48,12 +48,15 @@ async function fixture(run) {
             return { result: { schemaVersion: 1, rows: rows.slice(params.cursor ? 1 : 0, params.cursor ? 2 : 1), total: rows.length, nextCursor: !params.cursor && rows.length > 1 ? 'second-page' : null } };
           }
           if (method.endsWith('intake-review.get')) {
-            return { result: { schemaVersion: 1, receipt: window.reviewRows.find(row => row.receiptId === params.receiptId), source: structuredClone(window.reviewSource) } };
+            return { result: { schemaVersion: 1, receipt: window.reviewRows.find(row => row.receiptId === params.receiptId), source: structuredClone(window.reviewSource), selection: window.reviewSelection } };
           }
           if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) } } };
           if (method.endsWith('briefings.set-read')) { const item = window.briefingHistory.find(row => row.editionId === params.editionId); item.read = params.read; window.briefings = window.briefingHistory.filter(row => !row.read); if (window.dailyMode === 'unknown-once') { window.dailyMode = 'success'; throw new Error('The transport outcome is unknown.'); } return { result: structuredClone(item) }; }
           if (method.endsWith('routines.decide')) { window.routineOccurrences = window.routineOccurrences.filter(row => !(row.routineId === params.routineId && row.occurrenceDate === params.occurrenceDate)); return { result: { schemaVersion: 1, ...params, revision: params.expectedRevision + 1 } }; }
-          if (method.endsWith('topics.list')) return { result: { schemaVersion: 1, activeGroups: { project: [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation' }], area: [], resource: [] } } };
+          if (method.endsWith('intake-resume.apply')) throw new Error('Fictional lost acknowledgement');
+          if (method.endsWith('intake-resume.reconcile')) return { schemaVersion: 1, logicalOperationId: params.logicalOperationId,
+            result: { schemaVersion: 1, status: 'applied', topicId: params.topicId, outcomeId: params.outcomeId, loopId: 'fictional-loop' } };
+          if (method.endsWith('topics.list')) return { result: { schemaVersion: 1, activeGroups: { project: [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', revision: 3, lifecycle: 'active' }], area: [], resource: [] } } };
           if (method.endsWith('notes.browse')) {
             if (window.paginatedDocuments) {
               const final = params.offset === 100;
@@ -780,6 +783,43 @@ test('Intake Needs review pages and inspects exact receipts, withholding results
   await page.evaluate(() => { window.setAccess({ canRead: false }); window.releaseReviewPage(); });
   await page.getByText('Connect with read access to view Attention.').waitFor();
   assert.equal(await page.getByText('Older fictional outcome', { exact: true }).count(), 0);
+}));
+
+test('Intake Assign and resume confirms one destination and reconciles a lost acknowledgement without a second write', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.cards = [];
+    window.reviewRows = [{ receiptId: 'fictional-assignment', recordedAt: '2026-11-19T00:00:00Z', sourceKind: 'email',
+      status: 'unresolved-topic', summary: 'Fictional Topic requires review', reason: 'Topic ownership needs review.' }];
+    window.reviewSource = { availability: 'unavailable' };
+    window.reviewSelection = { sourceExternalId: 'fictional-email', sourceVersion: 'fictional-version',
+      outcomeId: 'fictional-outcome', expectedOutcomeRevision: 'sha256:' + 'a'.repeat(64), title: 'Review fictional invoice' };
+    window.mountInbox();
+  });
+  const review = page.locator('details[data-intake-review]');
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByRole('button', { name: 'Inspect receipt for Fictional Topic requires review' }).click();
+  await review.getByRole('button', { name: 'Choose Topic' }).click();
+  await review.getByText('Resume: Review fictional invoice').waitFor();
+  const submit = review.getByRole('button', { name: 'Assign and resume' });
+  assert.equal(await submit.isEnabled(), false);
+  await review.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+  await submit.click();
+  await review.getByText(/could not be confirmed/).waitFor();
+  await page.evaluate(() => { window.reviewRows = []; });
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByRole('status').waitFor({ state: 'hidden' });
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByText('The recorded assignment result is unconfirmed.').waitFor();
+  assert.equal(await review.getByRole('button', { name: 'Retry the same assignment' }).count(), 0);
+  await review.getByRole('button', { name: 'Check assignment status' }).click();
+  await review.getByText('Assignment recorded and outcome resumed.').waitFor();
+  const operations = await page.evaluate(() => window.requests.filter(item => item.method.includes('intake-resume.')));
+  assert.equal(operations.length, 2);
+  assert.ok(operations[0].method.endsWith('.apply'));
+  assert.ok(operations[1].method.endsWith('.reconcile'));
+  assert.deepEqual(operations[1].params, operations[0].params);
+  assert.equal(operations[0].params.expectedTopicRevision, 3);
+  assert.equal(operations[0].params.title, undefined);
 }));
 
 test('Planner uses the full workspace and exposes every card in real Kanban lanes', () => fixture(async (page) => {

@@ -69,11 +69,12 @@ function resumeSelection(metadata, outcome) {
   const operation = metadata.getOperation(intakeSourceOperationId(outcome.sourceExternalId, outcome.sourceVersion));
   let plan;
   try { plan = JSON.parse(operation?.resultIdentity ?? 'null'); } catch { return undefined; }
-  if (!plan?.acceptedExtraction?.obligations?.some(item => item.obligationId === outcome.outcomeId &&
-      item.classification === 'obligation' && item.provenance === 'explicit')) return undefined;
+  const obligation = plan?.acceptedExtraction?.obligations?.find(item => item.obligationId === outcome.outcomeId
+    && item.classification === 'obligation' && item.provenance === 'explicit' && !item.correlationId);
+  if (!obligation || !nonBlank(obligation.title)) return undefined;
   return {
     sourceExternalId: outcome.sourceExternalId, sourceVersion: outcome.sourceVersion,
-    outcomeId: outcome.outcomeId, expectedOutcomeRevision: outcome.revision
+    outcomeId: outcome.outcomeId, expectedOutcomeRevision: outcome.revision, title: obligation.title
   };
 }
 

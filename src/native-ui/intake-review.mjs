@@ -7,7 +7,7 @@ const reasons = [
 const sourceLabels = { email: 'Email', chat: 'Chat', note: 'Note' };
 const unwrap = response => response?.result ?? response;
 
-export function createIntakeReview({ document, host, signal, current, formatInstant }) {
+export function createIntakeReview({ document, host, signal, current, formatInstant, operations = new Map(), requestMutation = (method, params) => host.request(method, params) }) {
   function element(tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -29,7 +29,8 @@ export function createIntakeReview({ document, host, signal, current, formatInst
   const list = element('ul');
   const controls = element('div');
   controls.className = 'cc-widget-actions';
-  details.append(element('summary', 'Needs review'), label, status, list, controls);
+  const prior = element('div');
+  details.append(element('summary', 'Needs review'), label, status, prior, list, controls);
   let generation = 0;
   let cursors = [null];
 
@@ -46,6 +47,109 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     const result = unwrap(await host.request('command-center.v1.intake-review.get', { schemaVersion: 1, receiptId: row.receiptId }));
     if (result?.receipt?.receiptId !== row.receiptId) throw new Error('Intake receipt unavailable.');
     return result;
+  }
+
+  function assignmentControls(key, selection, pending, allowRetry = true) {
+    const box = element('div');
+    const notice = element('p');
+    notice.setAttribute('role', 'status');
+    let busy = false;
+    const canWrite = () => allowRetry && active(pending) && host.connection.canWrite;
+    const choose = button('Choose Topic', async () => {
+      if (!canWrite() || busy) return;
+      busy = true;
+      choose.disabled = true;
+      notice.textContent = 'Loading Topics…';
+      try {
+        const topics = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
+        if (!canWrite()) return;
+        const candidates = Object.values(topics?.activeGroups ?? {}).flat().filter(topic =>
+          topic.lifecycle === 'active' && topic.paraCategory !== 'archive' && topic.usable !== false && Number.isInteger(topic.revision));
+        const chooser = element('select');
+        const placeholder = element('option', 'Choose a Topic');
+        placeholder.value = '';
+        chooser.append(placeholder);
+        for (const topic of candidates) {
+          const option = element('option', topic.name + ' (' + topic.paraCategory + ')');
+          option.value = topic.topicId;
+          chooser.append(option);
+        }
+        const field = element('label', 'Destination Topic ');
+        field.append(chooser);
+        const confirm = button('Assign and resume', async () => {
+          if (!canWrite() || busy || operations.has(key)) return;
+          const topic = candidates.find(candidate => candidate.topicId === chooser.value);
+          if (!topic) return;
+          const { title: _title, ...source } = selection;
+          operations.set(key, {
+            schemaVersion: 1, ...source, topicId: topic.topicId, expectedTopicRevision: topic.revision,
+            logicalOperationId: crypto.randomUUID()
+          });
+          chooser.disabled = true;
+          confirm.disabled = true;
+          await submit('apply');
+        });
+        confirm.disabled = true;
+        chooser.addEventListener('change', () => { confirm.disabled = !chooser.value; }, { signal });
+        notice.textContent = candidates.length ? '' : 'No eligible Topic is available.';
+        box.replaceChildren(element('p', 'Resume: ' + selection.title), field, confirm, notice);
+      } catch {
+        if (active(pending)) notice.textContent = 'Eligible Topics are unavailable.';
+      } finally {
+        busy = false;
+        if (active(pending)) choose.disabled = false;
+      }
+    });
+    const check = button('Check assignment status', () => submit('reconcile'));
+    const retry = button('Retry the same assignment', () => submit('apply'));
+
+    async function submit(action) {
+      const operation = operations.get(key);
+      if (!active(pending) || busy || !operation || (action === 'apply' && !canWrite())) return;
+      busy = true;
+      check.disabled = true;
+      retry.disabled = true;
+      notice.textContent = action === 'apply' ? 'Assigning and resuming…' : 'Checking the recorded assignment…';
+      try {
+        const response = await requestMutation('command-center.v1.intake-resume.' + action, operation);
+        if (!active(pending)) return;
+        const result = response?.result;
+        if (response?.schemaVersion === 1 && response.logicalOperationId === operation.logicalOperationId && result?.schemaVersion === 1
+          && result.status === 'applied' && result.outcomeId === operation.outcomeId && result.topicId === operation.topicId) {
+          operations.delete(key);
+          const open = button('Open assigned Topic', () => {
+            if (active(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: result.topicId } });
+          });
+          box.replaceChildren(notice, open);
+          notice.textContent = 'Assignment recorded and outcome resumed.';
+          return;
+        }
+        notice.textContent = 'The assignment result is still unknown.';
+      } catch (error) {
+        if (!active(pending)) return;
+        const code = String(error?.gatewayCode ?? error?.code ?? '').toLowerCase().replaceAll('_', '-');
+        notice.textContent = code === 'source-recovery' || code === 'not-found'
+          ? 'The exact retained Note is unavailable in the selected Topic.'
+          : code === 'conflict' ? 'The selected outcome, Topic, or retained Note changed. Check the recorded assignment before choosing again.'
+            : 'The assignment could not be confirmed. Check its status or retry the same assignment.';
+      } finally {
+        busy = false;
+        if (active(pending) && operations.has(key)) {
+          check.disabled = false;
+          retry.disabled = !canWrite();
+          box.replaceChildren(notice, check, ...(allowRetry ? [retry] : []));
+        }
+      }
+    }
+
+    if (operations.has(key)) {
+      notice.textContent = 'The recorded assignment result is unconfirmed.';
+      retry.disabled = !canWrite();
+      box.append(notice, check, ...(allowRetry ? [retry] : []));
+    } else if (selection && canWrite()) {
+      box.append(choose, notice);
+    }
+    return box;
   }
 
   function receiptRow(row, pending) {
@@ -86,6 +190,9 @@ export function createIntakeReview({ document, host, signal, current, formatInst
         } else {
           detail.append(element('p', 'The exact source is unavailable.'));
         }
+        if (receipt.selection || operations.has('intake-resume:' + row.receiptId)) {
+          detail.append(assignmentControls('intake-resume:' + row.receiptId, receipt.selection, pending));
+        }
       } catch {
         if (active(pending)) detail.replaceChildren(element('p', 'This receipt is no longer available for review. Refresh the list.'));
       } finally {
@@ -102,6 +209,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     const pending = ++generation;
     if (!active(pending)) return;
     list.replaceChildren();
+    prior.replaceChildren();
     controls.replaceChildren();
     status.textContent = 'Loading Intake review…';
     try {
@@ -117,6 +225,10 @@ export function createIntakeReview({ document, host, signal, current, formatInst
           ? 'No matching outcomes on this page. Return to the first page to review the latest list.'
           : 'No admitted outcomes match this filter. Intake coverage is shown above.';
       for (const row of response.rows) list.append(receiptRow(row, pending));
+      const visibleKeys = new Set(response.rows.map(row => 'intake-resume:' + row.receiptId));
+      for (const key of operations.keys()) {
+        if (!visibleKeys.has(key)) prior.append(assignmentControls(key, undefined, pending, false));
+      }
       if (cursors.length > 1) controls.append(button('Previous page', () => {
         if (!active(pending)) return;
         cursors.pop();
@@ -145,6 +257,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     else {
       generation++;
       list.replaceChildren();
+      prior.replaceChildren();
       controls.replaceChildren();
       status.textContent = '';
     }

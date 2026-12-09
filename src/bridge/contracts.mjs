@@ -180,7 +180,7 @@ function parameterSchema(field, method) {
 function actionResultSchema(method) {
   if (method.startsWith('command-center.v1.intake-resume.')) return Object.freeze({
     type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 },
-      status: { enum: ['applied', 'not-applied'] }, topicId: { type: 'string' }, loopId: { type: 'string' }, outcomeId: { type: 'string' }
+      status: { enum: ['applied', 'unknown'] }, topicId: { type: 'string' }, loopId: { type: 'string' }, outcomeId: { type: 'string' }
     }), required: ['schemaVersion', 'status']
   });
   if (method.startsWith('command-center.v1.intake-review.')) {
@@ -190,7 +190,7 @@ function actionResultSchema(method) {
     const receipt = closed({ receiptId: string, sourceKind: string, status: string, summary: string, reason: string, recordedAt: string });
     if (method.endsWith('.list')) return closed({ schemaVersion, rows: { type: 'array', items: receipt }, total: { type: 'integer' }, nextCursor: { type: ['string', 'null'] } });
     const source = closed({ availability: string, topicId: string, sourceReferenceId: string, sourcePath: string, sourceVersion: string }, ['availability']);
-    const selection = closed({ sourceExternalId: string, sourceVersion: string, outcomeId: string, expectedOutcomeRevision: string });
+    const selection = closed({ sourceExternalId: string, sourceVersion: string, outcomeId: string, expectedOutcomeRevision: string, title: string });
     return closed({ schemaVersion, receipt, source, selection }, ['schemaVersion', 'receipt', 'source']);
   }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });

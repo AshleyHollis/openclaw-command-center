@@ -176,7 +176,7 @@ export function inspectEmailIntakeResumeSelection(metadata, input) {
     fail('source-recovery', 'An exact retained Note revision is missing from the admitted plan.');
   }
   const topic = metadata.getTopic(topicId);
-  if (!topic || topic.lifecycle !== 'active' || topic.revision !== input.expectedTopicRevision) {
+  if (!topic || topic.lifecycle !== 'active' || topic.paraCategory === 'archive' || topic.revision !== input.expectedTopicRevision) {
     fail('conflict', 'The selected Topic changed or is unavailable.');
   }
   return Object.freeze({

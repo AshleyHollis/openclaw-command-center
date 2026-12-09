@@ -113,7 +113,19 @@ export function createProducerIntakeAdapter({ processorVersion, extract, loadInt
             if (!shouldProcess(obligation.obligationId)) continue;
             const { classification, ...captureObligation } = obligation;
             const params = { ...captureObligation, topicId: topic.topicId, sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion, sourceReferenceId: evidence.sourceReferenceId, sourcePath: evidence.sourcePath, sourceReferenceVersion: evidence.sourceReferenceVersion };
-            const captured = record.sourceKind === 'chat' ? await captureChatCommitment(params) : await captureSourceCommitment(params);
+            let captured;
+            try {
+              captured = record.sourceKind === 'chat' ? await captureChatCommitment(params) : await captureSourceCommitment(params);
+            } catch (error) {
+              if (record.sourceKind !== 'email' || classification !== 'obligation' || obligation.provenance !== 'explicit') throw error;
+              // An operator may have committed this very outcome since the
+              // producer loaded its account. Only that durable result is proof.
+              const latest = accountingResult(await loadIntakeSourceAccount({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion }));
+              const recorded = accountOutcome(latest?.account, obligation.obligationId);
+              if (recorded?.status !== 'applied' || recorded.sourceKind !== record.sourceKind
+                || recorded.sourceExternalId !== record.sourceExternalId || recorded.sourceVersion !== record.sourceVersion || !nonBlank(recorded.loopId)) throw error;
+              continue;
+            }
             const loop = captured?.loop ?? captured?.details?.loop;
             if (!nonBlank(loop?.loopId)) fail('producer-outcome-evidence-required');
             await recordIntakeOutcome({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion, outcomeId: obligation.obligationId, kind: classification, status: classification === 'decision' ? 'pending-decision' : 'applied', summary: obligation.title, loopId: loop.loopId, recordedAt: now() });

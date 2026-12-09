@@ -42,7 +42,7 @@ export function createEmailIntakeResumeOwner({ metadata, sourceService, now = ()
     },
     reconcile(input, authority) {
       return metadata.replayEmailIntakeResume(identity(input, authority), authority.assertCurrent)
-        ?? Object.freeze({ schemaVersion: 1, status: 'not-applied' });
+        ?? Object.freeze({ schemaVersion: 1, status: 'unknown' });
     }
   });
 }

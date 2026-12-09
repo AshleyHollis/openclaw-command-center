@@ -6,6 +6,8 @@ import test from 'node:test';
 
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
+import { createProducerIntakeAdapter } from '../src/open-loops/producer-intake.mjs';
+import { recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
 import { inspectEmailIntakeResumeSelection, loadIntakeSourceAccount, recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
 
 async function temporaryStateDir(prefix) {
@@ -66,7 +68,9 @@ test('Assign and resume preflight binds the exact admitted plan to the selected 
     metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
     addTopic(metadata);
     const { plan, receipt, request } = admitAssignmentCandidate(metadata, { proposedTopic: 'Unresolved fictional label' });
+    metadata.createTopic({ topicId: 'topic-fictional-archive', name: 'Fictional archive', paraCategory: 'archive', lifecycle: 'active', createdAt: '2026-09-22T00:00:00.000Z' });
     const before = metadata.listOperations();
+    assert.throws(() => inspectEmailIntakeResumeSelection(metadata, { ...request, topicId: 'topic-fictional-archive' }), { code: 'conflict' });
     const selected = inspectEmailIntakeResumeSelection(metadata, request);
     assert.deepEqual({ topicId: selected.topicId, revision: selected.expectedTopicRevision, obligation: selected.obligation, path: selected.notePath, retainedNoteRevision: selected.retainedNoteRevision }, {
       topicId: request.topicId, revision: 0, obligation: { ...plan.acceptedExtraction.obligations[0], classification: 'obligation' },
@@ -208,7 +212,7 @@ test('authenticated Intake owner verifies the retained Note and reconciles witho
       intakeResumeApply: (params, runtime) => owner.apply(params, runtime.authority),
       intakeResumeReconcile: (params, runtime) => owner.reconcile(params, runtime.authority)
     }, 'command-center.v1.intake-resume.' + suffix, value, null, caller.principalId, { authority: caller });
-    assert.deepEqual(await invoke('reconcile', input), { schemaVersion: 1, status: 'not-applied' });
+    assert.deepEqual(await invoke('reconcile', input), { schemaVersion: 1, status: 'unknown' });
     assert.equal(checks, 0);
     const result = await invoke('apply', input);
     assert.equal(result.status, 'applied');
@@ -218,6 +222,57 @@ test('authenticated Intake owner verifies the retained Note and reconciles witho
     assert.equal(checks, 2);
     await assert.rejects(() => invoke('reconcile', input, { principalId: 'foreign-operator', assertCurrent() {} }), { code: 'open-loop-intent-mismatch' });
     assert.equal(loadIntakeSourceAccount(metadata, receipt).account.outcomes[0].loopId, result.loopId);
+  } finally {
+    metadata?.close();
+    await temporary.cleanup();
+  }
+});
+
+test('a producer with an older account converges on the exact operator assignment and continues its sibling', async () => {
+  const temporary = await temporaryStateDir('command-center-intake-competing-producer-');
+  let metadata;
+  try {
+    metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+    addTopic(metadata);
+    metadata.createTopic({ topicId: 'topic-fictional-project', name: 'Fictional project', paraCategory: 'project', lifecycle: 'active', createdAt: '2026-09-22T00:00:00.000Z' });
+    const { plan, receipt, request } = admitAssignmentCandidate(metadata);
+    const noteAt = (topicId, referenceId, folder) => metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: folder + '/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+    noteAt('topic-fictional-home', 'note:fictional-producer', '/fictional/producer');
+    noteAt('topic-fictional-project', 'note:fictional-operator', '/fictional/operator');
+    const capture = createCommitmentCaptureService({ metadata });
+    const originalPlan = loadIntakeSourceAccount(metadata, receipt).plan;
+    let assignment;
+    const producer = createProducerIntakeAdapter({
+      processorVersion: plan.processorVersion, now: () => '2026-09-22T01:08:00.000Z',
+      extract() { assert.fail('The accepted plan must not be replaced'); },
+      loadIntakeSourceAccount: input => loadIntakeSourceAccount(metadata, input),
+      resolveTopic() { return { topicId: 'topic-fictional-home', evidence: { sourceReferenceId: 'note:fictional-producer', path: plan.acceptedExtraction.notePath, revision: plan.retainedNoteRevision } }; },
+      saveSourceNote() { assert.fail('The existing Note must not be replaced'); },
+      async captureSourceCommitment(params) {
+        if (!assignment) assignment = metadata.commitEmailIntakeResume({
+          schemaVersion: 1, logicalOperationId: 'operator-racing-fictional-producer', principalId: 'operator-fictional',
+          selection: { ...request, topicId: 'topic-fictional-project' }, sourceReferenceId: 'note:fictional-operator', observedAt: '2026-09-22T01:07:00.000Z'
+        }, { assertCurrent() {}, assertEvidenceCurrent() {} });
+        return capture.capture({ ...params, schemaVersion: 1, logicalOperationId: 'producer-' + params.obligationId, observedAt: '2026-09-22T01:08:00.000Z', occurredAt: plan.observedAt });
+      },
+      captureChatCommitment() { assert.fail('Only the admitted email applies'); },
+      recordIntakeSourcePlan(input) { return recordIntakeSourcePlan(metadata, { ...input, schemaVersion: 1 }); },
+      recordIntakeOutcome(input) { return recordIntakeOutcome(metadata, { ...input, schemaVersion: 1 }); },
+      recordIntakeReceipt(input) { return recordIntakeReceipt(metadata, { ...input, schemaVersion: 1 }); }
+    });
+    const result = await producer.process({ runId: 'fixture-producer-race', nextExpectedAt: '2026-09-23T01:00:00.000Z',
+      records: [{ schemaVersion: 1, sourceKind: 'email', sourceExternalId: plan.sourceExternalId, sourceVersion: plan.sourceVersion,
+        checkpoint: plan.checkpoint, rawText: 'Fictional already admitted email', retainedNoteRevision: plan.retainedNoteRevision }]
+    });
+    assert.equal(result.status, 'healthy-processed');
+    assert.equal(result.checkpoint, plan.checkpoint);
+    assert.equal(result.actionableCount, 1);
+    const stored = loadIntakeSourceAccount(metadata, receipt);
+    assert.deepEqual(stored.plan, originalPlan);
+    assert.equal(stored.account.outcomes[0].loopId, assignment.loopId);
+    assert.equal(metadata.getOpenLoop(assignment.loopId).topicId, 'topic-fictional-project');
+    assert.equal(metadata.getOpenLoop(stored.account.outcomes[1].loopId).topicId, 'topic-fictional-home');
+    assert.equal(metadata.listOpenLoops().length, 2);
   } finally {
     metadata?.close();
     await temporary.cleanup();

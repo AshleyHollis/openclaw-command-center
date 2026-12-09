@@ -202,7 +202,7 @@ export class AuthoritativeSourceService {
   }
 
   commitWithExactNoteRevision(input, commit) {
-    const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });
+    const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');
     this.assertExactNoteReference(input, { read: true });
     return service.notes.commitWithExactNoteRevision(adapterInput(input), commit);
