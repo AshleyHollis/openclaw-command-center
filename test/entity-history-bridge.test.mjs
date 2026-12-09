@@ -39,7 +39,7 @@ test('configured catalog and gateway reader recheck exact evidence and independe
   let revokeOnRecord = false;
   let changeSnapshotOnRecord = false;
   let version = 'version-1';
-  let entityActive = true;
+  let lifecycle = 'active';
   let relatedToEntity = true;
   const nativeCalls = [];
   registerEntityHistoryBridge({ registerGatewayMethod(method, handler, options) {
@@ -52,7 +52,7 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     if (params.actionId === 'status') return { ok: true, result: { vault: 'vault', agent: 'main', scope: 'private', store: 'ready', snapshot: version } };
     if (params.actionId === 'evidence_read') return { ok: true, result: { text, range: { startLine: 1, endLine: 1 } } };
     assert.equal(params.actionId, 'record');
-    if (params.payload.id === entity.recordId) return { ok: true, result: { record: { id: entity.recordId, type: 'company', ...(entityActive ? {} : { status: 'withdrawn' }) } } };
+    if (params.payload.id === entity.recordId) return { ok: true, result: { record: { id: entity.recordId, type: 'company', lifecycle } } };
     if (revokeOnRecord) authority = false;
     if (changeSnapshotOnRecord) version = 'version-2';
     return { ok: true, result: { record: { id: 'claim', hash: binding.recordHash, about: [{ id: relatedToEntity ? entity.recordId : 'different-company' }] }, evidence: [{ path: 'retained/fixture', sha256: digest(text), start_line: 1, end_line: 1 }] } };
@@ -79,10 +79,13 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     assert.equal((await call('read', { entity, filter: { kind: 'quote', since: '2026-01-01', until: '2026-01-01' } })).result.rows.length, 1);
     assert.equal((await call('read', { entity, filter: { kind: 'invoice' } })).result.rows.length, 0);
     assert.equal((await call('read', { entity, filter: { since: '2026-02-31' } })).code, 'invalid-request');
-    entityActive = false;
-    assert.deepEqual((await call('list')).result.entities, []);
-    assert.equal((await call('read', { entity, originalId: 'binding' })).code, 'not-found');
-    entityActive = true;
+    for (const state of ['superseded', 'withdrawn', 'merged']) {
+      lifecycle = state;
+      assert.deepEqual((await call('list')).result.entities, []);
+      assert.equal((await call('read', { entity, originalId: 'binding' })).code, 'not-found');
+    }
+    lifecycle = undefined;
+    assert.equal((await call('list')).result.entities.length, 1);
     relatedToEntity = false;
     assert.deepEqual((await call('list')).result.entities, []);
     relatedToEntity = true;

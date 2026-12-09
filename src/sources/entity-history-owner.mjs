@@ -26,7 +26,7 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
       assertCurrent();
       const { record } = nativeEntity ?? {};
       if (nativeEntity?.agentId !== agentId || nativeEntity?.vaultId !== vaultId || record?.id !== recordId
-          || record?.type !== kind || record.status === 'withdrawn' || record.lifecycle?.state === 'withdrawn') nativeEntity = undefined;
+          || record?.type !== kind || (record.lifecycle !== undefined && record.lifecycle !== 'active')) nativeEntity = undefined;
     }
     const readLinkedRecord = async target => {
       const result = await readKnowledge(target);
