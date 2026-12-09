@@ -17,8 +17,6 @@ const schedulerRuntimeMethods = new Set([
   'command-center.v1.schedules.run',
   'command-center.v1.attention.act',
   'command-center.v1.dashboard.get',
-  'command-center.v1.finance-plan.savings-reminder',
-  'command-center.v1.finance-plan.savings-reminder-save',
   'command-center.v1.open-loops.decide',
   'command-center.v1.open-loops.interpret-clarification',
   'command-center.v1.open-loops.resume-follow-up',
@@ -380,6 +378,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (assertHistoryRead) runtime = { assertCurrent: assertHistoryRead };
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
+        }
+        if (method === 'command-center.v1.finance-plan.savings-reminder' || method === 'command-center.v1.finance-plan.savings-reminder-save') {
+          runtime = { ...runtime, savingsReminderGateway: assertCurrent => createAuthenticatedCoreGateway({
+            req, client, context, isWebchatConnect, signal, sessionMutationAuthorization, sessionMutationCommitGuard: assertCurrent
+          }) };
         }
         if (method === 'command-center.v1.open-loops.interpret-clarification') {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });

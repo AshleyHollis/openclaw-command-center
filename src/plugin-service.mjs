@@ -201,6 +201,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
       const { topicId, expectedTopicRevision, expectedRevision } = request;
       const source = sourceService;
+      const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
       const settings = () => {
         assertFinanceCurrent();
         if (sourceService !== source) throw new SourceServiceError('unavailable', 'The Reminder activation changed.');
@@ -208,20 +209,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         if (expectedRevision !== undefined && (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision)) {
           throw new SourceServiceError('conflict', 'The Topic or saved review cadence changed. Reload before scheduling.');
         }
+        if (request.input && request.input.timeZone !== (api.config?.agents?.defaults?.userTimezone ?? 'UTC')) {
+          throw new SourceServiceError('conflict', 'The native Reminder timezone changed. Reload before scheduling.');
+        }
         return state;
       };
       const saved = settings();
-      if (!runtime.gateway) throw new SourceServiceError('capability-unavailable', 'The authenticated native Scheduler is unavailable.');
+      if (!runtime.savingsReminderGateway) throw new SourceServiceError('capability-unavailable', 'The authenticated native Scheduler is unavailable.');
+      const gateway = runtime.savingsReminderGateway(settings);
       const schedulerGateway = { async request(...args) {
         settings();
-        const result = await runtime.gateway.request(...args);
+        const result = await gateway.request(...args);
         settings();
         return result;
       } };
       const { reminders } = source.requireTopicService({ topicId }, { write: expectedRevision !== undefined, schedulerGateway });
       if (!reminders) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
       const owner = savingsReviewReminder({ metadata, reminder: reminders, topicId, principalId,
-        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC', assertCurrent: settings });
+        timeZone, assertCurrent: settings });
       return operation(owner, saved.cadence);
     });
   }
@@ -721,9 +726,6 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           (typeof expectedConfigRevision !== 'string' || !expectedConfigRevision.trim() || expectedConfigRevision.length > 300)) ||
           (action === 'pause' && expectedConfigRevision === null)) {
         throw new SourceServiceError('invalid-request', 'Review the exact schedule and its current version.');
-      }
-      if (timeZone !== (api.config?.agents?.defaults?.userTimezone ?? 'UTC')) {
-        throw new SourceServiceError('conflict', 'The native Reminder timezone changed. Reload before scheduling.');
       }
       return withSavingsReminder(request, runtime, (owner, cadence) => owner.save({
         action, expectedConfigRevision, logicalOperationId: request.logicalOperationId, cadence

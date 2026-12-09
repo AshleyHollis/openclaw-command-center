@@ -714,8 +714,8 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
         ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
       const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
-        ...(gateway ? { getGatewayMethodRegistry: () => ({ getHandler: method => method.startsWith('cron.') ? async ({ params, respond }) => {
-          try { respond(true, await gateway.request(method, params)); }
+        ...(gateway ? { getGatewayMethodRegistry: () => ({ getHandler: method => method.startsWith('cron.') ? async ({ params, respond, sessionMutationCommitGuard }) => {
+          try { respond(true, await gateway.request(method, params, sessionMutationCommitGuard)); }
           catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }
         } : undefined }) } : {}) };
       try {
@@ -732,7 +732,8 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
 
 function fictionalSchedulerGateway() {
   const jobs = new Map(); let revision = 0;
-  return { jobs, async request(method, params) {
+  return { jobs, async request(method, params, commitGuard) {
+    if ((method === 'cron.add' || method === 'cron.update') && typeof commitGuard === 'function') commitGuard();
     if (method === 'cron.list') return { jobs: [...jobs.values()].map(job => structuredClone(job)) };
     if (method === 'cron.get') return structuredClone(jobs.get(params.id));
     if (method === 'cron.add') { const id = params.id ?? `fictional-open-loop-${jobs.size + 1}`; const job = { ...structuredClone(params), id, configRevision: `revision-${++revision}` }; jobs.set(id, job); return { created: true, job: structuredClone(job) }; }
@@ -769,6 +770,18 @@ test('the registered plugin entry schedules Savings Review through its authentic
       input: { action: 'pause', timeZone: unloaded.timeZone, expectedConfigRevision: active.reminder.configRevision } });
     assert.equal(paused.reminder.enabled, false);
     assert.equal(gateway.jobs.size, 1);
+    const dispatch = gateway.request.bind(gateway);
+    gateway.request = async (method, params, guard) => {
+      if (method === 'cron.update') {
+        assert.equal(typeof guard, 'function');
+        await request('savings-watch-save', { ...scope, logicalOperationId: randomUUID(),
+          input: { action: 'cadence', anchorOn: '2028-05-20', everyDays: 7 } });
+      }
+      return dispatch(method, params, guard);
+    };
+    await assert.rejects(request('savings-reminder-save', { ...scope, logicalOperationId: randomUUID(),
+      input: { action: 'set', timeZone: unloaded.timeZone, expectedConfigRevision: paused.reminder.configRevision } }), { code: 'conflict' });
+    assert.equal([...gateway.jobs.values()][0].enabled, false);
   } finally {
     await service.stop();
     await rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
