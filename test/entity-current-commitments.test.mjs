@@ -113,7 +113,7 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
       : { record: { type: 'company', id: payload.id, hash, revision: 1 } } };
   };
   const review = createEntityReviewRequests({ metadata, attention, prepareReview: owner.prepareReviewPlan });
-  registerEntityHistoryBridge(gateway, { entityHistoryRead: owner.read, entityReviewInbox: review.inbox,
+  registerEntityHistoryBridge(gateway, { entityHistoryRead: owner.read, entityHistoryReviewEmail: owner.reviewEmail, entityReviewInbox: review.inbox,
     async entityReviewPreview(input, runtime) {
       const proof = await owner.prepareReviewPlan({ schemaVersion: 1, ...input }, runtime);
       try { return { plan: proof.plan, context: proof.context }; } finally { proof.close(); }
@@ -144,6 +144,9 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
     email: { sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion, outcomeId: 'retained', noteRevision: note.observedRevision },
     candidate: { entityId, entityRevision: selected.entityRevision, topologyRevision: 0 } };
   const preview = input => call('entity-identity.review.preview', input);
+  const emailReview = await call('entity-history.email.review', { topicId: note.topicId, referenceId: note.referenceId,
+    path: note.path, observedRevision: note.observedRevision, includeOriginal: true });
+  assert.deepEqual(emailReview.identityWork?.map(item => item.loopId), [...siblings.map(item => loops.get(item.obligationId).loopId), replyId]);
   assert.equal((await preview({ ...selection, workId: loops.get('historical').loopId })).code, 'conflict');
   assert.equal((await preview({ ...selection, workId: paymentId })).code, 'conflict');
   const prepared = await preview(selection);

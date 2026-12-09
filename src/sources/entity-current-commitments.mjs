@@ -19,15 +19,16 @@ function currentCommitmentRow({ loopId, title, state, dueAt, dueDate, dueTimeZon
 }
 
 export function readAllocationEmailCommitments(metadata, item, note) {
-  return readEmailWork(metadata, item, note).map(currentCommitmentRow);
+  return readEmailWork(metadata, item, note, { limit: commitmentLimit }).map(currentCommitmentRow);
 }
 
 export function readEmailIdentityWork(metadata, item, note, workId) {
+  // The picker is scoped to one accepted intake plan, which already bounds its outcomes.
   return readEmailWork(metadata, item, note, { workId, eligible: loop => ['confirmed', 'decision-needed'].includes(loop.state) })
     .map(loop => ({ ...currentCommitmentRow(loop), revision: loop.revision }));
 }
 
-function readEmailWork(metadata, item, note, { workId, eligible = () => true } = {}) {
+function readEmailWork(metadata, item, note, { workId, limit = Infinity, eligible = () => true }) {
   const rows = new Map();
   for (const { loopId, outcomeId } of listAcceptedEmailCommitmentOutcomes(metadata, item)) {
     if ((workId && workId !== loopId) || rows.has(loopId)) continue;
@@ -36,7 +37,7 @@ function readEmailWork(metadata, item, note, { workId, eligible = () => true } =
       sourceExternalId: item.sourceExternalId, sourceVersion: item.sourceVersion, outcomeId
     }, note)) continue;
     rows.set(loopId, loop);
-    if (rows.size === commitmentLimit) break;
+    if (workId || rows.size === limit) break;
   }
   return [...rows.values()];
 }

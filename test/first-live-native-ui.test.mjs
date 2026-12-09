@@ -209,7 +209,10 @@ async function fixture(run, options = {}) {
             } } };
             if (!params.includeOriginal) return { result: { evidence } };
             return { result: { evidence, sender: emailSender, company: emailCompany,
-              ...(options.emailIdentityRequest ? { identityWork: [{ loopId: 'fictional-reply', revision: 5, title: 'Confirm fictional timing' }] } : {}),
+              ...(options.emailIdentityRequest ? { identityWork: [
+                ...Array.from({ length: 12 }, (_, index) => ({ loopId: 'fictional-sibling-' + index, revision: 1, title: 'Fictional sibling ' + index })),
+                { loopId: 'fictional-reply', revision: 5, title: 'Confirm fictional timing' }
+              ] } : {}),
               original: { status: 'available', subject: 'Fictional quote email', sender: { address: 'sender@example.test' }, text: 'Fictional message' },
               attachments: { files: options.emailWithoutQuote ? [] : [{ attachmentId: 'fixture-attachment', name: 'Quote.pdf', totalBytes: 3 }], complete: true } } };
           }
@@ -789,7 +792,9 @@ test('a retained email can send one exact commitment and sender candidate to Att
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
   await page.getByRole('combobox', { name: 'Email sender', exact: true }).selectOption('fictional-person');
-  await page.getByRole('combobox', { name: 'Commitment that needs the sender' }).selectOption('fictional-reply');
+  const work = page.getByRole('combobox', { name: 'Commitment that needs the sender' });
+  assert.equal(await work.locator('option').count(), 14);
+  await work.selectOption('fictional-reply');
   await page.getByRole('button', { name: 'Ask for sender review in Attention' }).press('Enter');
   await page.getByText('Sender review sent to Attention.', { exact: true }).waitFor();
   const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
