@@ -1,7 +1,9 @@
 import { createTopicKnowledgeReader, parseKnowledgeSelection, readVerifiedKnowledgeText, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 
 /** Select one versioned attachment in the current Knowledge store. */
-export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabel = 'Knowledge record ID or link', maxBytes, onLoad, onClear }) {
+export function mountTopicAttachmentPicker(doc, {
+  host, signal, kind, recordLabel = 'Knowledge record ID or link', maxBytes, clearOnSelectionChange = false, onLoad, onClear
+}) {
   const reader = createTopicKnowledgeReader(host, signal);
   const pageUrl = doc.defaultView.location.href;
   const root = doc.createElement('div');
@@ -56,6 +58,7 @@ export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabe
   }
 
   const find = button(`Find ${kind} attachments`, () => {
+    if (clearOnSelectionChange) onClear();
     resetFiles();
     void run(async current => {
       const selection = parseKnowledgeSelection(record.value, pageUrl);
@@ -77,6 +80,7 @@ export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabe
     });
   });
   const read = button(`Load ${kind} options`, () => void run(async current => {
+    if (clearOnSelectionChange) onClear();
     const locator = files[Number(attachments.value)];
     const before = await reader.scope();
     if (!current()) return;
@@ -89,8 +93,12 @@ export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabe
     status.textContent = `Loaded ${locator.name}.`;
   }));
   read.disabled = true;
-  record.addEventListener('input', () => { generation += 1; resetFiles(); }, { signal });
-  attachments.addEventListener('change', () => { generation += 1; }, { signal });
+  function selectionChanged() {
+    generation += 1;
+    if (clearOnSelectionChange) onClear();
+  }
+  record.addEventListener('input', () => { selectionChanged(); resetFiles(); }, { signal });
+  attachments.addEventListener('change', selectionChanged, { signal });
   const unsubscribe = host.subscribe(() => {
     if (host.connection.connected && host.connection.canRead) return;
     generation += 1;

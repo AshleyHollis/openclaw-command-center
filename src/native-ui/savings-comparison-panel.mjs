@@ -126,7 +126,7 @@ export function mountSavingsComparisonPanel(doc, context) {
     }
   }) : null;
   const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'savings', recordLabel: 'Knowledge record for savings comparisons',
-    maxBytes: maxSavingsComparisonBytes,
+    maxBytes: maxSavingsComparisonBytes, clearOnSelectionChange: true,
     onLoad({ text, locator, scope }) { show({ locator, scope, data: parseSavingsComparisons(text) }); },
     onClear() { show(); }
   });

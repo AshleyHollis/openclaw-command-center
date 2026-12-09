@@ -108,6 +108,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename: 'fictional-savings.json' };
   };
   statements.set('fictional-savings-record', savingsSource(650));
+  statements.set('fictional-savings-preview', savingsSource(500));
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
@@ -372,7 +373,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const savings = page.locator('details.cc-savings-comparison');
     const summary = savings.locator('summary');
     await summary.press('Enter');
+    await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-preview');
+    await savings.getByRole('button', { name: 'Find savings attachments' }).click();
+    await savings.getByRole('button', { name: 'Load savings options' }).click();
+    await savings.getByText('$9.00 estimated saving', { exact: true }).waitFor();
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
+    assert.equal(await savings.getByRole('button', { name: 'Watch this attachment' }).count(), 0);
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();
     await savings.getByRole('button', { name: 'Load savings options' }).click();
     await savings.getByRole('button', { name: 'Watch this attachment' }).click();
