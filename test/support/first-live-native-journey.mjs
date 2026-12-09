@@ -834,6 +834,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let browserTopics;
       let browserNavigation;
       let browserNote;
+      let browserCreation;
       let browserChatSend;
       let browserChatAcknowledgement;
       const scaleResponses = { notePages: new Map(), rosters: [], rosterOverflow: false };
@@ -855,7 +856,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         socket.onMessage((payload) => {
           server.send(payload);
           let message; try { message = JSON.parse(String(payload)); } catch { return; }
-          if (message?.type === 'req' && (['command-center.v1.topics.list', 'command-center.v1.topics.get', 'command-center.v1.notes.read', 'command-center.v1.sessions.resolve-native', ...(scale ? ['command-center.v1.notes.browse', 'command-center.v1.sessions.browse'] : [])].includes(message.method) && message.params?.schemaVersion === 1 || message.method === 'sessions.list') && requests.size < 32) {
+          if (message?.type === 'req' && (['command-center.v1.topics.list', 'command-center.v1.topics.get', 'command-center.v1.notes.read', 'command-center.v1.sessions.resolve-native', 'command-center.v1.sessions.create', ...(scale ? ['command-center.v1.notes.browse', 'command-center.v1.sessions.browse'] : [])].includes(message.method) && message.params?.schemaVersion === 1 || message.method === 'sessions.list') && requests.size < 32) {
             requests.set(message.id, { method: message.method, params: message.params });
             if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(message.method)) progress(`browser-rpc-request:${message.method}`);
           }
@@ -870,6 +871,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           if (browserChatSend?.id === message.id) browserChatAcknowledgement = message;
           const request = requests.get(message.id);
           requests.delete(message.id);
+          if (request?.method === 'command-center.v1.sessions.create') {
+            browserCreation = { input: request.params, response: message };
+          }
           if (!request || message.ok !== true) return;
           if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(request.method)) progress(`browser-rpc-response:${request.method}`);
           const value = message.payload?.result ?? message.payload;
@@ -1525,45 +1529,36 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).press('Enter');
       await assertNativeFormattedNote(noteContent, fixture);
       assert.equal(await readFile(path.join(fixture.folder, fixture.notePath), 'utf8'), fixture.noteText, 'Native reading and Chat handoff must preserve the authoritative Note');
-      const creationResponse = observeBrowserResponse(page.waitForResponse((response) => response.request().method() === 'POST'
-        && new URL(response.url()).origin === new URL(world.gateway.url).origin
-        && new URL(response.url()).pathname === '/plugins/command-center/api/topic/actions'
-        && response.request().postDataJSON()?.action === 'conversations.create', { timeout: 30_000 }),
-      (error) => recordBounded(evidence.errors, redactBrowserEvidence(error.message)));
       browserNavigation = undefined;
       await openTopicDetails(nativePage);
       progress('primary-conversation-create');
       await nativePage.getByRole('textbox', { name: 'Conversation label', exact: true }).fill(conversationLabel);
       await nativePage.getByRole('button', { name: 'Create Conversation', exact: true }).press('Enter');
-      const observedCreation = await creationResponse;
-      assert.equal(hasSuccessfulBrowserResponse(observedCreation), true);
-      const creationInput = observedCreation.value.request().postDataJSON();
-      assert.deepEqual(Object.keys(creationInput).sort(), ['action', 'expectedRevision', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
+      await waitForConsecutiveReadiness(() => Boolean(browserCreation), host.earlyExit,
+        { required: 1, deadlineMs: 50_000, delayMs: 100, signal });
+      assert.equal(browserCreation.response.ok, true, `Native Conversation creation failed (${browserCreation.response.error?.code ?? 'unknown'})`);
+      const { input: creationInput, response: { payload: creationReceipt } } = browserCreation;
+      assert.deepEqual(Object.keys(creationInput).sort(), ['expectedRevision', 'isPrimary', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
       assert.equal(creationInput.topicId, fixture.topicId);
       assert.equal(creationInput.label, conversationLabel);
+      assert.equal(creationInput.isPrimary, false);
       assert.equal(creationInput.schemaVersion, 1);
       assert.match(creationInput.logicalOperationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
-      const creationReceipt = await observedCreation.value.json();
       assert.equal(creationReceipt.status, 'applied');
       assert.equal(creationReceipt.logicalOperationId, creationInput.logicalOperationId);
-      assert.equal(creationReceipt.result?.action, 'conversations.create');
-      assert.equal(creationReceipt.result?.topicId, fixture.topicId);
-      const newReferenceId = creationReceipt.result?.referenceId;
+      assert.equal(creationReceipt.result?.logicalOperationId, creationInput.logicalOperationId);
+      assert.equal(creationReceipt.result?.value?.sourceReference?.topicId, fixture.topicId);
+      const newReferenceId = creationReceipt.result?.value?.sourceReference?.referenceId;
       assert.equal(typeof newReferenceId, 'string');
       assert.notEqual(newReferenceId, fixture.sessionReferenceId, 'Creating a Conversation must not reuse the existing Primary');
-      // Replay the exact captured intent through the same declared authenticated
-      // HTTP boundary. In particular, do not refresh its original Topic revision.
-      const requestHeaders = observedCreation.value.request().headers();
-      assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-      assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-      const replay = await fetchJsonWithDeadline(`${world.gateway.url}/plugins/command-center/api/topic/actions`, {
-        method: 'POST', redirect: 'error', signal,
-        headers: { authorization: `Bearer ${world.gatewayCredential}`, 'content-type': 'application/json' },
-        body: JSON.stringify(creationInput)
-      }, { label: 'native Conversation exact-intent replay', timeoutMs: 30_000 });
-      assert.equal(replay.response.ok, true);
-      assert.equal(replay.parseError, undefined);
-      assert.deepEqual(replay.body, creationReceipt, 'Completed replay must preserve the original receipt, not create or rebind a Conversation');
+      const replayCreation = async () => {
+        const replay = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+          method: 'command-center.v1.sessions.create', params: creationInput, scopes: ['operator.read', 'operator.write'], signal });
+        assert.equal(replay.status, 'applied');
+        assert.equal(replay.logicalOperationId, creationInput.logicalOperationId);
+        assert.deepEqual(replay.result, creationReceipt.result, 'Exact replay must retain the authoritative creation receipt');
+      };
+      await replayCreation();
       const catalogResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
         method: 'command-center.v1.sessions.browse', params: { schemaVersion: 1, topicId: fixture.topicId, includeClosed: false }, signal });
       const conversations = catalogResponse?.result ?? catalogResponse;
@@ -1623,7 +1618,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const primaryHistory = primaryHistoryResponse?.result ?? primaryHistoryResponse;
       assert.equal(primaryHistory.sessionId, fixture.sessionId);
       assert.equal(containsUserMessage(primaryHistory), false, 'New Conversation input must not leak into the existing Primary');
-      await page.locator('openclaw-app-sidebar [data-sidebar-entry="plugin:command-center/topics"]').getByRole('link', { name: 'Manage Topics', exact: true }).press('Enter');
+      await (await resolveNativeManageTopicsLink(page)).press('Enter');
       await nativePage.getByRole('button', { name: 'Refresh Topics', exact: true }).press('Enter');
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
       await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor();
@@ -1664,14 +1659,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           return topics?.activeGroups?.project?.some((topic) => topic.topicId === fixture.topicId && topic.usable === true);
         } catch (error) { signal.throwIfAborted(); recordBounded(evidence.errors, redactBrowserEvidence(error.message)); return false; }
       }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      const restartedReplay = await fetchJsonWithDeadline(`${world.gateway.url}/plugins/command-center/api/topic/actions`, {
-        method: 'POST', redirect: 'error', signal,
-        headers: { authorization: `Bearer ${world.gatewayCredential}`, 'content-type': 'application/json' },
-        body: JSON.stringify(creationInput)
-      }, { label: 'native Conversation original-intent replay after restart', timeoutMs: 30_000 });
-      assert.equal(restartedReplay.response.ok, true);
-      assert.equal(restartedReplay.parseError, undefined);
-      assert.deepEqual(restartedReplay.body, creationReceipt, 'Restart must preserve the original creation receipt and stale original Topic revision');
+      await replayCreation();
       const restartedConversationsResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
         method: 'command-center.v1.sessions.browse', params: { schemaVersion: 1, topicId: fixture.topicId, includeClosed: false }, signal });
       const restartedConversations = restartedConversationsResponse?.result ?? restartedConversationsResponse;
