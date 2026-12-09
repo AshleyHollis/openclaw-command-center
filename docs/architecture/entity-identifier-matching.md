@@ -107,10 +107,11 @@ authorization stays in the audit history.
 An earlier message, an incoming message, a different number or an out-of-range
 message cannot trigger this creation. The owner compares current Knowledge,
 recipient assignments, original links and pending confirmations at
-publication. When the later page contains the authorization's original
-message ID at a different revision, creation remains pending. A later page
-can omit the older original and still use the saved explicit authorization.
-Conflicting or changed evidence stays unlinked. The current
+publication. Creation stays pending when the original changes or when a
+complete retained search covers its timestamp but omits it. A later or
+partial search can omit the original and still use the saved authorization
+if no row in that search contradicts it. Earlier authorizations without a
+provider row key require the exact original. The current
 implementation requires an approved retained snapshot and an operator-run
 matching command. It does not schedule background access or expand phone
 permissions.

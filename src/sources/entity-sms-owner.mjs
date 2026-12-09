@@ -211,12 +211,15 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
             counts.notEligible++;
             continue;
           }
-          const { evidence, providerRowKey } = authorization.contact;
+          const { evidence, providerRowKey, timestamp } = authorization.contact;
           const anchor = snapshot.messages.get(evidence.messageId);
           const observedId = snapshot.providerMessageIds.get(providerRowKey);
+          const { startTime, endTime, offset, pageLimitReached } = snapshot.window;
+          const originalInCompleteWindow = offset === 0 && !pageLimitReached && timestamp >= startTime && timestamp <= endTime;
           // Earlier authorizations did not retain a row key, so require their exact anchor.
           if ((anchor && anchor.messageRevision !== evidence.messageRevision)
-            || (observedId && observedId !== evidence.messageId) || (!anchor && !providerRowKey)) {
+            || (observedId && observedId !== evidence.messageId)
+            || (!anchor && (!providerRowKey || originalInCompleteWindow))) {
             counts.needsReview++;
             continue;
           }

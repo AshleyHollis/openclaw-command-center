@@ -927,6 +927,17 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   await retainSms();
   const originalStart = retained.query.startTime;
   const fullRetained = retained.payload.messages;
+  retained.payload.messages = fullRetained.filter(item => item !== rawQuiet[0]);
+  retained.payload.count = retained.payload.messages.length;
+  await retainSms();
+  const completeWindow = await call({ schemaVersion: 1, offset: 0 }, listSms);
+  assert.equal(completeWindow.window.offset, 0);
+  assert.equal(completeWindow.window.pageLimitReached, false);
+  const missing = await runQuietMatch(completeWindow, 'fixture-missing-recipient-original-in-complete-window');
+  assert.equal(missing.created, undefined);
+  assert.equal(missing.linked, 0);
+  assert.equal(missing.needsReview, 1);
+  assert.equal(metadata.getEntityByKnowledgeRecord(quietKnowledge), null);
   retained.query.startTime = messageAt + 20;
   retained.payload.messages = fullRetained.filter(item => item.date >= retained.query.startTime);
   retained.payload.count = retained.payload.messages.length;
