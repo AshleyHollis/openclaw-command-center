@@ -260,7 +260,19 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     return selected.status === 'none' ? undefined : selected;
   }
 
-  installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop });
+  function storeOutlookReader(db, observation, logicalOperationId, { mailboxId, folderId, webLink }) {
+    const locator = { schemaVersion: 1, sourceExternalId: scopedMailboxReaderIdentity(mailboxId, folderId, observation.source),
+      sourceVersion: observation.source.version, messageId: observation.source.externalId, observedAt: observation.observedAt,
+      status: webLink ? 'available' : 'unavailable', ...(webLink ? { webLink: validatedOutlookWebLink(webLink) } : {}) };
+    db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind,
+      state, result_status, result_identity, observed_revision, created_at, updated_at)
+      VALUES (?, ?, ?, 'email-reader.locator.v1', 'applied', ?, ?, ?, ?, ?)
+      ON CONFLICT(logical_operation_id) DO NOTHING`)
+      .run(emailReaderLocatorOperationId(locator), logicalOperationId, `sha256:${digest(locator)}`, webLink ? 'unverified' : 'unavailable',
+        JSON.stringify(locator), locator.messageId, locator.observedAt, locator.observedAt);
+  }
+
+  installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
 
   service.applyOpenLoopChange = (input, intakeFence) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);
@@ -316,16 +328,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
         ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}) }, updatedAt);
       if (intakeFence?.reader && observation.topicId && observation.source.kind === 'email') {
-        const { mailboxId, folderId, webLink } = intakeFence.reader;
-        const locator = { schemaVersion: 1, sourceExternalId: scopedMailboxReaderIdentity(mailboxId, folderId, observation.source),
-          sourceVersion: observation.source.version, messageId: observation.source.externalId, observedAt: observation.observedAt,
-          status: webLink ? 'available' : 'unavailable', ...(webLink ? { webLink: validatedOutlookWebLink(webLink) } : {}) };
-        const locatorId = emailReaderLocatorOperationId(locator);
-        db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind,
-          state, result_status, result_identity, observed_revision, created_at, updated_at)
-          VALUES (?, ?, ?, 'email-reader.locator.v1', 'applied', ?, ?, ?, ?, ?)`)
-          .run(locatorId, logicalOperationId, `sha256:${digest(locator)}`, webLink ? 'unverified' : 'unavailable',
-            JSON.stringify(locator), locator.messageId, locator.observedAt, locator.observedAt);
+        storeOutlookReader(db, observation, logicalOperationId, intakeFence.reader);
       }
       intakeFence?.assertCurrent();
       return result;

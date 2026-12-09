@@ -200,10 +200,12 @@ function actionResultSchema(method) {
     }) } });
     if (method.endsWith('.list')) return object({ messages: { type: 'array', items: message }, hasMore: { type: 'boolean' } });
     if (method.endsWith('.review')) return object({ ...entry, webLink: string, excerpt: string, reviewDigest: string,
-      topicRevision: { type: 'integer', minimum: 0 }, matchedRequest: object({ subject: string }) },
+      topicRevision: { type: 'integer', minimum: 0 }, matchedRequest: object({ subject: string,
+        quote: object({ reference: string, cents: { type: 'integer' } }) }, ['subject']) },
     [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
     return object({ disposition: string, association: string, observationId: string, loopId: string, state: string,
-      appointment: object({ startsAt: string, hasConflict: { type: 'boolean' } }) },
+      appointment: object({ startsAt: string, hasConflict: { type: 'boolean' } }),
+      confirmedQuote: object({ cents: { type: 'integer' }, paymentOn: string }) },
       ['disposition', 'association', 'observationId']);
   }
   if (method.startsWith('command-center.v1.finance-plan.')) {
@@ -293,6 +295,7 @@ function actionResultSchema(method) {
       quote: { type: 'object', additionalProperties: false, properties: { id: string, revision: string, scope: string, terms: string,
         cents: { type: 'integer' }, currency: string, expiresAt: string, paymentOn: string, decisionId: string, decisionRevision: { type: 'integer' } } },
       quoteEmail: { type: 'object', additionalProperties: false, properties: { externalId: string, version: string, reference: string, expiresAt: string,
+        cents: { type: 'integer' },
         scope: { type: 'object', additionalProperties: false, properties: { accountBinding: string, folders: { type: 'array', items: string },
           sinceUtc: string, beforeUtc: string, maxMessages: { type: 'integer' }, batchKind: string } } } },
       appointment: { type: 'object', additionalProperties: false, properties: { requestId: string, type: string, slotFrom: string, slotTo: string,

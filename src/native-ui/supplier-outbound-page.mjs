@@ -166,6 +166,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     summary.append(draft.attachments.length ? files : node('p', 'No attachments selected.'));
     if (draft.quoteEmail) {
       summary.append(node('h3', `Outlook quote ${draft.quoteEmail.reference}`),
+        ...(draft.quoteEmail.cents ? [node('p', `Approved quote amount ${money(draft.quoteEmail.cents)} AUD`)] : []),
         node('p', `Expires ${new Date(draft.quoteEmail.expiresAt).toLocaleString('en-AU')}. The sent email opens a Waiting item for the supplier’s confirmation.`));
     }
     if (draft.quote) {
@@ -336,7 +337,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       status.textContent = 'The reviewed quote needs a supplier email address and a quote number.';
       return;
     }
-    quoteEmail = original;
+    quoteEmail = { ...original, ...(message.amountCents > 0 ? { cents: message.amountCents } : {}) };
     kind.value = 'supplier-email';
     selectKind();
     provider.input.value = 'microsoft-graph';

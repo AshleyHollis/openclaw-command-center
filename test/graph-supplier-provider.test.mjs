@@ -36,6 +36,8 @@ function fixture(readAttachment, expected = initial) {
     receivedDateTime: '2026-10-06T05:00:00Z', lastModifiedDateTime: '2026-10-06T05:10:00Z', subject: 'Update on the pump quote',
     from: { emailAddress: { address: initial.recipient } }, body: { contentType: 'text', content: 'We are preparing your quote.' },
     internetMessageHeaders: [{ name: 'In-Reply-To', value: internetId }] };
+  const confirmation = { ...inbox, id: 'FictionalConfirmation', changeKey: 'ConfirmationV1', subject: 'Confirmed quote EX-42',
+    body: { contentType: 'text', content: 'We confirm quote EX-42 for AUD $360.00.' } };
   const options = { loadAccessToken: async () => 'demo-seven', async fetchGraph(url, request) {
     assert.equal(url.origin, 'https://graph.microsoft.com');
     assert.equal(request.redirect, 'error');
@@ -56,6 +58,7 @@ function fixture(readAttachment, expected = initial) {
     }
     assert.equal(request.method, 'GET');
     if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalReply') return Response.json(inbox);
+    if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalConfirmation') return Response.json(confirmation);
     if (url.pathname === '/v1.0/me/mailFolders/sentitems/messages/FictionalSent') return Response.json(visible[0]);
     if (url.pathname.endsWith('/FictionalSent/attachments')) return Response.json({ value: (visible[0]?.attachments ?? []).map((item, index) =>
       ({ '@odata.type': item['@odata.type'], id: `Attachment${index}`, name: item.name, isInline: false })) });
@@ -71,6 +74,7 @@ function fixture(readAttachment, expected = initial) {
   const reader = createGraphMailboxReader(options);
   const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options), readAttachment, mailboxReader: reader });
   return { provider, reader, grantReader: () => grants, updateInbox: fields => Object.assign(inbox, fields),
+    updateConfirmation: fields => Object.assign(confirmation, fields),
     dispatches: () => dispatches, chooseSent: choose => { visible = choose(sentItem); },
     setSentBytes: value => { sentBytes = value; },
     setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; } };
@@ -79,7 +83,7 @@ function fixture(readAttachment, expected = initial) {
 test('sends an acceptance email only for the reviewed Outlook quote and waits for the supplier', () => database(async (store, reopen) => {
   const quoteEmail = { scope: { accountBinding: grant.id, folders: ['InboxFixture'], sinceUtc: '2026-10-04T00:00:00Z',
     beforeUtc: '2026-10-06T00:00:00Z', maxMessages: 5, batchKind: 'canary' }, externalId: 'FictionalReply',
-    version: 'QuoteV1', reference: 'EX-42', expiresAt: sendBefore };
+    version: 'QuoteV1', reference: 'EX-42', expiresAt: sendBefore, cents: 36_000 };
   const draft = { ...initial, subject: 'Acceptance of fictional quote EX-42', body: 'I accept quote EX-42 for AUD $360.00. Please confirm the next steps.', quoteEmail };
   const graph = fixture(undefined, draft);
   graph.updateInbox({ changeKey: 'QuoteV1', receivedDateTime: '2026-10-04T15:00:00Z', subject: 'Fictional quote EX-42',
@@ -104,6 +108,36 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
   assert.equal(result.receipt.outcome, 'sent');
   assert.equal(store().getOpenLoop(result.loopId).state, 'waiting');
   assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), []);
+  const mailbox = () => createTopicMailbox({ reader: graph.reader, getBindings: graph.grantReader, metadata: store(), topicId,
+    principalId, current: () => {} });
+  const scope = { ...quoteEmail.scope, beforeUtc: '2026-10-08T00:00:00Z' };
+  const message = { externalId: 'FictionalConfirmation', version: 'ConfirmationV1' };
+  const review = await mailbox().review({ scope, message });
+  assert.deepEqual(review.matchedRequest.quote, { reference: 'EX-42', cents: 36_000 });
+  const record = { scope, message, reviewDigest: review.reviewDigest, topicRevision: review.topicRevision,
+    outcome: { kind: 'quote-confirmed', amount: 36_000, paymentOn: '2026-10-21' } };
+  await assert.rejects(mailbox().record({ ...record, outcome: { ...record.outcome, amount: 35_000 } }), { code: 'not-applied' });
+  graph.updateConfirmation({ from: { emailAddress: { address: 'different@example.test' } } });
+  assert.equal((await mailbox().review({ scope, message })).matchedRequest, undefined);
+  await assert.rejects(mailbox().record(record), { code: 'conflict' });
+  graph.updateConfirmation({ from: { emailAddress: { address: initial.recipient } }, subject: 'We confirm EX-421',
+    body: { contentType: 'text', content: 'We confirm EX-421 for AUD $360.00.' } });
+  assert.equal((await mailbox().review({ scope, message })).matchedRequest.quote, undefined);
+  graph.updateConfirmation({ subject: 'We confirm EX-42', changeKey: 'ConfirmationV2',
+    body: { contentType: 'text', content: 'We confirm EX-42 for AUD $360.00.' } });
+  await assert.rejects(mailbox().record(record), { code: 'conflict' });
+  const revisedMessage = { ...message, version: 'ConfirmationV2' };
+  const revised = await mailbox().review({ scope, message: revisedMessage });
+  const confirmed = { ...record, message: revisedMessage, reviewDigest: revised.reviewDigest };
+  const [first, second] = await Promise.all([mailbox().record(confirmed), mailbox().record(confirmed)]);
+  assert.deepEqual([first.disposition, second.disposition].sort(), ['duplicate', 'inserted']);
+  assert.equal(first.observationId, second.observationId);
+  assert.equal(store().getOpenLoop(result.loopId).state, 'resolved');
+  reopen();
+  assert.deepEqual((await mailbox().record(confirmed)).confirmedQuote, { cents: 36_000, paymentOn: '2026-10-21' });
+  await assert.rejects(mailbox().record({ ...confirmed, outcome: { ...confirmed.outcome, paymentOn: '2026-10-22' } }), { code: 'conflict' });
+  assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), [{ id: approved.operationId, title: draft.subject,
+    cents: 36_000, currency: 'AUD', paymentOn: '2026-10-21', quoteId: 'EX-42', quoteRevision: 'QuoteV1', receiptId: first.observationId }]);
   assert.equal(graph.dispatches(), 1);
 }));
 

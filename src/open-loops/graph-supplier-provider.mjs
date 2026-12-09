@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { boundedGraphText, createGraphMailboxTransport, graphResourceId, mailboxGraphRoot } from './graph-mailbox-transport.mjs';
 import { SourceServiceError } from '../sources/errors.mjs';
 import { revisionForBytes } from '../sources/reference.mjs';
+import { hasQuoteReference } from './supplier-outbound.mjs';
 
 const provider = 'microsoft-graph';
 const operationHeader = 'x-command-center-delivery';
@@ -144,9 +145,8 @@ export function createGraphSupplierProvider({ getBindings, transport = createGra
       if (error?.code !== 'conflict') throw error;
     }
     assertCurrent();
-    const reference = new RegExp(`(?<![\\p{L}\\p{N}])${RegExp.escape(original.reference)}(?![\\p{L}\\p{N}])`, 'u');
     if (!record || record.version !== original.version || record.externalId !== original.externalId ||
-        address(record.sender) !== address(intent.draft.recipient) || !reference.test(`${record.summary ?? ''}\n${record.excerpt ?? ''}`)) {
+        address(record.sender) !== address(intent.draft.recipient) || !hasQuoteReference(record, original.reference)) {
       throw new SourceServiceError('not-applied', 'The original Outlook quote, its reference, or its sender could not be verified. Review the original again.');
     }
   }

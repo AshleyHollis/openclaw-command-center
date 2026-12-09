@@ -3,6 +3,7 @@ import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 const method = action => `command-center.v1.mailbox.${action}`;
 const result = response => response.result ?? response;
 const utcDay = time => new Date(time).toISOString().slice(0, 10);
+const aud = cents => new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' }).format(cents / 100);
 
 export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQuote }) {
   const node = (tag, text) => {
@@ -53,6 +54,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   heading.tabIndex = -1;
   const details = node('p');
   const outcome = node('select');
+  const confirmQuote = option('quote-confirmed', 'Record a supplier-confirmed quote');
   outcome.append(option('activity', 'Record as reference'), option('support-waiting', 'Track in Waiting'), option('quote', 'Review a quote'),
     option('appointment-confirmed', 'Record a confirmed appointment'));
   const caseId = input('text', true);
@@ -81,6 +83,14 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       { ...reviewedOriginal, amountCents: amount.value ? Math.round(amount.valueAsNumber * 100) : null });
   });
   if (onPrepareQuote) quoteFields.append(field('Quote number for the acceptance email', quoteReference), prepare);
+  const confirmedAmount = input('number', true);
+  confirmedAmount.min = '0.01';
+  confirmedAmount.max = '9000000000';
+  confirmedAmount.step = '0.01';
+  const paymentOn = input('date', true);
+  const matchedQuote = node('p');
+  const confirmedQuoteFields = node('div');
+  confirmedQuoteFields.append(matchedQuote, field('Confirmed amount (AUD)', confirmedAmount), field('Planned payment date for this quote', paymentOn));
   const confirmation = input('text', true);
   confirmation.maxLength = 300;
   const startsAt = input('datetime-local', true);
@@ -92,6 +102,10 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     if (readable()) host.navigation.openPage({ id: 'planner', params: { topicId } });
   });
   planner.hidden = true;
+  const finances = button('Open planned payment in Finances', () => {
+    if (readable()) host.navigation.openPage({ id: 'finances', params: { topicId } });
+  });
+  finances.hidden = true;
 
   const searchFields = node('fieldset');
   let bindingRows = [];
@@ -134,6 +148,11 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       reviewedOriginal = { sender: value.sender, subject: value.subject };
       linkRequest.checked = Boolean(value.matchedRequest);
       matchedSubject.textContent = value.matchedRequest?.subject ?? '';
+      if (value.matchedRequest?.quote) {
+        const { reference, cents } = value.matchedRequest.quote;
+        matchedQuote.textContent = `The sent acceptance approved ${aud(cents)} for quote ${reference}. Enter the amount the supplier confirmed.`;
+        outcome.append(confirmQuote);
+      }
       heading.textContent = value.subject;
       details.textContent = [value.sender, value.receivedAt].filter(Boolean).join(' · ');
       excerpt.textContent = value.excerpt || 'No text preview is available. Open Outlook to read the original.';
@@ -164,6 +183,10 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
         Object.assign(decision, { confirmationId: confirmation.value, startsAt: new Date(startsAt.value).toISOString(),
           endsAt: endsAt.value ? new Date(endsAt.value).toISOString() : null });
       }
+      if (kind === 'quote-confirmed') {
+        if (!confirmedAmount.reportValidity() || !paymentOn.reportValidity()) return;
+        Object.assign(decision, { amount: Math.round(confirmedAmount.valueAsNumber * 100), paymentOn: paymentOn.value });
+      }
       pending = { scope: searchScope, ...reviewed, outcome: decision, logicalOperationId: crypto.randomUUID() };
     }
     const { logicalOperationId, ...payload } = pending;
@@ -176,6 +199,11 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
         status.textContent = saved.appointment.hasConflict ? 'Appointment time differs. The saved time is still in Planner.'
           : `Confirmed appointment in Planner · ${new Date(saved.appointment.startsAt).toLocaleString()}`;
         planner.hidden = false;
+      }
+      if (saved.confirmedQuote) {
+        const { cents, paymentOn } = saved.confirmedQuote;
+        status.textContent = `Supplier confirmation recorded · ${aud(cents)} planned for ${paymentOn} in this Topic’s Finances.`;
+        finances.hidden = false;
       }
       clearPreview();
       queueMicrotask(() => { if (readable()) review.focus(); });
@@ -191,6 +219,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     matchedSubject.textContent = '';
     linkRequest.checked = false;
     outcome.value = 'activity';
+    confirmQuote.remove();
+    matchedQuote.textContent = confirmedAmount.value = paymentOn.value = '';
     caseId.value = amount.value = deadline.value = quoteReference.value = confirmation.value = startsAt.value = endsAt.value = '';
     sync();
   }
@@ -212,11 +242,13 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     search.disabled = !mailbox.value || !folder.value;
     review.disabled = !messages.value || !searchScope;
     preview.hidden = !reviewed && !pending;
-    for (const control of [outcome, caseId, linkRequest, amount, deadline, quoteReference, prepare, confirmation, startsAt, endsAt]) control.disabled = busy || Boolean(pending) || !writable();
+    for (const control of [outcome, caseId, linkRequest, amount, deadline, quoteReference, prepare, confirmation, startsAt, endsAt,
+      confirmedAmount, paymentOn]) control.disabled = busy || Boolean(pending) || !writable();
     const hasCase = ['support-waiting', 'quote'].includes(outcome.value);
     matchedSubject.hidden = linkRequestField.hidden = !hasCase || !matchedSubject.textContent;
     caseField.hidden = !hasCase || linkRequest.checked;
     quoteFields.hidden = outcome.value !== 'quote';
+    confirmedQuoteFields.hidden = outcome.value !== 'quote-confirmed';
     appointmentFields.hidden = outcome.value !== 'appointment-confirmed';
     record.disabled = busy || (!reviewed && !pending) || !writable();
     record.textContent = pending ? 'Retry recording outcome' : 'Record reviewed outcome';
@@ -257,8 +289,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
 
   searchFields.append(node('legend', 'Outlook scope'), field('Mailbox', mailbox), field('Folder', folder),
     field('From date (UTC)', from), field('Through date (UTC)', through), search, field('Message', messages), review);
-  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), matchedSubject, linkRequestField, caseField, quoteFields, appointmentFields, record);
-  root.append(node('summary', 'Incoming email'), status, planner, reload, searchFields, preview);
+  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), matchedSubject, linkRequestField, caseField,
+    quoteFields, confirmedQuoteFields, appointmentFields, record);
+  root.append(node('summary', 'Incoming email'), status, planner, finances, reload, searchFields, preview);
   listen(root, 'toggle', () => { if (root.open && !initialized && readable()) load(); });
   listen(mailbox, 'change', showFolders);
   for (const field of [folder, from, through]) listen(field, 'change', clearSelection);
@@ -271,7 +304,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       busy = initialized = false;
       bindingRows = [];
       pending = undefined;
-      planner.hidden = true;
+      planner.hidden = finances.hidden = true;
       mailbox.replaceChildren();
       folder.replaceChildren();
       clearSelection();

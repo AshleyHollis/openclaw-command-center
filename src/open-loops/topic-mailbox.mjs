@@ -4,6 +4,7 @@ import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
 import { createScopedMailboxIntake } from './scoped-mailbox-intake.mjs';
 import { confirmedAppointmentEvent } from './appointment-call.mjs';
 import { outlookMailboxGrantRevision } from './graph-supplier-provider.mjs';
+import { hasQuoteReference } from './supplier-outbound.mjs';
 
 const fail = (code, message) => { throw new SourceServiceError(code, message); };
 const invalid = () => fail('invalid-request', 'Review an exact Outlook message and its outcome.');
@@ -54,6 +55,13 @@ function decision(input, topicId) {
       if (input.deadlineAt !== null) details.deadlineAt = toInstant(input.deadlineAt);
       return { kind: input.kind, topicId, caseId: input.caseId === null ? null : idText(input.caseId), requiresDecision: true, ...details };
     }
+    case 'quote-confirmed': {
+      const { amount, paymentOn } = object(input, ['kind', 'amount', 'paymentOn']);
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > 900_000_000_000 ||
+          typeof paymentOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(paymentOn) ||
+          toInstant(paymentOn).slice(0, 10) !== paymentOn) invalid();
+      return { kind: input.kind, amount, paymentOn };
+    }
     default: return invalid();
   }
 }
@@ -65,7 +73,7 @@ const publicMessage = value => ({
 
 function previewDigest(principalId, topicId, scope, record, matched) {
   return digest([principalId, topicId, scope.accountBinding, scope.folders, scope.sinceUtc, scope.beforeUtc,
-    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt, record.inReplyTo, matched?.caseId]);
+    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt, record.inReplyTo, matched?.operationId]);
 }
 
 /** The Topic grant and the reviewed Outlook message both have to survive the awaited provider read. */
@@ -127,7 +135,9 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       if (!record) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
       const matched = matchReply(binding, record, assertCurrent);
       return { ...publicMessage(record), excerpt: record.excerpt, reviewDigest: previewDigest(principalId, topicId, scope, record, matched),
-        topicRevision: topic.revision, ...(matched ? { matchedRequest: { subject: matched.subject } } : {}) };
+        topicRevision: topic.revision, ...(matched ? { matchedRequest: { subject: matched.subject,
+          ...(matched.quoteCents && hasQuoteReference(record, matched.quoteReference)
+            ? { quote: { reference: matched.quoteReference, cents: matched.quoteCents } } : {}) } } : {}) };
     },
     async record(input) {
       const { scope: rawScope, message, reviewDigest, topicRevision, outcome } =
@@ -137,16 +147,43 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       const scope = parseGraphMailboxSelection(rawScope);
       const accepted = decision(outcome, topicId);
       const { binding, assertCurrent, assertGrant } = authorize(scope, topicRevision);
+      async function readReviewed(reviewedScope, identity) {
+        const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
+        assertCurrent();
+        if (!record) return null;
+        const matched = matchReply(binding, record, assertCurrent);
+        if (previewDigest(principalId, topicId, scope, record, matched) !== reviewDigest) {
+          fail('conflict', 'The selected Outlook message changed. Review it again.');
+        }
+        return { record, matched };
+      }
+      if (accepted?.kind === 'quote-confirmed') {
+        const reviewed = await readReviewed(scope, selected(message));
+        if (!reviewed) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
+        const { record, matched } = reviewed;
+        if (!matched?.quoteCents || matched.quoteCents !== accepted.amount || !hasQuoteReference(record, matched.quoteReference)) {
+          fail('not-applied', 'The reply must match the exact sent acceptance, quote reference and approved AUD amount.');
+        }
+        try {
+          return metadata.confirmOutlookSupplierQuote({ topicId, topicRevision, principalId, mailboxId: binding.mailboxId,
+            mailboxGrant: outlookMailboxGrantRevision(binding), operationId: matched.operationId, record,
+            amount: accepted.amount, paymentOn: accepted.paymentOn }, assertGrant);
+        } catch (error) {
+          if (['conflict', 'not-applied'].includes(error.code)) fail(error.code, error.message);
+          if (['outbound-topic-stale', 'open-loop-stale-revision', 'open-loop-clarification-pending'].includes(error.code)) {
+            fail('conflict', 'The Topic or linked item changed. Review the confirmation again.');
+          }
+          throw error;
+        }
+      }
       const fence = { topicId, revision: topicRevision, assertCurrent: assertGrant };
       const intake = createScopedMailboxIntake({
         metadata,
         mailbox: {
           async readExact(reviewedScope, identity) {
-            const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
-            assertCurrent();
-            if (!record) return null;
-            const matched = matchReply(binding, record, assertCurrent);
-            if (previewDigest(principalId, topicId, scope, record, matched) !== reviewDigest) fail('conflict', 'The selected Outlook message changed. Review it again.');
+            const reviewed = await readReviewed(reviewedScope, identity);
+            if (!reviewed) return null;
+            const { record, matched } = reviewed;
             if (accepted?.caseId === null && !matched) fail('not-applied', 'The original sent request could not be verified.');
             fence.reader = { mailboxId: binding.mailboxId, folderId: record.folder, webLink: record.webLink };
             if (accepted?.plannerSlot && !/^[^\s@]+@[^\s@]+$/u.test(record.sender)) {

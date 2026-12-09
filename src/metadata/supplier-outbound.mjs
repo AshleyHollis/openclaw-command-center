@@ -4,7 +4,7 @@ import { supplierCaseLoopId, supplierCaseSubject, supplierMailboxNamespace } fro
 import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
 import { confirmedAppointmentSubject, newConfirmedAppointment } from '../open-loops/confirmed-appointment.mjs';
 
-export function installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop }) {
+export function installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader }) {
   function existing(db, intent) {
     const row = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(intent.operationId);
     if (row && (row.operation_kind !== supplierOutboundKind || row.intent_digest !== intent.intentDigest)) {
@@ -113,16 +113,18 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
   service.listConfirmedSupplierPurchases = (topicId, assertCurrent) => inspect(db => {
     assertCurrent();
     return db.prepare(`SELECT json_extract(result_identity, '$.result.purchase') AS purchase FROM operation_journal
-      WHERE operation_kind = ? AND state = 'applied' AND result_status = 'quote-accepted'
+      WHERE operation_kind = ? AND state = 'applied' AND result_status IN ('quote-accepted', 'quote-confirmed')
       AND json_extract(result_identity, '$.intent.draft.topicId') = ? ORDER BY created_at, logical_operation_id`)
       .all(supplierOutboundKind, topicId).map(row => JSON.parse(row.purchase));
   });
 
   service.findOutlookSupplierReply = ({ topicId, principalId, mailboxGrant, inReplyTo, sender }, assertCurrent) => inspect(db => {
     assertCurrent();
-    const rows = db.prepare(`SELECT json_extract(result_identity, '$.result.receipt.caseId') AS caseId,
-      json_extract(result_identity, '$.intent.draft.subject') AS subject FROM operation_journal
-      WHERE operation_kind = ? AND state = 'applied' AND result_status = 'sent'
+    const rows = db.prepare(`SELECT logical_operation_id AS operationId, json_extract(result_identity, '$.result.receipt.caseId') AS caseId,
+      json_extract(result_identity, '$.intent.draft.subject') AS subject,
+      json_extract(result_identity, '$.intent.draft.quoteEmail.reference') AS quoteReference,
+      json_extract(result_identity, '$.intent.draft.quoteEmail.cents') AS quoteCents FROM operation_journal
+      WHERE operation_kind = ? AND state = 'applied' AND result_status IN ('sent', 'quote-confirmed')
       AND json_extract(result_identity, '$.intent.draft.provider') = 'microsoft-graph'
       AND json_extract(result_identity, '$.intent.draft.mailboxGrant') = ?
       AND json_extract(result_identity, '$.intent.principalId') = ?
@@ -132,6 +134,54 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       .all(supplierOutboundKind, mailboxGrant, principalId, topicId, sender, inReplyTo);
     assertCurrent();
     return rows.length === 1 ? rows[0] : undefined;
+  });
+
+  service.confirmOutlookSupplierQuote = ({ topicId, topicRevision, principalId, mailboxGrant, mailboxId, operationId, record, amount, paymentOn }, assertCurrent) => mutate(null, db => {
+    assertCurrent();
+    const row = db.prepare(`SELECT result_identity FROM operation_journal WHERE logical_operation_id = ?
+      AND operation_kind = ? AND state = 'applied' AND result_status IN ('sent', 'quote-confirmed')`).get(operationId, supplierOutboundKind);
+    const prior = row && JSON.parse(row.result_identity);
+    const draft = prior?.intent.draft;
+    const quote = draft?.quoteEmail;
+    if (!quote || quote.cents !== amount || draft.provider !== 'microsoft-graph' || draft.mailboxGrant !== mailboxGrant ||
+        draft.topicId !== topicId || prior.intent.principalId !== principalId || draft.recipient.toLowerCase() !== record.sender.toLowerCase() ||
+        prior.result.receipt.internetMessageId !== record.inReplyTo || record.occurredAt < prior.result.receipt.acceptedAt) {
+      fail('not-applied', 'The reply does not match the exact sent acceptance and approved quote amount.');
+    }
+    assertTopic(db, { ...draft, expectedTopicRevision: topicRevision }, true);
+    const identity = [record.externalId, record.version, paymentOn];
+    if (prior.confirmation) {
+      if (JSON.stringify(prior.confirmation.identity) !== JSON.stringify(identity)) {
+        fail('conflict', 'This accepted quote already has a different supplier confirmation or payment date.');
+      }
+      return { ...prior.confirmation.publication, disposition: 'duplicate' };
+    }
+    const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(prior.result.loopId));
+    if (!loop || loop.topicId !== topicId || !['waiting', 'resolved'].includes(loop.state) || loop.attention?.pendingClarificationId) {
+      fail('conflict', 'The linked Waiting item changed. Open it before recording the supplier confirmation.');
+    }
+    const updatedAt = new Date().toISOString();
+    const { receipt } = prior.result;
+    const observationId = `supplier-confirmation:${createHash('sha256').update(operationId).digest('hex')}`;
+    const observation = normalizeObservation({ schemaVersion: 1, observationId, type: 'quote', topicId,
+      source: { system: `outlook-quote:${mailboxGrant}`, kind: 'email', externalId: record.externalId, version: record.version },
+      occurredAt: record.occurredAt, observedAt: record.observedAt, historicalBaseline: false,
+      entityRefs: [{ kind: 'supplier-case', id: receipt.caseId }],
+      facts: { summary: record.summary, mailboxSystem: 'microsoft-graph', supplierCaseId: receipt.caseId, quoteId: quote.reference,
+        amount, currency: 'AUD', plannedPaymentOn: paymentOn, status: 'quote-confirmed' } });
+    storeObservation(db, observation);
+    storeOutlookReader(db, observation, operationId, { mailboxId, folderId: record.folder, webLink: record.webLink });
+    const resolved = normalizeLoop({ ...loop, state: 'resolved', attention: { ...loop.attention, actions: [], activated: false },
+      evidenceObservationIds: [...loop.evidenceObservationIds, observationId], revision: loop.revision + 1 });
+    storeLoop(db, resolved, loop.revision, { [observationId]: 'resolution' }, updatedAt);
+    const purchase = { id: operationId, title: draft.subject, cents: amount, currency: 'AUD', paymentOn,
+      quoteId: quote.reference, quoteRevision: quote.version, receiptId: observationId };
+    const publication = { disposition: 'inserted', association: 'matched', observationId, loopId: loop.loopId,
+      state: resolved.state, confirmedQuote: { cents: amount, paymentOn } };
+    db.prepare("UPDATE operation_journal SET result_status = 'quote-confirmed', result_identity = ?, updated_at = ? WHERE logical_operation_id = ?")
+      .run(JSON.stringify({ ...prior, result: { ...prior.result, purchase }, confirmation: { identity, publication } }), updatedAt, operationId);
+    assertCurrent();
+    return publication;
   });
 
   function publishQuote(db, intent, receipt, observation, updatedAt) {

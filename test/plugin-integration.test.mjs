@@ -18,6 +18,8 @@ import { withNoteFilesystemOwner } from '../src/sources/note-filesystem-owner.mj
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
 import { createScopedMailboxIntake } from '../src/open-loops/scoped-mailbox-intake.mjs';
 import { createGraphMailboxReader } from '../src/open-loops/graph-mailbox-reader.mjs';
+import { outlookMailboxGrantRevision } from '../src/open-loops/graph-supplier-provider.mjs';
+import { reviewSupplierOutbound } from '../src/open-loops/supplier-outbound.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
 import { build, distRoot } from '../src/build.mjs';
 import { seedFinanceBill } from './support/finance-bill-fixture.mjs';
@@ -59,10 +61,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const outlookAppointment = { ...outlookMessage, id: 'ExampleAppointment', subject: 'Fictional email appointment',
     webLink: 'https://outlook.office.com/mail/inbox/id/ExampleAppointment',
     body: { contentType: 'text', content: 'Your fictional maintenance visit is confirmed. Booking EX-2.' } };
+  const outlookQuoteReply = { ...outlookMessage, id: 'ExampleQuoteReply', subject: 'Fictional confirmation EX-15',
+    webLink: 'https://outlook.office.com/mail/inbox/id/ExampleQuoteReply',
+    body: { contentType: 'text', content: 'We confirm quote EX-15 for $360.00 AUD.' },
+    internetMessageHeaders: [{ name: 'In-Reply-To', value: '<fixture-acceptance@example.test>' }] };
   const mailboxReader = createGraphMailboxReader({ loadAccessToken: async () => 'demo-seven', async fetchGraph(url) {
     if (url.pathname === '/v1.0/me') return Response.json({ id: outlookGrant.mailboxId });
-    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage, outlookAppointment] });
+    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage, outlookAppointment, outlookQuoteReply] });
     if (url.pathname.endsWith('/ExampleAppointment')) return Response.json(outlookAppointment);
+    if (url.pathname.endsWith('/ExampleQuoteReply')) return Response.json(outlookQuoteReply);
     return Response.json(outlookMessage);
   } });
   const receipts = new Map();
@@ -244,6 +251,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     let bill;
     try {
       seed.createTopic({ topicId, name: 'Fictional supplier panel', paraCategory: 'project', lifecycle: 'active' });
+      const acceptance = reviewSupplierOutbound({ topicId, expectedTopicRevision: 0, kind: 'supplier-email', provider: 'microsoft-graph',
+        mailboxBinding: outlookGrant.id, mailboxGrant: outlookMailboxGrantRevision(outlookGrant), recipient: 'shop@example.test',
+        subject: 'Acceptance of quote EX-15', body: 'I accept quote EX-15 for $360.00 AUD.', attachments: [],
+        sendAfter: '2026-10-04T01:00:00Z', sendBefore: '2026-10-05T00:00:00Z',
+        quoteEmail: { scope: { accountBinding: outlookGrant.id, folders: ['ExampleFolder'], sinceUtc: '2026-10-02T00:00:00Z',
+          beforeUtc: '2026-10-05T00:00:00Z', maxMessages: 10, batchKind: 'bounded' }, externalId: 'OriginalQuote15', version: 'QuoteVersion1',
+          reference: 'EX-15', expiresAt: '2026-10-05T00:00:00Z', cents: 36_000 } },
+      { principalId: 'fictional-operator', logicalOperationId: randomUUID() });
+      seed.claimSupplierOutbound(acceptance, '2026-10-04T01:05:00.000Z', () => {});
+      seed.finishSupplierOutbound(acceptance, { outcome: 'sent', id: 'FictionalAcceptance', version: 'FixtureSentV1',
+        caseId: 'fictional-acceptance-case', internetMessageId: '<fixture-acceptance@example.test>', acceptedAt: '2026-10-04T01:15:00.000Z' }, () => {});
       seed.createTopic({ topicId: kitchenTopicId, name: 'Fictional Kitchen', paraCategory: 'area', lifecycle: 'active' });
       const home = seed.createTopic({ topicId: financeTopicId, name: 'Fictional Home', paraCategory: 'area', lifecycle: 'active' });
       bill = seedFinanceBill(seed, { topicId: home.topicId, dueAt: new Date(Date.now() + 2 * 86_400_000).toISOString() }).loop;
@@ -668,6 +686,22 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'View in Planner' }).click();
     await page.getByRole('button', { name: 'Agenda', exact: true }).click();
     await page.getByText(/appointment · Example maintenance appointment/).waitFor();
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByText('Incoming email', { exact: true }).press('Enter');
+    await page.getByLabel('Mailbox', { exact: true }).selectOption(outlookGrant.id);
+    await page.getByLabel('Folder', { exact: true }).selectOption('ExampleFolder');
+    await page.getByLabel('From date (UTC)', { exact: true }).fill('2026-10-01');
+    await page.getByLabel('Through date (UTC)', { exact: true }).fill('2026-10-10');
+    await page.getByRole('button', { name: 'Find messages', exact: true }).press('Enter');
+    await page.getByLabel('Message', { exact: true }).selectOption({ label: 'Fictional confirmation EX-15 · shop@example.test · 2026-10-05' });
+    await page.getByRole('button', { name: 'Review selected message', exact: true }).press('Enter');
+    await page.getByLabel('Outcome for this email').selectOption('quote-confirmed');
+    await page.getByLabel('Confirmed amount (AUD)').fill('360');
+    await page.getByLabel('Planned payment date for this quote', { exact: true }).fill(paymentOn);
+    await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
+    await page.getByText(/Supplier confirmation recorded · \$360\.00 planned/).waitFor();
+    await page.getByRole('button', { name: 'Open planned payment in Finances' }).click();
+    await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
     await service.stop();
     const productionHost = fakePublishedApi(stateDir);
     plugin.register(productionHost.api);

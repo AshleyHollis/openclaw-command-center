@@ -3,6 +3,8 @@ import { appointmentIntroduction, appointmentReview, checkedAppointmentSlot, nor
 import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
 
 export const supplierOutboundKind = 'supplier-outbound.v1';
+export const hasQuoteReference = (record, reference) =>
+  new RegExp(`(?<![\\p{L}\\p{N}])${RegExp.escape(reference)}(?![\\p{L}\\p{N}])`, 'u').test(`${record.summary ?? ''}\n${record.excerpt ?? ''}`);
 const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created', 'quote-acceptance': 'quote-accepted', 'appointment-call': 'appointment-booked' };
 const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'mailboxGrant', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote', 'quoteEmail', 'appointment'];
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -34,7 +36,8 @@ function normalizeQuote(quote) {
 }
 
 function normalizeQuoteEmail(input, draft) {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 5 ||
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(key => !['scope', 'externalId', 'version', 'reference', 'expiresAt', 'cents'].includes(key)) ||
       draft.kind !== 'supplier-email' || draft.provider !== 'microsoft-graph') {
     fail('outbound-invalid', 'Select one reviewed Outlook quote for this email.');
   }
@@ -47,8 +50,19 @@ function normalizeQuoteEmail(input, draft) {
   if (/[\x00-\x1f\x7f]/u.test(reference) || !draft.body.includes(reference)) {
     fail('outbound-invalid', 'Include the exact quote reference in the acceptance email.');
   }
+  if (input.cents !== undefined && (!Number.isSafeInteger(input.cents) || input.cents < 1 || input.cents > 900_000_000_000)) {
+    fail('outbound-invalid', 'Use the exact positive AUD amount from the quote.');
+  }
+  if (input.cents !== undefined) {
+    const amount = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' }).format(input.cents / 100);
+    const formatted = RegExp.escape(amount);
+    if (!new RegExp(`(?:\\bAUD ${formatted}(?!\\d|[.,]\\d)|${formatted} AUD\\b)`, 'u').test(draft.body)) {
+      fail('outbound-invalid', `Include ${amount} AUD in the acceptance email to link a later planned payment.`);
+    }
+  }
   return Object.freeze({ scope, externalId: value(input.externalId, 'Original quote message', 500),
-    version: value(input.version, 'Original quote message revision', 300), reference, expiresAt });
+    version: value(input.version, 'Original quote message revision', 300), reference, expiresAt,
+    ...(input.cents === undefined ? {} : { cents: input.cents }) });
 }
 
 function normalizeDraft(input) {
