@@ -19,6 +19,7 @@ import { createCommitmentCaptureService } from '../src/open-loops/commitment-cap
 import { createScopedMailboxIntake } from '../src/open-loops/scoped-mailbox-intake.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
 import { build, distRoot } from '../src/build.mjs';
+import { seedFinanceBill } from './support/finance-bill-fixture.mjs';
 
 const qualifyOpenLoop = (service, method, params) => invokeBridgeMethod(service, method, params, 'fictional-qualification-request', 'fictional-operator');
 const qualifyRegisteredOpenLoop = async (host, method, params) => (await host.authenticatedGatewayRequest(method, params)).result;
@@ -84,7 +85,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const service = createMetadataService(host.api, { supplierProvider });
   const planSaves = [];
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
-    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs', 'finance-plan-controls.mjs',
+    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
+    'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
@@ -128,7 +130,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   let browser;
   try {
     const seed = openCommandCenterMetadataService({ stateDir });
-    try { seed.createTopic({ topicId, name: 'Fictional supplier panel', paraCategory: 'project', lifecycle: 'active' }); }
+    let bill;
+    try {
+      seed.createTopic({ topicId, name: 'Fictional supplier panel', paraCategory: 'project', lifecycle: 'active' });
+      const home = seed.createTopic({ topicId: 'fictional-home-bills', name: 'Fictional Home', paraCategory: 'area', lifecycle: 'active' });
+      bill = seedFinanceBill(seed, { topicId: home.topicId, dueAt: new Date(Date.now() + 2 * 86_400_000).toISOString() }).loop;
+    }
     finally { seed.close(); }
     await service.start();
     registerBridgeMethods(host.api, new Proxy(service, { get(target, name) { return name === 'topics' ? service.topicService : target[name]; } }));
@@ -160,7 +167,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(sent.length, 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     const loops = (await host.authenticatedGatewayRequest('command-center.v1.open-loops.list', { schemaVersion: 1 })).result;
-    assert.equal(loops.items?.[0]?.state ?? loops.loops?.[0]?.state, 'waiting');
+    assert.equal((loops.items ?? loops.loops).find(loop => loop.topicId === topicId)?.state, 'waiting');
     if (process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Request type').selectOption('quote-acceptance');
@@ -214,6 +221,38 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Reload saved Cash Plan', exact: true }).click();
     await page.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Available cash (AUD)', { exact: true }).inputValue(), '1200.00');
+    await page.getByText('Bills from Attention', { exact: true }).press('Enter');
+    await page.getByLabel('Bill from an active Topic').selectOption(bill.loopId);
+    await page.getByRole('button', { name: 'Review bill evidence', exact: true }).press('Enter');
+    await page.getByText('Original evidence for the fictional utility bill.', { exact: true }).waitFor();
+    const expectedPlan = page.getByRole('region', { name: 'Expected plan', exact: true });
+    await page.getByRole('button', { name: 'Compare this bill', exact: true }).press('Enter');
+    await expectedPlan.getByText(`Lowest first-year cash $400.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await page.getByRole('region', { name: `Include ${bill.title}`, exact: true })
+      .getByText(`Lowest first-year cash $150.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Include as an extra bill', exact: true }).press('Enter');
+    await expectedPlan.getByText(`Lowest first-year cash $150.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Save Cash Plan', exact: true }).click();
+    await page.getByText('Cash Plan saved.', { exact: true }).waitFor();
+    await page.reload();
+    await expectedPlan.getByText(`Lowest first-year cash $150.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Add a bill or commitment', exact: true }).press('Enter');
+    const duplicate = page.getByRole('group', { name: 'Commitment', exact: true });
+    await duplicate.getByLabel('Name', { exact: true }).fill(bill.title);
+    await duplicate.getByLabel('Amount (AUD)', { exact: true }).fill('250');
+    await duplicate.getByLabel('Due date', { exact: true }).fill(bill.dueAt.slice(0, 10));
+    await page.getByText(/match commitments already counted by title, amount and date/).waitFor();
+    await expectedPlan.getByText(`Lowest first-year cash $150.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await duplicate.getByRole('button', { name: 'Remove commitment', exact: true }).press('Enter');
+    const billStore = openCommandCenterMetadataService({ stateDir });
+    try {
+      billStore.recordOpenLoopPaymentStatus({ schemaVersion: 1, logicalOperationId: randomUUID(), loopId: bill.loopId,
+        expectedRevision: bill.revision, paymentState: 'paid', actorId: 'fictional-operator',
+        rationale: 'A fictional receipt showed the utility bill was paid.', updatedAt: new Date().toISOString() });
+    } finally { billStore.close(); }
+    await page.getByRole('button', { name: 'Refresh bills', exact: true }).click();
+    await expectedPlan.getByText(`Lowest first-year cash $400.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await page.getByText('Linked bills excluded from the projection', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     assert.equal(sent.length, 2);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);

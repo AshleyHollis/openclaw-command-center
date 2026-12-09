@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parseFinanceDate } from '../native-ui/finance-csv.mjs';
+import { listFinanceBills, maxFinanceBillLinks, readFinanceBill } from './finance-bills.mjs';
 
 export const financePlanCheckpoint = 'finance-plan.checkpoint.v1';
 export const financePlanReceipt = 'finance-plan.save.v1';
@@ -27,9 +28,19 @@ function normalizePlan(input) {
     if (!Number.isSafeInteger(value) || value < minimum || value > maxCents) invalid();
     return value;
   };
-  closed(input, ['start', 'availableCents', 'monthlyCents', 'goal', 'commitments']);
-  const { goal, commitments } = input;
+  const keys = ['start', 'availableCents', 'monthlyCents', 'goal', 'commitments'];
+  if (input && Object.hasOwn(input, 'linkedBills')) keys.push('linkedBills');
+  closed(input, keys);
+  const { goal, commitments, linkedBills = [] } = input;
   if (!Array.isArray(commitments) || commitments.length > 100) invalid();
+  if (!Array.isArray(linkedBills) || linkedBills.length > maxFinanceBillLinks) invalid();
+  const links = linkedBills.map(link => {
+    closed(link, ['id', 'revision', 'dueOn']);
+    if (typeof link.id !== 'string' || !link.id.trim() || link.id.trim() !== link.id || link.id.length > 500 ||
+        !Number.isSafeInteger(link.revision) || link.revision < 1) invalid();
+    return { id: link.id, revision: link.revision, dueOn: date(link.dueOn) };
+  });
+  if (new Set(links.map(link => link.id)).size !== links.length) invalid();
   if (goal !== null) closed(goal, ['name', 'targetCents', 'savedCents', 'monthlyCents']);
   return {
     start: date(input.start),
@@ -44,7 +55,8 @@ function normalizePlan(input) {
       return { name: name(commitment.name), cents: amount,
         upperCents: commitment.upperCents === null ? null : cents(commitment.upperCents, amount),
         dueOn: commitment.dueOn === null ? null : date(commitment.dueOn), annual: commitment.annual };
-    })
+    }),
+    ...(links.length ? { linkedBills: links.sort((left, right) => left.id.localeCompare(right.id)) } : {})
   };
 }
 
@@ -76,7 +88,18 @@ export function installFinancePlan(service, { mutate, inspect, ErrorType }) {
     assertCurrent();
     return checkpoint(row);
   });
-  service.saveFinancePlan = ({ topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, assertCurrent) => {
+  service.listFinancePlanBills = ({ topicId, linkedIds, timeZone }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    activeTopic(db, topicId);
+    if (!Array.isArray(linkedIds) || linkedIds.length > maxFinanceBillLinks ||
+        linkedIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 500)) {
+      fail('invalid-request', 'Select exact bills from active Topics.');
+    }
+    const result = listFinanceBills(db, linkedIds, timeZone);
+    assertCurrent();
+    return result;
+  });
+  service.saveFinancePlan = ({ topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input, timeZone = 'UTC' }, assertCurrent) => {
     let plan;
     try { plan = normalizePlan(input); }
     catch { return fail('invalid-request', 'Enter valid Cash Plan assumptions before saving.'); }
@@ -93,6 +116,15 @@ export function installFinancePlan(service, { mutate, inspect, ErrorType }) {
       if (topic.revision !== expectedTopicRevision) fail('conflict', 'The Topic changed. Reopen Finances before saving.');
       const current = checkpoint(operation(db, id));
       if ((current?.revision ?? 0) !== expectedRevision) fail('conflict', 'The saved Cash Plan changed. Reload it before saving.');
+      const priorLinks = new Map((current?.plan.linkedBills ?? []).map(link => [link.id, link]));
+      for (const link of plan.linkedBills ?? []) {
+        const prior = priorLinks.get(link.id);
+        if (prior?.revision === link.revision && prior.dueOn === link.dueOn) continue;
+        const bill = readFinanceBill(db, link.id, timeZone);
+        if (bill?.status !== 'available' || bill.revision !== link.revision || bill.dueOn !== link.dueOn) {
+          fail('not-applied', 'A newly linked bill changed. Refresh bills and review the current amount and date.');
+        }
+      }
       const revision = expectedRevision + 1;
       const now = new Date().toISOString();
       const serialized = JSON.stringify(plan);

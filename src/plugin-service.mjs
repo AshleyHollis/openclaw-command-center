@@ -164,7 +164,7 @@ export function createMetadataService(api, { supplierProvider } = {}) {
     };
     try { return operation(metadata, authority.principalId, assertCurrent); }
     catch (error) {
-      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'conflict'].includes(error.code)) {
+      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'not-applied', 'conflict'].includes(error.code)) {
         throw new SourceServiceError(error.code, error.message);
       }
       throw error;
@@ -601,9 +601,15 @@ export function createMetadataService(api, { supplierProvider } = {}) {
         saved: metadata.getFinancePlan({ topicId, principalId }, assertCurrent)
       }));
     },
+    financePlanBills({ topicId, linkedIds }, runtime) {
+      return withFinancePlan(runtime, (metadata, _principalId, assertCurrent) => metadata.listFinancePlanBills({
+        topicId, linkedIds, timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
+      }, assertCurrent));
+    },
     financePlanSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveFinancePlan({
-        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input,
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }, assertCurrent));
     },
     supplierOutboundInspect(input, runtime) {

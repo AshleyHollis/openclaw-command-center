@@ -6,6 +6,7 @@ import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
 import { mountFinancePlanControls } from './finance-plan-controls.mjs';
+import { mountFinanceBillControls } from './finance-bill-controls.mjs';
 
 /** Keep entered assumptions for each Topic during the current authorized UI activation. */
 export function createFinancePlanDrafts(host) {
@@ -165,8 +166,9 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     return name && amounts.every(Number.isSafeInteger) && amounts[0] > 0
       ? { name, targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
   }
-  const capture = cash => ({ goal: goalInputs.map(input => input.value), cash });
+  const capture = cash => ({ goal: goalInputs.map(input => input.value), cash, linkedBills: billControls?.links() ?? [] });
   let planControls;
+  let billControls;
   const updatePlan = cash => {
     if (planControls) planControls.edited();
     else plan?.update(capture(cash));
@@ -174,16 +176,19 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal,
     draft: plan?.draft?.cash, updateDraft: updatePlan });
   if (Number.isSafeInteger(topicRevision)) {
+    billControls = mountFinanceBillControls(doc, { host, signal, topicId: context.props.topicId, draft: plan?.draft,
+      onChange: () => updatePlan(cashPanel.readDraft()), project: cashPanel.setBillProjection });
     planControls = mountFinancePlanControls(doc, { host, signal, topicId: context.props.topicId, topicRevision, draft: plan?.draft,
       capture: () => capture(cashPanel.readDraft()),
       apply(draft) {
         goalInputs.forEach((input, index) => { input.value = draft.goal[index]; });
         cashPanel.setDraft(draft.cash);
+        billControls.apply(draft.linkedBills);
         render();
       },
       remember: draft => plan?.update(draft)
     });
-    cashPanel.placePlanActions(planControls.area);
+    cashPanel.placePlanActions(billControls.area, planControls.area);
   }
   const savings = mountSavingsComparisonPanel(doc, { host, signal });
 
@@ -341,6 +346,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const unsubscribe = host.subscribe(() => {
     planControls?.connectionChanged();
     if (host.connection.connected && host.connection.canRead) return;
+    billControls?.disconnect();
     clearStatement();
     candidates = [];
     attachments.replaceChildren();

@@ -34,6 +34,7 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   const confirmedStatus = node('p');
   confirmedStatus.hidden = true;
   let purchases = [];
+  let sourceBills = { included: [], unavailable: [], preview: null };
   const add = node('button', 'Add a bill or commitment');
   add.type = 'button';
   const bills = [];
@@ -115,6 +116,8 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
     const expectedBills = [];
     const upperBills = [];
     const unresolved = [];
+    const entered = new Set();
+    const billKey = (title, payment) => JSON.stringify([title.trim().replace(/\s+/gu, ' ').toLowerCase(), payment.date, payment.cents]);
     for (const { name, cost, ceiling, date, annual } of bills) {
       const label = name.input.value.trim() || 'Unnamed commitment';
       const cents = amount(cost.input);
@@ -126,17 +129,46 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
       }
       expectedBills.push({ cents, date: due, annual: annual.input.checked });
       upperBills.push({ cents: upper, date: due, annual: annual.input.checked });
+      entered.add(billKey(label, { cents, date: due }));
     }
     for (const { title, cents, paymentOn } of purchases) {
       if (paymentOn < start) { unresolved.push(`${title} · planned date is before the projection start`); continue; }
       const commitment = { cents, date: paymentOn };
       expectedBills.push(commitment);
       upperBills.push(commitment);
+      entered.add(billKey(title, commitment));
+    }
+    const billPayment = bill => ({ cents: bill.cents, date: bill.dueOn < start ? start : bill.dueOn });
+    const overlapping = [];
+    for (const bill of sourceBills.included) {
+      const payment = billPayment(bill);
+      if (entered.has(billKey(bill.title, payment))) { overlapping.push(bill.title); continue; }
+      expectedBills.push(payment);
+      upperBills.push(payment);
     }
     const inputs = { asOf: start, cashCents, monthlyCashCents, goal };
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
     const rows = [describe('Expected plan', expected, upper, goal)];
+    if (sourceBills.preview && sourceBills.preview.dueOn <= expected.horizon) {
+      const bill = sourceBills.preview;
+      const payment = billPayment(bill);
+      if (entered.has(billKey(bill.title, payment))) overlapping.push(bill.title);
+      else rows.push(describe(`Include ${bill.title}`, projectFinanceCash({ ...inputs, bills: [...expectedBills, payment] }),
+        projectFinanceCash({ ...inputs, bills: [...upperBills, payment] }), goal));
+    }
+    if (overlapping.length) rows.push(node('p', `These bills match commitments already counted by title, amount and date · ${overlapping.join(', ')}`));
+    if ([...sourceBills.included, sourceBills.preview].some(bill => bill && bill.dueOn < start)) {
+      rows.push(node('p', 'Overdue linked bills are projected on the start date.'));
+    }
+    if ([...sourceBills.included, sourceBills.preview].some(bill => bill && bill.dueOn > expected.horizon)) {
+      rows.push(node('p', 'A linked bill falls outside the projection horizon.'));
+    }
+    if (sourceBills.unavailable.length) {
+      const list = node('ul');
+      list.append(...sourceBills.unavailable.map(label => node('li', label)));
+      rows.push(node('p', 'Linked bills excluded from the projection'), list);
+    }
     const cost = amount(purchase.input);
     if (Number.isSafeInteger(cost) && cost > 0) {
       for (const [label, date] of [['Buy now', start], ['Buy later', later.input.value]]) {
@@ -210,7 +242,8 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   setDraft(draft);
   return {
     panel, render, readDraft, setDraft, focus: () => heading.focus(),
-    placePlanActions(actions) { compareHeading.before(actions); },
+    placePlanActions(...actions) { compareHeading.before(...actions); },
+    setBillProjection(next) { sourceBills = next; render(); },
     clearDraft() {
       purchase.input.value = later.input.value = '';
       setDraft();

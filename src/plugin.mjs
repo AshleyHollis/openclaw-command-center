@@ -121,6 +121,7 @@ export default definePluginEntry({
         if (property === 'dashboardGet') return (input, runtime) => service.dashboardGet(input, runtime);
         if (property === 'supplierOutboundInspect') return (input, runtime) => service.supplierOutboundInspect(input, runtime);
         if (property === 'financePlanGet') return (input, runtime) => service.financePlanGet(input, runtime);
+        if (property === 'financePlanBills') return (input, runtime) => service.financePlanBills(input, runtime);
         if (property === 'financePlanSave') return (input, runtime) => service.financePlanSave(input, runtime);
         if (property === 'supplierOutboundPurchases') return (input, runtime) => service.supplierOutboundPurchases(input, runtime);
         if (property === 'supplierOutboundReview') return (input, runtime) => service.supplierOutboundReview(input, runtime);

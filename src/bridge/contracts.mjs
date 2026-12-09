@@ -39,6 +39,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.dashboard.get',
   'command-center.v1.supplier-outbound.inspect',
   'command-center.v1.finance-plan.get',
+  'command-center.v1.finance-plan.bills',
   'command-center.v1.supplier-outbound.purchases',
   'command-center.v1.supplier-outbound.review',
   'command-center.v1.open-loops.list',
@@ -138,7 +139,7 @@ export const ADMIN_METHODS = Object.freeze([
 const common = ['schemaVersion'];
 const stringFields = new Set(['topicId', 'referenceId', 'sourceReferenceId', 'sessionReferenceId', 'scheduleReferenceId', 'path', 'notePath', 'sourcePath', 'newPath', 'destinationPath', 'text', 'content', 'expectedConfigRevision', 'expectedSourceRevision', 'logicalOperationId', 'structuralChangeId', 'message', 'attentionId', 'episodeId', 'activityId', 'actionId', 'approvalId', 'query', 'operation', 'cursor', 'sourceCapabilityId', 'stableSubjectId', 'name', 'paraCategory', 'previewDigest', 'digest', 'kind', 'replacementLocator', 'sessionKey', 'sessionId', 'loopId', 'clarificationObservationId', 'processorVersion', 'reviewAt', 'plannedAt', 'dueAt', 'dueDate', 'dueTimeZone', 'decidedAt', 'baselineThrough', 'rationale', 'currency', 'chosenOption', 'captureId', 'capturedAt', 'title', 'editionId', 'routineId', 'occurrenceDate', 'until']);
 const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview', 'authoritativeSession', 'authorization', 'checkpoint', 'window', 'requirement', 'reconciliation', 'correction', 'replacement', 'fulfilment', 'activation', 'stage', 'conflict']);
-const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
+const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
   if (field === 'action' && method === 'command-center.v1.supplier-outbound.act') return { type: 'string', enum: ['send', 'reconcile'] };
@@ -180,6 +181,13 @@ function actionResultSchema(method) {
     const revision = { type: 'integer', minimum: 1 };
     const string = { type: 'string' };
     const integer = { type: 'integer' };
+    const nullableString = { type: ['string', 'null'] };
+    if (method.endsWith('.bills')) return { type: 'object', additionalProperties: false, properties: {
+      truncated: { type: 'boolean' }, bills: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        id: string, topicId: string, topicName: string, title: string, revision,
+        status: string, dueOn: nullableString, cents: { type: ['integer', 'null'] }, observationId: nullableString
+      }, required: ['id', 'topicId', 'topicName', 'title', 'revision', 'status', 'dueOn', 'cents', 'observationId'] } }
+    }, required: ['bills', 'truncated'] };
     if (method.endsWith('.save')) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
     const plan = { type: 'object', additionalProperties: false, properties: {
@@ -189,7 +197,9 @@ function actionResultSchema(method) {
       }, required: ['name', 'targetCents', 'savedCents', 'monthlyCents'] },
       commitments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
         name: string, cents: integer, upperCents: { type: ['integer', 'null'] }, dueOn: { type: ['string', 'null'] }, annual: { type: 'boolean' }
-      }, required: ['name', 'cents', 'upperCents', 'dueOn', 'annual'] } }
+      }, required: ['name', 'cents', 'upperCents', 'dueOn', 'annual'] } },
+      linkedBills: { type: 'array', items: { type: 'object', additionalProperties: false,
+        properties: { id: string, revision, dueOn: string }, required: ['id', 'revision', 'dueOn'] } }
     }, required: ['start', 'availableCents', 'monthlyCents', 'goal', 'commitments'] };
     return { type: 'object', additionalProperties: false, properties: {
       saved: { type: ['object', 'null'], additionalProperties: false, properties: { revision, updatedAt: string, plan }, required: ['revision', 'updatedAt', 'plan'] }
@@ -469,6 +479,7 @@ function actionResultSchema(method) {
 const required = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
   'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
@@ -568,6 +579,7 @@ const required = Object.freeze({
 const fields = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
   'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],

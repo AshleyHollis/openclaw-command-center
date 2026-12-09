@@ -225,6 +225,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
   'command-center.v1.supplier-outbound.inspect': (service, params, runtime) => service.supplierOutboundInspect(params, runtime),
   'command-center.v1.finance-plan.get': (service, params, runtime) => service.financePlanGet(params, runtime),
+  'command-center.v1.finance-plan.bills': (service, params, runtime) => service.financePlanBills(params, runtime),
   'command-center.v1.finance-plan.save': (service, params, runtime) => service.financePlanSave(params, runtime),
   'command-center.v1.supplier-outbound.purchases': (service, params, runtime) => service.supplierOutboundPurchases(params, runtime),
   'command-center.v1.supplier-outbound.review': (service, params, runtime) => service.supplierOutboundReview(params, runtime),

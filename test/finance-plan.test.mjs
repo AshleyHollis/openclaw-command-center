@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { seedFinanceBill } from './support/finance-bill-fixture.mjs';
 
 test('Cash Plan commits one private revision and exact receipt in SQLite', async () => {
   const stateDir = await mkdtemp(path.join(tmpdir(), 'cc-cash-plan-'));
@@ -73,6 +74,60 @@ test('Cash Plan commits one private revision and exact receipt in SQLite', async
       assert.equal(store.saveFinancePlan(interrupted, current).revision, 3);
       assert.equal(store.getFinancePlan(owner, current).plan.monthlyCents, 55_000);
     } finally { editor.close(); }
+  } finally {
+    store.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('links only exact eligible bill revisions and rereads settlement across Topics', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'cc-linked-bill-'));
+  const store = openCommandCenterMetadataService({ stateDir });
+  const current = () => {};
+  try {
+    const owner = { topicId: 'fictional-finances', principalId: 'fictional-owner', timeZone: 'Australia/Brisbane' };
+    const topic = store.createTopic({ topicId: owner.topicId, paraCategory: 'area', lifecycle: 'active' });
+    const source = store.createTopic({ topicId: 'fictional-home', paraCategory: 'area', lifecycle: 'active' });
+    const first = seedFinanceBill(store, { topicId: source.topicId });
+    const withoutDate = seedFinanceBill(store, { topicId: source.topicId, dueAt: undefined });
+    const foreign = seedFinanceBill(store, { topicId: source.topicId, currency: 'USD' });
+    const staleEvidence = seedFinanceBill(store, { topicId: source.topicId, historicalBaseline: true });
+    const read = linkedIds => store.listFinancePlanBills({ ...owner, linkedIds }, current).bills;
+    const list = new Map(read([]).map(bill => [bill.id, bill]));
+    assert.deepEqual([list.get(first.loop.loopId).dueOn, list.get(first.loop.loopId).status], ['2026-11-22', 'available']);
+    assert.equal(list.get(first.loop.loopId).topicId, source.topicId);
+    assert.equal(list.get(withoutDate.loop.loopId).status, 'missing-terms');
+    assert.equal(list.get(foreign.loop.loopId).status, 'missing-terms');
+    assert.equal(list.get(staleEvidence.loop.loopId).status, 'missing-evidence');
+    const link = { id: first.loop.loopId, revision: first.loop.revision, dueOn: '2026-11-22' };
+    const save = { ...owner, logicalOperationId: randomUUID(), expectedRevision: 0, expectedTopicRevision: topic.revision, input: {
+      start: '2026-10-20', availableCents: 100_000, monthlyCents: 50_000, goal: null, commitments: [], linkedBills: [link]
+    } };
+    assert.throws(() => store.saveFinancePlan({ ...save, input: { ...save.input, linkedBills: [{ ...link, dueOn: '2026-11-21' }] } }, current), { code: 'not-applied' });
+    assert.throws(() => store.saveFinancePlan({ ...save, input: { ...save.input, linkedBills: [link, link] } }, current), { code: 'invalid-request' });
+    assert.equal(store.saveFinancePlan(save, current).revision, 1);
+    assert.deepEqual(store.getFinancePlan(owner, current).plan.linkedBills, [link]);
+    const corrected = store.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: randomUUID(), loopId: first.loop.loopId,
+      expectedRevision: first.loop.revision, decision: 'correct-date', dueDate: '2026-11-25', dueTimeZone: 'Australia/Brisbane',
+      actorId: owner.principalId, rationale: 'A revised fictional invoice changed the calendar due date.',
+      updatedAt: '2026-10-20T03:00:00.000Z' });
+    const revised = read([link.id]).find(bill => bill.id === link.id);
+    assert.equal(revised.status, 'available');
+    assert.equal(revised.dueOn, '2026-11-25');
+    assert.equal(revised.revision, corrected.loop.revision);
+    assert.throws(() => store.saveFinancePlan({ ...save, principalId: 'fictional-other', logicalOperationId: randomUUID() }, current), { code: 'not-applied' });
+    assert.equal(store.saveFinancePlan({ ...save, expectedRevision: 1, logicalOperationId: randomUUID() }, current).revision, 2);
+    const currentLink = { id: link.id, dueOn: revised.dueOn, revision: revised.revision };
+    assert.equal(store.saveFinancePlan({ ...save, expectedRevision: 2, logicalOperationId: randomUUID(),
+      input: { ...save.input, linkedBills: [currentLink] } }, current).revision, 3);
+    store.recordOpenLoopPaymentStatus({ schemaVersion: 1, logicalOperationId: randomUUID(), loopId: first.loop.loopId,
+      expectedRevision: revised.revision, paymentState: 'paid', actorId: owner.principalId,
+      rationale: 'Fictional paid receipt reviewed.', updatedAt: '2026-10-20T04:00:00.000Z' });
+    assert.equal(read([]).some(bill => bill.id === link.id), false);
+    assert.equal(read([link.id]).find(bill => bill.id === link.id).status, 'closed');
+    assert.equal(store.saveFinancePlan({ ...save, expectedRevision: 3, logicalOperationId: randomUUID(),
+      input: { ...save.input, linkedBills: [currentLink] } }, current).revision, 4);
+    assert.throws(() => store.saveFinancePlan({ ...save, principalId: 'fictional-other', logicalOperationId: randomUUID() }, current), { code: 'not-applied' });
   } finally {
     store.close();
     await rm(stateDir, { recursive: true, force: true });

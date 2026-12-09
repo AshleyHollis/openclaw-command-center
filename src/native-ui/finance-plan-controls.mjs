@@ -4,6 +4,7 @@ function fromPlan(plan) {
   const { goal, commitments } = plan;
   return {
     goal: goal ? [goal.name, major(goal.targetCents), major(goal.savedCents), major(goal.monthlyCents)] : ['', '', '', ''],
+    linkedBills: plan.linkedBills ?? [],
     cash: { start: plan.start, available: major(plan.availableCents), monthly: major(plan.monthlyCents),
       bills: commitments.map(item => ({ name: item.name, cost: major(item.cents),
         ceiling: item.upperCents === null ? '' : major(item.upperCents), date: item.dueOn ?? '', annual: item.annual })) }
@@ -25,6 +26,7 @@ function toPlan(draft) {
   return {
     start: draft.cash.start, availableCents: cents(draft.cash.available), monthlyCents: cents(draft.cash.monthly),
     goal: draft.goal.some(Boolean) ? { name, targetCents: cents(target), savedCents: cents(saved), monthlyCents: cents(monthly) } : null,
+    ...(draft.linkedBills?.length ? { linkedBills: draft.linkedBills } : {}),
     commitments: draft.cash.bills.map(item => ({ name: item.name, cents: cents(item.cost),
       upperCents: item.ceiling ? cents(item.ceiling) : null, dueOn: item.date || null, annual: item.annual }))
   };
@@ -120,7 +122,7 @@ export function mountFinancePlanControls(doc, { host, signal, topicId, topicRevi
       say(dirty ? 'Cash Plan saved. New edits are still unsaved.' : 'Cash Plan saved.');
     } catch (error) {
       if (!own(run)) return;
-      if (['conflict', 'invalid-request', 'not-found', 'unauthenticated', 'capability-unavailable'].includes(error.code)) {
+      if (['conflict', 'invalid-request', 'not-found', 'not-applied', 'unauthenticated', 'capability-unavailable'].includes(error.code)) {
         // The exact command was rejected before commit.
         if (error.code === 'conflict') current = null;
         pending = undefined;
