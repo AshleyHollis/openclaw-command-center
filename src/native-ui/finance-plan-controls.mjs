@@ -33,6 +33,7 @@ function toPlan(draft) {
 /** Read the saved plan and confirm only explicit saves of the current expected assumptions. */
 export function mountFinancePlanControls(doc, { host, signal, topicId, topicRevision, draft, capture, apply, remember }) {
   const area = doc.createElement('div');
+  area.className = 'cc-finance-plan-actions';
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   const save = doc.createElement('button');

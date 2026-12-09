@@ -72,7 +72,7 @@ A comparison of category spending through equivalent days in the current and rec
 An estimate of future cash available after expected income and commitments. A what-if scenario shows how a contemplated change would affect cash and Savings Goals.
 
 **Cash Plan**:
-A Topic owner's saved assumptions for a Cash Projection, including available cash, monthly cash after regular costs, a Savings Goal, and additional planned commitments.
+An operator's saved assumptions for a Topic's Cash Projection, including available cash, monthly cash after regular costs, a Savings Goal, and additional planned commitments.
 
 **Savings Goal**:
 A future expense or project that the user is setting money aside for and tracking progress toward funding.

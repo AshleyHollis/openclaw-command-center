@@ -91,6 +91,8 @@
 .cc-finance-cash label { display: inline-grid; gap: .25rem; margin: .25rem .75rem .25rem 0; }
 .cc-finance-cash fieldset { min-inline-size: 0; margin-block: .75rem; }
 .cc-finance-cash button { min-block-size: 2.75rem; }
+.cc-finance-plan-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.cc-finance-plan-actions > p { inline-size: 100%; margin-block: .5rem 0; }
 .cc-finance-cash [role="status"] { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 .cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }

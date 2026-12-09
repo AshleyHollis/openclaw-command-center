@@ -294,7 +294,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           if (!scopes.includes('operator.admin') && !scopes.includes(write ? 'operator.write' : 'operator.read')) {
             throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Cash Plan.');
           }
-          runtime = { financePlanAuthority: captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization }) };
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId !== authenticatedOperatorId) {
+            throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
+          }
+          runtime = { financePlanAuthority: authority };
         }
         if (method.startsWith('command-center.v1.supplier-outbound.')) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });

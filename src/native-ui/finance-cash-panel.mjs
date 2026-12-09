@@ -189,8 +189,9 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   panel.className = 'cc-finance-cash';
   const heading = node('h2', 'Cash projection');
   heading.tabIndex = -1;
+  const compareHeading = node('h3', 'Compare an optional purchase');
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
-    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, add, node('h3', 'Compare an optional purchase'), purchaseStatus, purchaseSource, purchase.label, later.label, result);
+    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, add, compareHeading, purchaseStatus, purchaseSource, purchase.label, later.label, result);
   panel.addEventListener('input', event => {
     if (event.target === purchase.input || event.target === later.input) render();
     else update();
@@ -209,6 +210,7 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   setDraft(draft);
   return {
     panel, render, readDraft, setDraft, focus: () => heading.focus(),
+    placePlanActions(actions) { compareHeading.before(actions); },
     clearDraft() {
       purchase.input.value = later.input.value = '';
       setDraft();

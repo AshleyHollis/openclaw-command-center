@@ -183,6 +183,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       },
       remember: draft => plan?.update(draft)
     });
+    cashPanel.placePlanActions(planControls.area);
   }
   const savings = mountSavingsComparisonPanel(doc, { host, signal });
 
@@ -357,8 +358,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel,
-    ...(planControls ? [planControls.area] : []), result, sourceLink, savings);
+    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink, savings);
   container.replaceChildren(page);
   void host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId: context.props.topicId }).then(response => {
     const result = response?.result ?? response;

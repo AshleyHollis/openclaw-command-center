@@ -214,6 +214,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Reload saved Cash Plan', exact: true }).click();
     await page.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Available cash (AUD)', { exact: true }).inputValue(), '1200.00');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     assert.equal(sent.length, 2);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Request type').selectOption('appointment-call');
