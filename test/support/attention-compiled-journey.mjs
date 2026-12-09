@@ -405,7 +405,7 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
         if (!notificationTarget) {
           await exactCard.getByRole('button', { name: 'Open in Workboard', exact: true }).click();
           await page.waitForFunction(cardId => new URL(location.href).searchParams.get('p.cardId') === cardId, first.binding.cardId);
-          await page.locator('#workboard-card-detail-drawer').getByRole('heading', { name: obligation.title, exact: true }).waitFor();
+          await page.locator('#workboard-card-detail-drawer').getByText(obligation.title, { exact: true }).waitFor({ timeout: 30_000 });
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
           await exactCard.getByRole('button', { name: 'Handled', exact: true }).waitFor();
           milestones.push('installed-exact-native-card-and-return');
@@ -523,7 +523,22 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
         currency: 'AUD', invoiceId: 'BILL-102', predecessor: { loopId: first.loopId, observationId: firstAccepted.observation.observationId, explanation: 'Separately requested fictional BILL-102 follows BILL-100.' } } };
       await cli(plan('fictional-message-102', 'v1', 'Bills/BILL-102.md', secondRevision, secondObligation));
       const secondAccepted = inspectAccepted('fictional-message-102', 'v1', 'BILL-102');
-      const second = await rpc('command-center.v1.bill-actions.admit', { ...firstIntent, loopId: secondAccepted.loop.loopId, logicalOperationId: randomUUID() });
+      const secondLoopId = secondAccepted.loop.loopId;
+      const secondPreview = await read(secondLoopId);
+      assert.equal(secondPreview.loopId, secondLoopId);
+      assert.equal(secondPreview.admissionAvailable, true);
+      assert.equal(secondPreview.source.path, 'Bills/BILL-102.md');
+      assert.equal(secondPreview.source.revision, secondRevision);
+      assert.match(secondPreview.previewDigest, /^[a-f0-9]{64}$/u);
+      if (firstIntent.previewDigest) {
+        assert.notEqual(secondPreview.previewDigest, firstIntent.previewDigest);
+        await assert.rejects(rpc('command-center.v1.bill-actions.admit', {
+          ...firstIntent, loopId: secondLoopId, logicalOperationId: randomUUID()
+        }), /accepted bill source changed/iu);
+      }
+      const second = await rpc('command-center.v1.bill-actions.admit', {
+        ...firstIntent, loopId: secondLoopId, logicalOperationId: randomUUID(), previewDigest: secondPreview.previewDigest
+      });
       assert.notEqual(second.binding.cardId, first.binding.cardId);
       assert.equal(second.predecessor.loopId, first.loopId); assert.equal(second.predecessor.native.status, 'done');
       assert.equal((await nativeCard(second)).status, 'todo');

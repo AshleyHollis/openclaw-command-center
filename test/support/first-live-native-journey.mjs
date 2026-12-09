@@ -218,8 +218,22 @@ export async function seedNativeExistingTopic({ world, host, signal, catalog = f
   const sessionKey = `agent:main:command-center:acceptance-native:${topicId}`;
   // Fixture setup uses the real Session owner, not a fabricated catalog row or
   // the deferred Topic-provisioning/legacy authoritativeSession escape hatch.
-  const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-    method: 'sessions.create', params: { agentId: 'main', key: sessionKey, label: name }, scopes: ['operator.read', 'operator.write'], signal });
+  let response;
+  let creationError;
+  await waitForConsecutiveReadiness(async (probeSignal) => {
+    try {
+      response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+        method: 'sessions.create', params: { agentId: 'main', key: sessionKey, label: name },
+        scopes: ['operator.read', 'operator.write'], signal: probeSignal });
+    } catch (error) {
+      // The Gateway refuses this request before dispatch while startup owns
+      // admission. Any other outcome may have reached the Session owner.
+      if (error.message === 'Authenticated sessions.create failed: UNAVAILABLE (sessions.create unavailable during gateway startup)') return false;
+      creationError = error;
+    }
+    return true;
+  }, host.earlyExit, { required: 1, deadlineMs: 60_000, delayMs: 250, signal });
+  if (creationError) throw creationError;
   const created = response?.result ?? response;
   assert.equal(created?.key, sessionKey);
   assert.equal(typeof created?.sessionId, 'string');
@@ -1313,17 +1327,19 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.ok(fixtureTopic?.usable, 'The Notes workspace must start from a usable existing Topic.');
       const planned = { path: 'Z Projects/Alpha/Planning/Plan.md',
         text: await readFile(path.join(fixture.folder, 'Z Projects', 'Alpha', 'Planning', 'Plan.md'), 'utf8') };
-      const catalogPages = await readNativeCatalogPagesToPath({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-        topicId: fixture.topicId, path: planned.path, signal });
       await retainNativeJourneyStage('open-topic-notes');
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
       await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
       const workspace = nativePage.locator('[data-topic-notes-workspace]');
-      const filter = workspace.getByRole('searchbox', { name: 'Filter filenames', exact: true });
-      await workspace.getByText(nativeCatalogPageText(catalogPages[0]), { exact: true }).waitFor({ timeout: 30_000 });
-      await workspace.getByText(`${catalogPages[0].notes.length} Topic files available.`, { exact: true }).waitFor({ timeout: 30_000 });
+      const nativeFilter = workspace.getByRole('searchbox', { name: 'Filter files by name or path', exact: true });
+      const legacyFilter = workspace.getByRole('searchbox', { name: 'Filter filenames', exact: true });
+      const filter = nativeFilter.or(legacyFilter);
+      await filter.waitFor({ state: 'visible', timeout: 30_000 });
+      const usesNativeExplorer = await nativeFilter.isVisible();
       await retainNativeJourneyStage('read-overview');
-      await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).press('Enter');
+      await filter.fill(fixture.notePath);
+      const overviewName = usesNativeExplorer ? fixture.notePath : 'Read ' + fixture.notePath;
+      await workspace.getByRole('button', { name: overviewName, exact: true }).press('Enter');
       const noteContent = nativePage.getByRole('region', { name: 'Note content', exact: true });
       await assertNativeFormattedNote(noteContent, fixture);
       await retainNativeJourneyStage('copy-exact-note-citation');
@@ -1361,11 +1377,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(browserNote?.input.path, fixture.notePath);
       assert.equal(browserNote?.value.sourceReference?.topicId, fixture.topicId);
       await retainNativeJourneyStage('filename-filter');
-      const plannedPage = await openNativeCatalogPageForPath({ workspace, pages: catalogPages, path: planned.path });
-      await filter.fill('Plan.md');
-      const plannedMatches = plannedPage.notes.filter(note => note.path.toLocaleLowerCase().includes('plan.md')).length;
-      await workspace.getByText(`${plannedMatches} of ${plannedPage.notes.length} Topic files match “Plan.md”.`, { exact: true }).waitFor({ timeout: 30_000 });
-      const plannedButton = workspace.getByRole('button', { name: `Read ${planned.path}`, exact: true });
+      await filter.fill(planned.path);
+      const plannedButton = workspace.getByRole('button', { name: usesNativeExplorer ? 'Plan.md' : `Read ${planned.path}`, exact: true });
       await tabTo(plannedButton);
       await plannedButton.press('Enter');
       await assertNativeFormattedNote(noteContent, { noteText: planned.text });
@@ -1378,7 +1391,11 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
       await retainNativeJourneyStage('promote-and-swap-pane');
-      await verifyNativeTopicNotesPane({ page, fixture,
+      await chatPane.locator('.sidebar-region__panels-toggle').getByRole('button', { name: 'Panels', exact: true }).click({ timeout: 30_000 });
+      await page.locator('.side-panel-launcher:visible').getByRole('button').filter({
+        has: page.getByText('Topic Files', { exact: true }).and(page.locator('.side-panel-type-option__label'))
+      }).click({ timeout: 30_000 });
+      await verifyNativeTopicNotesPane({ page, fixture, docked: true,
         onStage: stage => retainNativeJourneyStage(`pane:${stage}`),
         onPromoted: async () => await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440')
       });
