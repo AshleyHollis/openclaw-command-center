@@ -61,6 +61,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   const lifetime = new AbortController();
   const signal = AbortSignal.any([context.signal, lifetime.signal]);
   const sources = [];
+  const classifications = new Map();
   let candidates = [];
   let statement;
   let view;
@@ -119,6 +120,59 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   const attachmentLabel = element('label', 'Verified CSV attachment');
   attachmentLabel.append(attachments);
   const imported = element('ul');
+  const review = element('fieldset');
+  review.hidden = true;
+  const groups = element('select');
+  const groupLabel = element('label', 'Transaction group');
+  groups.setAttribute('aria-label', 'Transaction group');
+  groupLabel.append(groups);
+  const kinds = element('select');
+  const kindLabel = element('label', 'Classification');
+  kinds.setAttribute('aria-label', 'Classification');
+  kindLabel.append(kinds);
+  const category = field('text', 'Spending category');
+  const reviewStatus = element('p');
+  reviewStatus.setAttribute('role', 'status');
+  const groupKey = row => JSON.stringify([row.accountId, row.description, row.direction ?? (row.amountCents < 0 ? 'debit' : 'credit')]);
+  const option = (value, label) => {
+    const entry = element('option', label);
+    entry.value = value;
+    return entry;
+  };
+  function updateClassificationFields() {
+    const [, , direction] = JSON.parse(groups.value);
+    const kind = direction === 'debit' ? 'expense' : 'refund';
+    kinds.replaceChildren(option('unclassified', 'Needs review'), option(kind, direction === 'debit' ? 'Expense' : 'Refund'), option('other', 'Exclude'));
+    const saved = classifications.get(groups.value);
+    kinds.value = saved?.kind ?? 'unclassified';
+    category.input.value = saved?.category ?? '';
+    category.input.disabled = ['other', 'unclassified'].includes(kinds.value);
+  }
+  function refreshGroups() {
+    const selected = groups.value;
+    const keys = new Set(sources.flatMap(source => source.records.filter(row => row.kind === 'unclassified').map(groupKey)));
+    for (const key of classifications.keys()) if (!keys.has(key)) classifications.delete(key);
+    groups.replaceChildren(...[...keys].sort().map(key => {
+      const [account, description, direction] = JSON.parse(key);
+      return option(key, `${description} · ${account} · ${direction}${classifications.has(key) ? ' · reviewed' : ''}`);
+    }));
+    review.hidden = keys.size === 0;
+    if (!keys.size) return;
+    if (keys.has(selected)) groups.value = selected;
+    updateClassificationFields();
+  }
+  const classify = element('button', 'Apply classification');
+  classify.type = 'button';
+  listen(groups, 'change', updateClassificationFields);
+  listen(kinds, 'change', () => { category.input.disabled = ['other', 'unclassified'].includes(kinds.value); });
+  listen(classify, 'click', () => {
+    if (kinds.value === 'unclassified') classifications.delete(groups.value);
+    else classifications.set(groups.value, { kind: kinds.value, category: category.input.disabled ? '' : category.input.value.trim() });
+    reviewStatus.textContent = 'Classification updated.';
+    refreshGroups();
+    render();
+  });
+  review.append(element('legend', 'Review transactions'), groupLabel, kindLabel, category.label, classify, reviewStatus);
   const coverages = element('fieldset');
   coverages.hidden = true;
   const result = element('div');
@@ -140,8 +194,30 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   }
   function discardSources() {
     sources.length = 0;
+    classifications.clear();
+    reviewStatus.textContent = '';
+    refreshGroups();
     imported.replaceChildren();
     clearReport();
+  }
+  function renderSources() {
+    imported.replaceChildren(...sources.map(source => {
+      const summary = source.locator.name + ' · ' + source.accounts.map(account =>
+        `${account.accountId} ${account.coverage[0].from} to ${account.coverage[0].through}`).join(', ');
+      const item = element('li', summary);
+      const remove = element('button', 'Remove statement');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `Remove statement ${summary}`);
+      remove.addEventListener('click', () => {
+        sources.splice(sources.indexOf(source), 1);
+        renderSources();
+        refreshGroups();
+        render();
+        (imported.querySelector('button') ?? record.input).focus();
+      });
+      item.append(' ', remove);
+      return item;
+    }));
   }
   async function requireCurrentStore() {
     if (sameScope(knowledgeScope, await scope())) return;
@@ -154,7 +230,11 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     clearReport();
     if (!through.input.value || !sources.length) return;
     const cut = through.input.value;
-    const spending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources });
+    const reviewed = sources.map(source => ({ ...source, records: source.records.map(row => {
+      const classification = row.kind === 'unclassified' && classifications.get(groupKey(row));
+      return classification ? { ...row, ...classification } : row;
+    }) }));
+    const spending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
     const amounts = [target, saved, monthly].map(({ input }) => input.value && input.validity.valid ? Math.round(input.valueAsNumber * 100) : NaN);
     const goalReport = goal.input.value.trim() && amounts.every(Number.isSafeInteger) && amounts[0] > 0
       ? { name: goal.input.value.trim(), targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
@@ -208,29 +288,38 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     if (version !== selectionVersion) return;
     if (!records.length) throw new Error('The export contains no transactions.');
     const windows = [...new Set(records.map(row => row.accountId))].map(accountId => {
-      const from = field('date', `${accountId} statement from`);
-      const end = field('date', `${accountId} statement through`);
-      return { accountId, from, end };
+      const account = accountId === null ? field('text', 'ANZ account label') : null;
+      const prefix = accountId ? `${accountId} statement` : 'Statement';
+      const from = field('date', `${prefix} from`);
+      const end = field('date', `${prefix} through`);
+      return { accountId, account, from, end };
     });
-    coverages.replaceChildren(element('legend', 'Statement coverage'), ...windows.flatMap(({ from, end }) => [from.label, end.label]), add);
+    coverages.replaceChildren(element('legend', 'Statement coverage'), ...windows.flatMap(({ account, from, end }) =>
+      account ? [account.label, from.label, end.label] : [from.label, end.label]), add);
     statement = { locator, records, windows };
     coverages.hidden = false;
-    status.textContent = 'Enter the coverage printed on the statement for each account.';
+    status.textContent = records[0].format === 'anz'
+      ? 'Use the same account label for exports from the same account. Enter the full date range you exported.'
+      : 'Enter the coverage printed on the statement for each account.';
   });
   const add = action('Add statement', () => {
     const { locator, records, windows } = statement;
-    const accounts = windows.map(({ accountId, from, end }) => {
+    const accounts = windows.map(({ accountId, account, from, end }) => {
+      const label = accountId ?? account.input.value.trim();
+      if (!label) throw new Error('Enter an account label for the ANZ export.');
       if (!from.input.value || !end.input.value || end.input.value < from.input.value) throw new Error('Enter a valid statement date range for each account.');
-      return { accountId, coverage: [{ from: from.input.value, through: end.input.value }] };
+      return { accountId: label, coverage: [{ from: from.input.value, through: end.input.value }] };
     });
     const index = sources.findIndex(source => source.locator.id === locator.id && source.locator.path === locator.path);
-    if (index < 0) sources.push({ locator, records, accounts });
-    else sources[index] = { locator, records, accounts };
+    const source = { locator, accounts, records: records[0].format === 'anz' ? records.map(row => ({ ...row, accountId: accounts[0].accountId })) : records };
+    if (index < 0) sources.push(source);
+    else sources[index] = source;
     const latest = accounts.map(account => account.coverage[0].through).sort().at(-1);
     if (!through.input.value) through.input.value = latest;
-    imported.replaceChildren(...sources.map(source => element('li', source.locator.name + ' · ' + source.accounts.map(account => `${account.accountId} ${account.coverage[0].from} to ${account.coverage[0].through}`).join(', '))));
+    renderSources();
     coverages.hidden = true;
     statement = undefined;
+    refreshGroups();
     render();
   });
   const commands = [inspect, read, add];
@@ -258,7 +347,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, result, sourceLink);
+    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, result, sourceLink);
   container.replaceChildren(page);
   return { dispose() { lifetime.abort(); unsubscribe(); clearReport(); page.remove(); } };
 }

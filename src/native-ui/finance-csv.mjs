@@ -45,14 +45,42 @@ function amountInCents(value) {
   return match[1] === '-' ? -cents : cents;
 }
 
+export function parseFinanceDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) throw new TypeError('Expected a calendar date');
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new TypeError('Expected a calendar date');
+  return date;
+}
+
+function anzRecords(rows, sourceReference) {
+  const occurrences = new Map();
+  return rows.map((row, index) => {
+    const [dateText, amountText, rawDescription, ...extra] = row;
+    const parts = /^(\d{2})\/(\d{2})\/(\d{4})$/u.exec(dateText.trim());
+    if (!parts || !amountText?.trim() || !rawDescription?.trim() || extra.some(field => field.trim())) {
+      throw new TypeError(`Invalid ANZ transaction record ${index + 1}`);
+    }
+    const date = `${parts[3]}-${parts[2]}-${parts[1]}`;
+    parseFinanceDate(date);
+    const amountCents = amountInCents(amountText.trim());
+    const identity = JSON.stringify([date, amountCents, rawDescription]);
+    const occurrence = (occurrences.get(identity) ?? 0) + 1;
+    occurrences.set(identity, occurrence);
+    return { id: `anz:${identity}:${occurrence}`, format: 'anz', accountId: null, kind: 'unclassified', date,
+      amountCents, description: rawDescription.trim(), direction: amountCents < 0 ? 'debit' : 'credit',
+      sourceReference: { export: sourceReference, record: index + 1 } };
+  });
+}
+
 const requiredFields = ['transaction_id', 'date', 'account', 'amount', 'description'];
 
-/** Parse a normalized ledger while retaining rows that still need a spending classification. */
+/** Parse an ANZ export or normalized ledger with references to the original rows. */
 export function parseFinanceCsv(text, sourceReference) {
   const [header, ...rows] = parseRows(text);
+  if (header && /^\d{2}\/\d{2}\/\d{4}$/u.test(header[0].trim())) return anzRecords([header, ...rows], sourceReference);
   const names = header?.map(value => value.trim().toLowerCase());
   if (!names || new Set(names).size !== names.length || requiredFields.some(name => !names.includes(name))) {
-    throw new TypeError('CSV must contain transaction_id, date, account, amount and description columns');
+    throw new TypeError('Select a headerless ANZ export or a ledger with transaction_id, date, account, amount and description columns');
   }
   const columns = new Map(names.map((name, index) => [name, index]));
   return rows.map((row, index) => {
@@ -62,9 +90,11 @@ export function parseFinanceCsv(text, sourceReference) {
     const accountId = get('account');
     const kind = get('kind') || 'unclassified';
     if (!id || !accountId || !['expense', 'refund', 'other', 'unclassified'].includes(kind)) throw new TypeError(`Invalid identity or kind in transaction record ${index + 1}`);
+    const date = get('date');
+    parseFinanceDate(date);
     return {
       id, accountId, kind,
-      date: get('date'), amountCents: amountInCents(get('amount')),
+      date, amountCents: amountInCents(get('amount')),
       description: get('description'), category: get('category') || undefined, direction: get('direction') || undefined,
       sourceReference: { export: sourceReference, record: index + 1 }
     };

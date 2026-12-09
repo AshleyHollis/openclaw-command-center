@@ -168,11 +168,10 @@ try {
     throw new Error('Native Finance mount did not appear: ' + body);
   }
   const exportBytes = Buffer.from([
-    'transaction_id,date,account,amount,description,category,kind',
-    'item-0000,2026-10-16,fictional-account,-124.00,Example Supply Co,Household,expense',
-    ...['07','08','09'].map(month => 'prior-' + month + ',2026-' + month + '-14,fictional-account,-83.00,Example Supply Co,Household,expense'),
-    ...['07','08','09','10'].map(month => 'music-' + month + ',2026-' + month + '-08,fictional-account,-30.00,Example Music,Entertainment,expense'),
-    ...Array.from({ length: 1700 }, (_, index) => 'transfer-' + index + ',2026-10-14,fictional-account,1.00,Example transfer,,other')
+    '16/10/2026,-124.00,Example Supply Co,,,,,',
+    ...['07','08','09'].map(month => `14/${month}/2026,-83.00,Example Supply Co,,,,,`),
+    ...['07','08','09','10'].map(month => `08/${month}/2026,-30.00,Example Music,,,,,`),
+    ...Array.from({ length: 1700 }, () => '14/10/2026,1.00,Example transfer,,,,,')
   ].join('\n'));
   const parts = [];
   for (let offset = 0; offset < exportBytes.length; offset += 32_768) {
@@ -188,9 +187,21 @@ try {
   try { await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor({ timeout: 15_000 }); }
   catch { throw new Error('Knowledge picker did not find the CSV: ' + (await page.locator('[data-finance-source-status]').textContent())); }
   await page.getByRole('button', { name: 'Read selected CSV' }).click();
-  await page.getByLabel('fictional-account statement from').fill('2026-07-01');
-  await page.getByLabel('fictional-account statement through').fill('2026-10-20');
+  await page.getByLabel('ANZ account label').fill('fictional-account');
+  await page.getByLabel('Statement from', { exact: true }).fill('2026-07-01');
+  await page.getByLabel('Statement through', { exact: true }).fill('2026-10-20');
   await page.getByRole('button', { name: 'Add statement' }).click();
+  await page.getByText('1708 unclassified transactions are excluded from this comparison.').waitFor();
+  const group = page.getByLabel('Transaction group');
+  for (const [description, classification, category] of [
+    ['Example Supply Co', 'expense', 'Household'], ['Example Music', 'expense', 'Entertainment'], ['Example transfer', 'other', null]
+  ]) {
+    const direction = classification === 'expense' ? 'debit' : 'credit';
+    await group.selectOption({ label: `${description} · fictional-account · ${direction}` });
+    await page.getByLabel('Classification', { exact: true }).selectOption(classification);
+    if (category) await page.getByLabel('Spending category').fill(category);
+    await page.getByRole('button', { name: 'Apply classification' }).click();
+  }
   await page.getByRole('button', { name: /Household.*41\.00/ }).waitFor();
   await page.getByLabel('Savings goal', { exact: true }).fill('Workshop upgrade');
   await page.getByLabel('Target amount (AUD)').fill('6000');
@@ -215,9 +226,14 @@ try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('.cc-finance-topic').screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, animations: 'disabled' });
   }
+  await page.getByRole('button', { name: /^Remove statement fictional-transactions\.csv/ }).click();
+  if (await page.getByRole('button', { name: /Household.*41\.00/ }).count()) throw new Error('Removed statement still contributes spending');
+  await page.getByLabel('Knowledge record ID or link').evaluate(input => {
+    if (input !== document.activeElement) throw new Error('Removing the last source lost focus');
+  });
   await page.getByRole('button', { name: 'Back to Topic' }).click();
   await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
-  console.log('Stock OpenClaw Control UI read a published Knowledge CSV, compared spending, and ran the what-if and source handoff.');
+  console.log('Stock OpenClaw Control UI classified a 1,708-row ANZ export from Knowledge, compared spending, and ran the what-if and source handoff.');
 } catch (error) {
   console.error(String(error.message).replaceAll(credential, '[redacted]'));
   console.error(JSON.stringify({ modelRequests, advertisedKnowledgeTool, seedModelCalls }));

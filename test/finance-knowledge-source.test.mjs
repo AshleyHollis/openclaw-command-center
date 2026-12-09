@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { loadFinanceSpending, readFinanceKnowledgeSource } from '../src/native-ui/finance-knowledge-source.mjs';
+import { loadFinanceSpending, projectFinanceSpending, readFinanceKnowledgeSource } from '../src/native-ui/finance-knowledge-source.mjs';
+import { parseFinanceCsv } from '../src/native-ui/finance-csv.mjs';
 import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
 
 const amountLine = (index) => `example-${index},2026-09-03,fictional-account,-12.34,Café Example,expense\n`;
@@ -65,4 +66,32 @@ test('suggests recent fixed monthly charges and keeps their original evidence', 
   assert.deepEqual(report[0].evidence.map(item => item.sourceReference), ['july', 'aug', 'sept']);
   assert.deepEqual(inferFinanceRecurringCharges(recurring, { through: '2026-10-25' }), []);
   assert.deepEqual(inferFinanceRecurringCharges([...recurring, row('oct', '2026-10-09', 1800)], { through: '2026-10-20' }), []);
+});
+
+test('parses ANZ posting dates and preserves distinct identical transactions and original row references', () => {
+  const line = '09/10/2026,-12.34,"Café Example, North",,,,,';
+  const rows = parseFinanceCsv(`${line}\r\n${line}\r\n10/10/2026,15.00,Example refund,,,,,`, locator);
+  assert.deepEqual(rows.map(row => [row.date, row.amountCents, row.direction]), [
+    ['2026-10-09', -1234, 'debit'], ['2026-10-09', -1234, 'debit'], ['2026-10-10', 1500, 'credit']
+  ]);
+  assert.equal(rows[0].description, 'Café Example, North');
+  assert.notEqual(rows[0].id, rows[1].id);
+  assert.deepEqual(rows[1].sourceReference, { export: locator, record: 2 });
+  assert.ok(rows.every(row => row.accountId === null && row.kind === 'unclassified'));
+  assert.throws(() => parseFinanceCsv('31/09/2026,-12.00,Example,,,,,', locator), /Expected a calendar date/);
+  assert.throws(() => parseFinanceCsv('01/09/2026,-12.00,Example,unexpected', locator), /Invalid ANZ/);
+});
+
+test('deduplicates agreeing ANZ snapshots without collapsing identical postings and rejects incomplete overlap', () => {
+  const line = '09/10/2026,-12.34,Example café,,,,,';
+  const accounts = [{ accountId: 'fictional-account', coverage: [{ from: '2026-07-01', through: '2026-10-20' }] }];
+  const rows = parseFinanceCsv(`${line}\n${line}`, locator).map(row => ({ ...row, accountId: accounts[0].accountId }));
+  const options = { month: '2026-10', through: '2026-10-20' };
+  const report = records => projectFinanceSpending({ ...options, sources: records.map(entries => ({ accounts, records: entries })) });
+  assert.equal(report([rows, rows]).unclassifiedCount, 2);
+  const classified = rows.map(row => ({ ...row, kind: 'expense', category: 'Dining' }));
+  assert.equal(report([classified, classified]).categories[0].currentCents, 2468);
+  assert.equal(report([rows, rows.slice(0, 1)]).status, 'conflict');
+  const normalized = [{ ...rows[0], format: undefined, id: 'fictional-ledger-id' }];
+  assert.equal(report([rows, normalized]).status, 'conflict');
 });

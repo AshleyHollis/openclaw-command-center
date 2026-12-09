@@ -1,13 +1,7 @@
-const isoDate = /^\d{4}-\d{2}-\d{2}$/u;
+import { parseFinanceDate as parseDate } from './finance-csv.mjs';
+
 const isoMonth = /^\d{4}-\d{2}$/u;
 const dateStamp = date => date.toISOString().slice(0, 10);
-
-function parseDate(value) {
-  if (typeof value !== 'string' || !isoDate.test(value)) throw new TypeError('Expected a calendar date');
-  const date = new Date(`${value}T00:00:00Z`);
-  if (!Number.isFinite(date.getTime()) || dateStamp(date) !== value) throw new TypeError('Expected a calendar date');
-  return date;
-}
 
 function comparablePeriod(month, offset, day) {
   const start = new Date(month.getTime());
