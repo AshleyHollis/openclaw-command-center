@@ -146,7 +146,7 @@ function textCompletion({ id, model, text }) {
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.' } = {}) {
+export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult } = {}) {
   const requests = [];
   const recallResults = [];
   const ingress = [];
@@ -307,6 +307,28 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       else { action = 'accounted-receipt'; frames = toolCall({ id, model, name: 'command_center_record_intake_receipt', arguments: { sourceKind: 'email', runId: 'fictional-real-host-resume', checkpoint: 'page-1:fictional-real-host-mixed-message', status: 'healthy-processed', observedAt: '2026-09-22T04:02:00.000Z', lastSuccessfulAt: '2026-09-22T04:02:00.000Z', nextExpectedAt: '2026-09-23T04:02:00.000Z', processedCount: 1, actionableCount: 2, noteCount: 0, scope: { accountBinding: fictionalAccountedEmailBinding, folders: ['inbox'], sinceUtc: '2026-09-21T00:00:00.000Z', beforeUtc: '2026-09-22T00:00:00.000Z', maxMessages: 50, batchKind: 'bounded' }, enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } } }); }
     } else if (completedCurrentTool) {
       frames = textCompletion({ id, model, text: 'Fictional native tool action completed.' });
+    } else if (completeWorkboardResult && completedToolAction === 'workboard_complete') {
+      frames = textCompletion({ id, model, text: 'Fictional Workboard result sent for review.' });
+    } else if (completeWorkboardResult && tools.has('workboard_complete')) {
+      const workerMessage = latestUserMessage(messages)?.content;
+      const workerText = typeof workerMessage === 'string' ? workerMessage
+        : Array.isArray(workerMessage) ? workerMessage.map(part => part?.text ?? '').join('\n') : '';
+      const workerCard = workerText.match(/^Card id: (\S+)$/mu)?.[1];
+      const token = workerText.match(/^Claim token: (\S+)$/mu)?.[1];
+      let input;
+      try {
+        if (workerCard && token) input = await completeWorkboardResult(workerCard, token);
+      } catch {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: { message: 'The exact fictional Workboard run did not become ready.' } }));
+        return;
+      }
+      if (input) {
+        action = 'workboard-result';
+        frames = toolCall({ id, model, name: 'workboard_complete', arguments: input });
+      } else {
+        frames = textCompletion({ id, model, text: firstTurnFinalText });
+      }
     } else if (firstTurnFinal && !initialTurnCompleted) {
       // The native Chat transport may normalize user content before it reaches
       // an OpenAI-compatible provider. This journey needs one explicit

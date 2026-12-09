@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { exerciseInstalledResultReview, fictionalReviewSummary, fictionalReviewProof } from './installed-result-review.mjs';
 import { resolveNativeManageTopicsLink, openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -446,14 +447,20 @@ export async function exerciseNativeConversationPlanJourney(options) {
   return exerciseNativeTopicToolsJourney(options, { trackOnly: true });
 }
 
-export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt, signal, onFinalization }, { trackOnly = false } = {}) {
+export async function exerciseNativeResultReviewJourney(options) {
+  return exerciseNativeTopicToolsJourney(options, { trackOnly: true, reviewResult: true });
+}
+
+export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt, signal, onFinalization }, { trackOnly = false, reviewResult = false } = {}) {
   let fictionalModel;
   let providerEvidence = { ingress: [], actions: [], tools: [] };
   let nativeEventEvidence = [];
   try {
     return await withIsolatedWorld(async (world) => {
+    let completeWorkboardResult;
     fictionalModel = await startFictionalOpenAiModel({
       firstTurnFinal: true,
+      ...(reviewResult ? { completeWorkboardResult: (cardId, token) => completeWorkboardResult?.(cardId, token) } : {}),
       ...(trackOnly ? { firstTurnFinalText: 'Agreed outcome: Prepare the fictional garden plan.\nSteps:\n1. Draft a planting plan.\n2. Compare the fictional budget.\nCompletion criteria: Both documents ready for human review.' } : {})
     });
     const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
@@ -490,6 +497,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
       const page = await managedBrowser.browser.newPage({ viewport: { width: 1366, height: 768 } });
       await configureEvidencePage(page, browserGuard, evidence);
       let trackRequest;
+      let reviewResolution;
       let trackReply;
       let replayReply;
       // Forward native events unchanged. Replay the captured Track intent once
@@ -501,9 +509,10 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
         const server = socket.connectToServer();
         let replayId;
         socket.onMessage((payload) => {
-          if (trackOnly && !trackRequest) {
+          if (trackOnly) {
             let frame; try { frame = JSON.parse(String(payload)); } catch { /* forward unchanged */ }
-            if (frame?.method === 'command-center.v1.conversation-plans.track') trackRequest = frame;
+            if (!trackRequest && frame?.method === 'command-center.v1.conversation-plans.track') trackRequest = frame;
+            if (reviewResult && frame?.method === 'workboard.resultReviews.resolve') reviewResolution = frame.params;
           }
           server.send(payload);
         });
@@ -595,7 +604,8 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
         await review.getByRole('button', { name: 'Open native card', exact: true }).click();
         const nativeCard = page.locator('#workboard-card-detail-drawer');
         await nativeCard.getByText(outcome, { exact: true }).waitFor({ timeout: 30_000 });
-        assert.equal(new URL(page.url()).searchParams.get('p.cardId'), matches[0].id);
+        const cardUrl = page.url();
+        assert.equal(new URL(cardUrl).searchParams.get('p.cardId'), matches[0].id);
         await nativeCard.getByRole('button', { name: 'Close', exact: true }).click();
         await nativeCard.waitFor({ state: 'hidden', timeout: 30_000 });
         // Return through the same native UI owners, then prove the linked
@@ -612,9 +622,37 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
         // the visible native composer rather than asserting a hidden element.
         await composer.focus();
         assert.equal(await composer.evaluate(element => element === document.activeElement), true, 'The returned native composer must accept focus.');
-        result = Object.freeze({ nativeCardId: matches[0].id, nativeStatus: 'todo', cardCount: 1,
-          nativeNavigation: true, executionStarted: false, exactImmutableReplay: true,
-          nativeDraftPreserved: true, nativeComposerFocusUsable: true, draftFixture: draft });
+        const trackedCard = matches[0];
+        const trackEvidence = { nativeCardId: trackedCard.id, nativeStatusBeforeStart: 'todo', cardCount: 1,
+          nativeNavigation: true, exactImmutableReplay: true,
+          nativeDraftPreserved: true, nativeComposerFocusUsable: true, draftFixture: draft };
+        if (reviewResult) {
+          const logicalOperationId = randomUUID();
+          completeWorkboardResult = async (cardId, token) => {
+            assert.equal(cardId, trackedCard.id);
+            let running;
+            await waitForConsecutiveReadiness(async () => {
+              const reply = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+                method: 'workboard.cards.list', params: { boardId: 'default' }, signal });
+              running = (reply?.result ?? reply).cards?.find(card => card.id === cardId);
+              return running?.status === 'running' && !!running.runId && !!running.sessionKey;
+            }, host.earlyExit, { required: 1, deadlineMs: 20_000, delayMs: 250, signal });
+            return { id: cardId, token, expectedUpdatedAt: running.updatedAt, resultReview: { logicalOperationId },
+              summary: fictionalReviewSummary, proof: { label: fictionalReviewProof, status: 'passed' } };
+          };
+          const reviewEvidence = await exerciseInstalledResultReview({
+            world, page, cardUrl, cardId: trackedCard.id, earlyExit: host.earlyExit, capturedResolution: () => reviewResolution, signal,
+            restart: async () => {
+              removeAbortCleanup();
+              host = await restartPinnedHost(host, { signal });
+              removeAbortCleanup = stopHostOnAbort(signal, host);
+              await waitForNativeControlUiReadiness({ world, host, signal });
+            }
+          });
+          result = Object.freeze({ ...trackEvidence, ...reviewEvidence });
+        } else {
+          result = Object.freeze({ ...trackEvidence, executionStarted: false });
+        }
       } else {
         // A settled native turn without a working-Note result must schedule the
         // durable catch-up. Verify that host boundary before the following turn
