@@ -137,6 +137,8 @@ export default definePluginEntry({
         if (property === 'financeSubscriptionSave') return (input, runtime) => service.financeSubscriptionSave(input, runtime);
         if (property === 'financeSubscriptionObserve') return (input, runtime) => service.financeSubscriptionObserve(input, runtime);
         if (property === 'supplierOutboundPurchases') return (input, runtime) => service.supplierOutboundPurchases(input, runtime);
+        if (property === 'researchEquipmentLinks') return (input, runtime) => service.researchEquipmentLinks(input, runtime);
+        if (property === 'researchEquipmentLinkSave') return (input, runtime) => service.researchEquipmentLinkSave(input, runtime);
         if (property === 'supplierOutboundReview') return (input, runtime) => service.supplierOutboundReview(input, runtime);
         if (property === 'supplierOutboundAct') return (input, runtime) => service.supplierOutboundAct(input, runtime);
         if (property === 'briefingSetRead') return (input) => service.briefingSetRead(input);

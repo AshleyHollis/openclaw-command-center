@@ -799,6 +799,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     try {
       const inspection = await productionHost.authenticatedGatewayRequest('command-center.v1.supplier-outbound.inspect', { schemaVersion: 1, topicId });
       assert.deepEqual(inspection.result, { providerAvailable: false, approval: null });
+      const research = statements.get('fictional-equipment-research');
+      const linkScope = { schemaVersion: 1, topicId, attachment: { agent: 'fictional-agent', vault: 'fictional-vault',
+        id: 'fictional-equipment-research', path: research.filename, sha256: research.sha256 } };
+      const topicReadback = (await productionHost.authenticatedGatewayRequest('command-center.v1.topics.get', { schemaVersion: 1, topicId })).result;
+      const link = { assetIndex: 2, purchaseId: acceptanceId, quoteRevision: 'QuoteVersion1' };
+      const saved = (await productionHost.authenticatedGatewayRequest('command-center.v1.research.equipment-link-save', {
+        ...linkScope, ...link, expectedRevision: 2, expectedTopicRevision: topicReadback.topic.revision, logicalOperationId: randomUUID()
+      })).result;
+      assert.deepEqual(saved, { ...link, revision: 3 });
+      assert.deepEqual((await productionHost.authenticatedGatewayRequest('command-center.v1.research.equipment-links', linkScope)).result.links, [saved]);
       await assert.rejects(productionHost.authenticatedGatewayRequest('command-center.v1.supplier-outbound.act', {
         schemaVersion: 1, action: 'send', logicalOperationId: sent[0].operationId, input: sent[0].draft, previewDigest: sent[0].intentDigest
       }), error => error?.code === 'capability-unavailable');
