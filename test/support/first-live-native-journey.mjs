@@ -9,7 +9,9 @@ import { finalizeAcceptanceJourney } from '../../src/acceptance-finalization.mjs
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../../src/browser-evidence.mjs';
 import { assertBuiltDigest } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
-import { assertNoFatalHostOutput, assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, restartPinnedHost, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
+import { assertNoFatalHostOutput, assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, pinnedHost, restartPinnedHost, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
+import { createScaleMeasurementIdentity } from '../../scripts/validate-scale-qualification-log.mjs';
+import { RELEASE_FIXTURE_IDENTITY } from '../../src/performance-baseline.mjs';
 import { assertWebSocketDestination, TrafficGuard } from '../../src/isolation.mjs';
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { resolveCommandCenterDatabasePath } from '../../src/metadata/path.mjs';
@@ -1435,6 +1437,13 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           observed: () => ({ topics: browserTopics, navigation: browserNavigation, chatSend: browserChatSend, chatAcknowledgement: browserChatAcknowledgement, ...scaleResponses }) });
         const playwrightPackage = JSON.parse(await readFile(new URL(import.meta.resolve('playwright-core/package.json')), 'utf8'));
         result = { ...result, browser: { engine: 'chromium', playwrightVersion: playwrightPackage.version, version: managedBrowser.browser.version() }, viewport: page.viewportSize() };
+        if (!scaleDiagnostic && descriptor.schemaVersion === 2) {
+          result.measurementIdentity = createScaleMeasurementIdentity({ schemaVersion: 1,
+            hostVersion: pinnedHost.packageVersion,
+            hostReceipt: { schemaVersion: 2, commit: host.host.commit, ...descriptor.integrity },
+            buildDigest: buildReceipt.digest, browser: result.browser, viewport: result.viewport,
+            fixtureIdentity: RELEASE_FIXTURE_IDENTITY, fixtureCounts: result.fixtureCounts });
+        }
       } else {
       progress('primary-topics-readback');
       await waitForConsecutiveReadiness(async () => !!browserTopics?.activeGroups, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });

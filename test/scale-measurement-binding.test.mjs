@@ -91,7 +91,7 @@ test('all eight observations retain original budget and positive finite requirem
 
 test('baseline bytes and canonical completion/finalization cannot be replaced or omitted', () => {
   assert.throws(() => validateScaleQualificationLog(log(), baselineText + '\n', expected), /baseline bytes/u);
-  assert.doesNotThrow(() => validateScaleQualificationLog(log(), baselineText.replace(/\n/gu, '\r\n'), expected));
+  assert.doesNotThrow(() => validateScaleQualificationLog(log(), baselineText.replace(/\r?\n/gu, '\r\n'), expected));
   assert.throws(() => validateScaleQualificationLog('', baselineText, expected));
   assert.throws(() => validateScaleQualificationLog(log() + '\n' + log(), baselineText, expected));
   for (const changed of [[], finalizers.slice(1), [...finalizers, finalizers[0]], [...finalizers].reverse(),
