@@ -276,6 +276,94 @@ const renderTopicReader: TopicReader = (root, controls) => {
 const mountTopicWorkspace: typeof mountTopicPage = (container, context, state, options) =>
   mountTopicPage(container, context, state, { ...options, renderOverview: renderTopicOverview, renderReader: renderTopicReader });
 
+function mountSidebarShell(container: HTMLElement, slots: {
+  styles: HTMLElement;
+  header: HTMLElement;
+  status: HTMLElement;
+  projection: HTMLElement;
+  native: HTMLElement;
+  dialogContainer: HTMLElement;
+}) {
+  return render(() => (
+    <>
+      {slots.styles}
+      <div class="topic-sidebar">{slots.header}{slots.status}{slots.projection}{slots.native}</div>
+      {slots.dialogContainer}
+    </>
+  ), container);
+}
+
+type SidebarTopic = {
+  details: HTMLElement;
+  children: HTMLElement;
+  notices: string[];
+  chats: HTMLButtonElement[];
+  chatListLabel: string;
+  actions: HTMLElement;
+};
+
+function mountSidebarDirectory(container: HTMLElement, directory: {
+  general?: HTMLButtonElement;
+  inbox: {
+    body: HTMLElement;
+    disclosure: HTMLButtonElement;
+    empty: string;
+    entries: { name: string; chat: HTMLButtonElement; targetLabel: HTMLElement; selection: HTMLElement; assign: HTMLButtonElement }[];
+  };
+  categories: { body: HTMLElement; disclosure: HTMLButtonElement; entries: SidebarTopic[]; empty: string }[];
+}) {
+  return render(() => {
+    const inbox = directory.inbox;
+    inbox.body.append(inbox.empty ? <p>{inbox.empty}</p> : (
+      <ul>{inbox.entries.map(entry => (
+        <li>
+          <strong>{entry.name}</strong><br />
+          {entry.chat}<p>No Topic assigned.</p>
+          {entry.targetLabel}{entry.selection}{entry.assign}
+        </li>
+      ))}</ul>
+    ));
+    return <>
+      <section>{directory.general}</section>
+      <section><h2>{inbox.disclosure}</h2>{inbox.body}</section>
+      {directory.categories.map(category => {
+        // The native controller keeps its exact action controls and disclosure
+        // targets. Solid owns how the projected rows are composed around them.
+        category.body.append(category.empty ? <p class="topic-empty">{category.empty}</p> : (
+          <ul>{category.entries.map(entry => {
+            entry.children.append(...entry.notices.map(notice => <p>{notice}</p>), ...(entry.chats.length ? [
+              <ul aria-label={entry.chatListLabel}>{entry.chats.map(control => <li>{control}</li>)}</ul>
+            ] : []), entry.actions);
+            return <li>{entry.details}</li>;
+          })}</ul>
+        ));
+        return <section><h2>{category.disclosure}</h2>{category.body}</section>;
+      })}
+    </>;
+  }, container);
+}
+
+const sidebarRenderers = { mountShell: mountSidebarShell, mountDirectory: mountSidebarDirectory };
+
+function mountFilesShell(container: HTMLElement, slots: { controls: HTMLElement; content: HTMLElement; style: string }) {
+  return render(() => <section style={slots.style}>{slots.controls}{slots.content}</section>, container);
+}
+
+function mountFilesLocation(container: HTMLElement, view: { location: string; selectLocation: (value: string) => void; style: string }) {
+  return render(() => (
+    <select aria-label="Files location" style={view.style} onChange={event => view.selectLocation(event.currentTarget.value)}>
+      <option value="topic" selected={view.location === 'topic'}>Topic files</option>
+      <option value="session" selected={view.location === 'session'}>Session files</option>
+    </select>
+  ), container);
+}
+
+function mountFilesNotice(container: HTMLElement, view: { text: string; detail: string }) {
+  return render(() => <><p role="status">{view.text}</p>{view.detail}</>, container);
+}
+
+const filesRenderers = { mountShell: mountFilesShell, mountLocation: mountFilesLocation, mountNotice: mountFilesNotice };
+
 function mountPlannerLanes(container: HTMLElement, lanes: { key: string; heading: string; empty: string; rows: HTMLElement[] }[]) {
   return render(() => lanes.map(lane => (
     <section class="cc-planner-lane" data-board-lane={lane.key}>
@@ -302,4 +390,4 @@ const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(con
 const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Parameters<typeof mountAttentionPage>[5]) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 
 export { mountTopics };
-export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory, mountTopicsPage, mountTopicWorkspace });
+export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory, mountTopicsPage, mountTopicWorkspace, sidebarRenderers, filesRenderers });

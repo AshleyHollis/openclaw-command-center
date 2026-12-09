@@ -1,30 +1,44 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { build, distRoot } from '../src/build.mjs';
 
-test('a bound Topic exposes native Session Files and safely returns to the verified Topic view', { timeout: 30_000 }, async () => {
+async function servePackagedPanel() {
+  const files = new Set((await build()).files.map(file => file.path));
   const server = createServer(async (request, response) => {
     if (request.url === '/') { response.setHeader('content-type', 'text/html'); response.end('<!doctype html><style>#mount{display:flex;width:900px;height:700px}</style><main id="mount"></main>'); return; }
-    const nativeModule = /^\/[a-z-]+\.mjs$/u.test(request.url ?? '') ? new URL(`../src/native-ui${request.url}`, import.meta.url) : null;
+    const file = request.url?.slice(1);
+    if (!files.has(file) || !file.endsWith('.mjs')) { response.writeHead(404).end(); return; }
     try {
       response.setHeader('content-type', 'text/javascript');
-      response.end(await readFile(nativeModule));
+      response.end(await readFile(path.join(distRoot, file)));
     } catch { response.writeHead(404); response.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return server;
+}
+
+test('a sealed Solid replacement exposes native Session Files and safely returns to the verified Topic view', { timeout: 30_000 }, async () => {
+  const server = await servePackagedPanel();
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { mountTopicNotesPanel } = await import('/topic-notes-panel.mjs');
+      const { default: plugin } = await import('/native-ui/entry.mjs');
       const lifetime = new AbortController(); window.defaultMounts = 0;
+      let mount;
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: false }, redact: value => value,
         subscribe: () => () => {}, sessions: { normalizeKey: value => value }, navigation: { openPage() {} },
+        ui: {
+          registerReplacement(spec) { if (spec.surface === 'session-files') mount = spec.mount; return () => {}; },
+          selectReplacement() {}, registerPage: () => () => {}, registerNavigation: () => () => {}
+        },
         request: async (method, params) => {
           if (method.endsWith('sessions.topic-context')) return { result: { status: 'bound', sessionKey: params.sessionKey, sessionId: 'session-one', topicId: 'topic-one', referenceId: 'session-ref' } };
           if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'topic-one', name: 'Fictional Topic', noteFolderReferenceId: 'folder-one', usable: true, lifecycle: 'active' } } };
@@ -34,10 +48,22 @@ test('a bound Topic exposes native Session Files and safely returns to the verif
           throw new Error(`Unexpected request: ${method}`);
         }
       };
-      window.panel = mountTopicNotesPanel(document.querySelector('#mount'), {
+      const deactivate = plugin.activate(host);
+      window.panel = mount(document.querySelector('#mount'), {
         host, signal: lifetime.signal, presented: true, props: { sessionKey: 'agent:main:topic-one' },
         mountDefault(container) { window.defaultMounts += 1; container.textContent = 'Native Session Files fixture'; return () => container.replaceChildren(); }
       });
+      window.disposeReplacement = () => { lifetime.abort(); window.panel.dispose(); deactivate(); };
+      window.openDocked = () => {
+        const scope = new AbortController();
+        const dockedHost = { ...host, signal: scope.signal, ui: { ...host.ui,
+          registerPanel(spec) { if (spec.id === 'topic-files') mount = spec.mount; return () => {}; },
+          openPanel() {}
+        } };
+        const dispose = plugin.activate(dockedHost);
+        const view = mount(document.querySelector('#mount'), { host: dockedHost, signal: scope.signal, presented: true, props: { sessionKey: 'agent:main:topic-one' } });
+        window.disposeDocked = () => { scope.abort(); view.dispose(); dispose(); };
+      };
     });
     await page.getByRole('combobox', { name: 'Files location', exact: true }).selectOption('session');
     await page.getByText('Native Session Files fixture', { exact: true }).waitFor();
@@ -46,30 +72,30 @@ test('a bound Topic exposes native Session Files and safely returns to the verif
     await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
     assert.equal(await page.locator('#mount').evaluate(el => el.firstElementChild.getBoundingClientRect().width === el.getBoundingClientRect().width), true, 'the workspace fills the native flex pane rather than shrink-wrapping its content');
     assert.equal(await page.getByRole('combobox', { name: 'Files location', exact: true }).inputValue(), 'topic');
+    await page.evaluate(() => window.disposeReplacement());
+    assert.equal(await page.locator('#mount > *').count(), 0);
+    await page.evaluate(() => window.openDocked());
+    await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
+    assert.equal(await page.getByRole('combobox', { name: 'Files location', exact: true }).count(), 0, 'docked Files leaves native Session Files separate');
+    await page.evaluate(() => window.disposeDocked());
+    assert.equal(await page.locator('#mount > *').count(), 0);
   } finally {
     await browser?.close();
     await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
   }
 });
 
-test('a retained Topic reader receives refreshed panel capabilities without losing its bound identity or lifetime', { timeout: 30_000 }, async () => {
-  const server = createServer(async (request, response) => {
-    if (request.url === '/') { response.setHeader('content-type', 'text/html'); response.end('<!doctype html><main id="mount" style="display:flex;width:900px;height:700px"></main>'); return; }
-    const vendor = { '/vendor/markdown-it.mjs': ['markdown-it', 'dist/browser/markdown-it.esm.min.mjs'], '/vendor/purify.es.mjs': ['dompurify', 'dist/purify.es.mjs'] }[request.url];
-    const source = vendor ? new URL(`../node_modules/${vendor[0]}/${vendor[1]}`, import.meta.url)
-      : /^\/[a-z-]+\.mjs$/u.test(request.url ?? '') ? new URL(`../src/native-ui${request.url}`, import.meta.url) : null;
-    try { response.setHeader('content-type', 'text/javascript'); response.end(await readFile(source)); }
-    catch { response.writeHead(404); response.end(); }
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+test('a sealed Solid reader updates native capabilities without losing its bound identity or lifetime', { timeout: 30_000 }, async () => {
+  const server = await servePackagedPanel();
   let browser;
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
     const page = await browser.newPage(); page.setDefaultTimeout(5_000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { mountTopicNotesPanel } = await import('/topic-notes-panel.mjs');
+      const { default: plugin } = await import('/native-ui/entry.mjs');
       const lifetime = new AbortController();
+      let mount;
       const stats = { current: 0, stale: 0, mounts: 0, disposes: 0, requests: [] }; window.stats = stats;
       // Native revokes the old presentation capability before issuing a fresh
       // context, even when session, agent and presented identity are unchanged.
@@ -81,6 +107,10 @@ test('a retained Topic reader receives refreshed panel capabilities without losi
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: false },
         redact: value => value, subscribe: () => () => {}, sessions: { normalizeKey: value => value }, navigation: { openPage() {} },
+        ui: {
+          registerReplacement(spec) { if (spec.surface === 'session-files') mount = spec.mount; return () => {}; },
+          selectReplacement() {}, registerPage: () => () => {}, registerNavigation: () => () => {}
+        },
         components: { mountFileExplorer(container, initial) {
           stats.mounts++;
           const explorer = document.createElement('div'); explorer.className = 'control-ui-file-explorer';
@@ -113,11 +143,12 @@ test('a retained Topic reader receives refreshed panel capabilities without losi
         }
       };
       let context = { host, signal: lifetime.signal, presented: true, props: { sessionKey: 'agent:main:one' }, panel: capability() };
-      window.panel = mountTopicNotesPanel(document.querySelector('#mount'), context);
+      const deactivate = plugin.activate(host);
+      window.panel = mount(document.querySelector('#mount'), context);
       window.refreshCapability = () => { generation++; context = { ...context, panel: capability() }; window.panel.update(context); };
       window.changeIdentity = () => { generation++; context = { ...context, props: { sessionKey: 'agent:main:two' }, panel: capability() }; window.panel.update(context); };
       window.hidePanel = () => { generation++; context = { ...context, presented: false, panel: capability() }; window.panel.update(context); };
-      window.disposePanel = () => { lifetime.abort(); window.panel.dispose(); };
+      window.disposePanel = () => { lifetime.abort(); window.panel.dispose(); deactivate(); };
     });
     const overview = page.getByRole('button', { name: 'Overview.md', exact: true }); await overview.waitFor();
     const originalExplorer = await page.locator('.control-ui-file-explorer').elementHandle();

@@ -4,7 +4,9 @@ import { mountTopicAttachmentReview } from './topic-attachment-review.mjs';
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
 
 /** The native pane supplies a locator; only the source owner resolves Topic identity. */
-export function mountTopicNotesPanel(container, context, state, { docked = false } = {}) {
+export function mountTopicNotesPanel(container, context, state, {
+  docked = false, mountShell, mountLocation, mountNotice, mountWorkspace = mountTopicPage
+} = {}) {
   const host = context.host;
   let sourceNavigation;
   const lifetime = new AbortController();
@@ -16,44 +18,72 @@ export function mountTopicNotesPanel(container, context, state, { docked = false
   let childLifetime;
   let attachmentReview;
   let defaultFiles;
-  const shell = container.ownerDocument.createElement('section');
+  let disposeLocation;
+  let disposeNotice;
   const controls = container.ownerDocument.createElement('div');
   const content = container.ownerDocument.createElement('section');
   content.style.padding = '12px'; content.style.minInlineSize = '0'; content.style.overflowWrap = 'anywhere';
   content.style.blockSize = '100%'; content.style.minBlockSize = '0'; content.style.boxSizing = 'border-box';
-  shell.style.blockSize = '100%'; shell.style.minBlockSize = '0'; shell.style.display = 'grid'; shell.style.gridTemplateRows = 'auto minmax(0, 1fr)';
-  shell.style.inlineSize = '100%'; shell.style.minInlineSize = '0'; shell.style.flex = '1 1 0';
   controls.style.padding = '8px 12px 0';
-  shell.append(controls, content); container.replaceChildren(shell);
+  const shellStyle = 'block-size:100%;min-block-size:0;display:grid;grid-template-rows:auto minmax(0, 1fr);inline-size:100%;min-inline-size:0;flex:1 1 0';
+  let disposeShell;
+  if (mountShell) disposeShell = mountShell(container, { controls, content, style: shellStyle });
+  else {
+    const shell = container.ownerDocument.createElement('section');
+    shell.style.cssText = shellStyle;
+    shell.append(controls, content); container.replaceChildren(shell);
+  }
   const readable = () => host.connection.connected && host.connection.canRead;
   const current = (pending) => !signal.aborted && currentContext.presented && readable() && generation === pending;
-  function clear() { sourceNavigation?.cancel(); attachmentReview?.dispose(); attachmentReview = undefined; defaultFiles?.(); defaultFiles = undefined; childLifetime?.abort(); child?.dispose(); child = undefined; childContext = undefined; controls.replaceChildren(); content.replaceChildren(); }
-  function filesLocation(location) {
+  function clearNotice() { disposeNotice?.(); disposeNotice = undefined; content.replaceChildren(); }
+  function clear() {
+    sourceNavigation?.cancel();
+    attachmentReview?.dispose(); attachmentReview = undefined;
+    defaultFiles?.(); defaultFiles = undefined;
+    childLifetime?.abort(); child?.dispose(); child = undefined; childContext = undefined;
+    disposeLocation?.(); disposeLocation = undefined; controls.replaceChildren();
+    clearNotice();
+  }
+  function showFilesLocation(location = 'topic') {
+    if (docked) return;
+    disposeLocation?.();
+    controls.replaceChildren();
+    const selectLocation = value => {
+      if (signal.aborted) return;
+      if (value === 'session') openDefaultFiles(); else void load();
+    };
+    const style = 'font:inherit;font-size:12px;color:var(--text,inherit);background:var(--bg,transparent);border:1px solid var(--border,currentColor);border-radius:var(--radius-md,6px);padding:5px 8px;max-width:100%';
+    if (mountLocation) {
+      disposeLocation = mountLocation(controls, { location, selectLocation, style });
+      return;
+    }
     const select = container.ownerDocument.createElement('select');
     select.setAttribute('aria-label', 'Files location');
-    select.style.cssText = 'font:inherit;font-size:12px;color:var(--text,inherit);background:var(--bg,transparent);border:1px solid var(--border,currentColor);border-radius:var(--radius-md,6px);padding:5px 8px;max-width:100%';
+    select.style.cssText = style;
     for (const [value, label] of [['topic', 'Topic files'], ['session', 'Session files']]) {
       const option = container.ownerDocument.createElement('option'); option.value = value; option.textContent = label; select.append(option);
     }
     select.value = location;
-    select.addEventListener('change', () => { if (select.value === 'session') openDefaultFiles(); else void load(); }, { signal });
-    return select;
-  }
-  function showFilesLocation() {
-    if (!docked) controls.replaceChildren(filesLocation('topic'));
+    select.addEventListener('change', () => selectLocation(select.value), { signal });
+    controls.append(select);
   }
   function openDefaultFiles() {
     if (signal.aborted || !currentContext.presented || typeof currentContext.mountDefault !== 'function') return;
     sourceNavigation?.cancel(); attachmentReview?.dispose(); attachmentReview = undefined;
     childLifetime?.abort(); child?.dispose(); child = undefined; childContext = undefined;
-    defaultFiles?.(); defaultFiles = currentContext.mountDefault(content);
-    controls.replaceChildren(filesLocation('session'));
+    defaultFiles?.(); clearNotice(); defaultFiles = currentContext.mountDefault(content);
+    showFilesLocation('session');
   }
   function message(text, { sessionFiles = false } = {}) {
+    clearNotice();
+    const detail = sessionFiles ? ' Session Files are separate from Topic Notes and do not permanently file uploads.' : '';
+    if (mountNotice) {
+      disposeNotice = mountNotice(content, { text, detail });
+      return;
+    }
     const status = container.ownerDocument.createElement('p');
     status.setAttribute('role', 'status'); status.textContent = text;
-    content.replaceChildren(status);
-    if (sessionFiles) content.append(container.ownerDocument.createTextNode(' Session Files are separate from Topic Notes and do not permanently file uploads.'));
+    content.append(status, detail);
   }
   const key = () => host.sessions.normalizeKey(currentContext.props.sessionKey);
   async function load() {
@@ -77,11 +107,12 @@ export function mountTopicNotesPanel(container, context, state, { docked = false
       }
       if (value.status !== 'bound' || !value.topicId || !value.sessionId || !value.referenceId) throw new Error('The exact Topic binding is unavailable.');
       showFilesLocation();
+      clearNotice();
       childLifetime = new AbortController();
       childContext = { ...currentContext,
         signal: AbortSignal.any([signal, childLifetime.signal]), props: { topicId: value.topicId }
       };
-      child = mountTopicPage(content, childContext, state, { panel: true, docked, proposalPanel: { sessionKey: value.sessionKey, sessionId: value.sessionId, referenceId: value.referenceId }, verifyContext: async () => {
+      child = mountWorkspace(content, childContext, state, { panel: true, docked, proposalPanel: { sessionKey: value.sessionKey, sessionId: value.sessionId, referenceId: value.referenceId }, verifyContext: async () => {
         const response = await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey });
         const latest = response?.result ?? response;
         if (!current(pending) || latest?.status !== 'bound' || latest.sessionKey !== value.sessionKey || latest.sessionId !== value.sessionId || latest.topicId !== value.topicId || latest.referenceId !== value.referenceId) throw new Error('The Conversation’s exact Topic binding changed. Refresh Topic Notes.');
@@ -128,6 +159,6 @@ export function mountTopicNotesPanel(container, context, state, { docked = false
       }
     },
     focus() { child?.focus?.(); },
-    dispose() { generation += 1; lifetime.abort(); unsubscribe(); clear(); container.replaceChildren(); }
+    dispose() { generation += 1; lifetime.abort(); unsubscribe(); clear(); disposeShell?.(); container.replaceChildren(); }
   };
 }

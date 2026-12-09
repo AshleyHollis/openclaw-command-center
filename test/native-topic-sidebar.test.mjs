@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { build, distRoot } from '../src/build.mjs';
 
-test('native Topic sidebar projects exact links, General and the loaded unassigned Conversation catalog', { timeout: 30_000 }, async () => {
+test('sealed Solid Topic sidebar projects exact links, General and the loaded unassigned Conversation catalog', { timeout: 90_000 }, async () => {
+  const files = new Set((await build()).files.map(file => file.path));
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><style>#scroll{height:260px;width:360px;overflow:auto}</style><div id="scroll"><main id="mount"></main></div><input aria-label="Outside composer">'); return; }
-    const vendor = { '/vendor/markdown-it.mjs': '../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', '/vendor/purify.es.mjs': '../node_modules/dompurify/dist/purify.es.mjs' }[req.url];
-    if (!vendor && !/^\/[a-z-]+\.mjs$/u.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
-    try { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(new URL(vendor ?? `../src/native-ui${req.url}`, import.meta.url))); }
+    const file = req.url?.slice(1);
+    if (!files.has(file) || !file.endsWith('.mjs')) { res.writeHead(404); res.end(); return; }
+    try { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(path.join(distRoot, file))); }
     catch { res.writeHead(404); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -20,7 +23,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     page.setDefaultTimeout(5000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { default: plugin } = await import('/entry.mjs');
+      const { default: plugin } = await import('/native-ui/entry.mjs');
       const lifetime = new AbortController(); window.calls = []; window.opened = [];
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,

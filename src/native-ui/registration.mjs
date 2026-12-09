@@ -236,23 +236,27 @@ export function createNativePlugin({
   mountHistory = mountHistoryPage,
   mountTopicsPage = mountTopics,
   mountTopicWorkspace = mountTopicPage,
+  sidebarRenderers,
+  filesRenderers,
   mountDashboard = (container, context, intakeResumes) => mountAttentionPage(container, context, undefined, undefined, undefined, intakeResumes)
 } = {}) {
   function activate(host) {
     const state = createNativeState(host.signal);
     const sidebarState = createTopicSidebarState(host.signal);
+    const sidebarOptions = { ...sidebarRenderers, mountWorkspace: mountTopicWorkspace };
+    const filesOptions = { ...filesRenderers, mountWorkspace: mountTopicWorkspace };
     // Older compatible hosts still render the established Topics pages. They
     // must not fail activation merely because they predate the optional native
     // Files/session-list replacement surface.
     const replacements = typeof host.ui.registerReplacement === 'function' && typeof host.ui.selectReplacement === 'function';
     const dockedTopicFiles = typeof host.sessions?.openFiles !== 'function' && typeof host.ui.registerPanel === 'function' && typeof host.ui.openPanel === 'function';
     const topicFiles = dockedTopicFiles
-      ? host.ui.registerPanel({ id: 'topic-files', label: 'Topic Files', icon: 'bookOpenText', mount: (container, context) => mountTopicNotesPanel(container, context, state, { docked: true }) })
+      ? host.ui.registerPanel({ id: 'topic-files', label: 'Topic Files', icon: 'bookOpenText', mount: (container, context) => mountTopicNotesPanel(container, context, state, { ...filesOptions, docked: true }) })
       : replacements
-      ? host.ui.registerReplacement({ id: 'topic-files', label: 'Topic Files', surface: 'session-files', mount: (container, context) => mountTopicNotesPanel(container, context, state) })
+      ? host.ui.registerReplacement({ id: 'topic-files', label: 'Topic Files', surface: 'session-files', mount: (container, context) => mountTopicNotesPanel(container, context, state, filesOptions) })
       : () => {};
     const topicSidebar = replacements
-      ? host.ui.registerReplacement({ id: 'topic-sidebar', label: 'Topics', surface: 'session-list', mount: (container, context) => mountTopicSidebar(container, context, sidebarState, state) })
+      ? host.ui.registerReplacement({ id: 'topic-sidebar', label: 'Topics', surface: 'session-list', mount: (container, context) => mountTopicSidebar(container, context, sidebarState, state, sidebarOptions) })
       : () => {};
     if (replacements) {
       if (!dockedTopicFiles) host.ui.selectReplacement('session-files', 'topic-files');
