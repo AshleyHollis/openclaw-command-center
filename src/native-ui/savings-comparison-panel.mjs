@@ -119,7 +119,7 @@ export function mountSavingsComparisonPanel(doc, context) {
     render();
   }
   const watch = Number.isSafeInteger(topicRevision) ? mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today: localDay,
-    onPreview: show,
+    onPreview(value) { show(value); reviews.tabIndex = -1; reviews.focus(); },
     onStatus(due, count) {
       const details = [due ? 'Review due' : '', count ? `${count} coming up` : ''].filter(Boolean);
       summary.textContent = ['Watched deals and insurance renewals', ...details].join(' · ');

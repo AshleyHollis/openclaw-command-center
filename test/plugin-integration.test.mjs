@@ -217,7 +217,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the subscription review receipt.' }));
           return;
         }
-        if (method === 'command-center.v1.finance-plan.savings-watch-save' && watchSaves.push(params) === 1) {
+        if (method === 'command-center.v1.finance-plan.savings-watch-save' && (watchSaves.push(params) === 1 ||
+            (params.input.action === 'replace' && watchSaves.filter(saved => saved.input.action === 'replace').length === 1))) {
           response.writeHead(503, { 'content-type': 'application/json' })
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the Savings Review settings receipt.' }));
           return;
@@ -562,7 +563,20 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.reload();
     await savings.getByText('fictional-savings-record · Saved version unavailable').waitFor();
     assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
-    await savings.getByRole('button', { name: 'Stop watching fictional-savings-record' }).click();
+    await savings.getByRole('button', { name: 'Review available version of fictional-savings.json' }).press('Enter');
+    await savings.getByText('$12.00 estimated saving', { exact: true }).waitFor();
+    assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
+    await savings.getByRole('button', { name: 'Watch this reviewed version instead' }).click();
+    await savings.getByText('Fixture lost the Savings Review settings receipt.').waitFor();
+    await savings.getByRole('button', { name: 'Retry saving review settings' }).click();
+    await savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}` }).waitFor();
+    const replacementAttempts = watchSaves.filter(saved => saved.input.action === 'replace');
+    assert.equal(replacementAttempts.length, 2);
+    assert.deepEqual(replacementAttempts[0], replacementAttempts[1]);
+    await page.reload();
+    await summary.getByText(/1 coming up/).waitFor();
+    assert.equal(await savings.getByRole('button', { name: /Review available version/ }).count(), 0);
+    await savings.getByRole('button', { name: 'Stop watching fictional-savings.json' }).click();
     await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);

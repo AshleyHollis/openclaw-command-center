@@ -62,6 +62,19 @@ test('commits private watch and cadence settings atomically and retains exact re
     assert.equal(read().sources.length, 6);
     store.saveSavingsWatch(command(9, { action: 'unwatch', source }), assertCurrent);
     assert.equal(read().sources.length, 5);
+    const previousSource = read().sources[0];
+    const replacement = { ...previousSource, sha256: 'c'.repeat(64) };
+    assert.throws(() => store.saveSavingsWatch(command(10, { action: 'replace', previousSource, source: { ...replacement, vault: 'another-vault' } }), assertCurrent),
+      { code: 'invalid-request' });
+    const replace = command(10, { action: 'replace', previousSource, source: replacement });
+    const replaced = store.saveSavingsWatch(replace, assertCurrent);
+    store.close();
+    store = open();
+    assert.deepEqual(store.saveSavingsWatch(replace, assertCurrent), replaced);
+    assert.equal(read().sources.length, 5);
+    assert.deepEqual(read().sources[0], replacement);
+    assert.throws(() => store.saveSavingsWatch(command(11, { action: 'replace', previousSource, source: { ...replacement, sha256: 'd'.repeat(64) } }), assertCurrent),
+      { code: 'conflict' });
   } finally {
     store.close();
     await rm(stateDir, { recursive: true, force: true });

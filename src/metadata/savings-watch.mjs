@@ -7,23 +7,30 @@ export const savingsWatchReceipt = 'savings-watch.save.v1';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const empty = () => ({ revision: 0, sources: [], cadence: null });
-const sameSource = (left, right) => left.agent === right.agent && left.vault === right.vault &&
-  left.recordId === right.recordId && left.sha256 === right.sha256;
+const sameRecord = (left, right) => left.agent === right.agent && left.vault === right.vault && left.recordId === right.recordId;
+const sameSource = (left, right) => sameRecord(left, right) && left.sha256 === right.sha256;
 
-function normalize({ action, source, anchorOn, everyDays, reviewedOn, ...rest }) {
+function normalize({ action, source, previousSource, anchorOn, everyDays, reviewedOn, ...rest }) {
   const invalid = () => { throw new TypeError('Choose a valid watch source or review cadence.'); };
   const calendarDay = value => {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) invalid();
     parseFinanceDate(value);
     return value;
   };
-  if (Object.keys(rest).length) invalid();
-  if (['watch', 'unwatch'].includes(action) && anchorOn === undefined && everyDays === undefined && reviewedOn === undefined) {
+  function version(source) {
     const bounded = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 160 && !/[\x00-\x1f\x7f]/u.test(value);
     if (!source || Object.keys(source).length !== 4 || !bounded(source.agent) || !bounded(source.vault) ||
         typeof source.recordId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(source.recordId) ||
         typeof source.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(source.sha256)) invalid();
-    return { action, source: { agent: source.agent, vault: source.vault, recordId: source.recordId, sha256: source.sha256 } };
+    return { agent: source.agent, vault: source.vault, recordId: source.recordId, sha256: source.sha256 };
+  }
+  if (Object.keys(rest).length || (action !== 'replace' && previousSource !== undefined)) invalid();
+  if (['watch', 'unwatch', 'replace'].includes(action) && anchorOn === undefined && everyDays === undefined && reviewedOn === undefined) {
+    const selected = version(source);
+    if (action !== 'replace') return { action, source: selected };
+    const previous = version(previousSource);
+    if (!sameRecord(selected, previous) || selected.sha256 === previous.sha256) invalid();
+    return { action, source: selected, previousSource: previous };
   }
   if (source === undefined && reviewedOn === undefined && action === 'cadence' &&
       Number.isSafeInteger(everyDays) && everyDays >= 1 && everyDays <= 365) {
@@ -90,6 +97,11 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       } else if (input.action === 'unwatch') {
         next.sources = sources.filter(source => !sameSource(source, input.source));
         if (next.sources.length === sources.length) fail('not-applied', 'That version is already unwatched.');
+      } else if (input.action === 'replace') {
+        const index = sources.findIndex(source => sameSource(source, input.previousSource));
+        if (index < 0) fail('conflict', 'The watched version changed. Review the latest saved settings.');
+        if (sources.some(source => sameSource(source, input.source))) fail('not-applied', 'That version is already watched.');
+        next.sources = sources.with(index, input.source);
       } else if (input.action === 'cadence') {
         next.cadence = { anchorOn: input.anchorOn, everyDays: input.everyDays, reviewedOn: null };
       } else if (input.action === 'reviewed') {

@@ -2,6 +2,7 @@ import { createTopicKnowledgeReader, knowledgeRecordUrl, readVerifiedKnowledgeTe
 import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewDue, savingsReviewTiming } from './savings-comparison.mjs';
 
 const identity = ({ agent, vault, recordId, sha256 }) => JSON.stringify([agent, vault, recordId, sha256]);
+const watchedVersion = ({ scope, locator }) => ({ ...scope, recordId: locator.id, sha256: locator.sha256 });
 const result = response => response.result ?? response;
 
 export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today: localDay, onPreview, onStatus }) {
@@ -54,7 +55,12 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const canChange = () => writable() && Number.isSafeInteger(revision) && !pending && !busy;
   const owned = run => readable() && run === generation;
   const reload = button('Refresh watched sources', () => void perform());
-  const watch = button('Watch this attachment', () => change({ action: 'watch', source: selected }));
+  const selectedReplacement = () => selected && entries.find(entry => entry.replacement && identity(watchedVersion(entry.replacement)) === identity(selected));
+  const watch = button('Watch this attachment', () => {
+    const replacement = selectedReplacement();
+    change(replacement ? { action: 'replace', source: selected, previousSource: replacement.source }
+      : { action: 'watch', source: selected });
+  });
   const retry = button('Retry saving review settings', () => void perform(pending));
   const save = button('Save review cadence', () => {
     if (!first.reportValidity() || !interval.reportValidity()) return;
@@ -80,6 +86,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       ? `${dueOn <= today ? 'Review due' : 'Next review'} ${dueOn} · Every ${cadence.everyDays} days`
       : 'No periodic review scheduled.';
     watch.hidden = !selected;
+    watch.textContent = selectedReplacement() ? 'Watch this reviewed version instead' : 'Watch this attachment';
     watch.disabled = !canChange() || !selected || entries.some(entry => identity(entry.source) === identity(selected));
     form.disabled = !canChange();
     pause.disabled = !cadence;
@@ -96,7 +103,11 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       if (entry.value) {
         const view = button(`Review ${entry.value.locator.name}`, () => onPreview(entry.value));
         item.append(view, remove);
-      } else item.append(node('span', `${entry.source.recordId} · Saved version unavailable`), remove);
+      } else {
+        item.append(node('span', `${entry.source.recordId} · Saved version unavailable`));
+        if (entry.replacement) item.append(button(`Review available version of ${entry.replacement.locator.name}`, () => onPreview(entry.replacement)));
+        item.append(remove);
+      }
       return item;
     }));
     timely.replaceChildren(...events.map(({ entry, date, name }) => {
@@ -113,10 +124,11 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     if (!sameKnowledgeScope(scope, source)) return { source };
     try {
       const originals = await reader.attachments(source.recordId, '.json');
-      const locator = originals.find(file => file.sha256 === source.sha256);
+      const exact = originals.find(file => file.sha256 === source.sha256);
+      const locator = exact ?? (originals.length === 1 ? originals[0] : undefined);
       if (!locator) return { source };
       const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes: maxSavingsComparisonBytes });
-      return { source, value: { locator, scope, data: parseSavingsComparisons(text) } };
+      return { source, [exact ? 'value' : 'replacement']: { locator, scope, data: parseSavingsComparisons(text) } };
     } catch { return { source }; }
   }
   async function perform(attempt) {
@@ -191,7 +203,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   sync();
   void perform();
   return { root, watch, select(value) {
-    selected = value ? { ...value.scope, recordId: value.locator.id, sha256: value.locator.sha256 } : undefined;
+    selected = value ? watchedVersion(value) : undefined;
     sync();
   } };
 }
