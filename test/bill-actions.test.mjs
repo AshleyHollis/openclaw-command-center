@@ -31,7 +31,7 @@ function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Revie
     calls++;
     if (method === 'workboard.cards.create') { beforeCreate(); card ??= { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100, metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } }; afterCreate(); return { card }; }
     if (method === 'workboard.cards.list') { beforeRead(); return { cards: card ? [card] : [] }; }
-    if (method === 'workboard.cards.update') { beforeEffect(); options?.assertCurrent(); if (loseBefore) throw Object.assign(new Error('before acceptance'), { code: 'timeout' }); assert.equal(params.expectedUpdatedAt, 100); assert.deepEqual(params.patch, { status: 'done' }); card = { ...card, status: 'done', updatedAt: 101 }; if (loseResponse) throw Object.assign(new Error('lost'), { code: 'timeout' }); return { card }; }
+    if (method === 'workboard.cards.move') { beforeEffect(); options?.assertCurrent(); if (loseBefore) throw Object.assign(new Error('before acceptance'), { code: 'timeout' }); assert.equal(params.expectedUpdatedAt, 100); assert.deepEqual(params, { id: card.id, status: 'done', expectedUpdatedAt: 100 }); card = { ...card, status: 'done', updatedAt: 101 }; if (loseResponse) throw Object.assign(new Error('lost'), { code: 'timeout' }); return { card }; }
     throw new Error('unexpected native method');
   } });
   const reminder = ({ version, dueAt, paymentIdentity: replacementIdentity }) => {

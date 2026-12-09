@@ -265,7 +265,7 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     commitFence(value, true);
     if (card.status === 'done') return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: 'handled-observed' }, () => commitFence(value, true));
     if (card.status !== 'todo' || card.updatedAt !== input.expectedUpdatedAt) return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: 'conflict' }, () => commitFence(value, true));
-    try { await nativeRequest('workboard.cards.update', { id: binding.cardId, patch: { status: 'done' }, expectedUpdatedAt: input.expectedUpdatedAt }, { assertCurrent: () => commitFence(value, true) }); }
+    try { await nativeRequest('workboard.cards.move', { id: binding.cardId, status: 'done', expectedUpdatedAt: input.expectedUpdatedAt }, { assertCurrent: () => commitFence(value, true) }); }
     catch (error) {
       authority(input.loopId, true);
       const conflict = ['workboard_conflict', 'conflict'].includes(error?.code) || error?.details?.type === 'workboard_card_conflict';

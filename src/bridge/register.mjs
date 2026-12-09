@@ -41,13 +41,15 @@ function gatewayError(error, method) {
   return new SourceServiceError(code, error?.message || `The authenticated ${method} request was refused.`);
 }
 
+const guardedWorkboardWrites = new Set(['workboard.cards.create', 'workboard.cards.move']);
+
 export function createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization, sessionMutationCommitGuard }) {
   return Object.freeze({
     request(method, params, options = {}) {
       if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some((key) => key !== 'requestId')) throw new SourceServiceError('invalid-request', 'Gateway request options are closed.');
       const handler = context?.getGatewayMethodRegistry?.()?.getHandler?.(method);
       if (typeof handler !== 'function') throw new SourceServiceError('capability-unavailable', `The authenticated ${method} method is unavailable.`);
-      const guardedWorkboardWrite = ['workboard.cards.create', 'workboard.cards.update'].includes(method) && typeof sessionMutationCommitGuard === 'function';
+      const guardedWorkboardWrite = guardedWorkboardWrites.has(method) && typeof sessionMutationCommitGuard === 'function';
       if (guardedWorkboardWrite && typeof sessionMutationAuthorization?.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'The original host mutation authority is unavailable.');
       // Raw registry dispatch does not run the host dispatcher composition.
       // Workboard retains authorization.assertCurrent through its queue and
@@ -379,7 +381,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             sessionMutationCommitGuard?.();
             if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated bill-action request is no longer current.');
           };
-          const nativeMethods = new Set(['workboard.cards.list', 'workboard.cards.create', 'workboard.cards.update', ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
+          const nativeMethods = new Set(['workboard.cards.list', ...guardedWorkboardWrites, ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
           runtime = { assertCurrent, principalId: authority.principalId, sourceBoundGateway: method.startsWith('command-center.v1.conversation-plans.') ? api.runtime?.gateway : undefined, canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
             ...(FIRST_LIVE_FEATURES.notifications && method === 'command-center.v1.bill-actions.admit' && typeof api.runtime?.gateway?.sendPrivateWebPush === 'function' ? {
               sendPrivateWebPush: (target, publication) => {
@@ -392,7 +394,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
               const requestScope = ['question.list', 'question.get'].includes(nativeMethod) ? 'operator.questions' : nativeMethod === 'exec.approval.list' ? 'operator.approvals' : null;
               if (requestScope && !client.connect.scopes.some(scope => scope === requestScope || scope === 'operator.admin')) throw new SourceServiceError('read-only', 'Native human-request scope is required.');
               if (Object.keys(options).some(key => key !== 'assertCurrent') || options.assertCurrent !== undefined && typeof options.assertCurrent !== 'function') throw new SourceServiceError('invalid-request', 'Bill-action dispatch options are closed.');
-              if (['workboard.cards.create', 'workboard.cards.update'].includes(nativeMethod) && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Current Workboard write authority is required.');
+              if (guardedWorkboardWrites.has(nativeMethod) && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Current Workboard write authority is required.');
               const guard = () => { assertCurrent(); options.assertCurrent?.(); };
               guard();
               const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
