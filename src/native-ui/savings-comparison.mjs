@@ -4,6 +4,7 @@ const dayMillis = 86_400_000;
 const units = new Set(['ml', 'g', 'each']);
 const channels = new Set(['in-store', 'pickup', 'delivery']);
 export const maxSavingsComparisonBytes = 256 * 1024;
+export const savingsRefreshLabel = name => name.replace(/\.[a-f0-9]{64}\.savings-refresh\.json$/iu, '') || 'Savings Review update';
 
 function text(value) {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError('Use a label for each product, policy and provider.');
@@ -69,6 +70,15 @@ function policy(input) {
     cover: input.cover == null ? null : entries(input.cover, text), exclusions: input.exclusions == null ? null : entries(input.exclusions, text), startsOn, endsOn };
 }
 
+function refreshEvidence(input) {
+  if (input == null) return null;
+  if (typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2 ||
+      typeof input.replacesSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(input.replacesSha256)) {
+    throw new TypeError('A Savings Review update requires the exact previous attachment digest and an observation date.');
+  }
+  return { replacesSha256: input.replacesSha256, observedOn: date(input.observedOn) };
+}
+
 export function parseSavingsComparisons(raw) {
   const input = JSON.parse(raw);
   if (input?.schemaVersion !== 1) throw new TypeError('Choose a version 1 savings comparison attachment.');
@@ -81,7 +91,7 @@ export function parseSavingsComparisons(raw) {
   const nextReview = input.review == null ? null
     : new Date(parseFinanceDate(input.review.lastOn).getTime() + integer(input.review.everyDays, 1) * dayMillis);
   const dueOn = nextReview?.toISOString().slice(0, 10) ?? null;
-  return { products, policies, dueOn };
+  return { products, policies, dueOn, refresh: refreshEvidence(input.refresh) };
 }
 
 function timing(offer, on) {

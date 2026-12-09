@@ -1,5 +1,5 @@
 import { createTopicKnowledgeReader, knowledgeRecordUrl, readVerifiedKnowledgeText, sameKnowledgeScope } from './topic-knowledge.mjs';
-import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewDue, savingsReviewTiming } from './savings-comparison.mjs';
+import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewDue, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
 
 const identity = ({ agent, vault, recordId, sha256 }) => JSON.stringify([agent, vault, recordId, sha256]);
 const watchedVersion = ({ scope, locator }) => ({ ...scope, recordId: locator.id, sha256: locator.sha256 });
@@ -55,7 +55,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const canChange = () => writable() && Number.isSafeInteger(revision) && !pending && !busy;
   const owned = run => readable() && run === generation;
   const reload = button('Refresh watched sources', () => void perform());
-  const selectedReplacement = () => selected && entries.find(entry => entry.replacement && identity(watchedVersion(entry.replacement)) === identity(selected));
+  const selectedReplacement = () => selected && entries.find(entry =>
+    entry.replacements?.some(candidate => identity(watchedVersion(candidate)) === identity(selected)));
   const watch = button('Watch this attachment', () => {
     const replacement = selectedReplacement();
     change(replacement ? { action: 'replace', source: selected, previousSource: replacement.source }
@@ -81,7 +82,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     const dueOn = savedSavingsReviewDue(cadence);
     const events = entries.flatMap(entry => entry.value ? savingsReviewTiming(entry.value.data, today).timely.map(event => ({ ...event, entry })) : []);
     events.sort((left, right) => left.date.localeCompare(right.date));
-    onStatus(dueOn && dueOn <= today, events.length);
+    const updates = entries.reduce((count, entry) => count + (entry.replacements?.length ?? 0), 0);
+    onStatus(dueOn && dueOn <= today, events.length, updates);
     settings.textContent = revision === undefined ? '' : dueOn
       ? `${dueOn <= today ? 'Review due' : 'Next review'} ${dueOn} · Every ${cadence.everyDays} days`
       : 'No periodic review scheduled.';
@@ -98,15 +100,20 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     list.replaceChildren(...entries.map(entry => {
       const item = node('li');
       const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));
-      remove.setAttribute('aria-label', `Stop watching ${entry.value?.locator.name ?? entry.source.recordId}`);
+      const sourceLabel = savingsRefreshLabel(entry.value?.locator.name ?? entry.source.recordId);
+      remove.setAttribute('aria-label', `Stop watching ${sourceLabel}`);
       remove.disabled = !canChange();
       if (entry.value) {
-        const view = button(`Review ${entry.value.locator.name}`, () => onPreview(entry.value));
+        const view = button(`Review ${sourceLabel}`, () => onPreview(entry.value));
         item.append(view, remove);
       } else {
         item.append(node('span', `${entry.source.recordId} · Saved version unavailable`));
-        if (entry.replacement) item.append(button(`Review available version of ${entry.replacement.locator.name}`, () => onPreview(entry.replacement)));
         item.append(remove);
+      }
+      for (const update of entry.replacements ?? []) {
+        const observedOn = update.data.refresh?.observedOn;
+        item.append(button(observedOn ? `Review update from ${observedOn} · ${savingsRefreshLabel(update.locator.name)}`
+          : `Review available version of ${update.locator.name}`, () => onPreview(update)));
       }
       return item;
     }));
@@ -125,10 +132,30 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     try {
       const originals = await reader.attachments(source.recordId, '.json');
       const exact = originals.find(file => file.sha256 === source.sha256);
-      const locator = exact ?? (originals.length === 1 ? originals[0] : undefined);
-      if (!locator) return { source };
-      const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes: maxSavingsComparisonBytes });
-      return { source, [exact ? 'value' : 'replacement']: { locator, scope, data: parseSavingsComparisons(text) } };
+      async function load(locator) {
+        if (!locator) return undefined;
+        try {
+          const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes: maxSavingsComparisonBytes });
+          return { locator, scope, data: parseSavingsComparisons(text) };
+        } catch { return undefined; }
+      }
+      const suffix = `.${source.sha256}.savings-refresh.json`;
+      const candidates = new Map(originals.filter(file => file.sha256 !== source.sha256 && file.name.toLowerCase().endsWith(suffix))
+        .map(file => [file.sha256, file]));
+      if (!exact && originals.length === 1) candidates.set(originals[0].sha256, originals[0]);
+      const value = await load(exact);
+      const replacements = [];
+      for (const locator of candidates.values()) {
+        const update = await load(locator);
+        if (!update) continue;
+        const refresh = update.data.refresh;
+        const legacyReplacement = !refresh && !exact && originals.length === 1 && !locator.name.toLowerCase().endsWith('.savings-refresh.json');
+        const matchingUpdate = refresh?.replacesSha256 === source.sha256 && refresh.observedOn <= today &&
+          (!value?.data.refresh || refresh.observedOn >= value.data.refresh.observedOn);
+        if (legacyReplacement || matchingUpdate) replacements.push(update);
+      }
+      replacements.sort((left, right) => (right.data.refresh?.observedOn ?? '').localeCompare(left.data.refresh?.observedOn ?? ''));
+      return { source, value, replacements };
     } catch { return { source }; }
   }
   async function perform(attempt) {

@@ -129,16 +129,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
   const market = { area: 'Fictional North', channel: 'pickup' };
   const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
-  const savingsSource = saving => {
-    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
+  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh } = {}) => {
+    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
       usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: 'Fictional usual store' } },
       offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
         listingUrl: 'https://grocer.example.test/products/fictional-soda' },
       { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } }] }] }));
-    return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename: 'fictional-savings.json' };
+    return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
   statements.set('fictional-savings-record', savingsSource(650));
   statements.set('fictional-savings-preview', savingsSource(500));
+  const appendedSavingsSources = [];
   const kitchenTopicId = 'fictional-kitchen-topic';
   const financeTopicId = 'fictional-home-bills';
   const acceptanceId = randomUUID();
@@ -212,13 +213,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         const { method, params } = JSON.parse(raw);
         if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
           const { actionId, payload } = params;
-          const file = statements.get(payload.id);
-          const filename = file?.filename ?? 'fictional-statement.csv';
+          const primary = statements.get(payload.id);
+          const files = primary ? [primary, ...(payload.id === 'fictional-savings-record' ? appendedSavingsSources : [])] : [];
+          const filenameOf = file => file.filename ?? 'fictional-statement.csv';
+          const file = files.find(entry => payload.sha256 === entry.sha256 && payload.path === filenameOf(entry));
           let result;
           if (actionId === 'status') result = { store: 'ready', agent: 'fictional-agent', vault: 'fictional-vault' };
-          if (actionId === 'record_detail' && file) result = { record: { id: payload.id },
-            sourceFiles: [{ evidence: { verified: true, filename, path: filename, sha256: file.sha256 } }] };
-          if (actionId === 'attachment' && file && payload.sha256 === file.sha256 && payload.path === filename) {
+          if (actionId === 'record_detail' && files.length) result = { record: { id: payload.id },
+            sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
+          if (actionId === 'attachment' && file) {
             const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
             result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
               nextOffset: payload.offset + data.length === file.bytes.length ? null : payload.offset + data.length };
@@ -634,7 +637,27 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.reload();
     await summary.getByText(/1 coming up/).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Review available version/ }).count(), 0);
-    await savings.getByRole('button', { name: 'Stop watching fictional-savings.json' }).click();
+    const savedDigest = statements.get('fictional-savings-record').sha256;
+    const appendRefresh = (name, cents, predecessor, observedOn) => appendedSavingsSources.push(savingsSource(cents, {
+      filename: `${name}.${savedDigest}.savings-refresh.json`, refresh: { replacesSha256: predecessor, observedOn }
+    }));
+    appendRefresh('Fictional latest comparison', 300, savedDigest, reviewDay);
+    appendRefresh('Fictional alternate comparison', 350, savedDigest, new Date(Date.parse(reviewDay) - 86_400_000).toISOString().slice(0, 10));
+    appendRefresh('Fictional future comparison', 100, savedDigest, new Date(Date.parse(reviewDay) + 86_400_000).toISOString().slice(0, 10));
+    appendRefresh('Fictional unrelated comparison', 50, 'a'.repeat(64), reviewDay);
+    await savings.getByRole('button', { name: 'Refresh watched sources' }).click();
+    await summary.getByText(/2 source updates to review/).waitFor();
+    assert.equal(await savings.getByRole('button', { name: /Fictional future comparison|Fictional unrelated comparison/ }).count(), 0);
+    await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
+    await savings.getByText('$12.00 estimated saving', { exact: true }).waitFor();
+    await savings.getByRole('button', { name: /Review update from .*Fictional latest comparison/ }).press('Enter');
+    await savings.getByText('$15.00 estimated saving', { exact: true }).waitFor();
+    await savings.getByRole('button', { name: 'Watch this reviewed version instead' }).click();
+    await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
+    await page.reload();
+    await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
+    assert.equal(await savings.getByRole('button', { name: /Review update from/ }).count(), 0);
+    await savings.getByRole('button', { name: 'Stop watching Fictional latest comparison' }).click();
     await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);

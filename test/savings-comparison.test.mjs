@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
+import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, savingsRefreshLabel, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
 
 const product = { productId: 'example-soda', unit: 'ml', size: 250, count: 4 };
 const deal = (provider, cents, overrides = {}) => ({ ...product, provider, cents, checkedOn: '2026-10-18', expiresOn: '2026-10-22', available: true, ...overrides });
@@ -61,4 +61,14 @@ test('keeps a retailer price tied to its checked shopping area and channel', () 
   assert.deepEqual(savingsReviewTiming(parsed, '2026-10-20').timely.map(row => row.name), ['Example soda · Local offer']);
   fixture.products[0].offers[0].listingUrl = 'javascript:alert(0)';
   assert.throws(() => parseSavingsComparisons(JSON.stringify(fixture)), /HTTPS link/);
+});
+
+test('parses a published update with an exact predecessor and supports older comparison records', () => {
+  const digest = 'a'.repeat(64);
+  const refresh = { replacesSha256: digest, observedOn: '2026-10-18' };
+  assert.equal(parseSavingsComparisons(JSON.stringify(input)).refresh, null);
+  assert.deepEqual(parseSavingsComparisons(JSON.stringify({ ...input, refresh })).refresh, refresh);
+  assert.equal(savingsRefreshLabel(`Fictional update.${digest}.savings-refresh.json`), 'Fictional update');
+  assert.throws(() => parseSavingsComparisons(JSON.stringify({ ...input, refresh: { ...refresh, replacesSha256: 'latest' } })),
+    /exact previous attachment digest/);
 });

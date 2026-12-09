@@ -1,7 +1,7 @@
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
 import { knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
-import { comparePolicyOptions, compareWatchedProduct, maxSavingsComparisonBytes, parseSavingsComparisons, savingsReviewTiming } from './savings-comparison.mjs';
+import { comparePolicyOptions, compareWatchedProduct, maxSavingsComparisonBytes, parseSavingsComparisons, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
 import { mountSavingsWatch } from './savings-watch-controls.mjs';
 
 const timingLabel = { current: 'Current at review date', expired: 'Expired', future: 'Checked after review date', unverified: 'Current availability or expiry unverified' };
@@ -115,7 +115,8 @@ export function mountSavingsComparisonPanel(doc, context) {
     policies.replaceChildren();
     if (!selected || !date.value) return;
     const next = savingsReviewTiming(selected.data, date.value);
-    reviews.append(source(selected.locator.id, selected.locator.name));
+    reviews.append(source(selected.locator.id, savingsRefreshLabel(selected.locator.name)));
+    if (selected.data.refresh) reviews.append(node('p', `Update observed ${selected.data.refresh.observedOn}`));
     if (next.dueOn) reviews.append(node('p', `${next.due ? 'Source review due' : 'Next source review'} ${next.dueOn}`));
     if (next.timely.length) {
       const notice = node('ul');
@@ -133,8 +134,8 @@ export function mountSavingsComparisonPanel(doc, context) {
   }
   const watch = Number.isSafeInteger(topicRevision) ? mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today: localDay,
     onPreview(value) { show(value); reviews.tabIndex = -1; reviews.focus(); },
-    onStatus(due, count) {
-      const details = [due ? 'Review due' : '', count ? `${count} coming up` : ''].filter(Boolean);
+    onStatus(due, count, updates) {
+      const details = [due ? 'Review due' : '', count ? `${count} coming up` : '', updates ? `${updates} source ${updates === 1 ? 'update' : 'updates'} to review` : ''].filter(Boolean);
       summary.textContent = ['Watched deals and insurance renewals', ...details].join(' · ');
     }
   }) : null;
