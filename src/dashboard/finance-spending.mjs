@@ -36,7 +36,9 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
   if (!isoMonth.test(month) || !through.startsWith(`${month}-`)) throw new TypeError('Coverage date must belong to the comparison month');
   const start = parseDate(`${month}-01`);
   const day = parseDate(through).getUTCDate();
-  const periods = Array.from({ length: 4 }, (_, index) => comparablePeriod(start, index, day));
+  const calendarPeriods = Array.from({ length: 4 }, (_, index) => comparablePeriod(start, index, day));
+  const sameDay = Math.min(...calendarPeriods.map(period => Number(period.through.slice(-2))));
+  const periods = calendarPeriods.map(period => ({ ...period, through: `${period.from.slice(0, 8)}${String(sameDay).padStart(2, '0')}` }));
   const intervals = new Map();
   for (const { accountId, coverage } of accounts) {
     if (!accountId || intervals.has(accountId)) throw new TypeError('Expected distinct account identities');
@@ -50,10 +52,11 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
 
   const seen = new Map();
   const byCategory = new Map();
+  let unclassifiedCount = 0;
   for (const row of transactions) {
     if (!intervals.has(row.accountId)) continue;
     parseDate(row.date);
-    if (!row.id || !Number.isSafeInteger(row.amountCents) || !['expense', 'refund', 'other'].includes(row.kind)) throw new TypeError('Invalid transaction');
+    if (!row.id || !Number.isSafeInteger(row.amountCents) || !['expense', 'refund', 'other', 'unclassified'].includes(row.kind)) throw new TypeError('Invalid transaction');
     const key = JSON.stringify([row.accountId, row.id]);
     const signature = JSON.stringify([row.date, row.kind, row.amountCents, row.category ?? null, row.description]);
     if (seen.has(key)) {
@@ -64,6 +67,7 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     if (row.kind === 'other') continue;
     const index = periods.findIndex(period => row.date >= period.from && row.date <= period.through);
     if (index === -1) continue;
+    if (row.kind === 'unclassified') { unclassifiedCount += 1; continue; }
     const category = row.category || 'Uncategorised';
     if (!byCategory.has(category)) byCategory.set(category, { totals: [0, 0, 0, 0], charges: [] });
     const aggregate = byCategory.get(category);
@@ -76,5 +80,5 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     baselineCents: Math.round((totals[1] + totals[2] + totals[3]) / 3),
     charges: charges.sort((a, b) => b.date.localeCompare(a.date))
   }));
-  return { status: 'ready', periods, categories };
+  return { status: unclassifiedCount ? 'needs-classification' : 'ready', periods, categories, unclassifiedCount };
 }

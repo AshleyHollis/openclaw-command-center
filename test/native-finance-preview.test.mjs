@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { parseFinanceCsv } from '../src/dashboard/finance-csv.mjs';
 import { compareFinanceSpending } from '../src/dashboard/finance-spending.mjs';
 import { savingsDuration } from '../src/native-ui/finance-dashboard.mjs';
 
@@ -25,7 +26,7 @@ const comparison = {
 const report = {
   coverage: 'Fictional exports cover 1–20 October.',
   goal: { name: 'Workshop upgrade', savedCents: 180_000, targetCents: 600_000, monthlyCents: 42_000 },
-  categories: compareFinanceSpending(comparison).categories,
+  spending: compareFinanceSpending(comparison),
   opportunities: [{ name: 'Example Music', monthlyCents: 3_000 }, { name: 'Example Reading', monthlyCents: 1_200 }]
 };
 
@@ -50,6 +51,24 @@ test('monthly comparison requires equivalent coverage and keeps deduplication sc
   assert.deepEqual(incomplete.periods.map(period => period.covered), [false, true, true, true]);
   assert.deepEqual(incomplete.categories, []);
   assert.equal(compareFinanceSpending({ ...independent, transactions: [...independent.transactions, { ...repeated[0], amountCents: 5 }] }).status, 'conflict');
+  const shortMonth = compareFinanceSpending({ month: '2026-03', through: '2026-03-31', accounts: [{ accountId, coverage: [{ from: '2025-12-01', through: '2026-03-31' }] }], transactions: [] });
+  assert.deepEqual(shortMonth.periods.map(period => period.through), ['2026-03-28', '2026-02-28', '2026-01-28', '2025-12-28']);
+});
+
+test('normalized CSV preserves exact cents, escaped evidence and unclassified rows', () => {
+  const header = 'transaction_id,date,account,amount,description,direction,category,kind';
+  const csv = `\uFEFF${header}\r\nitem-10,2026-10-12,fictional-account,-53.04,"Fictional, ""quoted""\nrow",debit,Household,expense\r\nitem-11,2026-10-12,fictional-account,4.25,Adjustment,credit,Household,`;
+  const records = parseFinanceCsv(csv, 'fictional-export-r3');
+  assert.equal(records[0].amountCents, -5304);
+  assert.equal(records[0].description, 'Fictional, "quoted"\nrow');
+  assert.deepEqual(records[1].sourceReference, { export: 'fictional-export-r3', record: 2 });
+  assert.equal(records[1].direction, 'credit');
+  const result = compareFinanceSpending({ ...comparison, transactions: records });
+  assert.equal(result.status, 'needs-classification');
+  assert.equal(result.unclassifiedCount, 1);
+  assert.equal(result.categories[0].currentCents, 5304);
+  assert.throws(() => parseFinanceCsv(csv.replace('4.25', '4.251'), 'fictional-export-r3'), /two decimal places/);
+  assert.throws(() => parseFinanceCsv(csv + '\n"', 'fictional-export-r3'), /Unterminated/);
 });
 
 test('funding duration handles no contribution and funded goals', () => {

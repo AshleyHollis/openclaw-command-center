@@ -40,10 +40,12 @@ export function mountFinanceDashboard(container, report, { openSource }) {
 
   const spending = element('section');
   const spendingHeading = element('h2', 'Spending changes');
-  const spendingDescription = element('p', 'Compared with the same days in the previous three months.');
+  const comparisonDay = Number(report.spending.periods?.[0]?.through.slice(-2));
+  const comparisonDescription = comparisonDay ? `Days 1–${comparisonDay}, compared with the same days in the previous three months.` : 'Compared with the same days in the previous three months.';
+  const spendingDescription = element('p', comparisonDescription);
   const categoryList = element('ul');
   categoryList.className = 'cc-finance-categories';
-  const categories = [...report.categories].sort((a, b) => (b.currentCents - b.baselineCents) - (a.currentCents - a.baselineCents));
+  const categories = [...report.spending.categories].sort((a, b) => (b.currentCents - b.baselineCents) - (a.currentCents - a.baselineCents));
   const largest = Math.max(1, ...categories.map(row => Math.abs(row.currentCents - row.baselineCents)));
   const sourceList = element('div');
   sourceList.setAttribute('aria-live', 'polite');
@@ -64,7 +66,8 @@ export function mountFinanceDashboard(container, report, { openSource }) {
       entry.append(details, source);
       list.append(entry);
     }
-    sourceList.replaceChildren(element('h3', `${category.name} transactions`), list);
+    const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month · ${money(category.baselineCents)} three-month average`);
+    sourceList.replaceChildren(element('h3', `${category.name} transactions`), summary, category.charges.length ? list : element('p', 'No charges in the current period.'));
   }
   for (const category of categories) {
     const difference = category.currentCents - category.baselineCents;
@@ -82,7 +85,13 @@ export function mountFinanceDashboard(container, report, { openSource }) {
     row.append(button);
     categoryList.append(row);
   }
-  spending.append(spendingHeading, spendingDescription, categoryList, sourceList);
+  spending.append(spendingHeading, spendingDescription);
+  if (report.spending.status === 'needs-classification') {
+    spending.append(element('p', `${report.spending.unclassifiedCount} unclassified transactions are excluded from this comparison.`));
+  }
+  if (report.spending.status === 'partial') spending.append(element('p', 'One or more accounts have incomplete coverage for these dates.'));
+  if (report.spending.status === 'conflict') spending.append(element('p', 'The exports disagree about a transaction. Review the sources before comparing spending.'));
+  spending.append(categoryList, sourceList);
   if (categories.length) showCategory(categories[0]);
   else sourceList.append(element('p', 'No category comparison is available.'));
 
