@@ -46,6 +46,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   let view;
   let knowledgeScope;
   let selectionVersion = 0;
+  let shoppingGeneration = 0;
   const element = (tag, value) => {
     const result = doc.createElement(tag);
     if (value !== undefined) result.textContent = value;
@@ -372,7 +373,45 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const clearStatement = () => { selectionVersion += 1; statement = undefined; coverages.hidden = true; add.disabled = true; };
   listen(attachments, 'change', clearStatement);
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
+  const shoppingRefresh = element('button', 'Refresh linked shopping plans');
+  shoppingRefresh.type = 'button';
+  const shoppingContext = { schemaVersion: 1, topicId: context.props.topicId };
+  const canReadShopping = () => !signal.aborted && host.connection.connected && host.connection.canRead;
+  let hadShoppingAccess = canReadShopping();
+  async function loadShopping() {
+    if (!canReadShopping()) return;
+    const generation = ++shoppingGeneration;
+    const current = () => canReadShopping() && generation === shoppingGeneration;
+    shoppingRefresh.disabled = true;
+    try {
+      const response = await host.request('command-center.v1.finance-plan.shopping-plans', shoppingContext);
+      if (!current()) return;
+      const plans = (response.result ?? response).plans.filter(plan => plan.financeTopicId === shoppingContext.topicId);
+      cashPanel.setShoppingPlans(plans, (topicId, shoppingPlanId) => {
+        if (canReadShopping()) host.navigation.openPage({ id: 'cooking', params: { topicId, shoppingPlanId } });
+      });
+    } catch {
+      if (current()) cashPanel.setShoppingPlans([], null, 'Linked shopping plans are unavailable.');
+    } finally {
+      if (current()) shoppingRefresh.disabled = false;
+    }
+  }
+  if (Number.isSafeInteger(topicRevision)) {
+    listen(shoppingRefresh, 'click', () => void loadShopping());
+    cashPanel.placePlanActions(shoppingRefresh);
+    void loadShopping();
+  }
   const unsubscribe = host.subscribe(() => {
+    const canRead = canReadShopping();
+    if (hadShoppingAccess !== canRead) {
+      hadShoppingAccess = canRead;
+      if (canRead && Number.isSafeInteger(topicRevision)) void loadShopping();
+      else {
+        shoppingGeneration += 1;
+        shoppingRefresh.disabled = true;
+        cashPanel.setShoppingPlans([]);
+      }
+    }
     planControls?.connectionChanged();
     subscriptionControls?.connectionChanged();
     if (host.connection.connected && host.connection.canRead) return;

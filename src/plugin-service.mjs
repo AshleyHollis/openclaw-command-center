@@ -612,6 +612,16 @@ export function createMetadataService(api, { supplierProvider } = {}) {
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }, assertCurrent));
     },
+    financeShoppingPlans({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
+        metadata.listShoppingPlans({ topicId, principalId }, assertCurrent));
+    },
+    financeShoppingPlanSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveShoppingPlan({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input,
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
+      }, assertCurrent));
+    },
     financeSavingsWatch({ topicId }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
         metadata.getSavingsWatch({ topicId, principalId }, assertCurrent));

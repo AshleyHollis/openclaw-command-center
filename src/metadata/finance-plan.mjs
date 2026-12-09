@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parseFinanceDate } from '../native-ui/finance-csv.mjs';
 import { listFinanceBills, maxFinanceBillLinks, readFinanceBill } from './finance-bills.mjs';
+import { installShoppingPlans } from './shopping-plans.mjs';
 import { installSavingsWatch } from './savings-watch.mjs';
 import { installSubscriptionReviews } from './subscription-reviews.mjs';
 
@@ -81,6 +82,7 @@ export function installFinancePlan(service, { mutate, inspect, ErrorType }) {
       (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'applied', 'applied', ?, ?, ?, ?)`).run(id, id, intent, kind, result, String(revision), now, now);
   }
+  installShoppingPlans(service, { mutate, inspect, fail, operation, insert, activeTopic });
   installSavingsWatch(service, { mutate, inspect, fail, operation, insert, activeTopic });
   installSubscriptionReviews(service, { mutate, inspect, fail, operation, insert, activeTopic });
 

@@ -123,6 +123,8 @@ export default definePluginEntry({
         if (property === 'financePlanGet') return (input, runtime) => service.financePlanGet(input, runtime);
         if (property === 'financePlanBills') return (input, runtime) => service.financePlanBills(input, runtime);
         if (property === 'financePlanSave') return (input, runtime) => service.financePlanSave(input, runtime);
+        if (property === 'financeShoppingPlans') return (input, runtime) => service.financeShoppingPlans(input, runtime);
+        if (property === 'financeShoppingPlanSave') return (input, runtime) => service.financeShoppingPlanSave(input, runtime);
         if (property === 'financeSavingsWatch') return (input, runtime) => service.financeSavingsWatch(input, runtime);
         if (property === 'financeSavingsWatchSave') return (input, runtime) => service.financeSavingsWatchSave(input, runtime);
         if (property === 'financeSubscriptionReviews') return (input, runtime) => service.financeSubscriptionReviews(input, runtime);

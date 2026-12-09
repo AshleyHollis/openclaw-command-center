@@ -86,6 +86,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const planSaves = [];
   const reviewSaves = [];
   const watchSaves = [];
+  const shoppingSaves = [];
   const statement = rows => {
     const bytes = Buffer.from(['transaction_id,date,account,amount,description,direction,category,kind', ...rows].join('\n'));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -109,28 +110,51 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   };
   statements.set('fictional-savings-record', savingsSource(650));
   statements.set('fictional-savings-preview', savingsSource(500));
+  const kitchenTopicId = 'fictional-kitchen-topic';
+  const financeTopicId = 'fictional-home-bills';
+  const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
+    { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
+    { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) }
+  ], pantry: [
+    ...['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 0 })),
+    { ingredient: 'Beans', unit: 'g', quantity: 250 }
+  ], prices: [
+    { ingredient: 'Rice', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 285, available: true },
+    { ingredient: 'Lentils', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 200, available: false },
+    { ingredient: 'Oil', unit: 'g', quantity: 500, checkedOn: localDay(-4), validThrough: localDay(-3), cents: 100, available: true }
+  ] }));
+  statements.set('fictional-kitchen-record', { bytes: kitchenBytes, sha256: createHash('sha256').update(kitchenBytes).digest('hex'),
+    filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
     'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'cooking-topic-page.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
     try {
-      if (['/', '/?finance', '/?planner'].includes(request.url)) {
+      if (new URL(request.url, 'http://127.0.0.1').pathname === '/') {
         response.setHeader('content-type', 'text/html');
         response.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module">
           import { mountLinkedSupplierOutbound } from '/supplier-outbound-page.mjs';
           import { mountLinkedFinanceTopicPage } from '/finance-topic-page.mjs';
+          import { mountLinkedCookingTopicPage } from '/cooking-topic-page.mjs';
           import { mountPlannerPage } from '/attention-page.mjs';
+          const query = new URLSearchParams(location.search);
           const signal=new AbortController().signal;
-          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(target){if(target.id==='planner')location.href='/?planner';}},async request(method,params){
+          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(target){
+            if (target.id === 'planner') location.href = '/?planner';
+            if (['finances', 'cooking'].includes(target.id)) location.href = '/?' + (target.id === 'finances' ? 'finance' : 'cooking') + '&' + new URLSearchParams(target.params);
+          }},async request(method,params){
             const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
             const body=await response.json(); if(!response.ok)throw Object.assign(new Error(body.message), {code:body.code}); return body;
           }};
-          const mount=location.search==='?planner' ? mountPlannerPage : location.search==='?finance' ? mountLinkedFinanceTopicPage : mountLinkedSupplierOutbound;
-          mount(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},presented:true,signal});
+          const mount=query.has('planner') ? mountPlannerPage : query.has('finance') ? mountLinkedFinanceTopicPage :
+            query.has('cooking') ? mountLinkedCookingTopicPage : mountLinkedSupplierOutbound;
+          mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? ${JSON.stringify(topicId)},
+            shoppingPlanId:query.get('shoppingPlanId')},presented:true,signal});
         </script></html>`);
         return;
       }
@@ -171,6 +195,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the Savings Review settings receipt.' }));
           return;
         }
+        if (method === 'command-center.v1.finance-plan.shopping-plan-save' && shoppingSaves.push(params) === 1) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the shopping plan receipt.' }));
+          return;
+        }
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify(result));
         return;
@@ -187,7 +216,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     let bill;
     try {
       seed.createTopic({ topicId, name: 'Fictional supplier panel', paraCategory: 'project', lifecycle: 'active' });
-      const home = seed.createTopic({ topicId: 'fictional-home-bills', name: 'Fictional Home', paraCategory: 'area', lifecycle: 'active' });
+      seed.createTopic({ topicId: kitchenTopicId, name: 'Fictional Kitchen', paraCategory: 'area', lifecycle: 'active' });
+      const home = seed.createTopic({ topicId: financeTopicId, name: 'Fictional Home', paraCategory: 'area', lifecycle: 'active' });
       bill = seedFinanceBill(seed, { topicId: home.topicId, dueAt: new Date(Date.now() + 2 * 86_400_000).toISOString() }).loop;
     }
     finally { seed.close(); }
@@ -408,6 +438,49 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Stop watching fictional-savings-record' }).click();
     await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
+    await page.goto(`http://127.0.0.1:${server.address().port}/?cooking&topicId=${kitchenTopicId}`);
+    await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-kitchen-record');
+    await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
+    await page.getByRole('button', { name: 'Load selected attachment' }).click();
+    await page.getByText('Loaded fictional-kitchen.json.', { exact: true }).waitFor();
+    await page.getByLabel('Shopping date', { exact: true }).fill(localDay(0));
+    await page.getByRole('button', { name: 'Add meal' }).press('Enter');
+    await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
+      throw new Error(`Expected priced meal. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
+    });
+    const meal = page.getByLabel('Meal 1', { exact: true });
+    await meal.press('ArrowDown');
+    await page.getByText('Conflicting quantities or units', { exact: false }).waitFor();
+    await page.getByText('Unavailable at checked sources', { exact: false }).waitFor();
+    await page.getByText('Price check is out of date for this shop', { exact: false }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Confirm shopping plan' }).isDisabled(), true);
+    await page.getByLabel('Allowance for unpriced groceries (AUD)').fill('3.50');
+    await page.getByRole('button', { name: 'Confirm shopping plan' }).press('Enter');
+    await page.getByText('Fixture lost the shopping plan receipt.').waitFor();
+    await page.getByRole('button', { name: 'Retry shopping plan save' }).press('Enter');
+    await page.getByText(`Groceries · Estimated $9.20 on ${localDay(0)}`, { exact: true }).waitFor();
+    assert.deepEqual(shoppingSaves[0], shoppingSaves[1]);
+    await page.getByLabel('Finances Topic').selectOption(financeTopicId);
+    await page.getByRole('button', { name: 'Link shopping plan to Finances' }).press('Enter');
+    await page.getByText('Linked to Finances · Fictional Home', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open linked Finances' }).press('Enter');
+    await page.getByLabel('Projection start', { exact: true }).fill(localDay(-3));
+    await page.getByLabel('Available cash (AUD)', { exact: true }).fill('100');
+    await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('0');
+    await expectedPlan.getByText(`Lowest first-year cash $90.80 on ${localDay(0)}`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Save Cash Plan', exact: true }).press('Enter');
+    await page.getByText('Cash Plan saved.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open Groceries in Cooking and Pantry' }).press('Enter');
+    await page.getByLabel('Date paid').fill(localDay(-2));
+    await page.getByLabel('Actual spend (AUD)').fill('8.15');
+    await page.getByLabel('Reason or receipt reference').fill('Fictional till receipt');
+    await page.getByRole('button', { name: 'Save actual spend' }).press('Enter');
+    await page.getByText(`Actual spend $8.15 on ${localDay(-2)} · Fictional till receipt`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open linked Finances' }).press('Enter');
+    await expectedPlan.getByText(`Lowest first-year cash $91.85 on ${localDay(-2)}`, { exact: true }).waitFor();
+    await page.getByLabel('Projection start', { exact: true }).fill(localDay(0));
+    await expectedPlan.getByText(`Lowest first-year cash $100.00 on ${localDay(0)}`, { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     assert.equal(sent.length, 2);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);

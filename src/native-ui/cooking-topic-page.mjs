@@ -1,12 +1,13 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, readVerifiedKnowledgeText, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { parseCookingSource, planGroceries } from './cooking-plan.mjs';
+import { mountShoppingPlanControls } from './shopping-plan-controls.mjs';
 
 export function mountLinkedCookingTopicPage(container, context) {
   return mountLinkedTopicView(container, context, { label: 'Cooking and Pantry', mount: mountCookingTopicPage });
 }
 
-function mountCookingTopicPage(container, context, { topicName, returnToTopic }) {
+function mountCookingTopicPage(container, context, { topicName, topicRevision, returnToTopic }) {
   const doc = container.ownerDocument;
   const url = doc.defaultView.location.href;
   const lifetime = new AbortController();
@@ -47,7 +48,11 @@ function mountCookingTopicPage(container, context, { topicName, returnToTopic })
   const files = node('select');
   const shop = node('input');
   shop.type = 'date';
-  shop.value = new Intl.DateTimeFormat('en-AU', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).split('/').reverse().join('-');
+  const now = new Date();
+  shop.value = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  const shopping = Number.isSafeInteger(topicRevision) ? mountShoppingPlanControls(doc, {
+    host, signal, topicId: context.props.topicId, topicName, topicRevision, today: shop.value, selectedPlan: context.props.shoppingPlanId
+  }) : null;
   const sources = node('ul');
   const mealList = node('div');
   const choices = node('ul');
@@ -80,9 +85,11 @@ function mountCookingTopicPage(container, context, { topicName, returnToTopic })
     if (!selectedMeals.length) {
       summary.textContent = recipes.length ? 'Add a meal to plan your shop.' : 'Load a recipe attachment to start planning.';
       report.replaceChildren();
+      shopping?.update();
       return;
     }
     const list = planGroceries({ meals: selectedMeals, pantry, prices, shopOn: shop.value });
+    shopping?.update(shop.value, list);
     const pending = list.items.filter(item => item.missing !== 0 && !item.offer).length;
     summary.textContent = list.complete ? `Estimated shop total ${money.format(list.knownCents / 100)}`
       : `Priced groceries ${money.format(list.knownCents / 100)} · ${pending} ${pending === 1 ? 'item needs' : 'items need'} checking`;
@@ -231,6 +238,7 @@ function mountCookingTopicPage(container, context, { topicName, returnToTopic })
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Cooking and Pantry · ${topicName}`), node('h2', 'Kitchen sources'),
     field('Knowledge record ID or link', record), find, field('Verified kitchen attachment', files), load, status, sources, node('h2', 'Recipes and pantry'), choices,
     node('h2', 'Meal plan'), mealList, addMeal, node('h2', 'Grocery list'), field('Shopping date', shop), summary, report);
+  if (shopping) page.append(shopping.area);
   container.replaceChildren(page);
   renderMeals();
   return { dispose() { lifetime.abort(); unsubscribe(); page.remove(); } };

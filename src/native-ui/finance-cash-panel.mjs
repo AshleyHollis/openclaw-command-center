@@ -33,7 +33,12 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   confirmed.hidden = true;
   const confirmedStatus = node('p');
   confirmedStatus.hidden = true;
+  const shopping = node('ul');
+  shopping.hidden = true;
+  const shoppingStatus = node('p');
+  shoppingStatus.hidden = true;
   let purchases = [];
+  let shoppingPlans = [];
   let sourceBills = { included: [], unavailable: [], preview: null };
   let confirmedCancellations = [];
   const add = node('button', 'Add a bill or commitment');
@@ -139,6 +144,14 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
       upperBills.push(commitment);
       entered.add(billKey(title, commitment));
     }
+    for (const plan of shoppingPlans) {
+      if (plan.actual && plan.actual.paidOn <= start) continue;
+      const commitment = plan.actual ? { cents: plan.actual.cents, date: plan.actual.paidOn }
+        : { cents: plan.estimateCents, date: plan.shopOn < start ? start : plan.shopOn };
+      expectedBills.push(commitment);
+      upperBills.push(commitment);
+      entered.add(billKey(plan.name, commitment));
+    }
     const billPayment = bill => ({ cents: bill.cents, date: bill.dueOn < start ? start : bill.dueOn });
     const overlapping = [];
     for (const bill of sourceBills.included) {
@@ -151,6 +164,12 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
     const rows = [describe('Expected plan', expected, upper, goal)];
+    if (shoppingPlans.some(plan => plan.actual?.paidOn <= start)) {
+      rows.push(node('p', 'Use starting cash after actual shopping spend paid on or before the start date.'));
+    }
+    if (shoppingPlans.some(plan => !plan.actual && plan.shopOn < start)) {
+      rows.push(node('p', 'Overdue shopping estimates are projected on the start date.'));
+    }
     if (confirmedCancellations.length) rows.push(node('p', `Expected plan includes confirmed cancellations for ${confirmedCancellations.map(item => item.name).join(', ')}. The old charges are still in your monthly costs.`));
     if (sourceBills.preview && sourceBills.preview.dueOn <= expected.horizon) {
       const bill = sourceBills.preview;
@@ -225,7 +244,7 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   heading.tabIndex = -1;
   const compareHeading = node('h3', 'Compare an optional purchase');
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
-    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, add, compareHeading, purchaseStatus, purchaseSource, purchase.label, later.label, result);
+    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading, purchaseStatus, purchaseSource, purchase.label, later.label, result);
   panel.addEventListener('input', event => {
     if (event.target === purchase.input || event.target === later.input) render();
     else update();
@@ -250,6 +269,27 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
     clearDraft() {
       purchase.input.value = later.input.value = '';
       setDraft();
+    },
+    setShoppingPlans(next, openKitchen, note = '') {
+      shoppingPlans = next.filter(plan => plan.status !== 'withdrawn');
+      shopping.replaceChildren(...shoppingPlans.map(plan => {
+        const label = plan.actual
+          ? `${plan.name} · Actual spend ${money(plan.actual.cents)} on ${plan.actual.paidOn} · Original estimate ${money(plan.estimateCents)}`
+          : `${plan.name} · Shopping estimate ${money(plan.estimateCents)} on ${plan.shopOn}`;
+        const item = node('li', label);
+        if (openKitchen) {
+          const open = node('button', 'Open in Cooking and Pantry');
+          open.type = 'button';
+          open.setAttribute('aria-label', `Open ${plan.name} in Cooking and Pantry`);
+          open.addEventListener('click', () => openKitchen(plan.kitchenTopicId, plan.id), { signal });
+          item.append(' ', open);
+        }
+        return item;
+      }));
+      shopping.hidden = !shoppingPlans.length;
+      shoppingStatus.textContent = note;
+      shoppingStatus.hidden = !note;
+      render();
     },
     setConfirmedPurchases(next, note = '') {
       purchases = next;

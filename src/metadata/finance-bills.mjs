@@ -18,7 +18,7 @@ const billsQuery = `SELECT l.loop_id, l.topic_id, t.name AS topic_name, l.title,
 
 export const maxFinanceBillLinks = 100;
 
-function localDate(instant, timeZone) {
+export function localFinanceDate(instant, timeZone) {
   if (!instant || !Number.isFinite(Date.parse(instant))) return null;
   try {
     const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
@@ -32,7 +32,7 @@ function project(row, timeZone) {
   if (!row) return null;
   const attention = JSON.parse(row.attention_json);
   const evidence = row.facts_json ? JSON.parse(row.facts_json) : null;
-  const dueOn = row.due_at ? localDate(row.due_at, timeZone) : row.due_date;
+  const dueOn = row.due_at ? localFinanceDate(row.due_at, timeZone) : row.due_date;
   const cents = row.currency === 'AUD' && Number.isSafeInteger(row.amount_minor) && row.amount_minor > 0 ? row.amount_minor : null;
   let status = 'available';
   if (['paid', 'cancelled'].includes(row.payment_state) || ['resolved', 'cancelled'].includes(row.state)) status = 'closed';

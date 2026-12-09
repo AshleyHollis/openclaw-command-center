@@ -40,6 +40,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.supplier-outbound.inspect',
   'command-center.v1.finance-plan.get',
   'command-center.v1.finance-plan.bills',
+  'command-center.v1.finance-plan.shopping-plans',
   'command-center.v1.finance-plan.savings-watch',
   'command-center.v1.finance-plan.subscription-reviews',
   'command-center.v1.supplier-outbound.purchases',
@@ -93,6 +94,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.supplier-outbound.act',
   'command-center.v1.finance-plan.save',
+  'command-center.v1.finance-plan.shopping-plan-save',
   'command-center.v1.finance-plan.savings-watch-save',
   'command-center.v1.finance-plan.subscription-save',
   'command-center.v1.finance-plan.subscription-observe',
@@ -193,6 +195,20 @@ function actionResultSchema(method) {
         status: string, dueOn: nullableString, cents: { type: ['integer', 'null'] }, observationId: nullableString
       }, required: ['id', 'topicId', 'topicName', 'title', 'revision', 'status', 'dueOn', 'cents', 'observationId'] } }
     }, required: ['bills', 'truncated'] };
+    if (method.endsWith('.shopping-plan-save')) return { type: 'object', additionalProperties: false,
+      properties: { id: string, revision, updatedAt: string }, required: ['id', 'revision', 'updatedAt'] };
+    if (method.endsWith('.shopping-plans')) {
+      const nullableInteger = { type: ['integer', 'null'] };
+      const line = { type: 'object', additionalProperties: false, properties: { name: string, packs: nullableInteger, cents: nullableInteger },
+        required: ['name', 'packs', 'cents'] };
+      const actual = { type: ['object', 'null'], additionalProperties: false, properties: { paidOn: string, cents: integer, reason: string },
+        required: ['paidOn', 'cents', 'reason'] };
+      const fields = { id: string, revision, kitchenTopicId: string, financeTopicId: nullableString, name: string, shopOn: string,
+        lines: { type: 'array', items: line }, status: string, estimateCents: integer, allowanceCents: nullableInteger, actual };
+      return { type: 'object', additionalProperties: false, properties: { plans: { type: 'array', items: {
+        type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields)
+      } } }, required: ['plans'] };
+    }
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
     if (method.endsWith('.savings-watch')) {
@@ -507,6 +523,8 @@ const required = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
+  'command-center.v1.finance-plan.shopping-plans': ['topicId'],
+  'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
@@ -612,6 +630,8 @@ const fields = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
+  'command-center.v1.finance-plan.shopping-plans': ['topicId'],
+  'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
