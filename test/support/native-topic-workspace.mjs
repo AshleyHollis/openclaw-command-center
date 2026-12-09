@@ -347,7 +347,7 @@ export async function verifyNativeTopicNotesPane({ page, fixture, docked = false
   const filenameFilter = reader.getByRole('searchbox', { name: 'Filter filenames', exact: true });
   const filter = nativeFilter.or(filenameFilter);
   try {
-    await filter.waitFor({ state: 'visible', timeout: 30_000 });
+    await filter.waitFor({ state: 'visible', timeout: 15_000 });
   } catch (error) {
     const diagnostic = await workspace.evaluate((panel) => ({
       text: panel.innerText.slice(0, 2_000),
@@ -360,11 +360,11 @@ export async function verifyNativeTopicNotesPane({ page, fixture, docked = false
         text: (view.textContent ?? '').slice(0, 500)
       })),
       tabs: Array.from(panel.querySelectorAll('[role="tab"]'), (tab) => ({ name: tab.getAttribute('aria-label') ?? tab.textContent?.trim(), selected: tab.getAttribute('aria-selected') }))
-    })).catch(() => null);
+    }), undefined, { timeout: 5_000 }).catch(() => null);
     throw new Error(`Topic Notes panel did not mount its native reader: ${JSON.stringify(diagnostic).slice(0, 3_000)}`, { cause: error });
   }
-  await filter.fill('');
-  await filter.fill(fixture.notePath);
+  await onStage?.('filter-docked-files');
+  await filter.fill(fixture.notePath, { timeout: 10_000 });
   const usesSharedExplorer = await nativeFilter.isVisible();
   if (!usesSharedExplorer) await reader.getByText('1 matching Topic file.', { exact: true }).waitFor({ timeout: 30_000 });
   const overviewName = usesSharedExplorer ? fixture.notePath.split('/').at(-1) : `Read ${fixture.notePath}`;
@@ -380,11 +380,16 @@ export async function verifyNativeTopicNotesPane({ page, fixture, docked = false
         text: (view.textContent ?? '').slice(0, 500)
       })),
       tabs: Array.from(panel.querySelectorAll('[role="tab"]'), (tab) => ({ name: tab.getAttribute('aria-label') ?? tab.textContent?.trim(), selected: tab.getAttribute('aria-selected') }))
-    })).catch(() => null);
+    }), undefined, { timeout: 5_000 }).catch(() => null);
     throw new Error(`Topic Notes panel did not receive the selected native Conversation context: ${JSON.stringify(diagnostic)}`, { cause: error });
   }
-  await overview.click({ timeout: 30_000 });
-  if (docked) await swapNativeTopicFilesWithChat({ page, nativeChat, docked });
+  await onStage?.('open-exact-overview');
+  await overview.press('Enter', { timeout: 10_000 });
+  if (docked) {
+    await onStage?.('promote-files');
+    await swapNativeTopicFilesWithChat({ page, nativeChat, docked });
+  }
+  await onStage?.('read-promoted-overview');
   // Native Chat retains its historical "primary" class when moved aside.
   // Region assignment, visible geometry and content prove actual promotion.
   const mainPanel = panel.and(page.locator('[data-region="main"]:visible'));
@@ -398,7 +403,7 @@ export async function verifyNativeTopicNotesPane({ page, fixture, docked = false
       text: panel.innerText.slice(0, 2_000),
       topicStatus: panel.querySelector('[role="status"]')?.textContent?.slice(0, 500) ?? null,
       noteTitle: panel.querySelector('[aria-label="Note content"]')?.textContent?.slice(0, 500) ?? null
-    })).catch(() => null);
+    }), undefined, { timeout: 5_000 }).catch(() => null);
     throw new Error(`Promoted Topic Notes did not render the selected authoritative Note: ${JSON.stringify(diagnostic)}`, { cause: error });
   }
   await onStage?.('verify-centre-pane');
