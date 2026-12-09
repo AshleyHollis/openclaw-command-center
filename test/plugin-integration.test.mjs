@@ -82,8 +82,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     reconcile: intent => receipts.get(intent.operationId)
   };
   const service = createMetadataService(host.api, { supplierProvider });
+  const planSaves = [];
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
-    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
+    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs', 'finance-plan-controls.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
@@ -97,7 +98,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           const signal=new AbortController().signal;
           const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(target){if(target.id==='planner')location.href='/?planner';}},async request(method,params){
             const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
-            const body=await response.json(); if(!response.ok)throw new Error(body.message); return body;
+            const body=await response.json(); if(!response.ok)throw Object.assign(new Error(body.message), {code:body.code}); return body;
           }};
           const mount=location.search==='?planner' ? mountPlannerPage : location.search==='?finance' ? mountLinkedFinanceTopicPage : mountLinkedSupplierOutbound;
           mount(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},presented:true,signal});
@@ -108,15 +109,21 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         let raw = '';
         for await (const part of request) raw += part;
         const { method, params } = JSON.parse(raw);
+        const result = await host.authenticatedGatewayRequest(method, params);
+        if (method === 'command-center.v1.finance-plan.save' && planSaves.push(params) === 1) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the save receipt.' }));
+          return;
+        }
         response.setHeader('content-type', 'application/json');
-        response.end(JSON.stringify(await host.authenticatedGatewayRequest(method, params)));
+        response.end(JSON.stringify(result));
         return;
       }
       const file = request.url?.slice(1);
       if (!pageFiles.has(file)) { response.writeHead(404).end(); return; }
       response.setHeader('content-type', file.endsWith('.css') ? 'text/css' : 'text/javascript');
       response.end(await readFile(new URL(`../src/native-ui/${file}`, import.meta.url)));
-    } catch (error) { response.writeHead(400).end(JSON.stringify({ message: error?.message ?? String(error) })); }
+    } catch (error) { response.writeHead(400).end(JSON.stringify({ code: error?.code, message: error?.message ?? String(error) })); }
   });
   let browser;
   try {
@@ -181,6 +188,32 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1000');
     await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('0');
     await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText(`Lowest first-year cash $200.00 on ${paymentOn}`, { exact: true }).waitFor();
+    await page.getByLabel('Optional purchase (AUD)').fill('50');
+    await page.getByRole('button', { name: 'Save Cash Plan', exact: true }).click({ timeout: 5000 });
+    const retry = page.getByRole('button', { name: 'Retry saving Cash Plan', exact: true });
+    await retry.waitFor({ timeout: 5000 }).catch(async error => {
+      throw new Error(`No Cash Plan retry. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
+    });
+    await retry.click();
+    await page.getByText('Cash Plan saved.', { exact: true }).waitFor();
+    assert.deepEqual(planSaves[0], planSaves[1]);
+    await page.reload();
+    await page.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText(`Lowest first-year cash $200.00 on ${paymentOn}`, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Optional purchase (AUD)').inputValue(), '');
+    const otherTab = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await otherTab.goto(page.url());
+    await otherTab.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
+    await otherTab.getByLabel('Available cash (AUD)', { exact: true }).fill('1200');
+    await otherTab.getByRole('button', { name: 'Save Cash Plan', exact: true }).click();
+    await otherTab.getByText('Cash Plan saved.', { exact: true }).waitFor();
+    await otherTab.close();
+    await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1100');
+    await page.getByRole('button', { name: 'Save Cash Plan', exact: true }).click();
+    await page.getByText('The saved Cash Plan changed. Reload it before saving.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Reload saved Cash Plan', exact: true }).click();
+    await page.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Available cash (AUD)', { exact: true }).inputValue(), '1200.00');
     assert.equal(sent.length, 2);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Request type').selectOption('appointment-call');

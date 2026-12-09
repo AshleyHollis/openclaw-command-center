@@ -38,6 +38,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
   'command-center.v1.supplier-outbound.inspect',
+  'command-center.v1.finance-plan.get',
   'command-center.v1.supplier-outbound.purchases',
   'command-center.v1.supplier-outbound.review',
   'command-center.v1.open-loops.list',
@@ -88,6 +89,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.supplier-outbound.act',
+  'command-center.v1.finance-plan.save',
   'command-center.v1.open-loops.intake-selected',
   'command-center.v1.open-loops.capture',
   'command-center.v1.open-loops.decide',
@@ -149,6 +151,7 @@ function parameterSchema(field, method) {
   if (field === 'includeClosed' && method === 'command-center.v1.sessions.browse') return Object.freeze({ type: 'boolean' });
   if (field === 'includeDocuments' && method === 'command-center.v1.notes.browse') return Object.freeze({ type: 'boolean' });
   if (field === 'sourceKind' && method === 'command-center.v1.notes.read') return Object.freeze({ type: 'string', enum: ['note', 'document'] });
+  if (field === 'expectedRevision' && method === 'command-center.v1.finance-plan.save') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedRevision') return Object.freeze({ type: method.includes('.topics.') || method.includes('.open-loops.') || method.includes('.routines.') || method === 'command-center.v1.sessions.create' ? 'integer' : 'string' });
   if (field === 'decision') return Object.freeze({ type: 'string', enum: ['confirm', 'defer', 'dismiss', 'resolve', 'correct-date'] });
   if (field === 'captureKind') return Object.freeze({ type: 'string', enum: ['task', 'idea'] });
@@ -173,6 +176,25 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method.startsWith('command-center.v1.finance-plan.')) {
+    const revision = { type: 'integer', minimum: 1 };
+    const string = { type: 'string' };
+    const integer = { type: 'integer' };
+    if (method.endsWith('.save')) return { type: 'object', additionalProperties: false,
+      properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
+    const plan = { type: 'object', additionalProperties: false, properties: {
+      start: string, availableCents: integer, monthlyCents: integer,
+      goal: { type: ['object', 'null'], additionalProperties: false, properties: {
+        name: string, targetCents: integer, savedCents: integer, monthlyCents: integer
+      }, required: ['name', 'targetCents', 'savedCents', 'monthlyCents'] },
+      commitments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        name: string, cents: integer, upperCents: { type: ['integer', 'null'] }, dueOn: { type: ['string', 'null'] }, annual: { type: 'boolean' }
+      }, required: ['name', 'cents', 'upperCents', 'dueOn', 'annual'] } }
+    }, required: ['start', 'availableCents', 'monthlyCents', 'goal', 'commitments'] };
+    return { type: 'object', additionalProperties: false, properties: {
+      saved: { type: ['object', 'null'], additionalProperties: false, properties: { revision, updatedAt: string, plan }, required: ['revision', 'updatedAt', 'plan'] }
+    }, required: ['saved'] };
+  }
   const supplierPurchase = { type: 'object', additionalProperties: false, properties: {
     id: { type: 'string' }, title: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' }, paymentOn: { type: 'string' },
     quoteId: { type: 'string' }, quoteRevision: { type: 'string' }, receiptId: { type: 'string' }
@@ -446,6 +468,8 @@ function actionResultSchema(method) {
 }
 const required = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
+  'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
   'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
@@ -543,6 +567,8 @@ const required = Object.freeze({
 });
 const fields = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
+  'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
   'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
@@ -777,7 +803,7 @@ function sanitize(value, schema, field) {
   if (schema.const !== undefined && value !== schema.const) throw sourceError('source-recovery', `${field} returned an unsupported contract version.`);
   if (schema.type !== undefined && !matchesType(value, schema.type)) throw sourceError('source-recovery', `${field} returned an invalid result type.`);
   if (schema.type === 'array' && schema.items) return value.map((item, index) => sanitize(item, schema.items, `${field}[${index}]`));
-  if (schema.type === 'object' && schema.properties) {
+  if (value !== null && (schema.type === 'object' || schema.type?.includes('object')) && schema.properties) {
     const result = {};
     for (const [key, child] of Object.entries(schema.properties)) if (value[key] !== undefined) result[key] = sanitize(value[key], child, `${field}.${key}`);
     for (const key of schema.required ?? []) if (result[key] === undefined) throw sourceError('source-recovery', `${field} omitted required result field ${key}.`);

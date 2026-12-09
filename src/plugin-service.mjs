@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { extractSelectedDocumentText } from './open-loops/selected-document-text.mjs';
 import { createAttentionService } from './attention/service.mjs';
 import { createDashboardService } from './dashboard/service.mjs';
-import { openCommandCenterMetadataService } from './metadata/service.mjs';
+import { CommandCenterMetadataError, openCommandCenterMetadataService } from './metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from './migration/service.mjs';
 import { createPreservedHistoryReader } from './migration/preserved-history-read.mjs';
 import { createAuthoritativeSourceService } from './sources/service.mjs';
@@ -152,6 +152,24 @@ export function createMetadataService(api, { supplierProvider } = {}) {
   const supplierProviderAvailable = typeof supplierProvider?.authorize === 'function' && typeof supplierProvider?.dispatch === 'function' && typeof supplierProvider?.reconcile === 'function';
   const canUseSupplierProvider = approval => supplierProviderAvailable && (!approval?.draft.quote || typeof supplierProvider.readQuote === 'function') &&
     (!approval?.draft.appointment || typeof supplierProvider.callAppointment === 'function');
+  function withFinancePlan(runtime, operation) {
+    requireOperational();
+    const metadata = metadataService;
+    const authority = runtime?.financePlanAuthority;
+    if (!metadata) throw new SourceServiceError('unavailable', 'Cash Plan storage is unavailable.');
+    if (!authority?.principalId || typeof authority.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'An authenticated Cash Plan request is required.');
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      if (metadata !== metadataService) throw new SourceServiceError('unavailable', 'The Cash Plan activation changed.');
+    };
+    try { return operation(metadata, authority.principalId, assertCurrent); }
+    catch (error) {
+      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'conflict'].includes(error.code)) {
+        throw new SourceServiceError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
   function supplierContext(runtime, topicId) {
     requireOperational();
     if (!metadataService) throw new SourceServiceError('unavailable', 'Supplier request storage is unavailable.');
@@ -577,6 +595,16 @@ export function createMetadataService(api, { supplierProvider } = {}) {
       const request = { ...input };
       delete request.requestId;
       return dashboardService.get(request);
+    },
+    financePlanGet({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => ({
+        saved: metadata.getFinancePlan({ topicId, principalId }, assertCurrent)
+      }));
+    },
+    financePlanSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveFinancePlan({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+      }, assertCurrent));
     },
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);

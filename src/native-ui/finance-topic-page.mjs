@@ -5,6 +5,7 @@ import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
+import { mountFinancePlanControls } from './finance-plan-controls.mjs';
 
 /** Keep entered assumptions for each Topic during the current authorized UI activation. */
 export function createFinancePlanDrafts(host) {
@@ -29,7 +30,7 @@ export function mountLinkedFinanceTopicPage(container, context, purchases, plans
 }
 
 /** Mount the source selection and session-local Finances dashboard for the current Topic. */
-export function mountFinanceTopicPage(container, context, { topicName, returnToTopic }, purchasePreview, plan) {
+export function mountFinanceTopicPage(container, context, { topicName, topicRevision, returnToTopic }, purchasePreview, plan) {
   const doc = container.ownerDocument;
   const pageUrl = doc.defaultView.location.href;
   const host = context.host;
@@ -164,9 +165,25 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     return name && amounts.every(Number.isSafeInteger) && amounts[0] > 0
       ? { name, targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
   }
-  const updatePlan = cash => plan?.update({ goal: goalInputs.map(input => input.value), cash });
+  const capture = cash => ({ goal: goalInputs.map(input => input.value), cash });
+  let planControls;
+  const updatePlan = cash => {
+    if (planControls) planControls.edited();
+    else plan?.update(capture(cash));
+  };
   const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal,
     draft: plan?.draft?.cash, updateDraft: updatePlan });
+  if (Number.isSafeInteger(topicRevision)) {
+    planControls = mountFinancePlanControls(doc, { host, signal, topicId: context.props.topicId, topicRevision, draft: plan?.draft,
+      capture: () => capture(cashPanel.readDraft()),
+      apply(draft) {
+        goalInputs.forEach((input, index) => { input.value = draft.goal[index]; });
+        cashPanel.setDraft(draft.cash);
+        render();
+      },
+      remember: draft => plan?.update(draft)
+    });
+  }
   const savings = mountSavingsComparisonPanel(doc, { host, signal });
 
   function clearReport() {
@@ -321,6 +338,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   listen(attachments, 'change', clearStatement);
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
   const unsubscribe = host.subscribe(() => {
+    planControls?.connectionChanged();
     if (host.connection.connected && host.connection.canRead) return;
     clearStatement();
     candidates = [];
@@ -339,7 +357,8 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink, savings);
+    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel,
+    ...(planControls ? [planControls.area] : []), result, sourceLink, savings);
   container.replaceChildren(page);
   void host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId: context.props.topicId }).then(response => {
     const result = response?.result ?? response;
