@@ -303,7 +303,12 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('native-roster');
   const roster = await openNativeSessionRoster(page);
   onProgress('native-roster-open');
-  await roster.getByRole('searchbox', { name: 'Search sessions…', exact: true }).or(roster.getByPlaceholder('Search sessions…', { exact: true })).fill('Fictional Native Scale', { timeout: 10_000 });
+  const search = roster.getByRole('searchbox', { name: 'Search sessions…', exact: true });
+  const filters = roster.getByRole('button', { name: 'Filters', exact: true });
+  const openFilters = !await search.isVisible();
+  if (openFilters) await filters.click({ timeout: 10_000 });
+  await search.fill('Fictional Native Scale', { timeout: 10_000 });
+  if (openFilters) await filters.click({ timeout: 10_000 });
   await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
   const rosterRows = new Map();
   while (true) {
