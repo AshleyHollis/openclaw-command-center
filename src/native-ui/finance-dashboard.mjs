@@ -119,6 +119,25 @@ export function mountFinanceDashboard(container, report, { openSource }) {
     listen(input, 'change', updateScenario);
     label.append(input, element('span', opportunity.name), element('strong', `${money(opportunity.monthlyCents)} / month`));
     opportunities.append(label);
+    if (opportunity.lastSeen) {
+      const note = element('p', `Possible recurring charge · last seen ${opportunity.lastSeen}`);
+      opportunities.append(note);
+      if (opportunity.evidence?.length) {
+        const details = element('details');
+        details.append(element('summary', 'Source charges'));
+        const list = element('ul');
+        for (const item of opportunity.evidence) {
+          const row = element('li');
+          const source = element('button', `Open charge from ${item.date}`);
+          source.type = 'button';
+          listen(source, 'click', () => openSource(item.sourceReference));
+          row.append(source);
+          list.append(row);
+        }
+        details.append(list);
+        opportunities.append(details);
+      }
+    }
   }
   forecast.append(forecastHeading, goal, baseline, opportunities, scenario);
   updateScenario();

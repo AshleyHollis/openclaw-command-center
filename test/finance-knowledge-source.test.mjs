@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { readFinanceKnowledgeSource } from '../src/dashboard/finance-knowledge-source.mjs';
+import { loadFinanceSpending, readFinanceKnowledgeSource } from '../src/dashboard/finance-knowledge-source.mjs';
+import { inferFinanceRecurringCharges } from '../src/dashboard/finance-recurring.mjs';
 
 const amountLine = (index) => `example-${index},2026-09-03,fictional-account,-12.34,Café Example,expense\n`;
 const exportBytes = Buffer.from('transaction_id,date,account,amount,description,kind\n' + Array.from({ length: 1800 }, (_, index) => amountLine(index)).join(''));
@@ -41,4 +42,27 @@ test('rejects a changed original, a truncated chunk and access revoked mid-read'
     return attachment(call);
   } }), { name: 'AbortError' });
   assert.equal(requests, 2);
+});
+
+test('combines selected statement coverage without treating export rows as coverage or counting overlap twice', async () => {
+  const first = { locator, accounts: [{ accountId: 'fictional-account', coverage: [{ from: '2026-06-01', through: '2026-07-31' }] }] };
+  const second = { locator, accounts: [{ accountId: 'fictional-account', coverage: [{ from: '2026-07-25', through: '2026-09-03' }] }] };
+  const options = { month: '2026-09', through: '2026-09-03', readAttachment: async call => attachment(call) };
+  const incomplete = await loadFinanceSpending({ ...options, sources: [first] });
+  assert.equal(incomplete.status, 'partial');
+  assert.deepEqual(incomplete.categories, []);
+  const combined = await loadFinanceSpending({ ...options, sources: [first, second] });
+  assert.equal(combined.status, 'ready');
+  assert.equal(combined.categories[0].currentCents, 1800 * 1234);
+  await assert.rejects(loadFinanceSpending({ ...options, sources: [{ ...first, accounts: [] }] }), /outside the selected statement coverage/);
+});
+
+test('suggests recent fixed monthly charges and keeps their original evidence', () => {
+  const row = (id, date, cents = 1100, accountId = 'fictional-account') => ({ id, accountId, date, description: 'Example Music', kind: 'expense', amountCents: -cents, sourceReference: id });
+  const recurring = [row('july', '2026-07-08'), row('aug', '2026-08-11'), row('sept', '2026-09-08')];
+  const report = inferFinanceRecurringCharges([...recurring, recurring[0], row('other', '2026-07-08', 1100, 'another-account')], { through: '2026-10-10' });
+  assert.deepEqual(report.map(candidate => [candidate.name, candidate.monthlyCents, candidate.lastSeen]), [['Example Music', 1100, '2026-09-08']]);
+  assert.deepEqual(report[0].evidence.map(item => item.sourceReference), ['july', 'aug', 'sept']);
+  assert.deepEqual(inferFinanceRecurringCharges(recurring, { through: '2026-10-25' }), []);
+  assert.deepEqual(inferFinanceRecurringCharges([...recurring, row('oct', '2026-10-09', 1800)], { through: '2026-10-20' }), []);
 });
