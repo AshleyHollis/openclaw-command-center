@@ -12,7 +12,7 @@ const localDate = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 };
 
-export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevision, project, openSource }) {
+export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevision, project, openSource, openSavedSource }) {
   const node = (tag, text) => {
     const result = doc.createElement(tag);
     if (text !== undefined) result.textContent = text;
@@ -118,10 +118,21 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       const { debit } = state;
       context.append(node('p', `A charge of ${money(debit.cents)} posted on ${debit.date} after the recorded cancellation. The expected plan excludes the savings while you review.`));
       if (debit.sourceReference) context.append(button('Open later charge source', () => openSource(debit.sourceReference)));
+      else if (debit.evidence) context.append(button('Open later charge source', () => void openRecordedSource(item.id, debit.evidence)));
     }
     if (isCancelled) context.append(node('p', 'Confirm only after the provider has stopped the recurring charge.'));
     const source = candidate?.evidence?.at(-1)?.sourceReference;
     if (source) context.append(button('Open latest charge source', () => openSource(source)));
+    else if (saved) context.append(button('Open reviewed charge source', () => void openRecordedSource(item.id, saved.evidence)));
+  }
+
+  async function openRecordedSource(id, evidence) {
+    const epoch = connectionEpoch;
+    const stillSelected = () => readable() && connectionEpoch === epoch && picker.value === id;
+    try { await openSavedSource(evidence, stillSelected); }
+    catch (error) {
+      if (stillSelected()) say(host.redact(error.message || 'The saved charge evidence is unavailable.'));
+    }
   }
 
   function update(reset = false, retryObservations = false) {
@@ -141,7 +152,9 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
     }
     if (options.has(previous)) picker.value = previous;
     if (states.size) area.open = true;
-    summary.textContent = states.size ? `Saved subscription reviews (${states.size} need review)` : 'Saved subscription reviews';
+    summary.textContent = states.size
+      ? `Saved subscription reviews (${states.size} ${states.size === 1 ? 'needs review' : 'need review'})`
+      : 'Saved subscription reviews';
     refreshEditor(reset);
     project(result);
     void recordLaterCharges(retryObservations);

@@ -194,6 +194,14 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     cashPanel.placePlanActions(billControls.area, planControls.area);
     subscriptionControls = mountSubscriptionReview(doc, { host, signal, topicId: context.props.topicId, topicRevision,
       openSource: openStatementSource,
+      async openSavedSource(evidence, stillSelected) {
+        const scope = await knowledge.scope();
+        const originals = await knowledge.attachments(evidence.recordId, '.csv');
+        if (!sameKnowledgeScope(scope, await knowledge.scope()) || !originals.some(item => item.sha256 === evidence.sha256)) {
+          throw new Error('The saved statement version is unavailable.');
+        }
+        if (stillSelected()) openStatementSource({ export: { id: evidence.recordId }, record: evidence.row }, scope);
+      },
       project({ opportunities, confirmed }) {
         cashPanel.setConfirmedCancellations(confirmed);
         renderSpending(opportunities);
@@ -242,9 +250,9 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     discardSources();
     throw new Error('The Knowledge store changed. Select the source again.');
   }
-  function openStatementSource(reference) {
-    if (!host.connection.connected || !host.connection.canRead || !knowledgeScope || !reference?.export?.id) return;
-    sourceLink.href = knowledgeRecordUrl(pageUrl, knowledgeScope, reference.export.id);
+  function openStatementSource(reference, scope = knowledgeScope) {
+    if (!host.connection.connected || !host.connection.canRead || !scope || !reference?.export?.id) return;
+    sourceLink.href = knowledgeRecordUrl(pageUrl, scope, reference.export.id);
     sourceLink.textContent = `Open Knowledge source record for CSV row ${reference.record}`;
     sourceLink.hidden = false;
     sourceLink.focus();
