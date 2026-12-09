@@ -14,6 +14,7 @@ const reconcileMethod = 'command-center.v1.intake-resume.reconcile';
 export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cli, rpc, openBrowserPage, attentionUrl, earlyExit, restart, signal }) {
   const selectedId = 'fictional-reply';
   const siblingId = 'fictional-callback';
+  const competingId = 'fictional-competing-outcome';
   const externalId = 'fictional-unresolved-email';
   const makeObligation = (obligationId, title) => ({ obligationId, title, provenance: 'explicit', classification: 'obligation' });
   const fixture = makePlan(externalId, 'v1', topic.notePath,
@@ -21,7 +22,8 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
     makeObligation(selectedId, 'Confirm fictional delivery'));
   const [record] = fixture.records;
   record.acceptedExtraction.proposedTopic = 'Unresolved fictional destination';
-  record.acceptedExtraction.obligations.push(makeObligation(siblingId, 'Request fictional callback'));
+  record.acceptedExtraction.obligations.push(makeObligation(siblingId, 'Request fictional callback'),
+    makeObligation(competingId, 'Review two fictional assignment attempts'));
   fixture.scope.batchKind = 'bounded';
   fixture.enumeration = { scope: 'bounded', scannedCount: 1, remainingCount: 1, failedReadCount: 0,
     scanCapReached: true, scopeId: 'fictional-inbox', resumeCursor: 'fictional-next-page' };
@@ -33,7 +35,8 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
       const { plan, account } = loadIntakeSourceAccount(metadata, source);
       const selected = account.outcomes.find(item => item.outcomeId === selectedId);
       const sibling = account.outcomes.find(item => item.outcomeId === siblingId);
-      return { plan, selected, sibling, cursor: findIntakeContinuation(metadata, 'email'),
+      const competing = account.outcomes.find(item => item.outcomeId === competingId);
+      return { plan, selected, sibling, competing, cursor: findIntakeContinuation(metadata, 'email'),
         loop: selected?.loopId ? metadata.getOpenLoop(selected.loopId) : null,
         siblingLoop: sibling?.loopId ? metadata.getOpenLoop(sibling.loopId) : null };
     } finally { metadata.close(); }
@@ -61,7 +64,15 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
     expectedTopicRevision: destination.revision, logicalOperationId: randomUUID() });
   const sibling = await rpc(applyMethod, intent(siblingId, admitted.sibling.revision));
   assert.equal(sibling.result?.status ?? sibling.status, 'applied');
+  const attempts = await Promise.all([
+    rpc(applyMethod, intent(competingId, admitted.competing.revision)),
+    rpc(applyMethod, intent(competingId, admitted.competing.revision))
+  ]);
+  const outcomes = attempts.map(attempt => attempt.result ?? attempt);
+  assert.deepEqual(outcomes.map(outcome => outcome.status).sort(), ['applied', 'not-applied']);
+  assert.equal(outcomes.find(outcome => outcome.status === 'not-applied').reason, 'selection-changed');
   const before = snapshot();
+  assert.equal(before.competing.loopId, outcomes.find(outcome => outcome.status === 'applied').loopId);
 
   const page = await openBrowserPage();
   const gatewaySocket = new URL(world.gateway.url);
@@ -114,6 +125,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(committed.cursor, before.cursor);
   assert.deepEqual(committed.sibling, before.sibling);
   assert.deepEqual(committed.siblingLoop, before.siblingLoop);
+  assert.deepEqual(committed.competing, before.competing);
   const refused = await rpc(applyMethod, intent(selectedId, before.selected.revision));
   assert.deepEqual(refused.result ?? refused, { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' });
 
