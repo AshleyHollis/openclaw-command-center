@@ -243,10 +243,11 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await complete('note-reader');
   const primary = await exactConversation(fixture.sessionReferenceId, 1);
   assert.equal(primary.sessionKey, fixture.sessionKey); assert.equal(primary.sessionId, fixture.sessionId);
-  await press(button('Open Topic in Chat'));
+  await press(button('Continue Chat'));
   await verifyChat(primary);
   await complete('native-chat-handoff', chatPane);
   await returnFromChat();
+  await openTopicDetails(nativePage, press);
 
   await ready(() => createButton().isEnabled());
   const label = 'Fictional keyboard Conversation';
@@ -382,12 +383,13 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     await announced(creation, /unavailable|recovery|write access|refused/iu);
     assert.equal(await createButton().isDisabled(), true);
     if (state === 'source-unavailable') {
-      await press(button('Open Topic in Chat'));
-      const navigationStatus = nativePage.locator('.reader-status').filter({ hasText: /capability.*unavailable/iu });
-      await navigationStatus.waitFor();
-      const value = await navigationStatus.textContent();
-      assert.ok(value?.trim(), 'A failed Chat handoff must expose an exact readable status');
-      announcements.push(value);
+      const continueChat = button('Continue Chat');
+      assert.equal(await continueChat.isDisabled(), true);
+      const descriptionId = await continueChat.getAttribute('aria-describedby');
+      assert.ok(descriptionId, 'An unavailable Chat destination needs an accessible explanation');
+      const navigationStatus = nativePage.locator(`[id=${JSON.stringify(descriptionId)}]`);
+      await navigationStatus.getByText('Chat is unavailable for this Topic.', { exact: true }).waitFor();
+      announcements.push(await navigationStatus.textContent());
       assert.equal(await chatPane.count(), 0);
     } else {
       const inspection = actionResponse('conversations.creation.inspect');
