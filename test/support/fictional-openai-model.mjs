@@ -27,12 +27,12 @@ function latestUserMessage(messages) {
   return [...messages].reverse().find((message) => message?.role === 'user') ?? null;
 }
 
-function currentUserText(messages, { toolContinuation = false } = {}) {
+function currentUserText(messages) {
   // Native serializes its hidden runtime context as an additional user record.
   // Skip only that complete carrier, never an arbitrary newer user or old turn.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message?.role === 'system' || (toolContinuation && ['tool', 'assistant'].includes(message?.role))) continue;
+    if (message?.role === 'system') continue;
     if (message?.role !== 'user') return '';
     const content = message.content;
     const singleText = typeof content === 'string' ? content
@@ -145,19 +145,23 @@ function textCompletion({ id, model, text }) {
   ];
 }
 
-// Only the isolated native Workboard run supplies this header.
-function workboardWorkerClaim(text) {
-  const lines = text.split(/\r?\n/u);
-  const start = lines.indexOf('## Worker protocol');
-  if (start < 0) return null;
-  const header = new Map();
-  for (const line of lines.slice(start + 1, start + 4)) {
-    const field = /^([^:]+): (\S+)$/u.exec(line);
-    if (field) header.set(field[1], field[2]);
-  }
-  const cardId = header.get('Card id');
-  const claimValue = header.get('Claim token');
-  return cardId && claimValue ? { cardId, claimValue } : null;
+// The worker prompt may be followed by a normalized user/context message.
+function inspectWorkboardWorkerPrompt(messages) {
+  const texts = messages.filter(message => message?.role === 'user').map(message => (
+    typeof message.content === 'string' ? message.content
+      : Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('\n') : ''
+  ));
+  const worker = texts.findLast(text => text.includes('## Worker protocol'));
+  const claimLabel = 'Claim token';
+  const fields = worker?.match(new RegExp(String.raw`## Worker protocol\s+Card id:\s*(\S+)\s+Claim ownerId:\s*[\s\S]+?\s+${claimLabel}:\s*(\S+)`, 'u'));
+  return {
+    claim: fields ? { cardId: fields[1], claimValue: fields[2] } : null,
+    // Evidence contains no user message or claimant values.
+    promptPresent: texts.some(text => text.includes('Work on this OpenClaw Workboard card')),
+    protocolPresent: Boolean(worker),
+    hasCardLabel: worker?.includes('Card id:') ?? false,
+    hasClaimLabel: worker?.includes(claimLabel + ':') ?? false
+  };
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
@@ -211,8 +215,8 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const targetedMatch = serializedMessages.match(/\[fixture:targeted-clarification:([A-Za-z0-9_-]+)\]/u);
     const targeted = targetedMatch ? JSON.parse(Buffer.from(targetedMatch[1], 'base64url').toString('utf8')) : null;
     const recallFixtureTurn = noteRecall && currentUserText(messages).includes('[fixture:notes-recall]');
-    const workerContinuation = completedCurrentTool && ['tool_search', 'dispatch_action', 'workboard_complete'].includes(completedToolAction);
-    const workerClaim = completeWorkboardResult ? workboardWorkerClaim(currentUserText(messages, { toolContinuation: workerContinuation })) : null;
+    const workerPrompt = completeWorkboardResult ? inspectWorkboardWorkerPrompt(messages) : null;
+    const workerClaim = workerPrompt?.claim ?? null;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
       const result = latestToolResult(messages);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
@@ -384,7 +388,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
-      isolatedClarificationProposal, workboardClaimPresent: Boolean(workerClaim), workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
+      isolatedClarificationProposal, workboardClaimPresent: Boolean(workerClaim), workboardPromptPresent: workerPrompt?.promptPresent ?? null, workboardProtocolPresent: workerPrompt?.protocolPresent ?? null, workboardCardFieldPresent: workerPrompt?.hasCardLabel ?? null, workboardClaimFieldPresent: workerPrompt?.hasClaimLabel ?? null, workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     for (const frame of frames) response.write(`data: ${JSON.stringify(frame)}\n\n`);
     response.end('data: [DONE]\n\n');
