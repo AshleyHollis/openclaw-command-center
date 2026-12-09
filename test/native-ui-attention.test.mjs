@@ -1208,6 +1208,23 @@ test('Planner uses the full workspace and exposes every card in real Kanban lane
   assert.equal(await page.getByLabel('Search').evaluate(node => node === document.activeElement), true);
   assert.equal(await page.locator('details[data-agenda]').isVisible(), true);
   assert.equal(await page.locator('section[aria-label="Planner list"]').isHidden(), true);
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.evaluate(() => {
+    document.documentElement.style.colorScheme = 'dark';
+    document.documentElement.style.zoom = '2';
+  });
+  const agendaButton = page.getByRole('button', { name: 'Agenda', exact: true });
+  const refreshButton = page.getByRole('button', { name: 'Refresh Planner', exact: true });
+  assert.equal(await agendaButton.getAttribute('aria-pressed'), 'true');
+  const colors = node => [getComputedStyle(node).color, getComputedStyle(node).backgroundColor];
+  assert.deepEqual(await agendaButton.evaluate(colors), await refreshButton.evaluate(colors));
+  const [buttonBounds, workspaceBounds] = await Promise.all([agendaButton.boundingBox(), workspace.boundingBox()]);
+  assert.ok(buttonBounds && workspaceBounds && buttonBounds.x + buttonBounds.width <= workspaceBounds.x + workspaceBounds.width + 1);
+  await agendaButton.focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.getByRole('button', { name: 'List', exact: true }).evaluate(node => node === document.activeElement), true);
 }));
 
 test('Topic mini dashboard counts the complete board rather than its capacity preview', () => fixture(async (page) => {
