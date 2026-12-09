@@ -27,12 +27,12 @@ function latestUserMessage(messages) {
   return [...messages].reverse().find((message) => message?.role === 'user') ?? null;
 }
 
-function currentRecallUserText(messages) {
+function currentUserText(messages, { toolContinuation = false } = {}) {
   // Native serializes its hidden runtime context as an additional user record.
   // Skip only that complete carrier, never an arbitrary newer user or old turn.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message?.role === 'system') continue;
+    if (message?.role === 'system' || (toolContinuation && ['tool', 'assistant'].includes(message?.role))) continue;
     if (message?.role !== 'user') return '';
     const content = message.content;
     const singleText = typeof content === 'string' ? content
@@ -146,10 +146,7 @@ function textCompletion({ id, model, text }) {
 }
 
 // Only the isolated native Workboard run supplies this header.
-function workboardWorkerClaim(messages) {
-  const content = latestUserMessage(messages)?.content;
-  const text = typeof content === 'string' ? content
-    : Array.isArray(content) ? content.map(part => part?.text ?? '').join('\n') : '';
+function workboardWorkerClaim(text) {
   const lines = text.split(/\r?\n/u);
   const start = lines.indexOf('## Worker protocol');
   if (start < 0) return null;
@@ -213,8 +210,9 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const accountedPhaseTwo = serializedMessages.includes('[fixture:accounted-mixed-email-phase-2]');
     const targetedMatch = serializedMessages.match(/\[fixture:targeted-clarification:([A-Za-z0-9_-]+)\]/u);
     const targeted = targetedMatch ? JSON.parse(Buffer.from(targetedMatch[1], 'base64url').toString('utf8')) : null;
-    const recallFixtureTurn = noteRecall && currentRecallUserText(messages).includes('[fixture:notes-recall]');
-    const workerClaim = completeWorkboardResult ? workboardWorkerClaim(messages) : null;
+    const recallFixtureTurn = noteRecall && currentUserText(messages).includes('[fixture:notes-recall]');
+    const workerContinuation = completedCurrentTool && ['tool_search', 'dispatch_action', 'workboard_complete'].includes(completedToolAction);
+    const workerClaim = completeWorkboardResult ? workboardWorkerClaim(currentUserText(messages, { toolContinuation: workerContinuation })) : null;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
       const result = latestToolResult(messages);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
@@ -227,6 +225,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const acceptedExtraction = fictionalAccountedEmailAcceptedExtraction;
     let frames;
     let action = 'final';
+    let workboardCatalogMatches = null;
     let recallCatalogTarget;
     let recallCatalogMatched = false;
     let recallCatalogResultVerified = false;
@@ -334,6 +333,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       const matches = Array.isArray(candidates) ? candidates.filter(candidate =>
         candidate?.name === directTool && candidate.source === 'openclaw'
         && candidate.sourceName === 'workboard' && typeof candidate.id === 'string' && candidate.id.trim()) : [];
+      if (lookup) workboardCatalogMatches = matches.length;
       if (submitted) {
         frames = textCompletion({ id, model, text: 'Fictional Workboard result sent for review.' });
       } else if (direct || (matches.length === 1 && tools.has(dispatchTool))) {
@@ -384,7 +384,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
-      isolatedClarificationProposal, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
+      isolatedClarificationProposal, workboardClaimPresent: Boolean(workerClaim), workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     for (const frame of frames) response.write(`data: ${JSON.stringify(frame)}\n\n`);
     response.end('data: [DONE]\n\n');

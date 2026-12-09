@@ -730,7 +730,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
     finally {
       providerEvidence = Object.freeze({
         ingress: fictionalModel.ingress.slice(0, 8).map(entry => entry),
-        actions: fictionalModel.requests.slice(0, 8).map(entry => ({ action: entry.action, currentRole: entry.currentRole, currentToolResultId: entry.currentToolResultId, currentToolStatus: entry.currentToolStatus, completedCurrentTool: entry.completedCurrentTool, transcriptShape: entry.transcriptShape })),
+        actions: fictionalModel.requests.slice(0, 8).map(entry => ({ action: entry.action, currentRole: entry.currentRole, currentToolResultId: entry.currentToolResultId, currentToolStatus: entry.currentToolStatus, completedCurrentTool: entry.completedCurrentTool, workboardClaimPresent: entry.workboardClaimPresent, workboardCatalogMatches: entry.workboardCatalogMatches, transcriptShape: entry.transcriptShape })),
         tools: fictionalModel.requests.slice(0, 2).map(entry => entry.tools)
       });
       const cleanup = await finalizeAcceptanceJourney({
