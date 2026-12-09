@@ -913,8 +913,8 @@ test('combined Dashboard uses wide Focus and dashboard regions and keeps the Kan
   assert.equal(await page.locator('.cc-zone-head.cc-module').count(), 0);
   assert.ok(await page.locator('article.cc-work-card[data-workspace-loop-id="dashboard-work"]').count() >= 1);
   assert.ok(await page.locator('.cc-module').first().evaluate(node => parseFloat(getComputedStyle(node).borderRadius)) >= 14);
-  await page.getByRole('heading', { name: 'What needs you now' }).waitFor();
-  await page.getByRole('heading', { name: 'Context at a glance' }).waitFor();
+  await page.getByRole('heading', { name: 'Needs you' }).waitFor();
+  await page.getByRole('heading', { name: 'Topics and context' }).waitFor();
   await page.getByRole('heading', { name: 'Fictional renovation' }).waitFor();
   await page.getByRole('button', { name: 'View 1 matching item in Planner' }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'planner', params: { topicId: 'topic-fictional-renovation' } });
@@ -942,7 +942,7 @@ test('Dashboard distinguishes disconnected intake from a healthy empty day', () 
     window.openLoops.workspace = { today: { mandatory: [], planned: [] }, upcoming: [], capacity: [], capacityTotal: 0, waiting: [], someday: [], review: { batch: [], remaining: 0, eligibleTotal: 0 }, board: { ready: [], doing: [], waiting: [], done: [], suggestions: [] }, agenda: [] };
     window.setAccess({ connected: true }); window.mountInbox();
   });
-  await page.getByRole('heading', { name: 'What needs you now' }).waitFor();
+  await page.getByRole('heading', { name: 'Needs you' }).waitFor();
   await page.getByText('Nothing needs you today.', { exact: false }).waitFor();
   await page.getByRole('status').filter({ hasText: 'Intake coverage is shown in Dashboards.' }).waitFor();
   await page.getByText('Upstream discovery scope is unknown for this receipt; accounted sources do not establish whole-mailbox coverage.', { exact: true }).waitFor();
@@ -1069,7 +1069,7 @@ test('a failed producer remains a titled dashboard widget without blanking focus
   await coverage.getByRole('heading', { name: 'Email intake', exact: true }).waitFor();
   await coverage.getByText('failed', { exact: true }).waitFor();
   await coverage.getByText('The last bounded producer run failed before publishing a receipt.', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('heading', { name: 'What needs you now', exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole('heading', { name: 'Needs you', exact: true }).isVisible(), true);
 }));
 
 test('Dashboard intake drill-through distinguishes accounted sources, pending decisions and enumeration gaps', () => fixture(async (page) => {
@@ -1289,7 +1289,7 @@ test('Dashboard preferences persist section visibility across a remount', () => 
   await page.getByLabel('Intake coverage', { exact: true }).uncheck();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('command-center.dashboard.preferences.v1')).hidden.includes('coverage'));
   await page.evaluate(() => window.mountInbox());
-  await page.getByRole('heading', { name: 'Context at a glance' }).waitFor();
+  await page.getByRole('heading', { name: 'Topics and context' }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Intake coverage' }).isHidden(), true);
 }));
 

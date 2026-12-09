@@ -994,7 +994,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       };
       const todayMandatory = focusCards(workspace.today?.mandatory);
       const todayPlanned = focusCards(workspace.today?.planned);
-      if (planner || todayMandatory.length || todayPlanned.length || openLoops.attentionTotal === 0) primary.append(element('h2', 'Today / Needs you'));
+      if (planner || todayMandatory.length || todayPlanned.length || openLoops.attentionTotal === 0) primary.append(element('h2', 'Today'));
       if (!todayMandatory.length && !todayPlanned.length && openLoops.attentionTotal === 0) { const empty = element('p', 'Nothing needs you today. Choose optional work from When I have capacity.'); empty.className = 'cc-empty'; primary.append(empty); }
       const grouped = workspace.today?.groups ?? {};
       const renderedMandatory = new Set();
@@ -1453,9 +1453,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const focus = element('section'); focus.className = 'cc-focus'; focus.setAttribute('aria-label', pageMode === 'planner' ? 'Planner workspace' : 'Focus');
         const dashboards = element('aside'); dashboards.className = 'cc-dashboards'; dashboards.id = 'command-center-dashboards'; dashboards.setAttribute('aria-label', 'Dashboards');
         if (pageMode === 'dashboard') {
-          const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'What needs you now'), element('p', 'Focused and time-sensitive'));
+          const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'Needs you'));
           const jump = element('a', 'Jump to dashboards'); jump.href = '#command-center-dashboards'; jump.className = 'cc-dashboard-jump'; focusTitle.append(jump); focus.append(focusTitle);
-          const dashboardsTitle = element('div'); dashboardsTitle.className = 'cc-zone-head'; dashboardsTitle.append(element('h2', 'Context at a glance'), element('p', 'Topics, intake and what is coming')); dashboards.append(dashboardsTitle);
+          const dashboardsTitle = element('div'); dashboardsTitle.className = 'cc-zone-head'; dashboardsTitle.append(element('h2', 'Topics and context')); dashboards.append(dashboardsTitle);
           renderDashboardPreferences(dashboards, dashboard, pending);
           renderBriefings(dashboards, dashboard, pending);
           const topic = dashboard.topics?.find(item => item.topicId === dashboardPreferences.pinnedTopicId) ?? dashboard.topics?.find(item => /renovat/i.test(item.name)) ?? dashboard.topics?.[0];
@@ -1503,7 +1503,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           const open = recordId => { if (current(pending)) host.navigation.openPage({ id: 'attention', params: { attentionRecord: recordId } }); };
           if (mountAttentionReviews) disposeAttentionReviews = mountAttentionReviews(reviews, rows, open);
           else {
-            reviews.append(element('h2', 'Needs Attention'));
+            reviews.append(element('h3', 'Items to review'));
             for (const row of rows) {
               const button = element('button', row.label); button.type = 'button';
               button.dataset.focusIdentity = `attention:${row.recordId}`;

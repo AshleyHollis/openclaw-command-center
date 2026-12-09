@@ -289,7 +289,7 @@ function mountPlannerLanes(container: HTMLElement, lanes: { key: string; heading
 function mountAttentionReviews(container: HTMLElement, rows: { recordId: string; label: string }[], open: (recordId: string) => void) {
   return render(() => (
     <>
-      <h2>Needs Attention</h2>
+      <h3>Items to review</h3>
       {rows.map(row => (
         <button type="button" data-focus-identity={'attention:' + row.recordId} onClick={() => open(row.recordId)}>{row.label}</button>
       ))}
