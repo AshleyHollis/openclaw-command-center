@@ -433,10 +433,14 @@ test('Entity review cards recover a lost answer and rebuild an exact pending Att
         effect: { target: emailTarget, status: 'unresolved', reason: 'missing-identity-evidence', candidateEntityIds: members.map(item => item.entityId) } }
     };
     window.waitForMissingEntityResponse = true;
+    window.cards = [];
+    window.intakeCoverage = [{ source: 'Email intake', sourceKind: 'email', status: 'receipt-current', lastSuccessfulAt: '2026-09-21T01:00:00.000Z' }];
     window.mountInbox();
   });
   const panel = page.locator('[data-entity-review-cards]');
   await panel.getByText('Entity reviews', { exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'No time-sensitive alerts are shown. Check Entity reviews for pending decisions.' }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'No actionable items remain' }).count(), 0);
   await panel.getByRole('button', { name: 'Merge review 1' }).focus();
   await page.keyboard.press('Enter');
   await panel.getByText('Keep Fictional Cedar as the surviving Entity', { exact: false }).waitFor();
@@ -724,7 +728,7 @@ test('bill source fallback and partial coverage fail honestly without writes', (
   assert.deepEqual((await page.evaluate(() => window.opened)).at(-1), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'fictional-note', sourcePath: 'Inbox/fictional-bill.md', evidenceSourceVersion: 'fictional-note-v1' } });
   await page.evaluate(() => { window.billActions.rows = []; window.billActions.total = 0; });
   await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
-  assert.equal(await page.getByRole('heading', { name: 'No actionable items remain' }).count(), 0);
+  assert.equal(await page.locator('[data-attention-empty]').count(), 0);
   assert.match(await page.locator('[data-bill-actions]').innerText(), /current status is unknown/);
 }));
 
@@ -2061,7 +2065,7 @@ test('Attention final removal focuses the empty heading while a newer toolbar ch
     await form.getByRole('button', { name: 'Save action', exact: true }).click();
     if (moveFocus) { await page.waitForFunction(() => typeof window.finishDecide === 'function'); await page.getByRole('button', { name: 'All Topics', exact: true }).focus(); await page.evaluate(() => window.finishDecide()); }
     await page.locator('[data-attention-empty]').waitFor();
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), moveFocus ? 'All Topics' : 'No actionable items remain');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), moveFocus ? 'All Topics' : 'No open-loop actions are shown');
   }
 }));
 

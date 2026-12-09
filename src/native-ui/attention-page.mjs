@@ -1456,9 +1456,14 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
         if (pageMode === 'dashboard') { renderActivity(Array.isArray(dashboard?.activity?.records) ? dashboard.activity.records : [], pending, dashboards); applyDashboardPreferences(dashboards); }
         const coverageKnown = Array.isArray(dashboard.intakeCoverage) && dashboard.intakeCoverage.length > 0;
-        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id]') && dashboard.billActions === undefined) { const empty = element('h2', 'No actionable items remain'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
+        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id]') && dashboard.billActions === undefined) { const empty = element('h2', 'No open-loop actions are shown'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
         restoreTransientUiState(removedLoopId);
-        report([message || (cards.length || dashboard.openLoops?.attentionTotal ? 'Review the current Attention items and open loops.' : coverageKnown ? 'No current Attention items. Intake coverage is shown in Dashboards.' : 'No items are shown, but intake coverage is unknown. Do not treat this as a complete inbox.'), inventoryWarning].filter(Boolean).join(' ')); return;
+        const summary = cards.length || dashboard.openLoops?.attentionTotal
+          ? 'Review the current Attention items and open loops.'
+          : ['No time-sensitive alerts are shown.',
+            pageMode === 'dashboard' ? 'Check Entity reviews for pending decisions.' : '',
+            coverageKnown ? 'Intake coverage is shown in Dashboards.' : 'Intake coverage is unknown.'].filter(Boolean).join(' ');
+        report([message || summary, inventoryWarning].filter(Boolean).join(' ')); return;
       }
       const matches = cards.filter((card) => recordId
         ? card.notificationRecordIds?.includes(recordId)
