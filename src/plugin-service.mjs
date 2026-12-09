@@ -179,6 +179,7 @@ export function createMetadataService(api) {
       return { principalId: runtime.principalId };
     };
     return createBillActionAdapter({ metadata, nativeRequest: runtime.nativeRequest, authorize, sendPrivateWebPush: runtime.sendPrivateWebPush, logger: api.logger,
+      prepareRetainedNoteRead: ({ topicId, referenceId, path, revision }) => sources.prepareNotesRecall({ schemaVersion: 1, topicId, referenceId, path, observedRevision: revision }),
       readEvidence: ({ loop, observation }) => readBillActionEvidence({ metadata, sourceService: sources, loop, observation, assertCurrent }) });
   }
   const billInput = input => {

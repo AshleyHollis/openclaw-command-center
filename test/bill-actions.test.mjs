@@ -26,8 +26,11 @@ function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Revie
   const loop = metadata.applyOpenLoopChange({ schemaVersion: 1, logicalOperationId: id(1), operationKind: 'commitment.capture.v1', intent: capture.value, expectedRevision: 0, observation: capture.observation, loop: capture.loop, evidenceRoles: { [capture.observation.observationId]: 'origin' }, updatedAt: instant }).loop;
   recordIntakeSourcePlan(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: 'namespaced:fictional-mail-101', sourceVersion: 'v1', checkpoint: 'fictional-page-1', observedAt: instant, processorVersion: 'fictional-v1', acceptedExtraction: { schemaVersion: 1, proposedTopic: 'Fictional home', notePath: 'Bills/101.md', knowledgeMarkdown: '# Fictional bill', obligations: [obligation] }, outcomes: [{ outcomeId: 'BILL-101', kind: 'obligation' }] });
   recordIntakeOutcome(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: 'namespaced:fictional-mail-101', sourceVersion: 'v1', outcomeId: 'BILL-101', kind: 'obligation', status: 'applied', summary: obligation.title, loopId: loop.loopId, recordedAt: instant });
-  let card, revoked = false, loseResponse = false, loseBefore = false, available = true, actor = 'fictional-operator', clock = '2026-10-05T22:00:00.000Z', beforeEffect = () => {}, beforeRead = () => {}, calls = 0;
-  const adapter = () => createBillActionAdapter({ metadata, sendPrivateWebPush, now: () => clock, authorize: ({ observation }) => { if (observation && !available) throw Object.assign(new Error('source revoked'), { code: 'unavailable' }); if (revoked) throw Object.assign(new Error('revoked'), { code: 'unauthenticated' }); return { principalId: actor }; }, readEvidence: async ({ loop }) => ({ available, topicId: loop.topicId, source: { kind: 'note', topicId: loop.topicId, referenceId: 'fictional-note', path: 'Bills/101.md', revision: 'v1' } }), nativeRequest: async (method, params, options) => {
+  let card, revoked = false, loseResponse = false, loseBefore = false, available = true, actor = 'fictional-operator', clock = '2026-10-05T22:00:00.000Z', beforeEffect = () => {}, beforeRead = () => {}, calls = 0, noteReplaced = false, leases = 0;
+  const adapter = () => createBillActionAdapter({ metadata, sendPrivateWebPush, now: () => clock, authorize: ({ observation }) => { if (observation && !available) throw Object.assign(new Error('source revoked'), { code: 'unavailable' }); if (revoked) throw Object.assign(new Error('revoked'), { code: 'unauthenticated' }); return { principalId: actor }; }, readEvidence: async ({ loop }) => ({ available, topicId: loop.topicId, source: { kind: 'note', topicId: loop.topicId, referenceId: 'fictional-note', path: 'Bills/101.md', revision: 'v1' } }), prepareRetainedNoteRead: async () => {
+    leases++;
+    return { assertCurrent() { if (noteReplaced) throw Object.assign(new Error('The retained Note changed before the native commit.'), { code: 'conflict' }); }, close() { leases--; } };
+  }, nativeRequest: async (method, params, options) => {
     calls++;
     if (method === 'workboard.cards.create') { beforeCreate(); card ??= { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100, metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } }; afterCreate(); return { card }; }
     if (method === 'workboard.cards.list') { beforeRead(); return { cards: card ? [card] : [] }; }
@@ -43,9 +46,21 @@ function fixture(t, paymentIdentity, { dueAt, sendPrivateWebPush, title = 'Revie
     recordIntakeSourcePlan(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: 'namespaced:fictional-mail-101', sourceVersion: version, checkpoint: 'fictional-page-2', observedAt, processorVersion: 'fictional-v1', acceptedExtraction: { schemaVersion: 1, proposedTopic: 'Fictional home', notePath: 'Bills/101.md', knowledgeMarkdown: '# Fictional bill update', obligations: [changed] }, outcomes: [{ outcomeId: 'BILL-101', kind: 'obligation' }] });
     recordIntakeOutcome(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: 'namespaced:fictional-mail-101', sourceVersion: version, outcomeId: 'BILL-101', kind: 'obligation', status: 'applied', summary: changed.title, loopId: loop.loopId, recordedAt: observedAt });
   };
-  return { stateDir, reminder, clock: value => { clock = value; }, beforeEffect: hook => { beforeEffect = hook; }, get metadata() { return metadata; }, adapter, loopId: loop.loopId, get card() { return card; }, get calls() { return calls; }, revoke: () => { revoked = true; }, lose: () => { loseResponse = true; }, loseBefore: value => { loseBefore = value; }, removeEvidence: () => { available = false; }, actor: value => { actor = value; }, beforeRead: hook => { beforeRead = hook; }, done: () => { card = { ...card, status: 'done', updatedAt: 101 }; }, reopen: () => { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } }); } };
+  return { stateDir, reminder, clock: value => { clock = value; }, beforeEffect: hook => { beforeEffect = hook; }, get metadata() { return metadata; }, adapter, loopId: loop.loopId, get card() { return card; }, replaceNote: () => { noteReplaced = true; }, get leases() { return leases; }, get calls() { return calls; }, revoke: () => { revoked = true; }, lose: () => { loseResponse = true; }, loseBefore: value => { loseBefore = value; }, removeEvidence: () => { available = false; }, actor: value => { actor = value; }, beforeRead: hook => { beforeRead = hook; }, done: () => { card = { ...card, status: 'done', updatedAt: 101 }; }, reopen: () => { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } }); } };
 }
 const admit = f => f.adapter().admit({ schemaVersion: 1, loopId: f.loopId, tenantId: 'fictional-tenant', boardId: 'fictional-board', logicalOperationId: id(2) });
+
+test('Handled cannot move a native card if the retained Note changes at the commit fence', async t => {
+  const f = fixture(t);
+  await admit(f);
+  f.beforeEffect(() => {
+    assert.equal(f.leases, 1, 'The retained Note lease must still own the checked file at the native commit.');
+    f.replaceNote();
+  });
+  await assert.rejects(f.adapter().handle({ schemaVersion: 1, loopId: f.loopId, logicalOperationId: id(3), expectedUpdatedAt: f.card.updatedAt }), /retained Note changed/u);
+  assert.equal(f.card.status, 'todo');
+  assert.equal(f.leases, 0);
+});
 
 test('bill admission refuses a newer accepted observation until its exact source is reviewed', async t => {
   const f = fixture(t);
@@ -307,6 +322,7 @@ test('separately admitted explicit BILL-102 gets a distinct Backlog binding whil
   const nativeCards = new Map([[firstDone.id, firstDone]]);
   const nativeCalls = [];
   const adapter = () => createBillActionAdapter({ metadata: f.metadata, now: () => observedAt,
+    prepareRetainedNoteRead: async () => assert.fail('Admission must not take a Handled source lease.'),
     authorize: ({ loopId, observation }) => { if (loopId === f.loopId && predecessorRevoked) throw Object.assign(new Error('predecessor revoked'), { code: 'unavailable' }); if (observation) sourceService.assertExactNoteReference({ topicId: f.metadata.getOpenLoop(loopId).topicId, referenceId: observation.facts.sourceReferenceId, observedRevision: observation.facts.sourceReferenceVersion }); return { principalId: 'fictional-operator' }; },
     readEvidence: async ({ loop, observation }) => {
       await evidenceHook({ loop, observation });
