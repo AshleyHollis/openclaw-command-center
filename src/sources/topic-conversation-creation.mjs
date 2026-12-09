@@ -7,7 +7,8 @@ export async function createTopicConversation(adapter, input, runtime, { existin
   assertNoUnexpectedKeys(input, ['schemaVersion', 'logicalOperationId', 'requestId', 'label', 'isPrimary', 'expectedTopicRevision'], 'Conversation creation');
   const logicalOperationId = assertLogicalOperationId(input.logicalOperationId);
   if (!Number.isInteger(input.expectedTopicRevision) || input.expectedTopicRevision < 0 || input.isPrimary !== undefined && input.isPrimary !== false) throw sourceError('invalid-request', 'Conversation creation requires the original Topic revision and cannot replace its Primary.');
-  if (runtime.authoritativeSession !== undefined || typeof runtime.gatewayRequest !== 'function') throw sourceError('capability-unavailable', 'Conversation creation requires authenticated native dispatch.');
+  // Reconciliation reads and completes an admitted operation without native dispatch.
+  if (runtime.authoritativeSession !== undefined || (!existingOnly && typeof runtime.gatewayRequest !== 'function')) throw sourceError('capability-unavailable', 'Conversation creation requires authenticated native dispatch.');
   const { principalId, assertCurrent } = conversationAuthority(runtime);
   const gatewayRequest = runtime.gatewayRequest;
   const label = input.label === undefined ? `Topic Conversation ${logicalOperationId}` : nonBlank(input.label, 'label').trim();
