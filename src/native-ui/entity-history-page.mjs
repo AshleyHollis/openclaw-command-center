@@ -27,6 +27,27 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
     chooser.append(option);
   }
 
+  const filters = element('form');
+  filters.setAttribute('aria-label', 'History filters');
+  const labelControl = (title, control) => {
+    const label = element('label', title + ' ');
+    label.append(control);
+    return label;
+  };
+  const kind = element('select');
+  const all = element('option', 'All sources');
+  all.value = '';
+  kind.append(all);
+  for (const [value, label] of Object.entries(categories)) {
+    const option = element('option', label);
+    option.value = value;
+    kind.append(option);
+  }
+  const since = element('input'); since.type = 'date';
+  const until = element('input'); until.type = 'date';
+  const apply = button('Apply filters'); apply.type = 'submit';
+  filters.append(labelControl('Source type', kind), labelControl('From', since), labelControl('Through', until), apply);
+
   const status = element('p');
   status.setAttribute('role', 'status');
   const list = element('ol');
@@ -42,7 +63,7 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
   original.setAttribute('aria-label', 'Original citation');
   original.tabIndex = -1;
   original.style.overflowWrap = 'anywhere';
-  container.replaceChildren(element('h1', 'Entity history'), choiceLabel, refresh, status, identityDetails, claims, work, list, more, original);
+  container.replaceChildren(element('h1', 'Entity history'), choiceLabel, refresh, filters, status, identityDetails, claims, work, list, more, original);
 
   let originalUrl;
   const clearOriginal = () => {
@@ -53,6 +74,7 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
   let viewGeneration = 0;
   let originalGeneration = 0;
   let cursor = null;
+  let filter;
   let loading = false;
   const current = generation => !active.aborted && generation === viewGeneration;
   const selected = () => chooser.value === '' ? undefined : entities[Number(chooser.value)]?.entity;
@@ -191,7 +213,7 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
     status.textContent = 'Loading history…';
     try {
       const page = await read({ entity, limit: 12, ...(continuation ? { cursor: continuation } : {}),
-        ...(claimScope ? { claimScope } : {}) });
+        ...(claimScope ? { claimScope } : {}), ...(filter ? { filter } : {}) });
       if (!current(generation)) return;
       list.append(...page.rows.map(render));
       renderIdentity(page.identityDetails);
@@ -210,7 +232,7 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
         work.append(element('h2', 'Related work'), list);
       }
       cursor = page.cursor;
-      status.textContent = list.childElementCount ? '' : 'No authorized history is available.';
+      status.textContent = list.childElementCount ? '' : filter ? 'No history matches these filters.' : 'No authorized history is available.';
     } catch {
       if (!current(generation)) return;
       list.replaceChildren();
@@ -228,6 +250,17 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
     }
   }
 
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    if (since.value && until.value && since.value > until.value) {
+      status.textContent = 'The start date must be on or before the end date.';
+      return;
+    }
+    filter = { ...(kind.value ? { kind: kind.value } : {}), ...(since.value ? { since: since.value } : {}),
+      ...(until.value ? { until: until.value } : {}) };
+    if (!Object.keys(filter).length) filter = undefined;
+    void load();
+  }, { signal: active });
   chooser.addEventListener('change', () => void load(), { signal: active });
   refresh.addEventListener('click', () => refreshCatalog ? refreshCatalog() : void load(), { signal: active });
   more.addEventListener('click', () => void load(true), { signal: active });

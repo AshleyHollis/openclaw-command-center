@@ -77,12 +77,17 @@ function hasExactEvidence(result, binding, entity) {
 }
 
 export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, listRelatedWork, retainCatalogVisibility = false }) {
-  if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'workId', 'claimScope'])) throw historyError();
+  if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'workId', 'claimScope', 'filter'])) throw historyError();
   const entity = identityKey(input?.entity);
   const opening = input.originalId !== undefined;
   const openingWork = input.workId !== undefined;
   const limit = input.limit ?? maxPageSize;
   const offset = input.cursor?.offset ?? 0;
+  const { kind, since, until } = input.filter ?? {};
+  if (input.filter !== undefined && (!closed(input.filter, ['kind', 'since', 'until'])
+    || (kind !== undefined && !evidenceKinds.has(kind)) || (since !== undefined && !day(since))
+    || (until !== undefined && !day(until)) || (since && until && since > until)
+    || opening || openingWork)) throw historyError();
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize
       || !Number.isInteger(offset) || offset < 0 || offset >= maxBindings
       || (input.cursor !== undefined && (!closed(input.cursor, ['snapshot', 'offset']) || !sha(input.cursor.snapshot) || offset < 1))
@@ -174,7 +179,8 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
       recordId: binding.recordId, recordHash: binding.recordHash,
       startLine: binding.startLine, endLine: binding.endLine, claim: binding.claim
     })).sort(compareRows);
-    const rows = admitted.map(({ claim: _protectedClaim, ...row }) => row);
+    const rows = admitted.filter(row => (!kind || row.kind === kind) && (!since || row.date >= since) && (!until || row.date && row.date <= until))
+      .map(({ claim: _protectedClaim, ...row }) => row);
     const claims = input.claimScope === undefined ? undefined : projectAuthorizedEntityClaims(admitted, input.claimScope);
     const related = listRelatedWork?.(visible.map(({ binding }) => binding));
     if (openingWork) {
@@ -186,7 +192,7 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
       aliases: [...new Set(visible.flatMap(({ binding }) => binding.aliases ?? []))],
       relationships: visible.flatMap(({ binding }) => (binding.relationships ?? []).map(item => ({ ...item, bindingId: binding.id })))
     };
-    const snapshot = digest([entity, rows, claims, related, identityDetails]);
+    const snapshot = digest([entity, kind, since, until, rows, claims, related, identityDetails]);
     if (input.cursor && input.cursor.snapshot !== snapshot) {
       throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
     }

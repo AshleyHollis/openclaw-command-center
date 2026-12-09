@@ -19,9 +19,24 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
   }
 
   async function readEntry(input, entry, { assertCurrent, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence }, retainCatalogVisibility = false) {
+    let nativeEntity;
+    if (entry) {
+      const { agentId, vaultId, recordId, kind } = entry.entity;
+      nativeEntity = await readKnowledge({ agentId, vaultId, recordId });
+      assertCurrent();
+      const { record } = nativeEntity ?? {};
+      if (nativeEntity?.agentId !== agentId || nativeEntity?.vaultId !== vaultId || record?.id !== recordId
+          || record?.type !== kind || record.status === 'withdrawn' || record.lifecycle?.state === 'withdrawn') nativeEntity = undefined;
+    }
+    const readLinkedRecord = async target => {
+      const result = await readKnowledge(target);
+      const { record } = result ?? {};
+      const links = [...(Array.isArray(record?.about) ? record.about : []), record?.from, record?.to];
+      return links.some(link => (link?.id ?? link) === entry.entity.recordId) ? result : null;
+    };
     return readBoundEntityHistory({
-      input, assertCurrent, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, retainCatalogVisibility,
-      loadBindings: () => entry?.bindings ?? [],
+      input, assertCurrent, readKnowledge: nativeEntity ? readLinkedRecord : readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, retainCatalogVisibility,
+      loadBindings: () => nativeEntity ? entry.bindings : [],
       listRelatedWork: visible => entry ? relatedWork(entry, visible) : []
     });
   }

@@ -8,7 +8,7 @@ const actionMethod = 'plugins.sessionAction';
 const denied = () => sourceError('unauthenticated', 'The Entity history request is no longer current.');
 
 function boundedParams(params, list) {
-  const allowed = list ? ['schemaVersion'] : ['schemaVersion', 'entity', 'limit', 'cursor', 'originalId', 'workId'];
+  const allowed = list ? ['schemaVersion'] : ['schemaVersion', 'entity', 'limit', 'cursor', 'originalId', 'workId', 'filter'];
   if (!params || params.schemaVersion !== 1 || Array.isArray(params)
     || Object.keys(params).some(key => !allowed.includes(key))) {
     throw sourceError('invalid-request', 'Invalid Entity history request.');
