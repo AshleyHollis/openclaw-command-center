@@ -1,7 +1,7 @@
 import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
-import { captureHistoryReadAuthority } from './read-authority.mjs';
+import { captureOperatorReadAuthority } from './read-authority.mjs';
 import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
 import { dispatchTopicAttachmentAction, TOPIC_ATTACHMENT_ACTION_METHOD } from '../topics/page-http.mjs';
 import { CHAT_CAPTURE_METHODS, invokeAcceptedChatCommand } from './chat-capture-contracts.mjs';
@@ -152,6 +152,8 @@ function captureAuthenticatedConversationAuthority({ client, context, signal, se
   return Object.freeze({ principalId, assertCurrent });
 }
 
+const intakeResumeMethods = new Set(['command-center.v1.intake-resume.apply', 'command-center.v1.intake-resume.reconcile']);
+
 const handlerMap = Object.freeze({
   'command-center.v1.chat-capture.accept': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Accept', params.input, runtime),
   'command-center.v1.chat-capture.load': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Load', { schemaVersion: 1, planId: params.planId }, runtime),
@@ -171,6 +173,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.bill-actions.handle': (service, params, runtime) => service.billActionsHandle(params, runtime),
   'command-center.v1.bill-actions.defer': (service, params, runtime) => service.billActionsDefer(params, runtime),
   'command-center.v1.bill-actions.reconcile': (service, params, runtime) => service.billActionsReconcile(params, runtime),
+  'command-center.v1.intake-resume.apply': (service, params, runtime) => service.intakeResumeApply(params, runtime),
+  'command-center.v1.intake-resume.reconcile': (service, params, runtime) => service.intakeResumeReconcile(params, runtime),
   'command-center.v1.histories.list': (service, params, runtime) => service.historiesList(params, runtime),
   'command-center.v1.histories.read': (service, params, runtime) => service.historiesRead(params, runtime),
   'command-center.v1.histories.attachment-read': (service, params, runtime) => service.historiesAttachmentRead(params, runtime),
@@ -272,6 +276,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
   'command-center.v1.activity.get': (service, params) => service.activityGet(params),
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
+  'command-center.v1.intake-review.list': (service, params, runtime) => service.intakeReviewList(params, runtime),
+  'command-center.v1.intake-review.get': (service, params, runtime) => service.intakeReviewGet(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
   'command-center.v1.routines.decide': (service, params) => service.routineDecide(params),
   'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
@@ -440,8 +446,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             };
           }
         }
-        const assertHistoryRead = method.startsWith('command-center.v1.histories.') || ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method) ? captureHistoryReadAuthority({ client, context, signal }) : null;
-        if (assertHistoryRead) runtime = { assertCurrent: assertHistoryRead };
+        const requiresCurrentRead = method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+          ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
+        const assertRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        if (assertRead) runtime = { assertCurrent: assertRead };
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
@@ -449,6 +457,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Interpretation operator identity changed.');
           runtime = { ...runtime, assertCurrent: authority.assertCurrent };
+        }
+        if (intakeResumeMethods.has(method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Intake resume operator identity changed.');
+          runtime = { ...runtime, intakeResumeAuthority: authority };
         }
         const coreSessionSend = method === 'command-center.v1.sessions.send' ? context.getGatewayMethodRegistry?.()?.getHandler?.('sessions.send') : null;
         if (method === 'command-center.v1.sessions.send' && client && typeof coreSessionSend === 'function') {
@@ -478,9 +491,9 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           ? { ...sourceResult, actions: (sourceResult.actions ?? []).filter(action => FIRST_LIVE_COMMANDS.bridge.includes(action.method)) }
           : sourceResult;
         const logicalOperationId = params.logicalOperationId ?? null;
-        if (assertHistoryRead) {
-          if (Buffer.byteLength(JSON.stringify({ schemaVersion: 1, status: 'applied', requestId, logicalOperationId, result })) > 786_432) throw new SourceServiceError('source-recovery', 'The history response exceeds the bounded page size.');
-          assertHistoryRead();
+        if (assertRead) {
+          if (Buffer.byteLength(JSON.stringify({ schemaVersion: 1, status: 'applied', requestId, logicalOperationId, result })) > 786_432) throw new SourceServiceError('source-recovery', 'The read response exceeds the bounded page size.');
+          assertRead();
         }
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();

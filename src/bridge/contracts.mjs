@@ -54,6 +54,9 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.list',
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
+  'command-center.v1.intake-resume.reconcile',
+  'command-center.v1.intake-review.list',
+  'command-center.v1.intake-review.get',
   'command-center.v1.open-loops.list',
   'command-center.v1.open-loops.get',
   'command-center.v1.open-loops.renovation-stage-prerequisites'
@@ -114,6 +117,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.open-loops.intake-selected',
+  'command-center.v1.intake-resume.apply',
   'command-center.v1.open-loops.capture',
   'command-center.v1.open-loops.decide',
   'command-center.v1.open-loops.clarify',
@@ -159,6 +163,7 @@ export const ADMIN_METHODS = Object.freeze([
 ]);
 
 const common = ['schemaVersion'];
+const intakeResumeFields = ['sourceExternalId', 'sourceVersion', 'outcomeId', 'expectedOutcomeRevision', 'topicId', 'expectedTopicRevision', 'logicalOperationId'];
 const stringFields = new Set(['topicId', 'referenceId', 'sourceReferenceId', 'sessionReferenceId', 'scheduleReferenceId', 'path', 'notePath', 'sourcePath', 'newPath', 'destinationPath', 'text', 'content', 'expectedConfigRevision', 'expectedSourceRevision', 'logicalOperationId', 'structuralChangeId', 'message', 'attentionId', 'episodeId', 'activityId', 'actionId', 'approvalId', 'query', 'operation', 'cursor', 'sourceCapabilityId', 'stableSubjectId', 'name', 'paraCategory', 'previewDigest', 'digest', 'kind', 'replacementLocator', 'sessionKey', 'sessionId', 'loopId', 'clarificationObservationId', 'processorVersion', 'reviewAt', 'plannedAt', 'dueAt', 'dueDate', 'dueTimeZone', 'decidedAt', 'baselineThrough', 'rationale', 'currency', 'chosenOption', 'captureId', 'capturedAt', 'title', 'editionId', 'routineId', 'occurrenceDate', 'until']);
 const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview', 'authoritativeSession', 'authorization', 'checkpoint', 'window', 'requirement', 'reconciliation', 'correction', 'replacement', 'fulfilment', 'activation', 'stage', 'conflict']);
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
@@ -169,7 +174,12 @@ function parameterSchema(field, method) {
   if (NOTE_PROPOSAL_METHODS.includes(method) && NOTE_PROPOSAL_PARAMS[field]) return NOTE_PROPOSAL_PARAMS[field];
   if (field === 'expectedUpdatedAt' || field === 'offsetMinutes') return Object.freeze({ type: 'number' });
   if (field === 'expectedEligibilityRevision') return Object.freeze({ type: 'integer', minimum: 0 });
+  if (field === 'reason' && method === 'command-center.v1.intake-review.list') return Object.freeze({ type: 'string', enum: ['unresolved-topic', 'failed', 'unknown'] });
+  if (field === 'limit' && method === 'command-center.v1.intake-review.list') return Object.freeze({ type: 'integer', minimum: 1, maximum: 50 });
+  if (field === 'receiptId' && method === 'command-center.v1.intake-review.get') return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'expectedRevisions') return Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ source: { enum: ['topic', 'reference'] }, id: { type: 'string', minLength: 1 }, revision: { type: ['string', 'integer'] } }), required: ['source', 'id', 'revision'] }) });
+  if (field === 'expectedOutcomeRevision' && method.startsWith('command-center.v1.intake-resume.')) return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
+  if (intakeResumeFields.includes(field) && ['sourceExternalId', 'sourceVersion', 'outcomeId'].includes(field)) return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'expectedTopicRevision') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedSessionId') return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'expectedMembership' && method === 'command-center.v1.sessions.assign-topic') return Object.freeze({ type: 'string', enum: ['unassigned'] });
@@ -215,6 +225,21 @@ function actionResultSchema(method) {
   if (NOTE_PROPOSAL_METHODS.includes(method)) return NOTE_PROPOSAL_RESULT;
   if (conversationPlanResultSchema(method)) return conversationPlanResultSchema(method);
   if (billActionResultSchema(method)) return billActionResultSchema(method);
+  if (method.startsWith('command-center.v1.intake-resume.')) return Object.freeze({
+    type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 },
+      status: { enum: ['applied', 'unknown'] }, topicId: { type: 'string' }, loopId: { type: 'string' }, outcomeId: { type: 'string' }
+    }), required: ['schemaVersion', 'status']
+  });
+  if (method.startsWith('command-center.v1.intake-review.')) {
+    const string = { type: 'string' };
+    const closed = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
+    const schemaVersion = { const: 1 };
+    const receipt = closed({ receiptId: string, sourceKind: string, status: string, summary: string, reason: string, recordedAt: string });
+    if (method.endsWith('.list')) return closed({ schemaVersion, rows: { type: 'array', items: receipt }, total: { type: 'integer' }, nextCursor: { type: ['string', 'null'] } });
+    const source = closed({ availability: string, topicId: string, sourceReferenceId: string, sourcePath: string, sourceVersion: string }, ['availability']);
+    const selection = closed({ sourceExternalId: string, sourceVersion: string, outcomeId: string, expectedOutcomeRevision: string, title: string });
+    return closed({ schemaVersion, receipt, source, selection }, ['schemaVersion', 'receipt', 'source']);
+  }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
   if (method.startsWith('command-center.v1.open-loops.')) {
@@ -276,7 +301,7 @@ function actionResultSchema(method) {
   });
   if (method === 'command-center.v1.notes.browse') {
     const sourceReference = Object.freeze({ type: 'object' });
-    const note = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, path: { type: 'string' }, revision: { type: 'string' }, sourceKind: { enum: ['note', 'document'] }, sourceReference }), required: ['schemaVersion', 'path', 'revision', 'sourceKind', 'sourceReference'] });
+    const note = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, path: { type: 'string' }, revision: { type: 'string' }, modifiedAt: { type: 'string', format: 'date-time' }, sourceKind: { enum: ['note', 'document'] }, sourceReference }), required: ['schemaVersion', 'path', 'revision', 'sourceKind', 'sourceReference'] });
     return Object.freeze({
       type: 'object', additionalProperties: false,
       properties: Object.freeze({ schemaVersion: { const: 1 }, notes: { type: 'array', items: note }, total: { type: 'integer' }, offset: { type: 'integer' }, nextOffset: { type: ['integer', 'null'] }, hasMore: { type: 'boolean' }, cursor: { type: 'string' } }),
@@ -467,6 +492,9 @@ const required = Object.freeze({
   'command-center.v1.bill-actions.admit': ['loopId', 'tenantId', 'boardId'],
   'command-center.v1.bill-actions.handle': ['loopId', 'expectedUpdatedAt'],
   'command-center.v1.bill-actions.defer': ['loopId', 'expectedEligibilityRevision', 'reviewAt', 'timeZone', 'offsetMinutes'],
+  'command-center.v1.intake-resume.apply': intakeResumeFields,
+  'command-center.v1.intake-resume.reconcile': intakeResumeFields,
+  'command-center.v1.intake-review.get': ['receiptId'],
   'command-center.v1.histories.list': [],
   'command-center.v1.histories.read': ['historyId'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset'],
@@ -577,6 +605,8 @@ const fields = Object.freeze({
   'command-center.v1.bill-actions.admit': ['loopId', 'tenantId', 'boardId', 'previewDigest'],
   'command-center.v1.bill-actions.handle': ['loopId', 'expectedUpdatedAt'],
   'command-center.v1.bill-actions.defer': ['loopId', 'expectedEligibilityRevision', 'reviewAt', 'timeZone', 'offsetMinutes'],
+  'command-center.v1.intake-resume.apply': intakeResumeFields,
+  'command-center.v1.intake-resume.reconcile': intakeResumeFields,
   'command-center.v1.histories.list': ['topicId'],
   'command-center.v1.histories.read': ['historyId', 'offset', 'limit'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset', 'observedRevision'],
@@ -653,6 +683,8 @@ const fields = Object.freeze({
   'command-center.v1.activity.list': ['topicId', 'episodeId', 'offset', 'limit'],
   'command-center.v1.activity.get': ['activityId'],
   'command-center.v1.dashboard.get': ['activityOffset', 'activityLimit'],
+  'command-center.v1.intake-review.list': ['reason', 'cursor', 'limit'],
+  'command-center.v1.intake-review.get': ['receiptId'],
   'command-center.v1.briefings.set-read': ['editionId', 'read'],
   'command-center.v1.routines.decide': ['routineId', 'occurrenceDate', 'expectedRevision', 'action', 'until'],
   'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor'],
@@ -799,7 +831,8 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     if ((params.action === 'set-priority') !== (params.importance !== undefined)) throw sourceError('invalid-request', 'Only set-priority requires importance.');
   }
   if (method.endsWith('.routines.decide') && (params.action === 'defer') !== (params.until !== undefined)) throw sourceError('invalid-request', 'Only a deferred routine occurrence requires until.');
-  if (mutation && method !== 'command-center.v1.documents.attachment.action' && !isCanonicalUuid(params.logicalOperationId)) throw sourceError('invalid-request', 'Mutations require a canonical logicalOperationId.');
+  const requiresOperationId = mutation && method !== 'command-center.v1.documents.attachment.action' || method === 'command-center.v1.intake-resume.reconcile';
+  if (requiresOperationId && !isCanonicalUuid(params.logicalOperationId)) throw sourceError('invalid-request', 'Mutations require a canonical logicalOperationId.');
   return contract;
 }
 
@@ -862,7 +895,7 @@ function sanitizeJob(value) {
 }
 
 function sanitizeNote(value) {
-  const result = copyClosed(value, ['schemaVersion', 'path', 'text', 'revision', 'sourceKind', 'sourceReference'], 'Note');
+  const result = copyClosed(value, ['schemaVersion', 'path', 'text', 'revision', 'modifiedAt', 'sourceKind', 'sourceReference'], 'Note');
   if (result.sourceReference !== undefined) result.sourceReference = sanitizeSourceReference(result.sourceReference);
   return result;
 }

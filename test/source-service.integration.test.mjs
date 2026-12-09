@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -366,7 +366,10 @@ test('external Note reads persist current observations across metadata restart',
     let service = createAuthoritativeSourceService({ fsSafeRootFactory, metadata, root: vault, capabilities: { notes: true } });
     const observed = await service.notesRead({ schemaVersion: 1, topicId: 'topic-observed-note', path: 'external.md' });
     await writeFile(path.join(vault, 'browsed.md'), 'browse observation');
+    const modified = new Date('2026-10-13T01:02:03.000Z');
+    await utimes(path.join(vault, 'browsed.md'), modified, modified);
     const browsed = (await service.notesBrowse({ schemaVersion: 1, topicId: 'topic-observed-note' })).notes.find((note) => note.path === 'browsed.md');
+    assert.equal(browsed.modifiedAt, modified.toISOString());
     metadata.close();
 
     metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });

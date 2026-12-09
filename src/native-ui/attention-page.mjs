@@ -1,6 +1,9 @@
 import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 import { renderBillActionCards } from './bill-action-cards.mjs';
+import { createIntakeReview } from './intake-review.mjs';
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+import { readTopicAttention, topicAttentionLabel } from './topic-overview.mjs';
 
 const text = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null);
 const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -8,7 +11,7 @@ const unwrap = (response) => response?.result ?? response;
 const privateAlertRecord = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard') {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', mountTitle, intakeResumes = new Map()) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -24,6 +27,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let billActionLoopId = context.props.billAction;
   const billTarget = () => billActionLoopId !== undefined ||
     (typeof recordId === 'string' && privateAlertRecord.test(recordId));
+  let topicAttentionEpisode = context.props.topicAttentionEpisode;
   let topicFilter = context.props.topicId;
   let generation = 0;
   let selected;
@@ -36,8 +40,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   // Timeout does not cancel the write or discard its immutable recovery intent.
   const responseWaiters = new Set();
   const retireResponseWaiters = () => { for (const cancel of [...responseWaiters]) cancel(); };
-  const requestSubmittedOpenLoop = operation => {
-    if (!['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify'].includes(operation.method)) return host.request(operation.method, operation.params);
+  const requestSubmittedMutation = operation => {
+    if (!['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.intake-resume.apply'].includes(operation.method)) return host.request(operation.method, operation.params);
     return new Promise((resolve, reject) => {
       let settled = false; let timer;
       const settle = (complete, value) => {
@@ -98,11 +102,16 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let dashboardPreferences = readDashboardPreferences();
   const saveDashboardPreferences = () => { try { localStorage.setItem(preferenceKey, JSON.stringify(dashboardPreferences)); } catch { /* browser storage may be unavailable */ } };
   const element = (tag, value) => { const node = document.createElement(tag); if (value) node.textContent = value; return node; };
-  const heading = element('h1', pageMode === 'planner' ? 'Planner' : 'Command Center');
   const titleGroup = element('div'); titleGroup.className = 'cc-title-group';
-  const eyebrow = element('p', pageMode === 'planner' ? 'Plan and review' : 'Your daily workspace'); eyebrow.className = 'cc-eyebrow';
-  const subtitle = element('p', pageMode === 'planner' ? 'See every commitment without crowding today.' : 'Act on what matters now, then use your dashboards for context.'); subtitle.className = 'cc-subtitle';
-  titleGroup.append(eyebrow, heading, subtitle);
+  const title = pageMode === 'planner'
+    ? { eyebrow: 'Plan and review', heading: 'Planner', subtitle: 'See every commitment without crowding today.' }
+    : { eyebrow: 'Your daily workspace', heading: 'Command Center', subtitle: 'Act on what matters now, then use your dashboards for context.' };
+  const disposeTitle = mountTitle?.(titleGroup, title);
+  if (!mountTitle) {
+    const eyebrow = element('p', title.eyebrow); eyebrow.className = 'cc-eyebrow';
+    const subtitle = element('p', title.subtitle); subtitle.className = 'cc-subtitle';
+    titleGroup.append(eyebrow, element('h1', title.heading), subtitle);
+  }
   const status = element('p'); status.className = 'cc-status'; status.setAttribute('role', 'status'); status.tabIndex = -1;
   const refresh = element('button', pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard'); refresh.type = 'button';
   const topics = element('button', 'All Topics'); topics.type = 'button';
@@ -111,12 +120,16 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   const content = element('section'); content.setAttribute('aria-label', 'Attention items'); content.style.overflowWrap = 'anywhere';
   const style = element('style');
   style.textContent = attentionStyles;
-  const toolbar = element('div'); toolbar.className = 'cc-toolbar'; toolbar.append(topics, switchView, intake, refresh);
+  const backToTopic = element('button', 'Back to Topic overview'); backToTopic.type = 'button'; backToTopic.hidden = true;
+  const toolbar = element('div'); toolbar.className = 'cc-toolbar'; toolbar.append(backToTopic, topics, switchView, intake, refresh);
   const pageHeader = element('header'); pageHeader.className = 'cc-page-head'; pageHeader.append(titleGroup, toolbar);
   container.classList.add('cc-command-center-page');
   container.replaceChildren(style, pageHeader, status, content);
   const readable = () => host.connection.connected && host.connection.canRead;
   const current = (pending) => !signal.aborted && presented && readable() && pending === generation;
+  backToTopic.addEventListener('click', () => {
+    if (!signal.aborted && presented && !backToTopic.hidden) host.navigation.openPage({ id: 'topic', params: { topicId: topicFilter, returnTo: 'needs-you' } });
+  }, { signal });
   const writable = () => !signal.aborted && presented && readable() && host.connection.canWrite;
   const report = (message) => { status.textContent = host.redact(message); };
   const setBusy = (busy) => { content.setAttribute('aria-busy', String(busy)); refresh.disabled = busy; };
@@ -341,8 +354,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       if (item.sourceAvailable === false) article.append(element('p', 'The original source is currently unavailable. This does not mean the open loop is complete.'));
       const exactNote = item.sourceKind === 'email' && nonBlank(item.sourceReferenceVersion);
       const evidenceRevision = exactNote ? item.sourceReferenceVersion : item.sourceVersion;
-      const navigableSource = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && nonBlank(item.topicId) && item.topicId === loop?.topicId && nonBlank(item.sourceReferenceId) && nonBlank(item.sourcePath) && nonBlank(evidenceRevision);
-      if (navigableSource) {
+      const sourcePage = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && item.topicId === loop?.topicId
+        ? exactTopicSourcePage({ ...item, evidenceSourceVersion: evidenceRevision }) : null;
+      if (sourcePage) {
         const open = element('button', exactNote ? 'Open supporting Note' : 'Open original'); open.type = 'button';
         open.addEventListener('click', async () => {
           if (!readable() || open.disabled) return;
@@ -350,7 +364,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           try {
             const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: item.topicId });
             if (!readable() || unwrap(response)?.topic?.topicId !== item.topicId) throw new Error('The exact source Topic is unavailable.');
-            host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, sourceReferenceId: item.sourceReferenceId, sourcePath: item.sourcePath, evidenceSourceVersion: evidenceRevision } });
+            host.navigation.openPage(sourcePage);
           } catch (error) { report(error?.message || 'The original source is unavailable.'); }
           finally { open.disabled = false; }
         }, { signal });
@@ -386,7 +400,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     const operation = prior ?? { method, params: { logicalOperationId: crypto.randomUUID(), ...proposed } };
     operations.set(key, operation);
-    const envelope = await requestSubmittedOpenLoop(operation);
+    const envelope = await requestSubmittedMutation(operation);
     const response = unwrap(envelope);
     if (envelope?.schemaVersion !== 1 || envelope.status !== 'applied' || envelope.logicalOperationId !== operation.params.logicalOperationId || response?.loop?.loopId !== card.loopId) throw new Error('The action outcome is not confirmed. Retry to reconcile the same operation.');
     if (!current(pending)) return false;
@@ -704,8 +718,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const act = async (action, until) => { const key = `routine:${item.routineId}:${item.occurrenceDate}:${action}`; const operation = operations.get(key) ?? { method: 'command-center.v1.routines.decide', params: { schemaVersion: 1, logicalOperationId: crypto.randomUUID(), routineId: item.routineId, occurrenceDate: item.occurrenceDate, expectedRevision: item.revision, action, ...(until ? { until } : {}) } }; operations.set(key, operation); try { await host.request(operation.method, operation.params); operations.delete(key); if (current(pending)) await load(action === 'complete' ? 'Routine occurrence completed.' : 'Routine occurrence deferred.'); } catch (error) { if (current(pending)) report(error?.message || 'Routine occurrence was not changed. Retry to reconcile the same operation.'); } };
       const complete = element('button', 'Done'); complete.type = 'button'; complete.disabled = !writable(); complete.addEventListener('click', () => void act('complete'), { signal });
       const defer = element('button', 'Later today'); defer.type = 'button'; defer.disabled = !writable(); defer.addEventListener('click', () => void act('defer', new Date(Date.now() + 3 * 3600000).toISOString()), { signal });
-      const source = element('button', 'Open source'); source.type = 'button'; source.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, sourceReferenceId: item.sourceReferenceId } }); }, { signal });
-      actions.append(complete, defer, source); card.append(actions); parent.append(card);
+      actions.append(complete, defer);
+      if (nonBlank(item.topicId)) {
+        const topic = element('button', 'Open Topic'); topic.type = 'button';
+        topic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId } }); }, { signal });
+        actions.append(topic);
+      }
+      card.append(actions); parent.append(card);
     }
   }
 
@@ -1287,10 +1306,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     if (capture && content.childElementCount) captureTransientUiState();
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedBill = billTarget();
-    intake.hidden = Boolean(recordId || attentionRecordId || focusedBill) || pageMode === 'planner';
+    const scopedAttention = pageMode === 'dashboard' && nonBlank(topicAttentionEpisode) && nonBlank(topicFilter) && !recordId && !attentionRecordId && !focusedBill;
+    backToTopic.hidden = !scopedAttention;
+    intake.hidden = Boolean(recordId || attentionRecordId || scopedAttention || focusedBill) || pageMode === 'planner';
     switchView.textContent = pageMode === 'planner' || focusedBill ? 'Open Dashboard' : 'Open Planner';
     refresh.textContent = focusedBill ? 'Refresh bill action' : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
-    eyebrow.hidden = subtitle.hidden = topics.hidden = focusedBill;
+    for (const detail of titleGroup.querySelectorAll('.cc-eyebrow, .cc-subtitle')) detail.hidden = focusedBill;
+    topics.hidden = focusedBill;
     if (signal.aborted || !presented) return;
     if (!readable()) {
       clearDrafts();
@@ -1323,6 +1345,21 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           host, signal, operations, current: () => current(pending), writable, reload: load, report, focused: true
         });
         report(message || 'Bill action ready.');
+        return;
+      }
+      if (scopedAttention) {
+        const topicTarget = topicFilter;
+        const episodeTarget = topicAttentionEpisode;
+        const projection = await readTopicAttention(host, topicTarget);
+        if (!current(pending)) return;
+        const episode = projection.actions.find(row => row.episodeId === episodeTarget);
+        if (episode) {
+          selected = { ...episode, context: topicAttentionLabel(episode) };
+          render(selected);
+          report(message || 'Attention item ready.');
+        } else {
+          report('The exact Attention item is no longer available for this Topic.');
+        }
         return;
       }
       const response = await host.request('command-center.v1.dashboard.get', { schemaVersion: 1, activityOffset: 0, activityLimit: 20 });
@@ -1429,6 +1466,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             coverage.append(article);
           }
           const coverageNote = element('p', 'Gateway availability is not treated as proof that email or Notes were processed.'); coverageNote.className = 'cc-coverage-note'; coverage.append(coverageNote); dashboards.append(coverage);
+          coverage.append(createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant, operations: intakeResumes,
+            requestMutation: (method, params) => requestSubmittedMutation({ method, params }) }));
         } else if (nonBlank(topicFilter)) {
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));
@@ -1471,15 +1510,27 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let access = `${readable()}:${host.connection.canWrite}`;
   const unsubscribe = host.subscribe(() => { const next = `${readable()}:${host.connection.canWrite}`; if (next !== access) { access = next; clearDrafts(); void load('', undefined, false); } });
   let disposed = false;
-  const cleanup = () => { if (disposed) return; disposed = true; planWorkspace?.dispose(); generation++; retireResponseWaiters(); clearDrafts(); unsubscribe(); container.inert = false; mountRoot.replaceChildren(); };
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    planWorkspace?.dispose();
+    generation++;
+    retireResponseWaiters();
+    clearDrafts();
+    unsubscribe();
+    disposeTitle?.();
+    container.inert = false;
+    mountRoot.replaceChildren();
+  };
   signal.addEventListener('abort', cleanup, { once: true });
   void load();
   if (signal.aborted) cleanup();
   return {
     update(next) {
       if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
-          billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented) return;
+          topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented) return;
       recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
+      topicAttentionEpisode = next.props.topicAttentionEpisode;
       billActionLoopId = next.props.billAction; topicFilter = next.props.topicId; presented = next.presented;
       void load();
     },
@@ -1490,8 +1541,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
 
 const openLoopsArray = value => Array.isArray(value) ? value : [];
 
-export function mountPlannerPage(container, context, operations = new Map()) {
-  return mountAttentionPage(container, context, operations, 'planner');
+export function mountPlannerPage(container, context, operations = new Map(), mountTitle) {
+  return mountAttentionPage(container, context, operations, 'planner', mountTitle);
 }
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountConversationPlanWorkspace } from './conversation-plan-workspace.mjs';

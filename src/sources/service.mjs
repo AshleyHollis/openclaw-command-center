@@ -226,6 +226,13 @@ export class AuthoritativeSourceService {
     if (configured && durableRow?.phase !== 'complete') throw sourceError('source-recovery', 'The migrated Topic has not completed destination verification.');
   }
 
+  commitWithExactNoteRevision(input, commit) {
+    const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['note_folder'] });
+    requireCapability(this.capabilities, 'notes');
+    this.assertExactNoteReference(input, { read: true });
+    return service.notes.commitWithExactNoteRevision(adapterInput(input), commit);
+  }
+
   async notesBrowse(input = {}) { const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] }); requireCapability(this.capabilities, 'notes'); return service.notes.browsePage(adapterInput(input)); }
   notesProposalPrepare(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).prepare(input, runtime); }
   notesProposalContext(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).context(input, runtime); }

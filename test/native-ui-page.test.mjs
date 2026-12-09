@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
-for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
+for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional native host</title><style>#mount{height:700px;width:900px}</style><main id="mount"></main></html>'); return; }
     // Serve the actual native module directory, including newly added siblings.
@@ -19,6 +19,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
     const page = await browser.newPage();
+    page.setDefaultTimeout(4500);
     if (scenario === 'Archived primary with linked chats and histories') page.setDefaultTimeout(5000);
     let downloadCount = 0;
     page.on('download', () => { downloadCount++; });
@@ -36,6 +37,15 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       window.noteBrowseInputs = [];
       window.groupCommands = [];
       window.sessionReplaced = false;
+      let citationRevision = 'note-v1';
+      const weekAway = scenario === 'Topic overview';
+      let venueAvailable = true;
+      let attentionState = 'active';
+      const citationPath = 'Invoices/Résumé draft.md';
+      if (scenario === 'Exact Note citation') Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) {
+        if (window.clipboardDenied) throw new Error('Fictional clipboard refusal');
+        window.copiedCitation = text;
+      } } });
       const registrations = new Map();
       const subscribers = new Set();
       let delayedNavigation;
@@ -47,9 +57,13 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         redact: (text) => text,
         subscribe: (listener) => { subscribers.add(listener); return () => subscribers.delete(listener); },
         // Match the public Control UI SDK exactly: native Chat receives only
-        // the resolver-authorized Session key and agent id through open.
-        sessions: { open: (value) => window.opened.push(value), normalizeKey: (key) => key, refresh: async () => {} },
-        navigation: { openPage: (target) => {
+        // the resolver-authorized Session key and agent id through openChat.
+        sessions: { open: value => window.opened.push(value), ...(weekAway ? { selectedKey: 'agent:fictional:venue', rows: [{ key: 'agent:fictional:venue', sessionId: 'venue-session', updatedAt: Date.parse('2026-11-20T12:00:00Z') }] } : {}), normalizeKey: (key) => key, refresh: async () => {} },
+        navigation: { pageHref: (target, options) => {
+          if (options?.preserveSearch !== false) throw new Error('Citation must exclude ambient search');
+          const params = Object.entries(target.params).map(([key, value]) => ['p.' + key, value]);
+          return '/life/plugins/command-center/' + target.id + '?' + new URLSearchParams(params) + (window.citationFragment ? '#fictional-fragment' : '');
+        }, openPage: (target) => {
           view.dispose();
           context = { ...context, props: target.params };
           view = registrations.get(`page:${target.id}`).mount(document.querySelector('#mount'), context);
@@ -74,7 +88,15 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Primary Conversation', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
-          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', revision: 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
+          if (method.endsWith('attention.list') && weekAway) {
+            if (params.topicId !== 'fictional-topic' || attentionState === 'unavailable') throw new Error('Fictional owner unavailable.');
+            return { result: { schemaVersion: 1, episodes: attentionState === 'active' ? [{
+              topicId: params.topicId, episodeId: 'venue-quote', sourceReferenceId: 'quote-reference', sourceRevision: 'quote-v1',
+              state: 'Active', severity: 'High', revision: 1, diagnosis: { reason: 'Review the venue quote' },
+              actions: [{ actionId: 'fixture.review', label: 'Review quote', kind: 'navigation' }]
+            }] : [], inProgress: [] } };
+          }
+          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', paraCategory: 'project', revision: 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
           if (scenario === 'Archived primary with linked chats and histories') {
             const histories = ['TV Shows', 'Movies'].map((name, index) => ({
               historyId: ['a', 'b'][index].repeat(64), topicId: 'fictional-topic',
@@ -110,11 +132,12 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
               const next = params.offset === 50;
               return { result: { notes: (next ? ['last.md'] : Array.from({ length: 50 }, (_, index) => `note-${index}.md`)).map((path) => ({ path, revision: 'r1', sourceReference: { topicId: 'fictional-topic', referenceId: `fictional:${path}` } })), total: 51, offset: next ? 50 : 0, nextOffset: next ? null : 50, hasMore: !next, cursor: next ? 'changed-cursor' : 'fictional-cursor' } };
             }
+            if (scenario === 'Exact Note citation') return { result: { notes: [{ path: citationPath, revision: citationRevision, sourceReference: { topicId: 'fictional-topic', referenceId: 'fictional-note' } }], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-citation-cursor' } };
             if (scenario === 'Note tree filter') return { result: { notes: ['root.md', 'planning/brief.md', 'planning/invoice.md'].map((path) => ({ path, revision: 'r1', sourceReference: { topicId: 'fictional-topic', referenceId: `fictional:${path}` } })), total: 3, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-cursor' } };
             if (scenario === 'Note selection superseded') return { result: { notes: ['first.md', 'nested/second.md'].map((path) => ({ path, revision: 'r1', sourceReference: { topicId: 'fictional-topic', referenceId: `fictional:${path}` } })), total: 2, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-cursor' } };
             if (['Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario)) return { result: { notes: [{ path: 'Inbox/reference.md', revision: scenario === 'Changed Note evidence deep link' ? 'note-v2' : 'note-v1', sourceKind: 'note', sourceReference: { topicId: 'fictional-topic', referenceId: 'fictional-note-evidence', sourceKind: 'note' } }], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-note-cursor' } };
             if (['Original attachments', 'Replaced panel document', 'Evidence deep link', 'Changed evidence deep link'].includes(scenario)) return { result: { notes: [{ path: 'Documents/ATO/return.pdf', revision: scenario === 'Changed evidence deep link' ? 'sha256:current-version' : 'sha256:8c39a3fe40d6c8d46260914e943df7d2a921ab4c92b6f48803c867fb854bf1b2', sourceKind: 'document', sourceReference: { topicId: 'fictional-topic', referenceId: 'fictional-document', sourceKind: 'document' } }], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-cursor' } };
-            return { result: { notes: [{ path: 'brief.md', revision: 'r1', sourceReference: { topicId: 'fictional-topic', referenceId: 'fictional-note' } }], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-cursor' } };
+            return { result: { notes: [{ path: 'brief.md', revision: 'r1', ...(weekAway ? { modifiedAt: '2026-11-21T12:00:00.000Z' } : {}), sourceReference: { topicId: 'fictional-topic', referenceId: 'fictional-note' } }], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: 'fictional-cursor' } };
           }
           if (method.endsWith('notes.read')) {
             if (['Original attachments', 'Replaced panel document', 'Evidence deep link'].includes(scenario)) {
@@ -124,10 +147,10 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
             }
             if (['Late panel Note', 'Replaced panel Session'].includes(scenario)) { const delayed = Promise.withResolvers(); window.resolveNote = delayed.resolve; await delayed.promise; }
             if (scenario === 'Note selection superseded' && params.path === 'first.md') { const delayed = Promise.withResolvers(); window.resolveFirstNote = delayed.resolve; await delayed.promise; }
-            const path = ['Note tree filter', 'Note selection superseded', 'Note selection during pagination', 'Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario) ? params.path : 'brief.md';
+            const path = scenario === 'Exact Note citation' ? citationPath : ['Note tree filter', 'Note selection superseded', 'Note selection during pagination', 'Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario) ? params.path : 'brief.md';
             const referenceId = ['Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario) ? 'fictional-note-evidence' : ['Note tree filter', 'Note selection superseded', 'Note selection during pagination'].includes(scenario) ? `fictional:${path}` : 'fictional-note';
-            const revision = scenario === 'Changed Note evidence deep link' ? 'note-v2' : scenario === 'Note evidence deep link' ? 'note-v1' : 'r1';
-            const text = path === 'brief.md' ? '<img src=x onerror=alert(1)>Fictional Note' : `Fictional Note ${path}`;
+            const revision = scenario === 'Exact Note citation' ? citationRevision : scenario === 'Changed Note evidence deep link' ? 'note-v2' : scenario === 'Note evidence deep link' ? 'note-v1' : 'r1';
+            const text = scenario === 'Exact Note citation' ? 'Fictional private Note body' : path === 'brief.md' ? '<img src=x onerror=alert(1)>Fictional Note' : `Fictional Note ${path}`;
             return { result: { path, revision, sourceReference: { topicId: 'fictional-topic', referenceId }, contentEncoding: 'identity', contentBase64: btoa(text), byteOffset: 0, nextOffset: text.length, totalBytes: text.length, complete: true } };
           }
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [{ topicId: 'fictional-topic', name: 'Fictional project', usable: true }], area: [], resource: [] } } };
@@ -137,6 +160,10 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
               { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', availability: 'native-archived' },
               { referenceId: 'tv-shows', sessionId: 'tv-session', displayName: 'TV Shows', isPrimary: false, status: 'open' },
               { referenceId: 'movies', sessionId: 'movies-session', displayName: 'Movies', isPrimary: false, status: 'open' }
+            ] } };
+            if (weekAway) return { result: { topicId: 'fictional-topic', conversations: [
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', updatedAt: '2026-11-19T12:00:00.000Z' },
+              ...(venueAvailable ? [{ referenceId: 'venue-reference', sessionId: 'venue-session', displayName: 'Venue Conversation', isPrimary: false, status: 'open', updatedAt: '2026-11-20T12:00:00.000Z' }] : [])
             ] } };
             if (scenario === 'Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [
               { referenceId: 'linked-beta', sessionId: 'linked-beta-session', displayName: 'Beta linked Conversation', isPrimary: false, status: 'open' },
@@ -151,6 +178,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
               if (!['tv-shows', 'movies'].includes(params.referenceId)) throw new Error('Unexpected native chat target');
               return { result: { sessionKey: `agent:fictional:${params.referenceId}` } };
             }
+            if (weekAway) return { result: { sessionKey: params.referenceId === 'venue-reference' && params.expectedSessionId === 'venue-session' && venueAvailable ? 'agent:fictional:venue' : 'agent:fictional:primary' } };
             if (['hidden retained view', 'Note cancels Chat', 'Old Chat error'].includes(scenario)) {
               delayedNavigation = Promise.withResolvers();
               window.navigationAttempt = (window.navigationAttempt ?? 0) + 1;
@@ -181,6 +209,9 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       context = { host, signal: lifetime.signal, props: panel ? { sessionKey: 'agent:fictional:chat', agentId: 'fictional' } : ['Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario) ? { topicId: 'fictional-topic', sourceReferenceId: 'fictional-note-evidence', sourcePath: 'Inbox/reference.md', evidenceSourceVersion: 'note-v1' } : evidence ? { topicId: 'fictional-topic', sourceReferenceId: 'fictional-document', sourcePath: 'Documents/ATO/return.pdf', evidenceSourceVersion: 'sha256:8c39a3fe40d6c8d46260914e943df7d2a921ab4c92b6f48803c867fb854bf1b2' } : {}, presented: true,
         ...(scenario === 'Missing panel promotion' ? {} : { panel: { showInMain: () => window.promoted++ } }) };
       view = registrations.get(panel ? 'replacement:topic-files' : evidence ? 'page:topic' : 'page:topics').mount(document.querySelector('#mount'), context);
+      window.overviewFixture = (state, venue) => { attentionState = state; venueAvailable = venue; };
+      window.changeCitationRevision = () => { citationRevision = 'note-v2'; };
+      window.followCitation = (href) => host.navigation.openPage({ id: 'topic', params: Object.fromEntries([...new URL(href).searchParams].map(([key, value]) => [key.slice(2), value])) });
       window.selectUnbound = () => { context = { ...context, props: { sessionKey: 'agent:fictional:unbound', agentId: 'fictional' } }; view.update(context); };
       window.setPresented = (presented) => view.update?.({ ...context, presented });
       window.setConnected = (connected) => { host.connection = { ...host.connection, connected }; for (const listener of subscribers) listener(); };
@@ -188,6 +219,67 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       window.returnToFixtureTopic = () => host.navigation.openPage({ id: 'topic', params: { topicId: 'fictional-topic' } });
       window.disposeNative = () => { lifetime.abort(); view.dispose(); window.deactivate(); };
     }, scenario);
+    if (scenario === 'Topic overview') {
+      await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      const overview = page.getByRole('region', { name: 'Topic overview' });
+      const chat = overview.getByRole('button', { name: 'Continue Chat' });
+      await overview.getByText('Review the venue quote', { exact: true }).waitFor();
+      await chat.press('Enter');
+      await page.waitForFunction(() => window.opened[0]?.sessionKey === 'agent:fictional:venue');
+      assert.match(await overview.innerText(), /Project · Last active/);
+      const recentNote = overview.getByRole('button', { name: 'brief.md', exact: true });
+      await recentNote.press('Enter');
+      await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional Note' }).waitFor();
+      await page.getByRole('button', { name: 'Back to Topic overview' }).press('Enter');
+      assert.equal(await recentNote.evaluate(node => node.getRootNode().activeElement === node), true);
+      await overview.getByRole('button', { name: 'Review action' }).press('Enter');
+      await page.locator('[data-episode-id="venue-quote"]').waitFor();
+      await page.evaluate(() => window.overviewFixture('quiet', false));
+      await page.getByRole('button', { name: 'Back to Topic overview' }).press('Enter');
+      await overview.getByText('Nothing needs you right now.', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('heading', { name: 'Fictional project' }).evaluate(node => node.getRootNode().activeElement === node), true);
+      await chat.press('Enter');
+      await page.waitForFunction(() => window.opened[1]?.sessionKey === 'agent:fictional:primary');
+      await page.evaluate(() => { document.querySelector('#mount').style.width = '310px'; window.overviewFixture('unavailable', false); });
+      await page.getByRole('button', { name: 'Refresh Notes' }).click();
+      await overview.getByText('Attention is unavailable.', { exact: true }).waitFor();
+      assert.equal(await overview.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+      assert.equal(await page.evaluate(() => window.methods.some(method => method.endsWith('attention.act'))), false);
+      return;
+    }
+    if (scenario === 'Exact Note citation') {
+      await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.locator('summary').filter({ hasText: 'Invoices' }).click();
+      await page.getByRole('button', { name: 'Read Invoices/Résumé draft.md' }).click();
+      const copy = page.getByRole('button', { name: 'Copy citation' });
+      await copy.focus();
+      await copy.press('Enter');
+      await page.getByText('Note citation copied.').waitFor();
+      assert.equal(await copy.evaluate(button => button.getRootNode().activeElement === button), true);
+      const [title, href] = (await page.evaluate(() => window.copiedCitation)).split('\n');
+      assert.equal(title, 'Résumé draft.md');
+      assert.equal(new URL(href).pathname, '/life/plugins/command-center/topic');
+      assert.deepEqual(Object.fromEntries(new URL(href).searchParams), {
+        'p.topicId': 'fictional-topic', 'p.sourceReferenceId': 'fictional-note', 'p.sourcePath': 'Invoices/Résumé draft.md', 'p.evidenceSourceVersion': 'note-v1'
+      });
+      assert.equal(href.includes('private'), false);
+      await page.evaluate(() => { window.citationFragment = true; });
+      await copy.press('Enter');
+      await page.getByText('The Note citation could not be copied.').waitFor();
+      assert.equal(await page.evaluate(() => window.copiedCitation), title + '\n' + href);
+      await page.evaluate(() => { window.citationFragment = false; });
+      await copy.press('Enter');
+      await page.getByText('Note citation copied.').waitFor();
+      await page.evaluate(() => { window.clipboardDenied = true; });
+      await copy.press('Enter');
+      await page.getByText('The Note citation could not be copied.').waitFor();
+      await page.evaluate(href => window.followCitation(href), href);
+      await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional private Note body' }).waitFor({ timeout: 4000 });
+      await page.evaluate(href => { window.changeCitationRevision(); window.followCitation(href); }, href);
+      await page.getByText('It was not opened as the earlier evidence.', { exact: false }).waitFor();
+      assert.equal(await copy.count(), 0);
+      return;
+    }
     if (scenario === 'Group setup') {
       const organize = page.getByRole('button', { name: 'Organize Conversations in native group' });
       assert.equal(await organize.isVisible(), false);
@@ -290,7 +382,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           await page.getByRole('button', { name: 'Reading', exact: true }).click();
           await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional Note' }).waitFor();
           assert.match(await page.getByRole('region', { name: 'Note content' }).innerText(), /Fictional Note/);
-          assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).count(), 0);
+          assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).count(), 0);
           await page.evaluate(() => window.focusNative());
           assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Refresh Notes');
         }
@@ -307,7 +399,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     }
     if (scenario === 'Note cancels Chat' || scenario === 'Old Chat error') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
-      await page.getByRole('button', { name: 'Open Topic in Chat' }).click();
+      await page.getByRole('button', { name: 'Continue Chat' }).click();
       await page.waitForFunction(() => window.resolveNavigation);
       if (scenario === 'Note cancels Chat') {
         await page.getByRole('button', { name: 'Read brief.md' }).click();
@@ -426,7 +518,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
       await page.getByText('Primary Conversation · Archived', { exact: true }).waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       for (const [index, name] of ['TV Shows', 'Movies'].entries()) {
         await page.getByRole('button', { name, exact: true }).click();
         await page.waitForFunction((count) => window.opened.length === count, index + 1);
@@ -450,7 +542,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.evaluate(() => window.returnToFixtureTopic());
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
       await page.getByText('No active Conversations in this Topic.', { exact: true }).waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       assert.equal(await page.getByRole('region', { name: 'Topic Conversation actions' }).getByRole('button').count(), 0);
       await page.getByRole('button', { name: 'Fictional preserved history', exact: true }).waitFor();
       await page.evaluate(() => window.disposeNative());
@@ -459,7 +551,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Read-only Archive overview') {
       await page.evaluate(() => window.returnToFixtureTopic());
       await page.getByRole('button', { name: 'Read brief.md' }).waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isVisible(), false);
+      assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isVisible(), false);
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
       await page.getByRole('button', { name: 'Fictional preserved history', exact: true }).waitFor();
       assert.equal(await page.getByRole('region', { name: 'Topic Conversation actions' }).getByRole('button').count(), 0);
@@ -507,7 +599,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       assert.equal(await noteContent.innerText(), '<img src=x onerror=alert(1)>Fictional Note');
       assert.equal(await noteContent.evaluate(node => document.activeElement === node), true);
       assert.equal(await page.locator('img').count(), 0);
-      await page.getByRole('button', { name: 'Open Topic in Chat' }).click();
+      await page.getByRole('button', { name: 'Continue Chat' }).click();
       await page.waitForFunction(() => window.opened.length === 1);
       await page.evaluate(() => window.disposeNative());
       assert.equal(await page.evaluate(() => window.registrationCount()), 0);

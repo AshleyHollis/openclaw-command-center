@@ -135,6 +135,8 @@ export default definePluginEntry({
         if (property === 'billActionsHandle') return (input, runtime) => service.billActionsHandle(input, runtime);
         if (property === 'billActionsDefer') return (input, runtime) => service.billActionsDefer(input, runtime);
         if (property === 'billActionsReconcile') return (input, runtime) => service.billActionsReconcile(input, runtime);
+        if (property === 'intakeReviewList') return (input, runtime) => service.intakeReviewList(input, runtime);
+        if (property === 'intakeReviewGet') return (input, runtime) => service.intakeReviewGet(input, runtime);
         if (property === 'briefingSetRead') return (input) => service.briefingSetRead(input);
         if (property === 'routineDecide') return (input) => service.routineDecide(input);
         if (property === 'openLoopsList') return (input) => service.openLoopsList(input);
@@ -143,6 +145,8 @@ export default definePluginEntry({
         if (property === 'acceptedChatCaptureAccept') return (input, runtime) => service.acceptedChatCaptureAccept(input, runtime);
         if (property === 'acceptedChatCaptureLoad') return (input, runtime) => service.acceptedChatCaptureLoad(input, runtime);
         if (property === 'acceptedChatCaptureReplay') return (input, runtime) => service.acceptedChatCaptureReplay(input, runtime);
+        if (property === 'intakeResumeApply') return (input, runtime) => service.intakeResumeApply(input, runtime);
+        if (property === 'intakeResumeReconcile') return (input, runtime) => service.intakeResumeReconcile(input, runtime);
         if (property === 'openLoopsIngestSelected') return (input) => service.openLoopsIngestSelected(input);
         if (property === 'openLoopsDecide') return (input, runtime) => service.openLoopsDecide(input, runtime);
         if (property === 'openLoopsClarify') return (input) => service.openLoopsClarify(input);
