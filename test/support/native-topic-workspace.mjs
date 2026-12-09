@@ -287,7 +287,7 @@ export async function swapNativeTopicFilesWithChat({ page, nativeChat, docked = 
       await position.click({ timeout: 10_000 });
       const swap = menu.getByRole('menuitem', { name: /^Swap (?:Chat and Topic Files|Topic Files and Chat)$/u });
       await swap.waitFor({ state: 'visible', timeout: 10_000 });
-      await swap.press('Enter', { timeout: 10_000 });
+      await swap.click({ timeout: 10_000 });
       await menu.waitFor({ state: 'hidden', timeout: 10_000 });
     } catch (error) {
       const diagnostic = await nativeChat.evaluate(pane => ({
