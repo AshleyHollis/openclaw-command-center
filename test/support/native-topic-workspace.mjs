@@ -323,9 +323,9 @@ export async function swapNativeTopicFilesWithChat({ page, nativeChat, docked = 
 
 export async function verifyNativeTopicNotesPane({ page, fixture, docked = false, onPromoted, onSuggestionOpen, onStage } = {}) {
   const nativeChat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
-  const panel = docked
-    ? nativeChat.locator('[data-panel-slot="plugin:command-center/topic-files"]')
-    : page.locator('[data-panel-slot="workspace"]');
+  const panel = page.locator(docked
+    ? '[data-panel-slot="plugin:command-center/topic-files"]'
+    : '[data-panel-slot="workspace"]');
   const workspace = docked ? panel.filter({ visible: true }) : await openNativeTopicFiles({ page, fixture, onStage });
   if (docked) {
     await workspace.and(nativeChat.locator('[data-region="side"]')).waitFor({ state: 'visible', timeout: 30_000 });
@@ -399,11 +399,13 @@ export async function verifyNativeTopicNotesPane({ page, fixture, docked = false
   } catch (error) {
     // Keep an acceptance failure bounded but actionable. This records only the
     // fixture UI state, not a host path, credential, or unredacted transport.
-    const diagnostic = await mainPanel.evaluate((panel) => ({
-      text: panel.innerText.slice(0, 2_000),
-      topicStatus: panel.querySelector('[role="status"]')?.textContent?.slice(0, 500) ?? null,
-      noteTitle: panel.querySelector('[aria-label="Note content"]')?.textContent?.slice(0, 500) ?? null
-    }), undefined, { timeout: 5_000 }).catch(() => null);
+    const diagnostic = await panel.evaluateAll(nodes => nodes.map(node => ({
+      region: node.getAttribute('data-region'),
+      visible: node.checkVisibility(),
+      dock: node.closest('[data-dock]')?.getAttribute('data-dock'),
+      text: node.innerText.slice(0, 800),
+      viewPresented: node.querySelector('openclaw-plugin-view')?.presented
+    }))).catch(() => []);
     throw new Error(`Promoted Topic Notes did not render the selected authoritative Note: ${JSON.stringify(diagnostic)}`, { cause: error });
   }
   await onStage?.('verify-centre-pane');
