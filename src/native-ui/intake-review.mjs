@@ -64,7 +64,7 @@ export function createIntakeResumeOperations() {
   };
 }
 
-export function createIntakeReview({ document, host, signal, current, formatInstant, operations = new Map(), requestMutation = (method, params) => host.request(method, params) }) {
+export function createIntakeReview({ document, host, signal, current, formatInstant, operations = new Map(), requestMutation = (method, params) => host.request(method, params), mountRows }) {
   function element(tag, text) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -90,6 +90,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
   details.append(element('summary', 'Needs review'), label, status, prior, list, controls);
   let generation = 0;
   let cursors = [null];
+  let disposeRows;
 
   const active = pending => !signal.aborted && details.open && current() && pending === generation;
 
@@ -212,8 +213,6 @@ export function createIntakeReview({ document, host, signal, current, formatInst
   }
 
   function receiptRow(row, pending) {
-    const entry = element('li');
-    entry.className = 'cc-coverage-source';
     const detail = element('div');
     detail.setAttribute('aria-live', 'polite');
     const inspect = button('Inspect receipt', async () => {
@@ -259,14 +258,33 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     });
     const reason = reasons.find(([value]) => value === row.status)?.[1];
     inspect.setAttribute('aria-label', `Inspect receipt for ${row.summary}`);
-    entry.append(element('strong', row.summary), element('p', `${sourceLabels[row.sourceKind]} Â· ${reason} Â· ${formatInstant(row.recordedAt)}`), element('p', row.reason), inspect, detail);
-    return entry;
+    return { summary: row.summary, metadata: [sourceLabels[row.sourceKind], reason, formatInstant(row.recordedAt)].join(' \u00b7 '),
+      reason: row.reason, inspect, detail };
+  }
+
+  function clearRows() {
+    disposeRows?.();
+    disposeRows = undefined;
+    list.replaceChildren();
+  }
+
+  function renderRows(rows) {
+    if (mountRows) {
+      disposeRows = mountRows(list, rows);
+      return;
+    }
+    for (const row of rows) {
+      const entry = element('li');
+      entry.className = 'cc-coverage-source';
+      entry.append(element('strong', row.summary), element('p', row.metadata), element('p', row.reason), row.inspect, row.detail);
+      list.append(entry);
+    }
   }
 
   async function load({ moveFocus = false } = {}) {
     const pending = ++generation;
     if (!active(pending)) return;
-    list.replaceChildren();
+    clearRows();
     prior.replaceChildren();
     controls.replaceChildren();
     status.textContent = 'Loading Intake reviewâ€¦';
@@ -282,7 +300,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
         : response.total
           ? 'No matching outcomes on this page. Return to the first page to review the latest list.'
           : 'No admitted outcomes match this filter. Intake coverage is shown above.';
-      for (const row of response.rows) list.append(receiptRow(row, pending));
+      renderRows(response.rows.map(row => receiptRow(row, pending)));
       const visibleKeys = new Set(response.rows.map(row => 'intake-resume:' + row.receiptId));
       for (const key of operations.keys()) {
         if (!visibleKeys.has(key)) prior.append(assignmentControls(key, undefined, pending, false));
@@ -314,11 +332,11 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     if (details.open) void load();
     else {
       generation++;
-      list.replaceChildren();
+      clearRows();
       prior.replaceChildren();
       controls.replaceChildren();
       status.textContent = '';
     }
   }, { signal });
-  return details;
+  return { details, dispose() { generation++; clearRows(); } };
 }

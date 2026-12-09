@@ -188,7 +188,27 @@ function mountTopicDirectory(container: HTMLElement, groups: { heading: string; 
 const mountTopicsPage = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], state: Parameters<typeof mountTopics>[2]) =>
   mountTopics(container, context, state, mountTopicDirectory);
 
-const renderers = { mountTitle, mountActivity, mountCoverage };
+type IntakeReceiptRow = {
+  summary: string;
+  metadata: string;
+  reason: string;
+  inspect: HTMLButtonElement;
+  detail: HTMLElement;
+};
+
+function mountIntakeRows(container: HTMLUListElement, rows: IntakeReceiptRow[]) {
+  return render(() => rows.map(row => (
+    <li class="cc-coverage-source">
+      <strong>{row.summary}</strong>
+      <p>{row.metadata}</p>
+      <p>{row.reason}</p>
+      {row.inspect}
+      {row.detail}
+    </li>
+  )), container);
+}
+
+const renderers = { mountTitle, mountActivity, mountCoverage, mountIntakeRows };
 const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
 const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Parameters<typeof mountAttentionPage>[5]) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 

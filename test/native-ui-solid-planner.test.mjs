@@ -300,7 +300,13 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
           registerNavigation: () => () => {}
         },
         navigation: { openPage: destination => destinations.push(destination) },
-        async request(method) {
+        async request(method, params) {
+          if (method.endsWith('dashboard.get')) return { attention: [], inProgress: [], topics: [] };
+          if (method.endsWith('open-loops.list')) return { loops: [], offset: 0 };
+          const row = { receiptId: 'fictional-receipt', sourceKind: 'email', recordedAt: '2026-11-19T00:00:00Z',
+            status: 'unresolved-topic', summary: 'Fictional unassigned receipt', reason: 'Select an existing Topic.' };
+          if (method.endsWith('intake-review.list')) return { rows: [row], total: 1 };
+          if (method.endsWith('intake-review.get') && params.receiptId === row.receiptId) return { receipt: row, source: { availability: 'unavailable' } };
           if (method.endsWith('sources.status')) return { mode: 'ready' };
           if (method.endsWith('topics.list')) return {
             activeGroups: { project: [
@@ -313,8 +319,13 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
         }
       };
       const deactivate = plugin.activate(host);
-      const view = pages.get('topics').mount(document.querySelector('main'), { host, signal: lifetime.signal, props: {}, presented: true });
-      window.fictionalTopicsFixture = { destinations, dispose() { view.dispose(); deactivate(); } };
+      const root = document.querySelector('main');
+      const context = { host, signal: lifetime.signal, props: {}, presented: true };
+      let view = pages.get('topics').mount(root, context);
+      window.fictionalTopicsFixture = { destinations,
+        openDashboard() { view.dispose(); view = pages.get('attention').mount(root, context); },
+        dispose() { view.dispose(); deactivate(); } };
+
     });
     await page.getByRole('heading', { name: 'Projects', exact: true }).waitFor();
     const repair = page.getByRole('button', { name: 'Open Fictional repair Topic in Chat', exact: true });
@@ -332,6 +343,15 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     await notes.click();
     const destinations = await page.evaluate(() => window.fictionalTopicsFixture.destinations);
     assert.deepEqual(destinations, [{ id: 'topic', params: { topicId: 'fictional-exact-topic' } }]);
+    await page.evaluate(() => window.fictionalTopicsFixture.openDashboard());
+    const review = page.locator('[data-intake-review]');
+    await review.getByText('Needs review', { exact: true }).press('Enter');
+    const receipt = review.getByRole('listitem').filter({ hasText: 'Fictional unassigned receipt' });
+    await receipt.getByRole('button', { name: 'Inspect receipt for Fictional unassigned receipt', exact: true }).click();
+    await receipt.getByText('The exact source is unavailable.', { exact: true }).waitFor();
+    assert.equal(await receipt.getByRole('button', { name: 'Assign and resume', exact: true }).count(), 0);
+    await review.getByText('Needs review', { exact: true }).press('Enter');
+    await receipt.waitFor({ state: 'detached' });
     await page.evaluate(() => window.fictionalTopicsFixture.dispose());
 
   } finally {

@@ -12,7 +12,7 @@ const unwrap = (response) => response?.result ?? response;
 const privateAlertRecord = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', { mountTitle, mountActivity, mountCoverage } = {}, intakeResumes = new Map()) {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', { mountTitle, mountActivity, mountCoverage, mountIntakeRows } = {}, intakeResumes = new Map()) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -633,6 +633,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
 
   let disposeActivity;
   let disposeCoverage;
+  let disposeIntakeReview;
   async function openActivityTarget(target, pending, button) {
     if (!current(pending) || !readable() || button.disabled) return;
     button.disabled = true;
@@ -1353,6 +1354,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     planWorkspace?.dispose(); planWorkspace = undefined;
     if (capture && content.childElementCount) captureTransientUiState();
     disposeActivity?.(); disposeActivity = undefined;
+    disposeIntakeReview?.(); disposeIntakeReview = undefined;
     disposeCoverage?.(); disposeCoverage = undefined;
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedBill = billTarget();
@@ -1468,8 +1470,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           if (mountCoverage) disposeCoverage = mountCoverage(coverage, view, open);
           else renderIntakeCoverage(coverage, view, open);
           dashboards.append(coverage);
-          coverage.append(createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant, operations: intakeResumes,
-            requestMutation: (method, params) => requestSubmittedMutation({ method, params }) }));
+          const review = createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant, operations: intakeResumes,
+            mountRows: mountIntakeRows, requestMutation: (method, params) => requestSubmittedMutation({ method, params }) });
+          disposeIntakeReview = review.dispose;
+          coverage.append(review.details);
         } else if (nonBlank(topicFilter)) {
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));
@@ -1521,6 +1525,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     clearDrafts();
     unsubscribe();
     disposeActivity?.();
+    disposeIntakeReview?.();
     disposeCoverage?.();
     disposeTitle?.();
     container.inert = false;
