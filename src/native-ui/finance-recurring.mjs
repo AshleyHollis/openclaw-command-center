@@ -5,6 +5,23 @@ import { coversFinanceWindow } from './finance-spending.mjs';
 const monthNumber = date => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
 const dayOfMonth = date => Number(date.slice(8));
 const processor = /^(?:paypal|stripe|square|apple\.com\/bill|google pay)(?:[\s*.-]*\d+)?$/iu;
+const payeeName = row => (row.recurringPayee || row.description || '').trim().replace(/\s+/gu, ' ');
+const payeeId = (row, merchant) => JSON.stringify([row.accountId, merchant.toLowerCase()]);
+
+/** Retain the latest exact debit even if its new price or timing broke the cadence. */
+export function latestFinanceDebits(transactions) {
+  const debits = new Map();
+  for (const row of transactions) {
+    if (row.kind !== 'expense' && !(row.kind === 'unclassified' && row.amountCents < 0)) continue;
+    const merchant = payeeName(row);
+    if (!merchant) continue;
+    const id = payeeId(row, merchant);
+    if (!debits.has(id) || debits.get(id).date < row.date) {
+      debits.set(id, { date: row.date, cents: Math.abs(row.amountCents), sourceReference: row.sourceReference });
+    }
+  }
+  return debits;
+}
 
 /** Suggest stable recurring charges without inferring what the merchant sold. */
 export function inferFinanceRecurringCharges(transactions, { through, accounts }) {
@@ -12,9 +29,9 @@ export function inferFinanceRecurringCharges(transactions, { through, accounts }
   const coverage = accounts && new Map(accounts.map(({ accountId, coverage }) => [accountId, [...coverage].sort((left, right) => left.from.localeCompare(right.from))]));
   for (const row of transactions) {
     if (row.kind !== 'expense' || row.date > through || !row.description) continue;
-    const merchant = (row.recurringPayee || row.description).trim().replace(/\s+/gu, ' ');
+    const merchant = payeeName(row);
     if (!merchant) continue;
-    const key = JSON.stringify([row.accountId, merchant.toLowerCase()]);
+    const key = payeeId(row, merchant);
     if (!groups.has(key)) groups.set(key, new Map());
     groups.get(key).set(row.id, { ...row, merchant });
   }

@@ -612,6 +612,20 @@ export function createMetadataService(api, { supplierProvider } = {}) {
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }, assertCurrent));
     },
+    financeSubscriptionReviews({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
+        metadata.listSubscriptionReviews({ topicId, principalId }, assertCurrent));
+    },
+    financeSubscriptionSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSubscriptionReview({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+      }, assertCurrent));
+    },
+    financeSubscriptionObserve({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.observeSubscriptionCharge({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+      }, assertCurrent));
+    },
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
       const approval = metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current);

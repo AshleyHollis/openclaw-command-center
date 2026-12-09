@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parseFinanceDate } from '../native-ui/finance-csv.mjs';
 import { listFinanceBills, maxFinanceBillLinks, readFinanceBill } from './finance-bills.mjs';
+import { installSubscriptionReviews } from './subscription-reviews.mjs';
 
 export const financePlanCheckpoint = 'finance-plan.checkpoint.v1';
 export const financePlanReceipt = 'finance-plan.save.v1';
@@ -66,7 +67,7 @@ export function installFinancePlan(service, { mutate, inspect, ErrorType }) {
   const checkpointId = (topicId, principalId) => `${financePlanCheckpoint}:${digest([principalId, topicId])}`;
   function activeTopic(db, topicId) {
     const topic = db.prepare("SELECT revision FROM topics WHERE topic_id = ? AND lifecycle = 'active' AND para_category <> 'archive'").get(topicId);
-    if (!topic) fail('not-found', 'The active Cash Plan Topic is unavailable.');
+    if (!topic) fail('not-found', 'The active Finance Topic is unavailable.');
     return topic;
   }
   function checkpoint(row) {
@@ -79,6 +80,7 @@ export function installFinancePlan(service, { mutate, inspect, ErrorType }) {
       (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'applied', 'applied', ?, ?, ?, ?)`).run(id, id, intent, kind, result, String(revision), now, now);
   }
+  installSubscriptionReviews(service, { mutate, inspect, fail, operation, insert, activeTopic });
 
   service.getFinancePlan = ({ topicId, principalId }, assertCurrent) => inspect(db => {
     assertCurrent();

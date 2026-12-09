@@ -11,7 +11,7 @@ export function financeMonthFrom(date, offset, day = date.getUTCDate()) {
 }
 
 /** Project end-of-day available cash and transfers to a single savings goal in whole cents. */
-export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bills = [], purchase, cancellations = [] }) {
+export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bills = [], purchase, cancellations = [], confirmedCancellations = [] }) {
   const start = parseFinanceDate(asOf);
   const horizon = financeMonthFrom(start, cashProjectionMonths);
   const firstYear = financeMonthFrom(start, 12);
@@ -32,16 +32,20 @@ export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bi
       if (!bill.annual) break;
     }
   }
-  for (const cancellation of cancellations) {
-    if (!cancellation.date || cancellation.date < asOf) continue;
+  function avoid(cancellation, rollForward) {
+    if (!cancellation.date || (!rollForward && cancellation.date < asOf)) return;
     const first = parseFinanceDate(cancellation.date);
     const frequency = cancellation.annual ? 12 : 1;
-    for (let offset = 0; offset <= cashProjectionMonths; offset += frequency) {
+    const elapsedMonths = (start.getUTCFullYear() - first.getUTCFullYear()) * 12 + start.getUTCMonth() - first.getUTCMonth();
+    const initialOffset = rollForward ? Math.max(0, Math.floor(elapsedMonths / frequency) * frequency) : 0;
+    for (let offset = initialOffset; ; offset += frequency) {
       const date = financeMonthFrom(first, offset, cancellation.monthEnd ? 31 : undefined);
       if (date > horizon) break;
-      onDate(date).avoided += cancellation.cents;
+      if (date >= asOf) onDate(date).avoided += cancellation.cents;
     }
   }
+  for (const cancellation of cancellations) avoid(cancellation, false);
+  for (const cancellation of confirmedCancellations) avoid(cancellation, true);
 
   let availableCents = cashCents;
   let goalCents = goal?.savedCents ?? 0;

@@ -35,6 +35,7 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   confirmedStatus.hidden = true;
   let purchases = [];
   let sourceBills = { included: [], unavailable: [], preview: null };
+  let confirmedCancellations = [];
   const add = node('button', 'Add a bill or commitment');
   add.type = 'button';
   const bills = [];
@@ -146,10 +147,11 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
       expectedBills.push(payment);
       upperBills.push(payment);
     }
-    const inputs = { asOf: start, cashCents, monthlyCashCents, goal };
+    const inputs = { asOf: start, cashCents, monthlyCashCents, goal, confirmedCancellations };
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
     const rows = [describe('Expected plan', expected, upper, goal)];
+    if (confirmedCancellations.length) rows.push(node('p', `Expected plan includes confirmed cancellations for ${confirmedCancellations.map(item => item.name).join(', ')}. The old charges are still in your monthly costs.`));
     if (sourceBills.preview && sourceBills.preview.dueOn <= expected.horizon) {
       const bill = sourceBills.preview;
       const payment = billPayment(bill);
@@ -244,6 +246,7 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
     panel, render, readDraft, setDraft, focus: () => heading.focus(),
     placePlanActions(...actions) { compareHeading.before(...actions); },
     setBillProjection(next) { sourceBills = next; render(); },
+    setConfirmedCancellations(next) { confirmedCancellations = next; render(); },
     clearDraft() {
       purchase.input.value = later.input.value = '';
       setDraft();

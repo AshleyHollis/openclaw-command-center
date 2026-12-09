@@ -7,6 +7,7 @@ import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
 import { mountFinancePlanControls } from './finance-plan-controls.mjs';
 import { mountFinanceBillControls } from './finance-bill-controls.mjs';
+import { mountSubscriptionReview } from './subscription-review-controls.mjs';
 
 /** Keep entered assumptions for each Topic during the current authorized UI activation. */
 export function createFinancePlanDrafts(host) {
@@ -169,6 +170,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const capture = cash => ({ goal: goalInputs.map(input => input.value), cash, linkedBills: billControls?.links() ?? [] });
   let planControls;
   let billControls;
+  let subscriptionControls;
+  let currentSpending;
   const updatePlan = cash => {
     if (planControls) planControls.edited();
     else plan?.update(capture(cash));
@@ -189,6 +192,13 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       remember: draft => plan?.update(draft)
     });
     cashPanel.placePlanActions(billControls.area, planControls.area);
+    subscriptionControls = mountSubscriptionReview(doc, { host, signal, topicId: context.props.topicId, topicRevision,
+      openSource: openStatementSource,
+      project({ opportunities, confirmed }) {
+        cashPanel.setConfirmedCancellations(confirmed);
+        renderSpending(opportunities);
+      }
+    });
   }
   const savings = mountSavingsComparisonPanel(doc, { host, signal });
 
@@ -204,8 +214,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     reviewStatus.textContent = '';
     refreshGroups();
     imported.replaceChildren();
-    clearReport();
-    cashPanel.render();
+    render();
   }
   function renderSources() {
     imported.replaceChildren(...sources.map(source => {
@@ -233,20 +242,21 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     discardSources();
     throw new Error('The Knowledge store changed. Select the source again.');
   }
-  function render() {
+  function openStatementSource(reference) {
+    if (!host.connection.connected || !host.connection.canRead || !knowledgeScope || !reference?.export?.id) return;
+    sourceLink.href = knowledgeRecordUrl(pageUrl, knowledgeScope, reference.export.id);
+    sourceLink.textContent = `Open Knowledge source record for CSV row ${reference.record}`;
+    sourceLink.hidden = false;
+    sourceLink.focus();
+  }
+  function renderSpending(opportunities) {
     clearReport();
-    if (!through.input.value || !sources.length) {
+    if (!currentSpending) {
       cancellations.clear();
       cashPanel.render();
       return;
     }
-    const cut = through.input.value;
-    const reviewed = sources.map(source => ({ ...source, records: source.records.map(row => {
-      const classification = row.kind === 'unclassified' && classifications.get(groupKey(row));
-      return classification ? { ...row, ...classification } : row;
-    }) }));
-    const spending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
-    view = mountFinanceDashboard(result, { coverage: `Statement comparison through ${cut}`, goal: readGoal(), spending, opportunities: spending.recurring }, {
+    view = mountFinanceDashboard(result, { coverage: `Statement comparison through ${through.input.value}`, goal: readGoal(), spending: currentSpending, opportunities }, {
       embedded: true,
       cancellations,
       openProjection: cashPanel.focus,
@@ -255,13 +265,24 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
         for (const entry of selected) cancellations.set(entry.id, entry);
         cashPanel.render();
       },
-      openSource(reference) {
-        sourceLink.href = knowledgeRecordUrl(pageUrl, knowledgeScope, reference.export.id);
-        sourceLink.textContent = `Open Knowledge source record for CSV row ${reference.record}`;
-        sourceLink.hidden = false;
-        sourceLink.focus();
-      }
+      openSource: openStatementSource
     });
+  }
+  function render() {
+    if (!through.input.value || !sources.length) {
+      currentSpending = undefined;
+      if (subscriptionControls) subscriptionControls.setStatement();
+      else renderSpending([]);
+      return;
+    }
+    const cut = through.input.value;
+    const reviewed = sources.map(source => ({ ...source, records: source.records.map(row => {
+      const classification = row.kind === 'unclassified' && classifications.get(groupKey(row));
+      return classification ? { ...row, ...classification } : row;
+    }) }));
+    currentSpending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
+    if (subscriptionControls) subscriptionControls.setStatement(currentSpending);
+    else renderSpending(currentSpending.recurring);
   }
   const inspect = action('Find CSV attachments', async () => {
     const version = selectionVersion;
@@ -345,6 +366,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
   const unsubscribe = host.subscribe(() => {
     planControls?.connectionChanged();
+    subscriptionControls?.connectionChanged();
     if (host.connection.connected && host.connection.canRead) return;
     billControls?.disconnect();
     clearStatement();
@@ -364,7 +386,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink, savings);
+    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
+    ...(subscriptionControls ? [subscriptionControls.area] : []), sourceLink, savings);
   container.replaceChildren(page);
   void host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId: context.props.topicId }).then(response => {
     const result = response?.result ?? response;

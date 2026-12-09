@@ -84,9 +84,20 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   };
   const service = createMetadataService(host.api, { supplierProvider });
   const planSaves = [];
+  const reviewSaves = [];
+  const statement = rows => {
+    const bytes = Buffer.from(['transaction_id,date,account,amount,description,direction,category,kind', ...rows].join('\n'));
+    return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const statements = new Map([
+    ['fictional-music-first', statement(['07', '08', '09', '10'].map(month =>
+      `music-${month},2026-${month}-08,fictional-subscriptions,-75.00,Example Music,debit,Entertainment,expense`))],
+    ['fictional-music-later', statement(['music-later,2026-11-10,fictional-subscriptions,-82.00,Example Music,debit,Entertainment,expense'])]
+  ]);
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
+    'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
@@ -111,10 +122,31 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         let raw = '';
         for await (const part of request) raw += part;
         const { method, params } = JSON.parse(raw);
+        if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
+          const { actionId, payload } = params;
+          const file = statements.get(payload.id);
+          let result;
+          if (actionId === 'status') result = { store: 'ready', agent: 'fictional-agent', vault: 'fictional-vault' };
+          if (actionId === 'record_detail' && file) result = { record: { id: payload.id },
+            sourceFiles: [{ evidence: { verified: true, filename: 'fictional-statement.csv', path: 'fictional-statement.csv', sha256: file.sha256 } }] };
+          if (actionId === 'attachment' && file && payload.sha256 === file.sha256 && payload.path === 'fictional-statement.csv') {
+            const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
+            result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
+              nextOffset: payload.offset + data.length === file.bytes.length ? null : payload.offset + data.length };
+          }
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify(result ? { ok: true, result } : { ok: false, error: 'Fictional attachment is unavailable.' }));
+          return;
+        }
         const result = await host.authenticatedGatewayRequest(method, params);
         if (method === 'command-center.v1.finance-plan.save' && planSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the save receipt.' }));
+          return;
+        }
+        if (method === 'command-center.v1.finance-plan.subscription-save' && reviewSaves.push(params) === 1) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the subscription review receipt.' }));
           return;
         }
         response.setHeader('content-type', 'application/json');
@@ -253,6 +285,59 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Refresh bills', exact: true }).click();
     await expectedPlan.getByText(`Lowest first-year cash $400.00 on ${paymentOn}`, { exact: true }).waitFor();
     await page.getByText('Linked bills excluded from the projection', { exact: true }).waitFor();
+    async function addStatement(id, from, through) {
+      await page.getByLabel('Knowledge record ID or link', { exact: true }).fill(id);
+      await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).click();
+      await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Read selected CSV', exact: true }).click();
+      await page.getByLabel('fictional-subscriptions statement from', { exact: true }).fill(from);
+      await page.getByLabel('fictional-subscriptions statement through', { exact: true }).fill(through);
+      await page.getByRole('button', { name: 'Add statement', exact: true }).click();
+    }
+    await addStatement('fictional-music-first', '2026-07-01', '2026-10-20');
+    await page.getByRole('checkbox', { name: /Example Music/ }).waitFor();
+    await page.getByText('Saved subscription reviews', { exact: true }).press('Enter');
+    await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });
+    await page.getByLabel('Review decision').selectOption('keep');
+    await page.getByRole('button', { name: 'Save review', exact: true }).click();
+    await page.getByText('Fixture lost the subscription review receipt.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Retry saving review', exact: true }).click();
+    await page.getByText('Subscription review saved.', { exact: true }).waitFor();
+    assert.deepEqual(reviewSaves[0], reviewSaves[1]);
+    assert.equal(await page.getByRole('checkbox', { name: /Example Music/ }).count(), 0);
+    await page.getByLabel('Review decision').selectOption('act');
+    await page.getByRole('button', { name: 'Save review', exact: true }).click();
+    await page.getByText('Saved decision · Plan to cancel.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
+    await page.getByLabel('Review decision').selectOption('cancelled');
+    await page.getByLabel('First charge avoided', { exact: true }).fill('2026-11-08');
+    await page.getByLabel('This old charge is still in my monthly cash assumptions', { exact: true }).check();
+    await page.getByRole('button', { name: 'Save review', exact: true }).click();
+    await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    await page.reload();
+    await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    await addStatement('fictional-music-later', '2026-11-01', '2026-11-30');
+    await page.getByText('Saved subscription reviews (1 need review)', { exact: true }).waitFor();
+    await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });
+    await page.getByText(/A charge of \$82\.00 posted on 2026-11-10/).waitFor();
+    assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
+    await page.getByRole('button', { name: 'Open later charge source', exact: true }).press('Enter');
+    assert.equal(new URL(await page.getByRole('link', { name: 'Open Knowledge source record for CSV row 1' }).getAttribute('href')).searchParams.get('p.record'),
+      'fictional-music-later');
+    await page.getByText('Later charge recorded for review.', { exact: true }).waitFor();
+    await page.reload();
+    await page.getByText('Saved subscription reviews (1 need review)', { exact: true }).waitFor();
+    await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });
+    await page.getByText(/A charge of \$82\.00 posted on 2026-11-10/).waitFor();
+    assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
+    await page.getByLabel('Revisit on', { exact: true }).fill('2030-01-02');
+    await page.getByRole('button', { name: 'Save review', exact: true }).click();
+    await page.getByText('Revisit on 2030-01-02.', { exact: true }).waitFor();
+    await page.reload();
+    await page.getByText('Saved subscription reviews', { exact: true }).press('Enter');
+    await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });
+    await page.getByText('Revisit on 2030-01-02.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     assert.equal(sent.length, 2);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);

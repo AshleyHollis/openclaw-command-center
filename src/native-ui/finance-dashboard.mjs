@@ -164,7 +164,9 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
       }
     }
   }
-  if (!controls.length) opportunities.append(element('p', 'No recurring charges match the selected statement coverage and classifications.'));
+  if (!controls.length) opportunities.append(element('p', report.spending.recurring?.length
+    ? 'Saved reviews cover the matching charges.'
+    : 'No recurring charges match the selected statement coverage and classifications.'));
   forecast.append(forecastHeading, goal);
   forecast.append(opportunities, scenario);
   if (openProjection) forecast.append(showProjection);

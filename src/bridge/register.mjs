@@ -227,6 +227,9 @@ const handlerMap = Object.freeze({
   'command-center.v1.finance-plan.get': (service, params, runtime) => service.financePlanGet(params, runtime),
   'command-center.v1.finance-plan.bills': (service, params, runtime) => service.financePlanBills(params, runtime),
   'command-center.v1.finance-plan.save': (service, params, runtime) => service.financePlanSave(params, runtime),
+  'command-center.v1.finance-plan.subscription-reviews': (service, params, runtime) => service.financeSubscriptionReviews(params, runtime),
+  'command-center.v1.finance-plan.subscription-save': (service, params, runtime) => service.financeSubscriptionSave(params, runtime),
+  'command-center.v1.finance-plan.subscription-observe': (service, params, runtime) => service.financeSubscriptionObserve(params, runtime),
   'command-center.v1.supplier-outbound.purchases': (service, params, runtime) => service.supplierOutboundPurchases(params, runtime),
   'command-center.v1.supplier-outbound.review': (service, params, runtime) => service.supplierOutboundReview(params, runtime),
   'command-center.v1.supplier-outbound.act': (service, params, runtime) => service.supplierOutboundAct(params, runtime),
@@ -290,7 +293,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') ? authenticatedOperatorId : null;
         let runtime = {};
         if (method.startsWith('command-center.v1.finance-plan.')) {
-          const write = method.endsWith('.save');
+          const write = WRITE_METHODS.includes(method);
           const scopes = client?.connect?.scopes ?? [];
           if (!scopes.includes('operator.admin') && !scopes.includes(write ? 'operator.write' : 'operator.read')) {
             throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Cash Plan.');

@@ -1,6 +1,6 @@
 import { parseFinanceCsv } from './finance-csv.mjs';
 import { compareFinanceSpending } from './finance-spending.mjs';
-import { inferFinanceRecurringCharges } from './finance-recurring.mjs';
+import { inferFinanceRecurringCharges, latestFinanceDebits } from './finance-recurring.mjs';
 import { readVerifiedKnowledgeText } from './topic-knowledge.mjs';
 
 export async function readFinanceKnowledgeSource({ locator, readAttachment, signal }) {
@@ -70,5 +70,6 @@ export function projectFinanceSpending({ month, through, sources }) {
     return { ...spending, status: 'conflict', categories: [], recurring: [] };
   }
   const usableCoverage = spending.status === 'ready' || spending.status === 'needs-classification';
-  return { ...spending, recurring: usableCoverage ? inferFinanceRecurringCharges(transactions, { through, accounts }) : [] };
+  return { ...spending, recurring: usableCoverage ? inferFinanceRecurringCharges(transactions, { through, accounts }) : [],
+    latestDebits: spending.status === 'conflict' ? new Map() : latestFinanceDebits(transactions) };
 }

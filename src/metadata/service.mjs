@@ -59,6 +59,7 @@ import { installOpenLoopMetadata } from './open-loops.mjs';
 import { installMessageIntake } from './message-intake.mjs';
 import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
 import { financePlanCheckpoint, financePlanReceipt, installFinancePlan } from './finance-plan.mjs';
+import { subscriptionChargeReceipt, subscriptionReviewCheckpoint, subscriptionReviewReceipt } from './subscription-reviews.mjs';
 import { installOpenLoopActions } from './open-loop-actions.mjs';
 import { CLARIFICATION_PROPOSAL_OPERATION, CLARIFICATION_WORKER_DISPOSITION_OPERATION, installClarificationProposalMetadata } from './clarification-proposals.mjs';
 import { installTransactionIntake } from './transaction-intake.mjs';
@@ -1409,7 +1410,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     return mutate(null, (db) => {
       const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
       if (operationKind === supplierOutboundKind || existing?.operation_kind === supplierOutboundKind) throw new CommandCenterMetadataError('supplier-outbound-owner-required', 'Supplier deliveries require their dedicated owner.');
-      if ([financePlanCheckpoint, financePlanReceipt].some(kind => kind === operationKind || kind === existing?.operation_kind || logicalOperationId.startsWith(`${kind}:`))) throw new CommandCenterMetadataError('finance-plan-owner-required', 'Cash Plans require their dedicated owner.');
+      if ([financePlanCheckpoint, financePlanReceipt, subscriptionReviewCheckpoint, subscriptionReviewReceipt, subscriptionChargeReceipt].some(kind => kind === operationKind || kind === existing?.operation_kind || logicalOperationId.startsWith(`${kind}:`))) throw new CommandCenterMetadataError('finance-plan-owner-required', 'Finance plans and reviews require their dedicated owner.');
       if ([IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(operationKind) || [IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(existing?.operation_kind)) throw new CommandCenterMetadataError('history-owner-required', 'Imported History receipts require their dedicated owner.');
       if (operationKind === TOPIC_BOOTSTRAP_OPERATION || existing?.operation_kind === TOPIC_BOOTSTRAP_OPERATION) throw new CommandCenterMetadataError('bootstrap-owner-required', 'Topic bootstrap receipts require their dedicated owner.');
       if (operationKind === RECONCILIATION_OPERATION || existing?.operation_kind === RECONCILIATION_OPERATION) throw new CommandCenterMetadataError('reconciliation-owner-required', 'Reconciliation receipts require their dedicated owner.');
@@ -1434,8 +1435,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       return mapOperation(db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId));
     });
   };
-  service.getOperation = (logicalOperationId) => readOne('SELECT * FROM operation_journal WHERE logical_operation_id = ? AND operation_kind <> ?', [requiredString(logicalOperationId, 'logicalOperationId'), financePlanCheckpoint], mapOperation) || null;
-  service.listOperations = () => readMany('SELECT * FROM operation_journal WHERE operation_kind <> ? ORDER BY created_at, logical_operation_id', [financePlanCheckpoint], mapOperation);
+  service.getOperation = (logicalOperationId) => readOne('SELECT * FROM operation_journal WHERE logical_operation_id = ? AND operation_kind NOT IN (?, ?)', [requiredString(logicalOperationId, 'logicalOperationId'), financePlanCheckpoint, subscriptionReviewCheckpoint], mapOperation) || null;
+  service.listOperations = () => readMany('SELECT * FROM operation_journal WHERE operation_kind NOT IN (?, ?) ORDER BY created_at, logical_operation_id', [financePlanCheckpoint, subscriptionReviewCheckpoint], mapOperation);
 
   // A reader location may change after an Outlook folder move. It is not an
   // intake outcome or an observation and must never reconcile an open loop.
