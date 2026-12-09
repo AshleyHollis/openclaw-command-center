@@ -32,15 +32,24 @@ export function savingsReviewReminder({ metadata, reminder, topicId, principalId
   const params = { schemaVersion: 1, referenceId };
   function reference() {
     const ref = metadata.getSourceReference(referenceId);
-    if (ref && (ref.topicId !== topicId || ref.sourceKind !== 'reminder_schedule' || ref.sourceSystem !== 'scheduler' || ref.externalSourceId !== operationId)) {
+    if (ref && (ref.topicId !== topicId || ref.sourceKind !== 'reminder_schedule' || ref.sourceSystem !== 'scheduler')) {
       throw sourceError('conflict', 'The Savings Review Reminder binding changed.');
     }
     return ref;
   }
+  function stagedReceipt(ref) {
+    const receipt = metadata.getOperation(operationId);
+    if (!ref || receipt?.state !== 'applied' || receipt.resultIdentity !== ref.externalSourceId) {
+      throw sourceError('source-recovery', 'The staged Savings Review Reminder needs reconciliation.');
+    }
+    return receipt;
+  }
   return {
     async inspect() {
       assertCurrent();
-      const record = reference() ? await reminder.read(params) : null;
+      const ref = reference();
+      if (ref) stagedReceipt(ref);
+      const record = ref ? await reminder.read(params) : null;
       assertCurrent();
       return { reminder: record ? publicReminder(record.job) : null, timeZone };
     },
@@ -51,16 +60,14 @@ export function savingsReviewReminder({ metadata, reminder, topicId, principalId
         anchorMs: Date.parse(zonedDateAtNine(savedSavingsReviewDue(cadence), timeZone)) } : null;
       if (!reference()) {
         if (action !== 'set' || expectedConfigRevision !== null) throw sourceError('conflict', 'The existing Savings Review Reminder is unavailable.');
-        const staged = await reminder.createBound({ ...params, logicalOperationId: operationId, declaration: inactiveDeclaration });
+        const staged = await reminder.create({ ...params, logicalOperationId: operationId, declaration: inactiveDeclaration });
         if (staged.value.job.enabled !== false) throw sourceError('conflict', 'The Scheduler did not stage the Reminder disabled.');
-      } else if (expectedConfigRevision === null && !metadata.getOperation(operationId)?.observedRevision) {
-        await reminder.recoverBound({ ...params, logicalOperationId: operationId, declaration: inactiveDeclaration });
       }
       assertCurrent();
-      if (!reference()) throw sourceError('source-recovery', 'The staged Savings Review Reminder was not bound.');
+      const receipt = stagedReceipt(reference());
       // Initial enable and its retries pin the revision of the original disabled
       // creation. A competing enable or a later edit cannot replace that base.
-      const base = expectedConfigRevision ?? metadata.getOperation(operationId)?.observedRevision;
+      const base = expectedConfigRevision ?? receipt.observedRevision;
       if (!base) throw sourceError('source-recovery', 'The staged Reminder revision is unavailable.');
       const intent = { ...params, expectedConfigRevision: base, logicalOperationId };
       const result = action === 'pause' ? await reminder.complete(intent)

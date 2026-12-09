@@ -23,7 +23,9 @@ test('stages one disabled native Reminder, recovers its exact enablement, and pa
       adds += 1;
       assert.equal(params.enabled, false);
       assert.equal(job, undefined);
-      job = { ...params, configRevision: 'native-v1' };
+      assert.equal(params.id, undefined);
+      assert.match(params.declarationKey, /^command-center:reminder_schedule:/);
+      job = { ...params, id: 'fictional-native-generated-id', configRevision: 'native-v1' };
       authorized = false;
       return structuredClone(job);
     }
@@ -31,6 +33,7 @@ test('stages one disabled native Reminder, recovers its exact enablement, and pa
       if (interrupted) { interrupted = false; throw new Error('Stopped before reconciliation'); }
       return job?.id === params.id ? structuredClone(job) : null;
     }
+    if (method === 'cron.list') return { jobs: job ? [structuredClone(job)] : [] };
     assert.equal(method, 'cron.update');
     assert.equal(params.id, job.id);
     if (params.expectedConfigRevision !== job.configRevision) {
