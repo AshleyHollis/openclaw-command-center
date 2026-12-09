@@ -159,8 +159,8 @@ function workboardWorkerClaim(messages) {
     if (field) header.set(field[1], field[2]);
   }
   const cardId = header.get('Card id');
-  const token = header.get('Claim token');
-  return cardId && token ? { cardId, token } : null;
+  const claimValue = header.get('Claim token');
+  return cardId && claimValue ? { cardId, claimValue } : null;
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
@@ -339,7 +339,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       } else if (direct || (matches.length === 1 && tools.has(dispatchTool))) {
         let input;
         try {
-          input = await completeWorkboardResult(workerClaim.cardId, workerClaim.token);
+          input = await completeWorkboardResult(workerClaim.cardId, workerClaim.claimValue);
           if (!input) throw new Error('Missing fixture result');
         } catch {
           response.writeHead(400);
