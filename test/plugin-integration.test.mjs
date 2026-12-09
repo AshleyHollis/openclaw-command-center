@@ -129,16 +129,20 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
   const market = { area: 'Fictional North', channel: 'pickup' };
   const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
-  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh } = {}) => {
+  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [] } = {}) => {
     const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
       usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: 'Fictional usual store' } },
       offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
         listingUrl: 'https://grocer.example.test/products/fictional-soda' },
-      { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } }] }] }));
+      { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } },
+      ...otherOffers] }] }));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
   statements.set('fictional-savings-record', savingsSource(650));
-  statements.set('fictional-savings-preview', savingsSource(500));
+  statements.set('fictional-savings-preview', savingsSource(500, { otherOffers: [
+    { ...offer, provider: 'Fictional bundle', cents: 850, market: { ...market, store: 'Fictional North bundle shop' },
+      multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } }
+  ] }));
   const appendedSavingsSources = [];
   const kitchenTopicId = 'fictional-kitchen-topic';
   const financeTopicId = 'fictional-home-bills';
@@ -558,6 +562,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).waitFor();
     const listing = savings.getByRole('link', { name: 'Open retailer listing', exact: true });
     assert.equal(await listing.getAttribute('href'), 'https://grocer.example.test/products/fictional-soda');
+    await savings.getByText('2 of 3 planned packs qualify · $21.50 total', { exact: true }).waitFor();
+    const plannedPacks = savings.getByLabel('Planned packs for Fictional Soda');
+    await plannedPacks.fill('1');
+    await savings.getByText('0 of 1 planned packs qualify · $8.50 total', { exact: true }).waitFor();
+    await plannedPacks.fill('5');
+    await savings.getByText('2 of 5 planned packs qualify · $38.50 total', { exact: true }).waitFor();
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
     assert.equal(await savings.getByRole('button', { name: 'Watch this attachment' }).count(), 0);
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();

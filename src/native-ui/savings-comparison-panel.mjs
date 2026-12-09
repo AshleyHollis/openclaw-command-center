@@ -61,12 +61,21 @@ export function mountSavingsComparisonPanel(doc, context) {
         const row = node('li');
         const saving = offer.savingCents === null ? 'Comparable saving unverified'
           : offer.savingCents >= 0 ? `${money(offer.savingCents)} estimated saving` : `${money(-offer.savingCents)} more at planned quantity`;
-        row.append(node('strong', offer.provider), node('p', `${pack(offer)} · ${money(offer.cents)} per pack · ${money(offer.unitCents)} per ${unitLabel[offer.unit]}`),
+        const regular = offer.multibuy ? ' regular price' : '';
+        row.append(node('strong', offer.provider), node('p', `${pack(offer)} · ${money(offer.cents)} per pack${regular} · ${money(offer.unitCents)} per ${unitLabel[offer.unit]}`),
           node('p', `${checkDate(offer)} · ${availability(offer)} · ${timingLabel[offer.status]}`),
           ...(offer.market ? [node('p', market(offer))] : []),
           node('p', !offer.match ? 'Different product or pack size' : !offer.marketMatch
-            ? 'Shopping area or fulfilment channel differs or is unverified' : saving),
-          source(offer.evidence, 'Open offer evidence'));
+            ? 'Shopping area or fulfilment channel differs or is unverified' : saving));
+        if (offer.multibuy) {
+          const { packCount, totalCents, maxBundles } = offer.multibuy;
+          const limit = maxBundles === null ? '' : ` · Limit ${maxBundles} ${maxBundles === 1 ? 'bundle' : 'bundles'}`;
+          row.append(node('p', `Multi-buy · ${packCount} packs for ${money(totalCents)} · ${money(offer.promotionUnitCents)} per ${unitLabel[offer.unit]}${limit}`));
+          if (offer.totalCents !== null) {
+            row.append(node('p', `${offer.eligiblePacks} of ${planned} planned packs qualify · ${money(offer.totalCents)} total`));
+          }
+        }
+        row.append(source(offer.evidence, 'Open offer evidence'));
         if (offer.listingUrl) {
           const listing = node('a', 'Open retailer listing');
           listing.href = offer.listingUrl;

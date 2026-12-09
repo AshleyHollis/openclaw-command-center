@@ -42,6 +42,25 @@ test('compares coverage gaps and exclusions and surfaces upcoming renewals and e
   ] });
 });
 
+test('prices only whole qualifying multi-buy groups and respects the verified cap', () => {
+  const [item] = input.products;
+  const multibuy = { packCount: 2, totalCents: 1300, maxBundles: 2 };
+  const offer = deal('Fictional multi-buy', 850, { multibuy });
+  const raw = { schemaVersion: 1, products: [{ ...item, offers: [offer] }] };
+  const comparison = parseSavingsComparisons(JSON.stringify(raw));
+  const price = (quantity, on = '2026-10-20') => compareWatchedProduct(comparison.products[0], on, quantity)[0];
+  assert.deepEqual([price(1).eligiblePacks, price(1).totalCents, price(1).savingCents], [0, 850, -50]);
+  assert.deepEqual([price(3).eligiblePacks, price(3).totalCents, price(3).savingCents], [2, 2150, 250]);
+  assert.deepEqual([price(7).eligiblePacks, price(7).totalCents, price(7).savingCents], [4, 5150, 450]);
+  assert.deepEqual([price(7, '2026-10-26').eligiblePacks, price(7, '2026-10-26').totalCents], [0, null]);
+  assert.equal(price(1.5).totalCents, null);
+  assert.equal(price(4).promotionUnitCents, 650);
+  assert.deepEqual(savingsReviewTiming(comparison, '2026-10-20').timely.map(row => row.name), ['Example soda · Fictional multi-buy']);
+  assert.throws(() => parseSavingsComparisons(JSON.stringify({ ...raw, products: [{ ...item,
+    offers: [{ ...offer, multibuy: { ...multibuy, totalCents: 1800 } }]
+  }] })), /multi-buy total must be lower/);
+});
+
 test('keeps a retailer price tied to its checked shopping area and channel', () => {
   const area = { area: 'Fictional North', channel: 'pickup' };
   const [item] = input.products;

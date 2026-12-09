@@ -56,10 +56,20 @@ function listingUrl(input) {
   return url.href;
 }
 
-function deal(input) {
+function multibuy(input, cents) {
+  if (input == null) return null;
+  const packCount = integer(input.packCount, 2);
+  const totalCents = integer(input.totalCents);
+  const maxBundles = input.maxBundles === null ? null : integer(input.maxBundles, 1);
+  if (totalCents / packCount >= cents) throw new TypeError('The multi-buy total must be lower than the regular price for those packs.');
+  return { packCount, totalCents, maxBundles };
+}
+
+function deal(input, allowMultibuy = false) {
   if (![true, false, null].includes(input.available)) throw new TypeError('Availability must be true, false or null.');
-  return { ...pack(input), ...check(input), provider: text(input.provider), cents: integer(input.cents), available: input.available,
-    market: market(input.market, true), listingUrl: listingUrl(input.listingUrl) };
+  const cents = integer(input.cents);
+  return { ...pack(input), ...check(input), provider: text(input.provider), cents, available: input.available,
+    market: market(input.market, true), listingUrl: listingUrl(input.listingUrl), multibuy: allowMultibuy ? multibuy(input.multibuy, cents) : null };
 }
 
 function policy(input) {
@@ -83,7 +93,7 @@ export function parseSavingsComparisons(raw) {
   const input = JSON.parse(raw);
   if (input?.schemaVersion !== 1) throw new TypeError('Choose a version 1 savings comparison attachment.');
   const products = entries(input.products ?? [], item => ({ ...pack(item), name: text(item.name), quantity: integer(item.quantity, 1), market: market(item.market),
-    usual: deal(item.usual), offers: entries(item.offers, deal) }));
+    usual: deal(item.usual), offers: entries(item.offers, offer => deal(offer, true)) }));
   const policies = entries(input.policies ?? [], item => ({ name: text(item.name), renewalOn: date(item.renewalOn),
     current: { ...policy(item.current), evidence: item.current.evidence == null ? null : text(item.current.evidence) },
     quotes: entries(item.quotes, quote => ({ ...policy(quote), ...check(quote) })) }));
@@ -118,9 +128,18 @@ export function compareWatchedProduct(item, on, quantity = item.quantity) {
     const marketMatch = sameMarket(expectedMarket, offer.market);
     const status = timing(offer, on);
     const valid = match && marketMatch && status === 'current' && offer.available === true;
-    const savingCents = valid && baseline ? (item.usual.cents - offer.cents) * quantity : null;
+    const planned = Number.isSafeInteger(quantity) && quantity > 0;
+    const promotion = offer.multibuy;
+    const bundles = valid && planned && promotion
+      ? Math.min(Math.floor(quantity / promotion.packCount), promotion.maxBundles ?? Infinity) : 0;
+    const eligiblePacks = promotion ? bundles * promotion.packCount : 0;
+    const unitFactor = (offer.unit === 'each' ? 1 : 1000) / offer.size / offer.count;
+    const totalCents = valid && planned ? (quantity - eligiblePacks) * offer.cents + bundles * (promotion?.totalCents ?? 0) : null;
+    const usualTotal = item.usual.cents * quantity;
+    const savingCents = baseline && Number.isSafeInteger(usualTotal) && Number.isSafeInteger(totalCents) ? usualTotal - totalCents : null;
     return { ...offer, match, marketMatch, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
-      unitCents: offer.cents * (offer.unit === 'each' ? 1 : 1000) / offer.size / offer.count };
+      totalCents: Number.isSafeInteger(totalCents) ? totalCents : null, eligiblePacks,
+      unitCents: offer.cents * unitFactor, promotionUnitCents: promotion ? promotion.totalCents * unitFactor / promotion.packCount : null };
   }).sort((left, right) => (right.savingCents ?? -Infinity) - (left.savingCents ?? -Infinity));
 }
 
