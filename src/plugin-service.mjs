@@ -266,10 +266,13 @@ export function createMetadataService(api) {
     try {
       return await createEmailIntakeResumeOwner({ metadata: currentMetadata, sourceService: currentSources })[action](input, authority);
     } catch (error) {
-      if (error instanceof SourceServiceError) throw error;
-      if (['conflict', 'open-loop-intent-mismatch', 'open-loop-observation-conflict', 'open-loop-stale-revision'].includes(error?.code)) {
-        throw new SourceServiceError('conflict', 'The recorded Intake outcome or assignment no longer matches the reviewed intent.');
+      const conflict = ['conflict', 'open-loop-intent-mismatch', 'open-loop-observation-conflict', 'open-loop-stale-revision'].includes(error?.code);
+      const sourceUnavailable = error instanceof SourceServiceError && ['source-recovery', 'not-found'].includes(error.code);
+      if (action === 'apply' && (conflict || sourceUnavailable)) {
+        return Object.freeze({ schemaVersion: 1, status: 'not-applied', reason: sourceUnavailable ? 'source-unavailable' : 'selection-changed' });
       }
+      if (error instanceof SourceServiceError) throw error;
+      if (conflict) throw new SourceServiceError('conflict', 'The recorded Intake outcome or assignment no longer matches the reviewed intent.');
       throw error;
     }
   }

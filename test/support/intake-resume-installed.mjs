@@ -114,7 +114,8 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(committed.cursor, before.cursor);
   assert.deepEqual(committed.sibling, before.sibling);
   assert.deepEqual(committed.siblingLoop, before.siblingLoop);
-  await assert.rejects(rpc(applyMethod, intent(selectedId, before.selected.revision)), /conflict|changed|no longer/iu);
+  const refused = await rpc(applyMethod, intent(selectedId, before.selected.revision));
+  assert.deepEqual(refused.result ?? refused, { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' });
 
   const recovery = review.getByRole('button', { name: 'Check assignment status', exact: true });
   await recovery.waitFor({ timeout: 40_000 });

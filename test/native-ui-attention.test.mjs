@@ -66,7 +66,11 @@ async function fixture(run) {
           }
           if (method.endsWith('briefings.set-read')) { const item = window.briefingHistory.find(row => row.editionId === params.editionId); item.read = params.read; window.briefings = window.briefingHistory.filter(row => !row.read); if (window.dailyMode === 'unknown-once') { window.dailyMode = 'success'; throw new Error('The transport outcome is unknown.'); } return { result: structuredClone(item) }; }
           if (method.endsWith('routines.decide')) { window.routineOccurrences = window.routineOccurrences.filter(row => !(row.routineId === params.routineId && row.occurrenceDate === params.occurrenceDate)); return { result: { schemaVersion: 1, ...params, revision: params.expectedRevision + 1 } }; }
-          if (method.endsWith('intake-resume.apply')) throw new Error('Fictional lost acknowledgement');
+          if (method.endsWith('intake-resume.apply')) {
+            if (window.intakeAssignmentRejection) return { schemaVersion: 1, logicalOperationId: params.logicalOperationId,
+              result: { schemaVersion: 1, status: 'not-applied', reason: window.intakeAssignmentRejection } };
+            throw new Error('Fictional lost acknowledgement');
+          }
           if (method.endsWith('intake-resume.reconcile')) return { schemaVersion: 1, logicalOperationId: params.logicalOperationId,
             result: { schemaVersion: 1, status: 'applied', topicId: params.topicId, outcomeId: params.outcomeId, loopId: 'fictional-loop' } };
           if (method.endsWith('topics.list')) return { result: { schemaVersion: 1, activeGroups: { project: [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', revision: 3, lifecycle: 'active' }], area: [], resource: [] } } };
@@ -1155,6 +1159,18 @@ test('Intake Assign and resume confirms one destination and reconciles a lost ac
   const submit = review.getByRole('button', { name: 'Assign and resume' });
   assert.equal(await submit.isEnabled(), false);
   await review.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+  await page.evaluate(() => { window.intakeAssignmentRejection = 'source-unavailable'; });
+  await submit.click();
+  await review.getByText('The exact retained Note is unavailable in that Topic. Choose another Topic.').waitFor();
+  const choose = review.getByRole('button', { name: 'Choose Topic' });
+  assert.equal(await choose.evaluate(button => document.activeElement === button), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('command-center.intake-resume.v1')), null);
+  await choose.click();
+  await review.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+  await page.evaluate(() => {
+    window.intakeAssignmentRejection = null;
+    window.requests = window.requests.filter(item => !item.method.includes('intake-resume.'));
+  });
   await submit.click();
   await review.getByText(/could not be confirmed/).waitFor();
   const stored = await page.evaluate(() => {

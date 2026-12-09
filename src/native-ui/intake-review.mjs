@@ -147,7 +147,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
           });
           chooser.disabled = true;
           confirm.disabled = true;
-          await submit('apply');
+          await submit('apply', { firstAttempt: true });
         });
         confirm.disabled = true;
         chooser.addEventListener('change', () => { confirm.disabled = !chooser.value; }, { signal });
@@ -163,7 +163,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     const check = button('Check assignment status', () => submit('reconcile'));
     const retry = button('Retry the same assignment', () => submit('apply'));
 
-    async function submit(action) {
+    async function submit(action, { firstAttempt = false } = {}) {
       const operation = operations.get(key);
       if (!active(pending) || busy || !operation || (action === 'apply' && !canRetry())) return;
       busy = true;
@@ -174,14 +174,24 @@ export function createIntakeReview({ document, host, signal, current, formatInst
         const response = await requestMutation('command-center.v1.intake-resume.' + action, operation);
         if (!active(pending)) return;
         const result = response?.result;
-        if (response?.schemaVersion === 1 && response.logicalOperationId === operation.logicalOperationId && result?.schemaVersion === 1
-          && result.status === 'applied' && result.outcomeId === operation.outcomeId && result.topicId === operation.topicId) {
+        const exactResponse = response?.schemaVersion === 1 && response.logicalOperationId === operation.logicalOperationId && result?.schemaVersion === 1;
+        if (exactResponse && result.status === 'applied' && result.outcomeId === operation.outcomeId && result.topicId === operation.topicId) {
           operations.delete(key);
           const open = button('Open assigned Topic', () => {
             if (active(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: result.topicId } });
           });
           box.replaceChildren(notice, open);
           notice.textContent = 'Assignment recorded and outcome resumed.';
+          return;
+        }
+        if (firstAttempt && exactResponse && result.status === 'not-applied'
+          && ['source-unavailable', 'selection-changed'].includes(result.reason)) {
+          operations.delete(key);
+          box.replaceChildren(choose, notice);
+          notice.textContent = result.reason === 'source-unavailable'
+            ? 'The exact retained Note is unavailable in that Topic. Choose another Topic.'
+            : 'The selected outcome, Topic, or Note changed. Inspect the receipt again before choosing a Topic.';
+          choose.focus();
           return;
         }
         notice.textContent = 'The assignment result is still unknown.';
