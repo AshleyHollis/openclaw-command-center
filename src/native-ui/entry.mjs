@@ -2,7 +2,6 @@ import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicPage } from './topic-page.mjs';
 import { mountTopicNotesPanel } from './topic-notes-panel.mjs';
 import { createTopicGroupSetup } from './topic-group-setup.mjs';
-import { mountNativeEntityHistory } from './entity-history-page.mjs';
 import { mountHistoryPage } from './history-page.mjs';
 import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
 import { createNativeCreationForm } from './creation-form.mjs';
@@ -202,6 +201,28 @@ export function mountTopics(container, context, state = createNativeState()) {
   };
 }
 
+function mountEntityHistoryPage(container, initialContext) {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([initialContext.signal, lifetime.signal]);
+  let context = { ...initialContext, signal };
+  let view;
+  const status = container.ownerDocument.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = 'Loading Entity history…';
+  container.replaceChildren(status);
+  void import('./entity-history-page.mjs').then(({ mountNativeEntityHistory }) => {
+    if (!signal.aborted) view = mountNativeEntityHistory(container, context);
+  }).catch(error => {
+    if (signal.aborted) return;
+    status.textContent = 'Entity history is unavailable.';
+    context.reportError?.(error);
+  });
+  return {
+    update(next) { context = { ...next, signal }; view?.update(context); },
+    dispose() { lifetime.abort(); view?.dispose(); status.remove(); }
+  };
+}
+
 /** @type {import('openclaw/plugin-sdk/control-ui').ControlUiPlugin} */
 export default {
   id: 'command-center',
@@ -232,7 +253,7 @@ export default {
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistoryPage });
     const group = { id: 'workspace', label: 'Command Center' };
-    const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountNativeEntityHistory });
+    const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountEntityHistoryPage });
     const chatEntityReviews = registerChatEntityReviews(host);
     const entityNavigation = host.ui.registerNavigation({ id: 'entity-history', label: 'Entity history', page: { id: 'entity-history' }, group, order: 12 });
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });

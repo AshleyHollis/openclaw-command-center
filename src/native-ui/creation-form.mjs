@@ -240,7 +240,9 @@ export function createNativeCreationForm({ host, state, document, signal, presen
               receipt.result.logicalOperationId !== input.logicalOperationId) {
             throw new Error('The exact Conversation creation receipt was not returned.');
           }
-          result = { action: input.action, topicId: value?.sourceReference?.topicId, referenceId: value?.sourceReference?.referenceId };
+          result = { action: input.action, topicId: value?.sourceReference?.topicId,
+            referenceId: value?.sourceReference?.referenceId,
+            ...(typeof value?.sessionId === 'string' && value.sessionId.trim() ? { sessionId: value.sessionId } : {}) };
         }
       } else {
         result = await nativeMutation(host, '/plugins/command-center/api/topics/actions', input, submissionSignal);

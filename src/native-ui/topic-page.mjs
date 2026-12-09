@@ -708,6 +708,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
             captureNavigation: () => { const selection = generation; return () => current(selection); },
             onCreated: async (result, input) => {
               reading.abort(); navigation.cancel(); const selection = ++generation;
+              if (typeof result.sessionId === 'string' && result.sessionId.trim()) {
+                await navigation.open({ topicId: input.topicId, referenceId: result.referenceId, expectedSessionId: result.sessionId });
+                return;
+              }
               const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId: input.topicId, includeClosed: false });
               if (!current(selection)) return;
               const catalog = response?.result ?? response;

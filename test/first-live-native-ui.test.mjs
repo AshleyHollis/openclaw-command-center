@@ -175,7 +175,15 @@ async function fixture(run, options = {}) {
             emailQuote = { entityId: params.entityId, quoteId: 'fixture-quote', quoteDate: params.quoteDate, revision: 1 };
             return { result: { quoteId: emailQuote.quoteId } };
           }
-          if (method.endsWith('sessions.create')) return { result: { key: 'agent:fictional:new', sessionId: 'new-id', revision: 'fictional-revision' } };
+          if (options.rpcCreation && method.endsWith('sessions.creation.inspect')) {
+            return { schemaVersion: 1, status: 'clear', result: { status: 'clear', topicId } };
+          }
+          if (method.endsWith('sessions.create')) {
+            if (options.rpcCreation) return { schemaVersion: 1, status: 'applied', logicalOperationId: params.logicalOperationId,
+              result: { logicalOperationId: params.logicalOperationId, value: { sessionId: 'receipt-session',
+                sourceReference: { topicId, referenceId: 'session:new' } } } };
+            return { result: { key: 'agent:fictional:new', sessionId: 'new-id', revision: 'fictional-revision' } };
+          }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [topic], area: [], resource: [] } } };
           if (method.endsWith('topics.get')) return { result: { topic: window.wrongTopic ? { ...topic, topicId: 'wrong-topic' } : structuredClone(topic) } };
@@ -225,6 +233,7 @@ async function fixture(run, options = {}) {
         },
         ui: { registerPanel() { return () => {}; }, registerPage(page) { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation() { return () => {}; } }
       };
+      if (options.rpcCreation) delete host.httpRequest;
       window.stop = plugin.activate(host); window.registeredPages = [...pages.keys()];
       window.mountDeferredForms = async () => {
         const { createNativeCreationForm, createNativeNoteCreationForm } = await import('/native-ui/creation-form.mjs');
@@ -466,6 +475,31 @@ test('document reload recovers a server-owned applied receipt without any browse
   assert.deepEqual(await page.evaluate(() => window.posts.map(row => row.body.action)), ['conversations.creation.inspect']);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
 }, { start: 'topic', recovery: recoveredCreation('applied') }));
+
+test('native creation hands the verified receipt incarnation to the resolver without rereading the roster', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
+  await page.getByRole('textbox', { name: 'Conversation label' }).fill('Fictional native receipt');
+  await page.evaluate(() => { window.requests.length = 0; });
+  await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
+  await page.waitForFunction(() => window.opened.length === 1);
+  const { resolver, catalogReads } = await page.evaluate(() => ({
+    resolver: window.requests.find(row => row.method.endsWith('sessions.resolve-native')).params,
+    catalogReads: window.requests.filter(row => row.method.endsWith('sessions.browse')).length
+  }));
+  assert.equal(catalogReads, 0);
+  assert.equal(resolver.referenceId, 'session:new');
+  assert.equal(resolver.expectedSessionId, 'receipt-session');
+}, { start: 'topic', rpcCreation: true }));
+
+test('Topics does not load Entity history until the registered page opens', { timeout: 30000 }, () => fixture(async page => {
+  const entityModuleFetched = () => page.evaluate(() => performance.getEntriesByType('resource')
+    .some(entry => new URL(entry.name).pathname === '/native-ui/entity-history-page.mjs'));
+  await page.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
+  assert.equal(await entityModuleFetched(), false);
+  await page.evaluate(() => window.navigate('entity-history'));
+  await page.getByRole('heading', { name: 'Entity history', exact: true }).waitFor();
+  assert.equal(await entityModuleFetched(), true);
+}, { messengerLink: true }));
 
 test('normal creation keeps an applied receipt across reactivation until explicit acknowledgement', { timeout: 30000 }, () => fixture(async page => {
   await openTopicDetails(page);
