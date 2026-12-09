@@ -3,7 +3,7 @@ import { appointmentIntroduction, appointmentReview, checkedAppointmentSlot, nor
 
 export const supplierOutboundKind = 'supplier-outbound.v1';
 const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created', 'quote-acceptance': 'quote-accepted', 'appointment-call': 'appointment-booked' };
-const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote', 'appointment'];
+const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'mailboxGrant', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote', 'appointment'];
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 function value(input, name, max, verbatim = false) {
@@ -43,6 +43,10 @@ function normalizeDraft(input) {
     sendAfter: instant(input.sendAfter, 'Earliest send'), sendBefore: instant(input.sendBefore, 'Latest send'),
     ...(input.reviewAt === undefined ? {} : { reviewAt: instant(input.reviewAt, 'Follow-up time') }), allowedOutcome: outcomes[input.kind]
   };
+  if (input.mailboxGrant !== undefined) {
+    if (typeof input.mailboxGrant !== 'string' || !/^[a-f0-9]{64}$/u.test(input.mailboxGrant)) fail('outbound-invalid', 'The reviewed Outlook account is invalid.');
+    draft.mailboxGrant = input.mailboxGrant;
+  }
   if (draft.kind === 'quote-acceptance') {
     draft.quote = normalizeQuote(input.quote);
     if (draft.sendBefore > draft.quote.expiresAt) fail('outbound-invalid', 'The send window must end by the quote expiry.');
@@ -87,8 +91,12 @@ function checkedReceipt(intent, response) {
   if (quote && (response.quoteId !== quote.id || response.quoteRevision !== quote.revision || response.cents !== quote.cents || response.currency !== quote.currency)) return null;
   const booking = appointment ? { ...checkedAppointmentSlot(appointment, response.booking), id: value(response.booking.id, 'Confirmed booking identity', 300) } : undefined;
   if (booking && booking.startsAt < acceptedAt) return null;
+  const internetMessageId = intent.draft.provider === 'microsoft-graph' && response.outcome === 'sent'
+    ? value(response.internetMessageId, 'Original Internet message identity', 500) : undefined;
+  if (internetMessageId && !/^<[^\s<>]+>$/u.test(internetMessageId)) return null;
   return Object.freeze({ outcome: response.outcome, id: value(response.id, 'Provider receipt', 300), version: value(response.version, 'Provider version', 300),
-    caseId: value(response.caseId, 'Supplier case', 300), acceptedAt, ...(quote ? { quoteId: quote.id, quoteRevision: quote.revision, cents: quote.cents, currency: quote.currency } : {}),
+    caseId: value(response.caseId, 'Supplier case', 300), acceptedAt, ...(internetMessageId ? { internetMessageId } : {}),
+    ...(quote ? { quoteId: quote.id, quoteRevision: quote.revision, cents: quote.cents, currency: quote.currency } : {}),
     ...(booking ? { booking: Object.freeze(booking) } : {}) });
 }
 
@@ -149,14 +157,14 @@ export function createSupplierOutbound({ metadata, provider, clock = () => new D
             return slot;
           }
         });
-        return provider.dispatch(intent, beforeEffect);
+        return provider.dispatch(intent, beforeEffect, current);
       });
     },
     async reconcile(operation, authority) {
       const { intent, current } = identify(operation, authority);
       const record = metadata.readSupplierOutbound(intent, current);
       if (record.status !== 'unknown') return record;
-      return settle(intent, current, () => provider.reconcile(intent));
+      return settle(intent, current, () => provider.reconcile(intent, current));
     }
   });
 }

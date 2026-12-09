@@ -55,6 +55,16 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       .get(supplierOutboundKind, intent.principalId, JSON.stringify(intent.draft))) {
       fail('outbound-recovery-required', 'An identical request has an uncertain outcome. Recover it before sending again.');
     }
+    if (intent.draft.provider === 'microsoft-graph' && db.prepare(`SELECT 1 FROM operation_journal
+      WHERE operation_kind = ? AND state = 'unknown'
+      AND json_extract(result_identity, '$.intent.draft.provider') = 'microsoft-graph'
+      AND json_extract(result_identity, '$.intent.draft.mailboxGrant') = ?
+      AND lower(json_extract(result_identity, '$.intent.draft.recipient')) = lower(?)
+      AND json_extract(result_identity, '$.intent.draft.subject') = ?
+      AND json_extract(result_identity, '$.intent.draft.body') = ?`)
+      .get(supplierOutboundKind, intent.draft.mailboxGrant, intent.draft.recipient, intent.draft.subject, intent.draft.body)) {
+      fail('outbound-recovery-required', 'This email has an uncertain send. Recover it before sending again.');
+    }
     if (intent.draft.quote && db.prepare(`SELECT 1 FROM operation_journal WHERE operation_kind = ? AND state IN ('unknown', 'applied')
       AND json_extract(result_identity, '$.intent.draft.provider') = ? AND json_extract(result_identity, '$.intent.draft.mailboxBinding') = ?
       AND json_extract(result_identity, '$.intent.draft.quote.id') = ?`)
@@ -100,6 +110,22 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       WHERE operation_kind = ? AND state = 'applied' AND result_status = 'quote-accepted'
       AND json_extract(result_identity, '$.intent.draft.topicId') = ? ORDER BY created_at, logical_operation_id`)
       .all(supplierOutboundKind, topicId).map(row => JSON.parse(row.purchase));
+  });
+
+  service.findOutlookSupplierReply = ({ topicId, principalId, mailboxGrant, inReplyTo, sender }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const rows = db.prepare(`SELECT json_extract(result_identity, '$.result.receipt.caseId') AS caseId,
+      json_extract(result_identity, '$.intent.draft.subject') AS subject FROM operation_journal
+      WHERE operation_kind = ? AND state = 'applied' AND result_status = 'sent'
+      AND json_extract(result_identity, '$.intent.draft.provider') = 'microsoft-graph'
+      AND json_extract(result_identity, '$.intent.draft.mailboxGrant') = ?
+      AND json_extract(result_identity, '$.intent.principalId') = ?
+      AND json_extract(result_identity, '$.intent.draft.topicId') = ?
+      AND lower(json_extract(result_identity, '$.intent.draft.recipient')) = lower(?)
+      AND json_extract(result_identity, '$.result.receipt.internetMessageId') = ? LIMIT 2`)
+      .all(supplierOutboundKind, mailboxGrant, principalId, topicId, sender, inReplyTo);
+    assertCurrent();
+    return rows.length === 1 ? rows[0] : undefined;
   });
 
   function publishQuote(db, intent, receipt, observation, updatedAt) {

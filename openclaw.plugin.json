@@ -27,6 +27,7 @@
             "topicIds": { "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 300 } },
             "mailboxId": { "type": "string", "minLength": 1, "maxLength": 300 },
             "accessTokenFile": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "allowSend": { "type": "boolean", "description": "Enable individually reviewed supplier email from this exact mailbox and Topic grant." },
             "folders": { "type": "array", "minItems": 1, "maxItems": 10, "items": {
               "type": "object", "additionalProperties": false, "required": ["id", "name"],
               "properties": {

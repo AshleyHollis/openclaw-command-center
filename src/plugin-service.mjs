@@ -24,6 +24,7 @@ import { createCapacityReviewService } from './open-loops/capacity-review.mjs';
 import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
 import { createSupplierOutbound, reviewSupplierOutbound } from './open-loops/supplier-outbound.mjs';
 import { createGraphMailboxReader } from './open-loops/graph-mailbox-reader.mjs';
+import { createGraphSupplierProvider } from './open-loops/graph-supplier-provider.mjs';
 import { createTopicMailbox } from './open-loops/topic-mailbox.mjs';
 import { scopedMailboxReaderIdentity } from './open-loops/email-reader-locator.mjs';
 
@@ -97,7 +98,7 @@ async function readVisibleTranscript(input) {
   return readVisibleSessionTranscriptMessageEntries(input);
 }
 
-export function createMetadataService(api, { supplierProvider, mailboxReader = createGraphMailboxReader() } = {}) {
+export function createMetadataService(api, { supplierProvider, mailboxReader = createGraphMailboxReader(), graphOutboundTransport } = {}) {
   let metadataService;
   let sourceService;
   let attentionService;
@@ -158,9 +159,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     if (!operatorId) throw new SourceServiceError('unauthenticated', `Authenticated operator identity is required for ${action}.`);
     return operatorId;
   };
-  const supplierProviderAvailable = typeof supplierProvider?.authorize === 'function' && typeof supplierProvider?.dispatch === 'function' && typeof supplierProvider?.reconcile === 'function';
-  const canUseSupplierProvider = approval => supplierProviderAvailable && (!approval?.draft.quote || typeof supplierProvider.readQuote === 'function') &&
-    (!approval?.draft.appointment || typeof supplierProvider.callAppointment === 'function');
+  const outbound = supplierProvider ?? createGraphSupplierProvider({ getBindings: () => api.pluginConfig?.outlookMailboxes, transport: graphOutboundTransport });
+  const providerReady = typeof outbound?.authorize === 'function' && typeof outbound?.dispatch === 'function' && typeof outbound?.reconcile === 'function';
+  const canUseSupplierProvider = (approval, action = 'send') => providerReady &&
+    (!approval?.draft.quote || typeof outbound.readQuote === 'function') &&
+    (!approval?.draft.appointment || typeof outbound.callAppointment === 'function') &&
+    (supplierProvider !== undefined || Boolean(approval && outbound.authorize(approval, action)));
   function withFinancePlan(runtime, operation) {
     requireOperational();
     const metadata = metadataService;
@@ -675,7 +679,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
       const approval = metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current);
-      return { providerAvailable: canUseSupplierProvider(approval), approval: publicApproval(approval) };
+      const emailAccounts = supplierProvider === undefined ? outbound.accounts(principalId, input.topicId) : [];
+      return { providerAvailable: approval ? canUseSupplierProvider(approval, 'reconcile') : canUseSupplierProvider(approval) || emailAccounts.length > 0,
+        approval: publicApproval(approval), ...(emailAccounts.length ? { emailAccounts } : {}) };
     },
     supplierOutboundPurchases(input, runtime) {
       const { metadata, current } = supplierContext(runtime, input.topicId);
@@ -684,15 +690,19 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     supplierOutboundReview(input, runtime) {
       const { principalId, topic } = supplierContext(runtime, input.input?.topicId);
       if (input.input.expectedTopicRevision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Open it again before reviewing this request.');
-      const approval = reviewSupplierOutbound(input.input, { principalId, logicalOperationId: input.logicalOperationId });
+      const identity = { principalId, logicalOperationId: input.logicalOperationId };
+      const draft = reviewSupplierOutbound(input.input, identity).draft;
+      const approval = reviewSupplierOutbound(outbound.bindReview?.(draft, principalId) ?? draft, identity);
       return { providerAvailable: canUseSupplierProvider(approval), approval: publicApproval(approval) };
     },
     async supplierOutboundAct(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.input?.topicId);
-      if (!supplierProviderAvailable) throw new SourceServiceError('capability-unavailable', 'A supplier provider has not been authorized for this installation.');
-      const workflow = createSupplierOutbound({ metadata, provider: supplierProvider });
+      const approval = supplierProvider === undefined && input.input?.provider === 'microsoft-graph'
+        ? reviewSupplierOutbound(input.input, { principalId, logicalOperationId: input.logicalOperationId }) : null;
+      if (!canUseSupplierProvider(approval, input.action)) throw new SourceServiceError('capability-unavailable', 'This exact supplier request has no authorized provider.');
+      const workflow = createSupplierOutbound({ metadata, provider: outbound });
       const operation = { operationId: input.logicalOperationId, approvedDigest: input.previewDigest, draft: input.input };
-      const authority = { principalId, isCurrent(intent) { current(); return supplierProvider.authorize(intent, input.action) === true; } };
+      const authority = { principalId, isCurrent(intent) { current(); return outbound.authorize(intent, input.action) === true; } };
       return input.action === 'reconcile' ? workflow.reconcile(operation, authority) : workflow.send(operation, authority);
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },

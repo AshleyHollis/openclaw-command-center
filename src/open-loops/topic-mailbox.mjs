@@ -3,6 +3,7 @@ import { SourceServiceError } from '../sources/errors.mjs';
 import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
 import { createScopedMailboxIntake } from './scoped-mailbox-intake.mjs';
 import { confirmedAppointmentEvent } from './appointment-call.mjs';
+import { outlookMailboxGrantRevision } from './graph-supplier-provider.mjs';
 
 const fail = (code, message) => { throw new SourceServiceError(code, message); };
 const invalid = () => fail('invalid-request', 'Review an exact Outlook message and its outcome.');
@@ -33,7 +34,7 @@ function decision(input, topicId) {
       return undefined;
     case 'support-waiting':
       object(input, ['kind', 'caseId']);
-      return { kind: input.kind, topicId, caseId: idText(input.caseId) };
+      return { kind: input.kind, topicId, caseId: input.caseId === null ? null : idText(input.caseId) };
     case 'appointment-confirmed': {
       object(input, ['kind', 'confirmationId', 'startsAt', 'endsAt']);
       const appointmentAt = toInstant(input.startsAt);
@@ -51,7 +52,7 @@ function decision(input, topicId) {
         Object.assign(details, { amount: input.amount, currency: 'AUD' });
       }
       if (input.deadlineAt !== null) details.deadlineAt = toInstant(input.deadlineAt);
-      return { kind: input.kind, topicId, caseId: idText(input.caseId), requiresDecision: true, ...details };
+      return { kind: input.kind, topicId, caseId: input.caseId === null ? null : idText(input.caseId), requiresDecision: true, ...details };
     }
     default: return invalid();
   }
@@ -62,13 +63,18 @@ const publicMessage = value => ({
   ...(value.webLink ? { webLink: value.webLink } : {})
 });
 
-function previewDigest(principalId, topicId, scope, record) {
+function previewDigest(principalId, topicId, scope, record, matched) {
   return digest([principalId, topicId, scope.accountBinding, scope.folders, scope.sinceUtc, scope.beforeUtc,
-    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt]);
+    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt, record.inReplyTo, matched?.caseId]);
 }
 
 /** The Topic grant and the reviewed Outlook message both have to survive the awaited provider read. */
 export function createTopicMailbox({ reader, getBindings, metadata, topicId, principalId, current, signal }) {
+  function matchReply(binding, record, assertCurrent) {
+    if (!record.inReplyTo || !record.sender) return undefined;
+    return metadata.findOutlookSupplierReply({ topicId, principalId, mailboxGrant: outlookMailboxGrantRevision(binding),
+      inReplyTo: record.inReplyTo, sender: record.sender }, assertCurrent);
+  }
   function grants() {
     current();
     const configured = getBindings() ?? [];
@@ -119,8 +125,9 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       const record = await reader.readExact(binding, scope, selected(message), { current: assertCurrent, signal });
       assertCurrent();
       if (!record) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
-      return { ...publicMessage(record), excerpt: record.excerpt, reviewDigest: previewDigest(principalId, topicId, scope, record),
-        topicRevision: topic.revision };
+      const matched = matchReply(binding, record, assertCurrent);
+      return { ...publicMessage(record), excerpt: record.excerpt, reviewDigest: previewDigest(principalId, topicId, scope, record, matched),
+        topicRevision: topic.revision, ...(matched ? { matchedRequest: { subject: matched.subject } } : {}) };
     },
     async record(input) {
       const { scope: rawScope, message, reviewDigest, topicRevision, outcome } =
@@ -138,13 +145,16 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
             const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
             assertCurrent();
             if (!record) return null;
-            if (previewDigest(principalId, topicId, scope, record) !== reviewDigest) fail('conflict', 'The selected Outlook message changed. Review it again.');
+            const matched = matchReply(binding, record, assertCurrent);
+            if (previewDigest(principalId, topicId, scope, record, matched) !== reviewDigest) fail('conflict', 'The selected Outlook message changed. Review it again.');
+            if (accepted?.caseId === null && !matched) fail('not-applied', 'The original sent request could not be verified.');
             fence.reader = { mailboxId: binding.mailboxId, folderId: record.folder, webLink: record.webLink };
             if (accepted?.plannerSlot && !/^[^\s@]+@[^\s@]+$/u.test(record.sender)) {
               fail('not-applied', 'The original does not identify an appointment sender. Record it as reference evidence instead.');
             }
             return { ...record, evidenceSelectors: ['message'], accepted: accepted?.plannerSlot
-              ? { ...accepted, plannerSlot: { ...accepted.plannerSlot, sender: record.sender } } : accepted };
+              ? { ...accepted, plannerSlot: { ...accepted.plannerSlot, sender: record.sender } }
+              : accepted?.caseId === null ? { ...accepted, caseId: matched.caseId } : accepted };
           },
           isCurrent() { assertCurrent(); return true; }
         }

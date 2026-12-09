@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createGraphMailboxTransport } from '../src/open-loops/graph-mailbox-transport.mjs';
+import { createGraphMailboxReader } from '../src/open-loops/graph-mailbox-reader.mjs';
+import { createGraphSupplierProvider, outlookMailboxGrantRevision } from '../src/open-loops/graph-supplier-provider.mjs';
+import { createSupplierOutbound, reviewSupplierOutbound } from '../src/open-loops/supplier-outbound.mjs';
+import { createTopicMailbox } from '../src/open-loops/topic-mailbox.mjs';
+import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+
+const principalId = 'fictional-operator';
+const topicId = 'fictional-supplier-topic';
+const grant = { id: 'fictional-outlook', principalId, topicIds: [topicId], mailboxId: 'fictional-account',
+  name: 'Example Outlook', accessTokenFile: 'fictional-credential-source', allowSend: true, folders: [{ id: 'InboxFixture', name: 'Example inbox' }] };
+const sendAfter = '2026-10-05T01:00:00.000Z';
+const acceptedAt = '2026-10-05T01:25:00.000Z';
+const sendBefore = '2026-10-05T02:00:00.000Z';
+const reviewAt = '2026-10-08T01:00:00.000Z';
+const internetId = '<fictional-sent@example.test>';
+const initial = { topicId, expectedTopicRevision: 0, kind: 'supplier-email', provider: 'microsoft-graph', mailboxBinding: grant.id,
+  recipient: 'supplier@example.test', subject: 'Fictional pump quote request', body: 'Please quote the fictional replacement pump.',
+  sendAfter, sendBefore, reviewAt, attachments: [] };
+
+function fixture() {
+  let sentItem;
+  let visible = [];
+  let dispatches = 0;
+  let grants = [grant];
+  let checkAccount = () => {};
+  const inbox = { id: 'FictionalReply', changeKey: 'ReplyV1', parentFolderId: 'InboxFixture',
+    receivedDateTime: '2026-10-06T05:00:00Z', lastModifiedDateTime: '2026-10-06T05:10:00Z', subject: 'Update on the pump quote',
+    from: { emailAddress: { address: initial.recipient } }, body: { contentType: 'text', content: 'We are preparing your quote.' },
+    internetMessageHeaders: [{ name: 'In-Reply-To', value: internetId }] };
+  const options = { loadAccessToken: async () => 'demo-seven', async fetchGraph(url, request) {
+    assert.equal(url.origin, 'https://graph.microsoft.com');
+    assert.equal(request.redirect, 'error');
+    if (url.pathname === '/v1.0/me') { await checkAccount(); return Response.json({ id: grant.mailboxId }); }
+    if (url.pathname === '/v1.0/me/sendMail') {
+      assert.equal(request.method, 'POST');
+      dispatches++;
+      const { message } = JSON.parse(request.body);
+      assert.deepEqual(message.toRecipients, [{ emailAddress: { address: initial.recipient } }]);
+      assert.equal(message.subject, initial.subject);
+      assert.equal(message.body.content, initial.body);
+      assert.equal(message.internetMessageHeaders.length, 1);
+      assert.equal(message.internetMessageHeaders[0].name, 'x-command-center-delivery');
+      sentItem = { id: 'FictionalSent', changeKey: 'FixtureV1', internetMessageId: internetId, sentDateTime: acceptedAt,
+        ...message, isDraft: false, hasAttachments: false, ccRecipients: [], bccRecipients: [] };
+      throw new Error('Fictional provider accepted the send before the response was lost.');
+    }
+    assert.equal(request.method, 'GET');
+    if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalReply') return Response.json(inbox);
+    if (url.pathname === '/v1.0/me/mailFolders/sentitems/messages/FictionalSent') return Response.json(visible[0]);
+    assert.equal(url.pathname, '/v1.0/me/mailFolders/sentitems/messages');
+    assert.match(url.searchParams.get('$filter'), /sentDateTime ge/);
+    assert.ok(url.searchParams.get('$filter').includes(initial.subject));
+    return Response.json({ value: visible });
+  } };
+  const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options) });
+  return { provider, reader: createGraphMailboxReader(options), grantReader: () => grants,
+    dispatches: () => dispatches, chooseSent: choose => { visible = choose(sentItem); },
+    setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; } };
+}
+
+function operation(fixture, draft = initial) {
+  const approved = reviewSupplierOutbound(fixture.provider.bindReview(draft, principalId), { principalId, logicalOperationId: randomUUID() });
+  return { approved, input: { draft: approved.draft, operationId: approved.operationId, approvedDigest: approved.intentDigest } };
+}
+
+async function database(fn) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'life-graph-send-'));
+  const open = () => openCommandCenterMetadataService({ stateDir: dir });
+  let metadata = open();
+  try {
+    metadata.createTopic({ topicId, name: 'Fictional supplier', paraCategory: 'project', lifecycle: 'active' });
+    await fn(() => metadata, () => { metadata.close(); metadata = open(); });
+  } finally { metadata.close(); await rm(dir, { recursive: true, force: true }); }
+}
+
+test('recovers one exact Outlook send from Sent Items and links an exact reply to the original Waiting case', () => database(async (store, reopen) => {
+  const graph = fixture();
+  const workflow = () => createSupplierOutbound({ metadata: store(), provider: graph.provider, clock: () => acceptedAt });
+  const authority = action => ({ principalId, isCurrent: intent => graph.provider.authorize(intent, action) });
+  const { input } = operation(graph);
+  const before = await workflow().send(input, authority('send'));
+  assert.equal(before.status, 'unknown');
+  assert.deepEqual(store().listOpenLoops(), []);
+  reopen();
+  assert.equal((await workflow().send(input, authority('send'))).status, 'unknown');
+  const secondWindow = operation(graph, { ...initial, sendBefore: '2026-10-05T03:00:00.000Z' });
+  await assert.rejects(workflow().send(secondWindow.input, authority('send')), { code: 'outbound-recovery-required' });
+  assert.equal((await workflow().reconcile(input, authority('reconcile'))).status, 'unknown');
+  graph.chooseSent(item => [{ ...item, subject: 'Different subject' }]);
+  assert.equal((await workflow().reconcile(input, authority('reconcile'))).status, 'unknown');
+  graph.chooseSent(item => [item, { ...item, id: 'SecondSent' }]);
+  assert.equal((await workflow().reconcile(input, authority('reconcile'))).status, 'unknown');
+  graph.chooseSent(item => [item]);
+  graph.setGrants([{ ...grant, allowSend: false }]);
+  const verified = await workflow().reconcile(input, authority('reconcile'));
+  assert.equal(verified.status, 'applied');
+  assert.equal(verified.receipt.internetMessageId, internetId);
+  assert.equal(graph.dispatches(), 1);
+  const loop = store().getOpenLoop(verified.loopId);
+  assert.equal(loop.state, 'waiting');
+  assert.equal(loop.reviewAt, reviewAt);
+  assert.equal(store().getQuietAttentionInbox({ now: reviewAt }).attention[0].loop.loopId, loop.loopId);
+  assert.equal(store().findOutlookSupplierReply({ topicId, principalId, mailboxGrant: outlookMailboxGrantRevision(grant),
+    inReplyTo: internetId, sender: 'other@example.test' }, () => {}), undefined);
+
+  const mailbox = createTopicMailbox({ reader: graph.reader, getBindings: graph.grantReader, metadata: store(), topicId, principalId, current() {} });
+  const exact = { scope: { accountBinding: grant.id, folders: ['InboxFixture'], sinceUtc: '2026-10-05T00:00:00Z',
+    beforeUtc: '2026-10-09T00:00:00Z', maxMessages: 5, batchKind: 'canary' }, message: { externalId: 'FictionalReply', version: 'ReplyV1' } };
+  const preview = await mailbox.review(exact);
+  assert.equal(preview.matchedRequest.subject, initial.subject);
+  const linked = await mailbox.record({ ...exact, reviewDigest: preview.reviewDigest, topicRevision: preview.topicRevision,
+    outcome: { kind: 'support-waiting', caseId: null } });
+  assert.equal(linked.loopId, loop.loopId);
+  assert.equal(store().listOpenLoops().length, 1);
+  assert.equal(store().getOpenLoop(loop.loopId).evidenceObservationIds.length, 2);
+}));
+
+test('denies a reassigned Outlook account and a send grant revoked during delegated mailbox verification', () => database(async store => {
+  const graph = fixture();
+  const { input } = operation(graph);
+  const workflow = createSupplierOutbound({ metadata: store(), provider: graph.provider, clock: () => acceptedAt });
+  const authority = { principalId, isCurrent: intent => graph.provider.authorize(intent, 'send') };
+  graph.setGrants([{ ...grant, mailboxId: 'fictional-replacement-account' }]);
+  await assert.rejects(workflow.send(input, authority), { code: 'outbound-authority-revoked' });
+  graph.setGrants([grant]);
+  graph.checkAccount(() => graph.setGrants([{ ...grant, allowSend: false }]));
+  assert.equal((await workflow.send(input, authority)).status, 'unknown');
+  assert.equal(graph.dispatches(), 0);
+  assert.deepEqual(store().listOpenLoops(), []);
+}));

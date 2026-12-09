@@ -70,3 +70,18 @@ accepted start changes. An earlier confirmation can still be recorded after the
 correction without raising the same conflict again. Planner groups accepted
 starts under the configured local day. Correcting an appointment with no
 existing Reminder changes the Planner entry only.
+
+An Outlook mailbox grant can separately enable individually reviewed supplier
+email using `allowSend` and a delegated credential with `Mail.Send` in
+addition to the existing read permissions. The approval pins the physical
+sender mailbox. The delivery owner claims the operation locally before making
+one Graph submission with an opaque delivery reference in a custom header.
+An accepted submission stays uncertain until a bounded Sent Items lookup
+finds one exact message and verifies its version, delivery reference, recipient,
+subject and body. Reconciliation reads Sent Items and never submits the
+payload again. [Microsoft Graph sendMail](https://learn.microsoft.com/graph/api/user-sendmail)
+
+An incoming reply can link to the same Waiting item when Outlook provides the
+exact `In-Reply-To` identity and the sender matches the original recipient.
+The Topic, operator and mailbox grant must match the sent receipt. The operator
+can review that relationship before recording the reply.

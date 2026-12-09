@@ -198,7 +198,8 @@ function actionResultSchema(method) {
     }) } });
     if (method.endsWith('.list')) return object({ messages: { type: 'array', items: message }, hasMore: { type: 'boolean' } });
     if (method.endsWith('.review')) return object({ ...entry, webLink: string, excerpt: string, reviewDigest: string,
-      topicRevision: { type: 'integer', minimum: 0 } }, [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
+      topicRevision: { type: 'integer', minimum: 0 }, matchedRequest: object({ subject: string }) },
+    [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
     return object({ disposition: string, association: string, observationId: string, loopId: string, state: string,
       appointment: object({ startsAt: string, hasConflict: { type: 'boolean' } }) },
       ['disposition', 'association', 'observationId']);
@@ -276,7 +277,7 @@ function actionResultSchema(method) {
   if (method === 'command-center.v1.supplier-outbound.inspect' || method === 'command-center.v1.supplier-outbound.review') {
     const string = { type: 'string' };
     const draft = { type: 'object', additionalProperties: false, properties: {
-      topicId: string, expectedTopicRevision: { type: 'integer' }, kind: string, provider: string, mailboxBinding: string,
+      topicId: string, expectedTopicRevision: { type: 'integer' }, kind: string, provider: string, mailboxBinding: string, mailboxGrant: string,
       recipient: string, subject: string, body: string, sendAfter: string, sendBefore: string, reviewAt: string, allowedOutcome: string,
       attachments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { referenceId: string, revision: string, name: string } } },
       quote: { type: 'object', additionalProperties: false, properties: { id: string, revision: string, scope: string, terms: string,
@@ -284,7 +285,9 @@ function actionResultSchema(method) {
       appointment: { type: 'object', additionalProperties: false, properties: { requestId: string, type: string, slotFrom: string, slotTo: string,
         maxFeeCents: { type: 'integer' }, disclosures: { type: 'array', items: string } } }
     } };
-    const properties = { providerAvailable: { type: 'boolean' }, approval: { type: ['object', 'null'], additionalProperties: false,
+    const properties = { providerAvailable: { type: 'boolean' }, emailAccounts: { type: 'array', items: { type: 'object',
+      additionalProperties: false, properties: { id: string, name: string }, required: ['id', 'name'] } },
+    approval: { type: ['object', 'null'], additionalProperties: false,
       properties: { operationId: string, intentDigest: string, draft },
       required: ['operationId', 'intentDigest', 'draft'] } };
     return { type: 'object', additionalProperties: false, properties, required: ['providerAvailable', 'approval'] };

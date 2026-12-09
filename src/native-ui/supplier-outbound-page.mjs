@@ -49,6 +49,10 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   }
   const provider = field('Provider');
   const account = field('Provider account');
+  const accountChoices = node('datalist');
+  accountChoices.id = 'cc-outlook-sending-accounts';
+  account.input.setAttribute('list', accountChoices.id);
+  let emailAccounts = [];
   const recipient = field('Recipient');
   const subject = field('Subject');
   const body = node('textarea');
@@ -139,8 +143,8 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     const draft = next.draft;
     const list = node('dl');
     for (const [name, value] of [
-      ['Request', requestLabels[draft.kind]], ['Provider', draft.provider],
-      ['Provider account', draft.mailboxBinding], ['Recipient', draft.recipient], ['Subject', draft.subject],
+      ['Request', requestLabels[draft.kind]], ['Provider', draft.provider === 'microsoft-graph' ? 'Outlook' : draft.provider],
+      ['Provider account', emailAccounts.find(account => account.id === draft.mailboxBinding)?.name ?? draft.mailboxBinding], ['Recipient', draft.recipient], ['Subject', draft.subject],
       ['Earliest send', new Date(draft.sendAfter).toLocaleString('en-AU')], ['Latest send', new Date(draft.sendBefore).toLocaleString('en-AU')],
       ['Follow-up', draft.reviewAt ? new Date(draft.reviewAt).toLocaleString('en-AU') : 'None scheduled'],
       ['Allowed outcome', { sent: 'Send one email', 'ticket-created': 'Create one support ticket', 'quote-accepted': 'Accept the exact supplier quote',
@@ -253,11 +257,14 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       providerAvailable = result.providerAvailable;
       renderApproval(result.approval);
       state = 'reviewed';
-      status.textContent = providerAvailable ? 'Review the exact request before approving it.' : 'This installation has no authorized supplier provider.';
+      status.textContent = providerAvailable ? 'Review the exact request before approving it.'
+        : result.approval.draft.provider === 'microsoft-graph' && result.approval.draft.attachments.length
+          ? 'This Outlook sender supports text-only requests. Return to the draft to change the attachments.'
+          : 'This exact request has no authorized supplier provider.';
       queueMicrotask(() => { if (readable()) (approve.disabled ? revise : approve).focus(); });
     });
   });
-  form.append(label('Request type', kind), provider.wrapper, account.wrapper, recipient.wrapper, subject.wrapper, label('Message body', body),
+  form.append(label('Request type', kind), provider.wrapper, account.wrapper, accountChoices, recipient.wrapper, subject.wrapper, label('Message body', body),
     after.wrapper, before.wrapper, followUp.wrapper, quote, appointment, attachments, add, review);
   const page = node('section');
   page.className = 'cc-cooking cc-outbound';
@@ -279,12 +286,22 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       state = 'editing';
       booked = false;
       providerAvailable = false;
+      emailAccounts = [];
+      accountChoices.replaceChildren();
       status.textContent = 'Open Supplier Requests again when read access is restored.';
     }
     sync();
   });
   void run(methods.inspect, { topicId: props.topicId }, result => {
     providerAvailable = result.providerAvailable;
+    emailAccounts = result.emailAccounts ?? [];
+    accountChoices.replaceChildren(...emailAccounts.map(item => {
+      const option = node('option', item.name);
+      option.value = item.id;
+      return option;
+    }));
+    if (emailAccounts.length && !provider.input.value) provider.input.value = 'microsoft-graph';
+    if (emailAccounts.length === 1 && !account.input.value) account.input.value = emailAccounts[0].id;
     if (result.approval) {
       renderApproval(result.approval);
       state = 'unknown';

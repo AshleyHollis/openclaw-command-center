@@ -58,6 +58,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
   const caseId = input('text', true);
   caseId.maxLength = 300;
   const caseField = field('Supplier case reference from the message', caseId);
+  const linkRequest = input('checkbox');
+  const linkRequestField = field('Link to the matched sent request', linkRequest);
+  const matchedSubject = node('p');
   const amount = input('number');
   amount.min = '0';
   amount.step = '0.01';
@@ -113,6 +116,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     const message = { externalId: row.externalId, version: row.version };
     void run('review', { scope: searchScope, message }, value => {
       reviewed = { message, reviewDigest: value.reviewDigest, topicRevision: value.topicRevision };
+      linkRequest.checked = Boolean(value.matchedRequest);
+      matchedSubject.textContent = value.matchedRequest?.subject ?? '';
       heading.textContent = value.subject;
       details.textContent = [value.sender, value.receivedAt].filter(Boolean).join(' · ');
       excerpt.textContent = value.excerpt || 'No text preview is available. Open Outlook to read the original.';
@@ -127,8 +132,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     if (!pending) {
       const kind = outcome.value;
       const hasCase = kind === 'quote' || kind === 'support-waiting';
-      if (hasCase && !caseId.reportValidity() || kind === 'quote' && !amount.reportValidity()) return;
-      const decision = { kind, ...(hasCase ? { caseId: caseId.value } : {}) };
+      if (hasCase && !linkRequest.checked && !caseId.reportValidity() || kind === 'quote' && !amount.reportValidity()) return;
+      const decision = { kind, ...(hasCase ? { caseId: linkRequest.checked ? null : caseId.value } : {}) };
       if (kind === 'quote') Object.assign(decision, {
         amount: amount.value ? Math.round(amount.valueAsNumber * 100) : null,
         deadlineAt: deadline.value ? new Date(deadline.value).toISOString() : null
@@ -166,6 +171,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     reviewed = undefined;
     heading.textContent = details.textContent = excerpt.textContent = '';
     original.removeAttribute('href');
+    matchedSubject.textContent = '';
+    linkRequest.checked = false;
     outcome.value = 'activity';
     caseId.value = amount.value = deadline.value = confirmation.value = startsAt.value = endsAt.value = '';
     sync();
@@ -188,8 +195,10 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     search.disabled = !mailbox.value || !folder.value;
     review.disabled = !messages.value || !searchScope;
     preview.hidden = !reviewed && !pending;
-    for (const control of [outcome, caseId, amount, deadline, confirmation, startsAt, endsAt]) control.disabled = busy || Boolean(pending) || !writable();
-    caseField.hidden = !['support-waiting', 'quote'].includes(outcome.value);
+    for (const control of [outcome, caseId, linkRequest, amount, deadline, confirmation, startsAt, endsAt]) control.disabled = busy || Boolean(pending) || !writable();
+    const hasCase = ['support-waiting', 'quote'].includes(outcome.value);
+    matchedSubject.hidden = linkRequestField.hidden = !hasCase || !matchedSubject.textContent;
+    caseField.hidden = !hasCase || linkRequest.checked;
     quoteFields.hidden = outcome.value !== 'quote';
     appointmentFields.hidden = outcome.value !== 'appointment-confirmed';
     record.disabled = busy || (!reviewed && !pending) || !writable();
@@ -231,13 +240,14 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
 
   searchFields.append(node('legend', 'Outlook scope'), field('Mailbox', mailbox), field('Folder', folder),
     field('From date (UTC)', from), field('Through date (UTC)', through), search, field('Message', messages), review);
-  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), caseField, quoteFields, appointmentFields, record);
+  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), matchedSubject, linkRequestField, caseField, quoteFields, appointmentFields, record);
   root.append(node('summary', 'Incoming email'), status, planner, reload, searchFields, preview);
   listen(root, 'toggle', () => { if (root.open && !initialized && readable()) load(); });
   listen(mailbox, 'change', showFolders);
   for (const field of [folder, from, through]) listen(field, 'change', clearSelection);
   listen(messages, 'change', clearPreview);
   listen(outcome, 'change', sync);
+  listen(linkRequest, 'change', sync);
   const unsubscribe = host.subscribe(() => {
     if (!readable()) {
       generation += 1;
