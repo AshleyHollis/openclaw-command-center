@@ -6,7 +6,7 @@ const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0
 const unwrap = (response) => response?.result ?? response;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard') {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', mountTitle) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -92,11 +92,16 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let dashboardPreferences = readDashboardPreferences();
   const saveDashboardPreferences = () => { try { localStorage.setItem(preferenceKey, JSON.stringify(dashboardPreferences)); } catch { /* browser storage may be unavailable */ } };
   const element = (tag, value) => { const node = document.createElement(tag); if (value) node.textContent = value; return node; };
-  const heading = element('h1', pageMode === 'planner' ? 'Planner' : 'Command Center');
   const titleGroup = element('div'); titleGroup.className = 'cc-title-group';
-  const eyebrow = element('p', pageMode === 'planner' ? 'Plan and review' : 'Your daily workspace'); eyebrow.className = 'cc-eyebrow';
-  const subtitle = element('p', pageMode === 'planner' ? 'See every commitment without crowding today.' : 'Act on what matters now, then use your dashboards for context.'); subtitle.className = 'cc-subtitle';
-  titleGroup.append(eyebrow, heading, subtitle);
+  const title = pageMode === 'planner'
+    ? { eyebrow: 'Plan and review', heading: 'Planner', subtitle: 'See every commitment without crowding today.' }
+    : { eyebrow: 'Your daily workspace', heading: 'Command Center', subtitle: 'Act on what matters now, then use your dashboards for context.' };
+  const disposeTitle = mountTitle?.(titleGroup, title);
+  if (!mountTitle) {
+    const eyebrow = element('p', title.eyebrow); eyebrow.className = 'cc-eyebrow';
+    const subtitle = element('p', title.subtitle); subtitle.className = 'cc-subtitle';
+    titleGroup.append(eyebrow, element('h1', title.heading), subtitle);
+  }
   const status = element('p'); status.className = 'cc-status'; status.setAttribute('role', 'status'); status.tabIndex = -1;
   const refresh = element('button', pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard'); refresh.type = 'button';
   const topics = element('button', 'All Topics'); topics.type = 'button';
@@ -1420,7 +1425,17 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let access = `${readable()}:${host.connection.canWrite}`;
   const unsubscribe = host.subscribe(() => { const next = `${readable()}:${host.connection.canWrite}`; if (next !== access) { access = next; clearDrafts(); void load('', undefined, false); } });
   let disposed = false;
-  const cleanup = () => { if (disposed) return; disposed = true; generation++; retireResponseWaiters(); clearDrafts(); unsubscribe(); container.inert = false; mountRoot.replaceChildren(); };
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    generation++;
+    retireResponseWaiters();
+    clearDrafts();
+    unsubscribe();
+    disposeTitle?.();
+    container.inert = false;
+    mountRoot.replaceChildren();
+  };
   signal.addEventListener('abort', cleanup, { once: true });
   void load();
   if (signal.aborted) cleanup();
@@ -1433,6 +1448,6 @@ export function mountAttentionPage(container, context, operations = new Map(), p
 
 const openLoopsArray = value => Array.isArray(value) ? value : [];
 
-export function mountPlannerPage(container, context, operations = new Map()) {
-  return mountAttentionPage(container, context, operations, 'planner');
+export function mountPlannerPage(container, context, operations = new Map(), mountTitle) {
+  return mountAttentionPage(container, context, operations, 'planner', mountTitle);
 }

@@ -122,6 +122,20 @@ test('mounted shell assets resolve beneath the external-tab plugin path', async 
   });
 });
 
+test('the sealed native entry bundles the Planner renderer with its runtime notices', async () => {
+  await withIsolatedBuild(async ({ build, distRoot }) => {
+    const receipt = await build();
+    const files = new Set(receipt.files.map(file => file.path));
+    for (const license of ['solid-js', 'solidjs-web', 'solidjs-signals']) {
+      assert.ok(files.has(`native-ui/vendor/${license}-LICENSE.txt`), license);
+    }
+    assert.equal(files.has('native-ui/solid-entry.tsx'), false);
+    const entry = await readFile(path.join(distRoot, 'native-ui', 'entry.mjs'), 'utf8');
+    assert.doesNotMatch(entry, /\bfrom\s*["'](?:solid-js|@solidjs\/[^"']+)["']/u);
+    assert.match(entry, /\.\/registration\.mjs/u);
+  });
+});
+
 test('build rejects intermediate source symlinks', async () => {
   await withIsolatedBuild(async ({ build }, root) => {
     const sourceLink = path.join(root, 'src', 'ui', 'unsafe-source-link');

@@ -9,6 +9,7 @@ const browserHeavyTests = new Set([
   'test/native-ui-attention.test.mjs',
   'test/native-ui-editing.test.mjs',
   'test/native-ui-page.test.mjs',
+  'test/native-ui-solid-planner.test.mjs',
   'test/keyboard-batch.test.mjs',
   'test/note-drafts.test.mjs',
   'test/conversation-keyboard-focus.test.mjs',
