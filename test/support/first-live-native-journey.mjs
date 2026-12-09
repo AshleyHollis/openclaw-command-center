@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
+import { resolveNativeManageTopicsLink, openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
@@ -442,13 +442,20 @@ export async function exerciseNativeTopicChatHandoffJourney({ descriptor, buildR
 // This is intentionally separate from the Reader journey: it proves that an
 // actual native primary Chat can invoke our two narrow model tools without
 // coupling that proof to Conversation-creation recovery.
-export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt, signal, onFinalization }) {
+export async function exerciseNativeConversationPlanJourney(options) {
+  return exerciseNativeTopicToolsJourney(options, { trackOnly: true });
+}
+
+export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt, signal, onFinalization }, { trackOnly = false } = {}) {
   let fictionalModel;
   let providerEvidence = { ingress: [], actions: [], tools: [] };
   let nativeEventEvidence = [];
   try {
     return await withIsolatedWorld(async (world) => {
-    fictionalModel = await startFictionalOpenAiModel({ firstTurnFinal: true });
+    fictionalModel = await startFictionalOpenAiModel({
+      firstTurnFinal: true,
+      ...(trackOnly ? { firstTurnFinalText: 'Agreed outcome: Prepare the fictional garden plan.\nSteps:\n1. Draft a planting plan.\n2. Compare the fictional budget.\nCompletion criteria: Both documents ready for human review.' } : {})
+    });
     const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
     configured.models.providers.fixture.baseUrl = fictionalModel.baseUrl;
     configured.models.providers.fixture.api = 'openai-completions';
@@ -459,10 +466,13 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
     // configured provider declares this narrow test-only allowance.
     configured.models.providers.fixture.request = { allowPrivateNetwork: true };
     configured.agents.entries = { ...(configured.agents.entries ?? {}), main: { model: 'fixture/fixture-model', modelPolicy: { allow: ['fixture/fixture-model'] } } };
-    // Both Command Center model tools are deliberately optional in production.
-    // The disposable fixture must opt into exactly these two capabilities to
-    // exercise the native agent route; it does not alter release permissions.
-    configured.tools = { ...(configured.tools ?? {}), alsoAllow: [...new Set([...(configured.tools?.alsoAllow ?? []), 'command_center_file_topic_attachment', 'command_center_update_working_note'])] };
+    if (trackOnly) {
+      configured.plugins.allow = [...new Set([...configured.plugins.allow, 'workboard'])];
+      configured.plugins.entries.workboard = { enabled: true };
+    } else {
+      // The native tool fixture opts into its two optional capabilities.
+      configured.tools = { ...(configured.tools ?? {}), alsoAllow: [...new Set([...(configured.tools?.alsoAllow ?? []), 'command_center_file_topic_attachment', 'command_center_update_working_note'])] };
+    }
     await writeFile(world.manifest.configPath, `${JSON.stringify(configured)}\n`);
     let host = await withDeadline('native tool host launch', launchSignal => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 120_000, signal);
     let removeAbortCleanup = stopHostOnAbort(signal, host);
@@ -479,16 +489,36 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
       managedBrowser = await withDeadline('native tool browser launch', () => launchManagedBrowser({ headless: true, timeout: 60_000 }), 60_000, signal);
       const page = await managedBrowser.browser.newPage({ viewport: { width: 1366, height: 768 } });
       await configureEvidencePage(page, browserGuard, evidence);
-      // Observe, but never modify, the native event stream. This test-only
-      // evidence intentionally retains only structural lifecycle fields.
+      let trackRequest;
+      let trackReply;
+      let replayReply;
+      // Forward native events unchanged. Replay the captured Track intent once
+      // on the same authenticated connection after its first owner receipt.
+      // The remaining evidence retains only structural lifecycle fields.
       await page.routeWebSocket('**/*', (socket) => {
         try { assertWebSocketDestination(browserGuard, socket.url()); }
         catch (error) { recordBounded(evidence.errors, redactBrowserEvidence(error.message)); void socket.close(); return; }
         const server = socket.connectToServer();
-        socket.onMessage((payload) => server.send(payload));
+        let replayId;
+        socket.onMessage((payload) => {
+          if (trackOnly && !trackRequest) {
+            let frame; try { frame = JSON.parse(String(payload)); } catch { /* forward unchanged */ }
+            if (frame?.method === 'command-center.v1.conversation-plans.track') trackRequest = frame;
+          }
+          server.send(payload);
+        });
         server.onMessage((payload) => {
+          let message; try { message = JSON.parse(String(payload)); } catch { socket.send(payload); return; }
+          if (replayId && message.type === 'res' && message.id === replayId) {
+            replayReply = message;
+            return;
+          }
           socket.send(payload);
-          let message; try { message = JSON.parse(String(payload)); } catch { return; }
+          if (trackRequest && !trackReply && message.type === 'res' && message.id === trackRequest.id && message.ok === true) {
+            trackReply = message;
+            replayId = randomUUID();
+            server.send(JSON.stringify({ ...trackRequest, id: replayId }));
+          }
           const event = message?.payload ?? message?.event ?? message;
           const data = event?.data ?? event?.payload?.data ?? {};
           const stream = event?.stream ?? event?.payload?.stream;
@@ -514,64 +544,137 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
-      // A settled native turn without a working-Note result must schedule the
-      // durable catch-up. Verify that host boundary before the following turn
-      // exercises the successful tool path, which correctly suppresses only
-      // its own redundant catch-up.
-      await chatPane.locator('.agent-chat__composer-combobox textarea').fill('[fixture:no-note] Acknowledge this turn without changing a Note.');
-      await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
-      await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'final' && entry.currentRole === 'user'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      let jobs;
-      await waitForConsecutiveReadiness(async () => {
-        // Observe scheduling through the authenticated host boundary. The host
-        // owns the SQLite coordinator while it is live, so this test must not
-        // open a competing metadata reader merely to collect diagnostics.
-        const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'cron.list', params: { includeDisabled: true }, scopes: ['operator.read', 'operator.write'], signal });
-        jobs = response?.jobs ?? response?.result?.jobs ?? [];
-        return jobs.some(job => isCommandCenterMaintenanceJob(job, fixture.sessionKey));
-      }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      const maintainedNote = '# Fictional Native Journey\n- Native working Note update from an isolated fictional model.\n';
-      await chatPane.locator('.agent-chat__composer-combobox textarea').fill('Record this fictional working Note update.');
-      await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
-      await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'maintain'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      const maintenance = fictionalModel.requests.find(entry => entry.action === 'maintain');
-      assert.ok(maintenance.tools.includes('command_center_update_working_note'), `The exact fixture model must receive both granted native tools: ${JSON.stringify({ ingress: fictionalModel.ingress, actions: fictionalModel.requests.map(entry => entry.action), tools: fictionalModel.requests.map(entry => entry.tools) })}`);
-      await waitForConsecutiveReadiness(async () => (await readFile(path.join(fixture.folder, fixture.notePath), 'utf8')) === maintainedNote, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      // This compact but structurally valid PDF is a fictional original. The
-      // journey verifies its exact stored bytes rather than treating an
-      // extension or a requested tool call as filing evidence.
-      const attachment = fictionalPdfBytes();
-      await chatPane.locator('.agent-chat__file-input').setInputFiles({ name: 'fictional-topic-document.pdf', mimeType: 'application/pdf', buffer: attachment });
-      await chatPane.locator('.chat-attachment-thumb').waitFor({ timeout: 30_000 });
-      await chatPane.locator('.agent-chat__composer-combobox textarea').fill('File this fictional attachment in this Topic.');
-      await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
-      await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'file'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      const filing = fictionalModel.requests.find(entry => entry.action === 'file');
-      assert.match(filing.mediaRef, /^media:\/\/inbound\//u);
-      // The isolated host owns the exact durable source descriptor.  Verify
-      // publication through that authenticated owner rather than treating a
-      // harness pathname as authoritative: the latter can refer to a stale
-      // fixture view after the host has enrolled its own descriptor.
-      let filedDocument;
-      await waitForConsecutiveReadiness(async () => {
-        const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-          method: 'command-center.v1.notes.browse', params: { schemaVersion: 1, topicId: fixture.topicId, offset: 0, limit: 100, includeDocuments: true }, signal });
-        const catalog = response?.result ?? response;
-        const matches = catalog?.notes?.filter(note => note?.sourceKind === 'document'
-          && /^Documents\/fictional-topic-document--[a-f0-9]{12}\.pdf$/u.test(note.path)
-          && note.sourceReference?.topicId === fixture.topicId) ?? [];
-        if (matches.length !== 1) return false;
-        filedDocument = matches[0];
-        return filedDocument.revision === `sha256:${createHash('sha256').update(attachment).digest('hex')}`;
-      }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
-      const readResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-        method: 'command-center.v1.notes.read', params: { schemaVersion: 1, topicId: fixture.topicId, referenceId: filedDocument.sourceReference.referenceId,
-          path: filedDocument.path, observedRevision: filedDocument.revision, sourceKind: 'document', offset: 0 }, signal });
-      const filedRead = readResponse?.result ?? readResponse;
-      assert.equal(filedRead?.sourceReference?.topicId, fixture.topicId);
-      assert.equal(filedRead?.revision, filedDocument.revision);
-      assert.deepEqual(Buffer.from(filedRead?.contentBase64 ?? '', 'base64'), attachment, 'The exact native Topic source must return the original fictional PDF bytes.');
-       result = Object.freeze({ workingNoteTool: true, attachmentFilingTool: true, maintenanceCatchUpScheduled: true, filedMediaRef: filing.mediaRef, maintenanceJobs: jobs.filter(job => isCommandCenterMaintenanceJob(job, fixture.sessionKey)).length });
+      if (trackOnly) {
+        const outcome = 'Prepare the fictional garden plan';
+        const steps = ['Draft a planting plan.', 'Compare the fictional budget.'];
+        const criteria = ['Both documents ready for human review.'];
+        await chatPane.locator('.agent-chat__composer-combobox textarea').fill('Propose the concrete fictional garden plan for agreement.');
+        await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
+        await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'final' && entry.currentRole === 'user'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        const draft = 'Fictional unsent draft retained while tracking.';
+        const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
+        await composer.fill(draft);
+        await composer.focus();
+        assert.equal(await composer.evaluate(element => element === document.activeElement), true);
+        const documentOwner = await page.evaluate(() => performance.timeOrigin);
+        const manageTopics = async () => {
+          const link = await resolveNativeManageTopicsLink(page);
+          await link.click({ timeout: 30_000 });
+        };
+        await manageTopics();
+        await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
+        assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner, 'Native navigation must retain the document owner.');
+        await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click();
+        await nativePage.getByRole('button', { name: 'Review agreed plan', exact: true }).click();
+        const plans = nativePage.getByRole('region', { name: 'Conversation plans', exact: true });
+        await plans.getByLabel('Source Conversation message').locator('option').first().waitFor({ state: 'attached', timeout: 30_000 });
+        await plans.getByLabel('Agreed outcome', { exact: true }).fill(outcome);
+        await plans.getByLabel('Exact agreed steps, one per line', { exact: true }).fill(steps.join('\n'));
+        await plans.getByLabel('Completion criteria, one per line', { exact: true }).fill(criteria.join('\n'));
+        await plans.getByLabel('Exact Workboard tenant', { exact: true }).fill('fictional-plan');
+        await plans.getByLabel('Exact Workboard board', { exact: true }).fill('default');
+        await plans.getByRole('button', { name: 'Review this plan', exact: true }).click();
+        const review = plans.getByRole('region', { name: 'Review Conversation plan', exact: true });
+        await review.getByRole('button', { name: 'Track this plan', exact: true }).dblclick();
+        await review.getByRole('status').filter({ hasText: 'Native status: todo.' }).waitFor({ timeout: 30_000 });
+        await waitForConsecutiveReadiness(async () => Boolean(replayReply), host.earlyExit,
+          { required: 1, deadlineMs: 20_000, delayMs: 100, signal });
+        assert.equal(trackRequest.params.input.source.sessionId, fixture.sessionId);
+        assert.equal(trackRequest.params.input.source.topicId, fixture.topicId);
+        assert.equal(replayReply.ok, true);
+        assert.deepEqual(replayReply.payload.result, trackReply.payload.result);
+        const read = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+          method: 'workboard.cards.list', params: { boardId: 'default' }, signal });
+        const cards = (read?.result ?? read)?.cards ?? [];
+        const matches = cards.filter(card => card.title === outcome && card.metadata?.automation?.tenant === 'fictional-plan');
+        assert.equal(matches.length, 1, 'The actual authenticated Workboard owner must hold exactly one tracked card.');
+        assert.equal(matches[0].status, 'todo');
+        assert.equal(String(matches[0].runId ?? '').trim(), '', 'Tracking must never dispatch a run.');
+        assert.deepEqual(matches[0].metadata?.attempts ?? [], []);
+        assert.equal(await nativePage.getByRole('button', { name: 'Review native human request', exact: true }).count(), 0);
+        await review.getByRole('button', { name: 'Open native card', exact: true }).click();
+        const nativeCard = page.locator('#workboard-card-detail-drawer');
+        await nativeCard.getByText(outcome, { exact: true }).waitFor({ timeout: 30_000 });
+        assert.equal(new URL(page.url()).searchParams.get('p.cardId'), matches[0].id);
+        await nativeCard.getByRole('button', { name: 'Close', exact: true }).click();
+        await nativeCard.waitFor({ state: 'hidden', timeout: 30_000 });
+        // Return through the same native UI owners, then prove the linked
+        // Conversation still owns its unsent draft and a usable composer.
+        await manageTopics();
+        await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
+        await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click();
+        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).click();
+        await chatPane.waitFor({ state: 'visible', timeout: 30_000 });
+        await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
+        assert.equal(await composer.inputValue(), draft, 'Tracking and native card navigation must preserve the unsent Conversation draft.');
+        assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner);
+        // A full-page route owns focus while it is open. On return, exercise
+        // the visible native composer rather than asserting a hidden element.
+        await composer.focus();
+        assert.equal(await composer.evaluate(element => element === document.activeElement), true, 'The returned native composer must accept focus.');
+        result = Object.freeze({ nativeCardId: matches[0].id, nativeStatus: 'todo', cardCount: 1,
+          nativeNavigation: true, executionStarted: false, exactImmutableReplay: true,
+          nativeDraftPreserved: true, nativeComposerFocusUsable: true, draftFixture: draft });
+      } else {
+        // A settled native turn without a working-Note result must schedule the
+        // durable catch-up. Verify that host boundary before the following turn
+        // exercises the successful tool path, which correctly suppresses only
+        // its own redundant catch-up.
+        await chatPane.locator('.agent-chat__composer-combobox textarea').fill('[fixture:no-note] Acknowledge this turn without changing a Note.');
+        await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
+        await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'final' && entry.currentRole === 'user'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        let jobs;
+        await waitForConsecutiveReadiness(async () => {
+          // Observe scheduling through the authenticated host boundary. The host
+          // owns the SQLite coordinator while it is live, so this test must not
+          // open a competing metadata reader merely to collect diagnostics.
+          const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'cron.list', params: { includeDisabled: true }, scopes: ['operator.read', 'operator.write'], signal });
+          jobs = response?.jobs ?? response?.result?.jobs ?? [];
+          return jobs.some(job => isCommandCenterMaintenanceJob(job, fixture.sessionKey));
+        }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        const maintainedNote = '# Fictional Native Journey\n- Native working Note update from an isolated fictional model.\n';
+        await chatPane.locator('.agent-chat__composer-combobox textarea').fill('Record this fictional working Note update.');
+        await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
+        await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'maintain'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        const maintenance = fictionalModel.requests.find(entry => entry.action === 'maintain');
+        assert.ok(maintenance.tools.includes('command_center_update_working_note'), `The exact fixture model must receive both granted native tools: ${JSON.stringify({ ingress: fictionalModel.ingress, actions: fictionalModel.requests.map(entry => entry.action), tools: fictionalModel.requests.map(entry => entry.tools) })}`);
+        await waitForConsecutiveReadiness(async () => (await readFile(path.join(fixture.folder, fixture.notePath), 'utf8')) === maintainedNote, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        // This compact but structurally valid PDF is a fictional original. The
+        // journey verifies its exact stored bytes rather than treating an
+        // extension or a requested tool call as filing evidence.
+        const attachment = fictionalPdfBytes();
+        await chatPane.locator('.agent-chat__file-input').setInputFiles({ name: 'fictional-topic-document.pdf', mimeType: 'application/pdf', buffer: attachment });
+        await chatPane.locator('.chat-attachment-thumb').waitFor({ timeout: 30_000 });
+        await chatPane.locator('.agent-chat__composer-combobox textarea').fill('File this fictional attachment in this Topic.');
+        await chatPane.getByRole('button', { name: 'Send message', exact: true }).press('Enter');
+        await waitForConsecutiveReadiness(async () => fictionalModel.requests.some(entry => entry.action === 'file'), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        const filing = fictionalModel.requests.find(entry => entry.action === 'file');
+        assert.match(filing.mediaRef, /^media:\/\/inbound\//u);
+        // The isolated host owns the exact durable source descriptor.  Verify
+        // publication through that authenticated owner rather than treating a
+        // harness pathname as authoritative: the latter can refer to a stale
+        // fixture view after the host has enrolled its own descriptor.
+        let filedDocument;
+        await waitForConsecutiveReadiness(async () => {
+          const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+            method: 'command-center.v1.notes.browse', params: { schemaVersion: 1, topicId: fixture.topicId, offset: 0, limit: 100, includeDocuments: true }, signal });
+          const catalog = response?.result ?? response;
+          const matches = catalog?.notes?.filter(note => note?.sourceKind === 'document'
+            && /^Documents\/fictional-topic-document--[a-f0-9]{12}\.pdf$/u.test(note.path)
+            && note.sourceReference?.topicId === fixture.topicId) ?? [];
+          if (matches.length !== 1) return false;
+          filedDocument = matches[0];
+          return filedDocument.revision === `sha256:${createHash('sha256').update(attachment).digest('hex')}`;
+        }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        const readResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+          method: 'command-center.v1.notes.read', params: { schemaVersion: 1, topicId: fixture.topicId, referenceId: filedDocument.sourceReference.referenceId,
+            path: filedDocument.path, observedRevision: filedDocument.revision, sourceKind: 'document', offset: 0 }, signal });
+        const filedRead = readResponse?.result ?? readResponse;
+        assert.equal(filedRead?.sourceReference?.topicId, fixture.topicId);
+        assert.equal(filedRead?.revision, filedDocument.revision);
+        assert.deepEqual(Buffer.from(filedRead?.contentBase64 ?? '', 'base64'), attachment, 'The exact native Topic source must return the original fictional PDF bytes.');
+         result = Object.freeze({ workingNoteTool: true, attachmentFilingTool: true, maintenanceCatchUpScheduled: true, filedMediaRef: filing.mediaRef, maintenanceJobs: jobs.filter(job => isCommandCenterMaintenanceJob(job, fixture.sessionKey)).length });
+      }
     } catch (error) { failure = error; }
     finally {
       providerEvidence = Object.freeze({

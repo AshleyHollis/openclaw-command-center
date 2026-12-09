@@ -97,11 +97,11 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   const plugin = page.locator('openclaw-plugin-page');
   const review = plugin.locator('details[data-intake-review]');
   await review.getByText('Needs review', { exact: true }).click({ timeout: 60_000 });
-  await review.getByLabel('Reason', { exact: true }).selectOption('unresolved-topic');
+  await review.getByRole('combobox').selectOption('unresolved-topic', { timeout: 15_000 });
   const entry = review.getByRole('listitem').filter({ hasText: before.selected.summary });
   await entry.getByRole('button', { name: 'Inspect receipt', exact: true }).click({ timeout: 30_000 });
   await entry.getByRole('button', { name: 'Choose Topic', exact: true }).click({ timeout: 30_000 });
-  await entry.getByLabel('Destination Topic', { exact: true }).selectOption(topic.topicId);
+  await entry.getByRole('combobox').selectOption(topic.topicId, { timeout: 15_000 });
   await entry.getByRole('button', { name: 'Assign and resume', exact: true }).click({ timeout: 30_000 });
 
   await waitForConsecutiveReadiness(async () => !!accepted && snapshot().selected?.status === 'applied',
