@@ -2,9 +2,8 @@ import { parseFinanceDate } from './finance-csv.mjs';
 
 export const cashProjectionMonths = 60;
 
-export function financeMonthFrom(date, offset) {
+export function financeMonthFrom(date, offset, day = date.getUTCDate()) {
   const month = new Date(date.getTime());
-  const day = month.getUTCDate();
   month.setUTCDate(1);
   month.setUTCMonth(month.getUTCMonth() + offset + 1, 0);
   month.setUTCDate(Math.min(day, month.getUTCDate()));
@@ -38,7 +37,7 @@ export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bi
     const first = parseFinanceDate(cancellation.date);
     const frequency = cancellation.annual ? 12 : 1;
     for (let offset = 0; offset <= cashProjectionMonths; offset += frequency) {
-      const date = financeMonthFrom(first, offset);
+      const date = financeMonthFrom(first, offset, cancellation.monthEnd ? 31 : undefined);
       if (date > horizon) break;
       onDate(date).avoided += cancellation.cents;
     }

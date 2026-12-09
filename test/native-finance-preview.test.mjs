@@ -27,7 +27,7 @@ const report = {
   goal: { name: 'Workshop upgrade', savedCents: 180_000, targetCents: 600_000, monthlyCents: 42_000 },
   spending: compareFinanceSpending(comparison),
   opportunities: [
-    { id: 'music', name: 'Example Music', cents: 3_000, monthlyCents: 3_000, nextAvoidableOn: '2026-11-08', lastSeen: '2026-10-08' },
+    { id: 'music', name: 'Example Music', cents: 3_000, monthlyCents: 3_000, monthEnd: true, nextAvoidableOn: '2026-11-30', lastSeen: '2026-10-31' },
     { id: 'reading', name: 'Example Reading', cents: 14_400, annual: true, nextAvoidableOn: '2027-05-01', lastSeen: '2026-05-01' }
   ]
 };
@@ -112,7 +112,9 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await page.getByRole('checkbox', { name: /Example Reading/ }).check();
     assert.match(await page.getByRole('status').textContent(), /\$504\.00 estimated per year/);
     await page.getByLabel('First avoidable charge for Example Reading').fill('2027-06-01');
-    assert.deepEqual(await page.evaluate(() => window.cancellations.map(item => item.date)), ['2026-11-08', '2027-06-01']);
+    assert.deepEqual(await page.evaluate(() => window.cancellations.map(item => [item.date, item.monthEnd])), [['2026-11-30', true], ['2027-06-01', undefined]]);
+    await page.getByLabel('First avoidable charge for Example Music').fill('2026-12-15');
+    assert.deepEqual(await page.evaluate(() => window.cancellations.map(item => [item.date, item.monthEnd])), [['2026-12-15', undefined], ['2027-06-01', undefined]]);
     if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT });
     await page.setViewportSize({ width: 320, height: 720 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);

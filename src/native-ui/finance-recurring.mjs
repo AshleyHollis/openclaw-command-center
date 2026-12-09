@@ -32,13 +32,15 @@ export function inferFinanceRecurringCharges(transactions, { through, accounts }
       const spread = Math.max(...recent.map(row => dayOfMonth(row.date))) - Math.min(...recent.map(row => dayOfMonth(row.date)));
       const consecutive = recent.every((row, index) => monthNumber(row.date) === monthNumber(latest.date) - (count - 1 - index) * interval);
       if (!consecutive || spread > 5 || (coverage && !coversFinanceWindow(coverage.get(latest.accountId) ?? [], { from: recent[0].date, through }))) continue;
-      const next = financeMonthFrom(parseFinanceDate(latest.date), interval);
+      const monthEnd = interval === 1 && recent.every(row => financeMonthFrom(parseFinanceDate(row.date), 0, 31) === row.date);
+      const next = financeMonthFrom(parseFinanceDate(latest.date), interval, monthEnd ? 31 : undefined);
       const grace = parseFinanceDate(next);
       grace.setUTCDate(grace.getUTCDate() + 5);
       if (through > grace.toISOString().slice(0, 10)) continue;
       const blocked = processor.test(latest.merchant) ? 'Identify the subscription behind this payment processor before previewing cancellation.' : undefined;
       result.push({ id, name: latest.merchant, accountId: latest.accountId, cents, annual: interval === 12, yearlyCents: cents * (12 / interval),
         monthlyCents: Math.round(cents / interval), nextAvoidableOn: next > through ? next : null, lastSeen: latest.date, blocked,
+        ...(monthEnd ? { monthEnd } : {}),
         evidence: recent.map(({ date, sourceReference }) => ({ date, sourceReference })) });
       break;
     }

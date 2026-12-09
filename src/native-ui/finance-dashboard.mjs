@@ -93,7 +93,8 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   function updateScenario() {
     const selected = controls.filter(({ input }) => input.checked && !input.disabled).map(({ date, opportunity }) => ({
       id: opportunity.id, name: opportunity.name, date: date.value > (opportunity.lastSeen ?? '') ? date.value : '',
-      cents: opportunity.cents, annual: opportunity.annual
+      cents: opportunity.cents, annual: opportunity.annual,
+      ...(opportunity.monthEnd && date.value === opportunity.nextAvoidableOn ? { monthEnd: true } : {})
     }));
     onCancellationChange(selected);
     const yearly = selected.reduce((sum, item) => sum + item.cents * (item.annual ? 1 : 12), 0);

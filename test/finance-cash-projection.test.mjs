@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectFinanceCash } from '../src/native-ui/finance-cash-projection.mjs';
+import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
 
 const assumptions = {
   asOf: '2026-10-20', cashCents: 100_000, monthlyCashCents: 50_000,
@@ -48,4 +49,19 @@ test('applies monthly and annual cancellations only on their first avoidable dat
   assert.equal(both.timeline.find(point => point.date === '2026-11-08').goalCents, 187_500);
   assert.equal(both.timeline.filter(point => point.date.endsWith('-04-01')).length, 5);
   assert.equal(projectFinanceCash({ ...assumptions, cancellations: [{ ...annual, date: '2026-10-19' }] }).fundedOn, expected.fundedOn);
+});
+
+test('uses the last day of each month when transaction evidence supports month-end billing', () => {
+  const charges = ['2026-11-30', '2026-12-31', '2027-01-31', '2027-02-28'].map(date => ({
+    id: date, accountId: 'fictional-account', date, kind: 'expense', amountCents: -2_000, description: 'Example Monthly'
+  }));
+  const [asOfJanuary] = inferFinanceRecurringCharges(charges, { through: '2027-02-04' });
+  const [asOfFebruary] = inferFinanceRecurringCharges(charges, { through: '2027-03-04' });
+  assert.equal(asOfJanuary.nextAvoidableOn, '2027-02-28');
+  assert.equal(asOfFebruary.nextAvoidableOn, '2027-03-31');
+  assert.equal(asOfJanuary.monthEnd, true);
+  const result = projectFinanceCash({ asOf: '2027-02-04', cashCents: 0, monthlyCashCents: 0,
+    goal: { targetCents: 4_000, savedCents: 0, monthlyCents: 0 },
+    cancellations: [{ date: asOfJanuary.nextAvoidableOn, cents: asOfJanuary.cents, monthEnd: asOfJanuary.monthEnd }] });
+  assert.equal(result.fundedOn, '2027-03-31');
 });
