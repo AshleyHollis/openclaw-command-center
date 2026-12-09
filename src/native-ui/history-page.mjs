@@ -2,7 +2,7 @@ const unwrap = response => response?.result ?? response;
 const boundedInteger = (value, maximum) => Number.isSafeInteger(value) && value >= 0 && value <= maximum;
 
 /** Historical source view only. The host owns all active Chat composition. */
-export function mountHistoryPage(container, context, { mountHistoryCatalog, mountHistoryMessages } = {}) {
+export function mountHistoryPage(container, context, { mountHistoryCatalog, mountHistoryMessages, mountHistoryChrome } = {}) {
   const host = context.host; const document = container.ownerDocument;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([context.signal, host.signal, lifetime.signal]);
@@ -13,12 +13,13 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
   const button = text => { const node = element('button', text); node.type = 'button'; return node; };
   const title = element('h1', 'Imported History');
   const notice = element('p', 'Read-only preserved history. Continue ongoing conversations in native Chat.');
-  const status = element('p'); status.setAttribute('role', 'status');
+  const status = element('p'); status.setAttribute('role', 'status'); status.tabIndex = -1;
   const all = button('All Imported Histories'); const refresh = button('Refresh History');
   const catalog = element('ul'); const messages = element('section'); messages.setAttribute('aria-label', 'Preserved messages');
   const previous = button('Previous Messages'); const next = button('Next Messages');
   const downloads = element('div');
-  container.replaceChildren(title, notice, all, refresh, status, catalog, messages, previous, next, downloads);
+  const disposeChrome = mountHistoryChrome?.(container, { title, notice, all, refresh, status, catalog, messages, previous, next, downloads });
+  if (!mountHistoryChrome) container.replaceChildren(title, notice, all, refresh, status, catalog, messages, previous, next, downloads);
   const readable = () => !signal.aborted && presented && host.connection.connected && host.connection.canRead;
   const current = pending => readable() && pending === generation;
   const cleanDownloads = () => { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); downloads.replaceChildren(); };
@@ -84,7 +85,9 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
     const raw = element('pre', message.details); raw.style.whiteSpace = 'pre-wrap'; details.append(raw); article.append(details);
     return article;
   }
-  async function load() {
+  async function load(pagingControl) {
+    const activeElement = () => pagingControl?.getRootNode().activeElement;
+    const restorePagingFocus = pagingControl && activeElement() === pagingControl;
     const pending = ++generation;
     disposePage?.(); disposePage = undefined;
     cleanDownloads(); catalog.replaceChildren(); messages.replaceChildren(); selected = undefined;
@@ -127,16 +130,24 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
       nextOffset = result.nextOffset; previous.disabled = previousOffsets.length === 0; next.disabled = !result.hasMore;
       status.textContent = result.messages.length ? `Messages ${offset + 1}–${offset + result.messages.length} of ${result.totalMessages}.` : 'No messages in this preserved history.';
     } catch (error) { if (current(pending)) { messages.replaceChildren(); report(error); } }
+    finally {
+      const active = activeElement();
+      if (restorePagingFocus && current(pending) && (!active || active === document.body || active === pagingControl)) {
+        const alternate = pagingControl === next ? previous : next;
+        const target = !pagingControl.disabled ? pagingControl : !alternate.disabled ? alternate : status;
+        target.focus({ preventScroll: true });
+      }
+    }
   }
   all.addEventListener('click', () => { if (readable()) host.navigation.openPage({ id: 'histories' }); }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
   previous.addEventListener('click', () => {
     if (!readable() || previous.disabled || !previousOffsets.length) return;
-    offset = previousOffsets.pop(); void load();
+    offset = previousOffsets.pop(); void load(previous);
   }, { signal });
   next.addEventListener('click', () => {
     if (!readable() || next.disabled || nextOffset === null) return;
-    previousOffsets.push(offset); offset = nextOffset; void load();
+    previousOffsets.push(offset); offset = nextOffset; void load(next);
   }, { signal });
   let connectionReadable = readable(); let connection = host.connection;
   const unsubscribe = host.subscribe(() => {
@@ -152,6 +163,6 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
       props = { ...next.props }; presented = next.presented; offset = 0; previousOffsets.length = 0; void load();
     },
     focus() { all.focus(); },
-    dispose() { generation++; lifetime.abort(); unsubscribe(); disposePage?.(); cleanDownloads(); container.replaceChildren(); }
+    dispose() { generation++; lifetime.abort(); unsubscribe(); disposePage?.(); cleanDownloads(); disposeChrome?.(); container.replaceChildren(); }
   };
 }

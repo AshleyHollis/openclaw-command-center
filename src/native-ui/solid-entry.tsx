@@ -136,7 +136,22 @@ function mountHistoryMessages(container: HTMLElement, rows: HistoryRowMessage[],
   )), container);
 }
 
-const mountHistory: ControlUiView = (container, context) => mountHistoryPage(container, context, { mountHistoryCatalog, mountHistoryMessages });
+type HistoryChrome = NonNullable<NonNullable<Parameters<typeof mountHistoryPage>[2]>['mountHistoryChrome']>;
+const mountHistoryChrome: HistoryChrome = (container, controls) => render(() => (
+  <>
+    <header>
+      {controls.title}
+      {controls.notice}
+      <div role="group" aria-label="History navigation">{controls.all}{controls.refresh}</div>
+    </header>
+    {controls.status}
+    {controls.catalog}
+    {controls.messages}
+    <nav aria-label="History pages">{controls.previous}{controls.next}</nav>
+    {controls.downloads}
+  </>
+), container);
+const mountHistory: ControlUiView = (container, context) => mountHistoryPage(container, context, { mountHistoryCatalog, mountHistoryMessages, mountHistoryChrome });
 
 type TopicDirectoryRow = {
   name: string;

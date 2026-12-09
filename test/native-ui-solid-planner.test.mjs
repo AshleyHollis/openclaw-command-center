@@ -275,11 +275,17 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     const download = await downloadEvent;
     assert.equal(download.suggestedFilename(), 'fictional-history.txt');
     assert.equal(await readFile(await download.path(), 'utf8'), 'Fictional history export.\n');
-    await page.getByRole('button', { name: 'Next Messages', exact: true }).click();
+    const pager = page.getByRole('navigation', { name: 'History pages', exact: true });
+    const next = pager.getByRole('button', { name: 'Next Messages', exact: true });
+    const previous = pager.getByRole('button', { name: 'Previous Messages', exact: true });
+    await next.focus();
+    await page.keyboard.press('Enter');
     await messages.getByText('Fictional later message.', { exact: true }).waitFor();
+    assert.equal(await previous.evaluate(control => control === document.activeElement), true);
     assert.equal(await messages.getByRole('button', { name: 'Download fictional-history.txt', exact: true }).count(), 0);
-    await page.getByRole('button', { name: 'Previous Messages', exact: true }).click();
+    await page.keyboard.press('Enter');
     await messages.getByText('Fictional retained message.', { exact: true }).waitFor();
+    assert.equal(await next.evaluate(control => control === document.activeElement), true);
     const offsets = await page.evaluate(() => window.fictionalHistoryFixture.reads
       .filter(read => read.method.endsWith('histories.read')).map(read => [read.params.historyId, read.params.offset]));
     assert.deepEqual(offsets, [['fictional-history', 0], ['fictional-history', 1], ['fictional-history', 0]]);
