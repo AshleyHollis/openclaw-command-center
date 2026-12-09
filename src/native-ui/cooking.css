@@ -35,6 +35,7 @@
 
 @media (max-width: 36rem) {
   .cc-cooking > label,
+  .cc-research > div > label,
   .cc-outbound form > label {
     display: grid;
     margin-inline-end: 0;
@@ -42,6 +43,7 @@
   }
 
   .cc-cooking > label > :is(input, select),
+  .cc-research > div > label > :is(input, select),
   .cc-outbound form > label > :is(input, select, textarea) {
     box-sizing: border-box;
     inline-size: 100%;
