@@ -313,11 +313,22 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       const workerMessage = latestUserMessage(messages)?.content;
       const workerText = typeof workerMessage === 'string' ? workerMessage
         : Array.isArray(workerMessage) ? workerMessage.map(part => part?.text ?? '').join('\n') : '';
-      const workerCard = workerText.match(/^Card id: (\S+)$/mu)?.[1];
-      const token = workerText.match(/^Claim token: (\S+)$/mu)?.[1];
+      const lines = workerText.split(/\r?\n/u);
+      const protocolStart = lines.indexOf('## Worker protocol');
+      // Only read the native header for this isolated worker. Keep its
+      // temporary claim out of the provider evidence and all output.
+      const header = new Map();
+      if (protocolStart >= 0) {
+        for (const line of lines.slice(protocolStart + 1, protocolStart + 4)) {
+          const field = /^([^:]+): (\S+)$/u.exec(line);
+          if (field) header.set(field[1], field[2]);
+        }
+      }
+      const workerCard = header.get('Card id');
+      const claimValue = header.get('Claim token');
       let input;
       try {
-        if (workerCard && token) input = await completeWorkboardResult(workerCard, token);
+        if (workerCard && claimValue) input = await completeWorkboardResult(workerCard, claimValue);
       } catch {
         response.writeHead(400);
         response.end(JSON.stringify({ error: { message: 'The exact fictional Workboard run did not become ready.' } }));
