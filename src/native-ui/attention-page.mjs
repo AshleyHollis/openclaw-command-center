@@ -318,6 +318,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       if (timing.length) article.append(element('p', timing.join(' · ')));
       const facts = [
         ['Payee', item.payee], ['Purpose', item.purpose], ['Invoice', item.invoiceId], ['Account', item.accountId],
+        ['Booking confirmation', item.appointmentConfirmationId], ['Appointment ends', item.appointmentEndsAt ? formatInstant(item.appointmentEndsAt) : null],
         ['Amount', Number.isSafeInteger(item.amount) && nonBlank(item.currency) ? `${item.currency} ${(item.amount / 100).toFixed(2)}` : null],
         ['Due', formatDue(item)], ['Extraction', item.extractionStatus], ['Pages', Array.isArray(item.pageEvidence) && item.pageEvidence.length ? item.pageEvidence.join(', ') : null], ['Event', item.eventKind],
         ['Requirement', nonBlank(item.requirementKind) && nonBlank(item.requirementId) ? `${item.requirementKind}: ${item.requirementId}` : null],

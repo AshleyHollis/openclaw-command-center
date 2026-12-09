@@ -52,10 +52,25 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const later = new Date(Date.now() + 3 * 86_400_000);
   const expiresAt = new Date(later.getTime() - later.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   const paymentOn = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+  const slotLabel = hours => {
+    const slot = new Date(later.getTime() + hours * 3_600_000);
+    return new Date(slot.getTime() - slot.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  };
   const quote = { id: 'fixture-quote', revision: 'fixture-q3', scope: 'Install the fictional pump.', terms: 'Price includes parts and tax.', cents: 80_000, currency: 'AUD' };
   const supplierProvider = {
     authorize: intent => intent.principalId === 'fictional-operator' && intent.draft.provider === 'fictional-provider' && intent.draft.mailboxBinding === 'fictional-account',
     readQuote: intent => ({ ...quote, recipient: 'fictional-support-queue', expiresAt: new Date(expiresAt).toISOString() }),
+    callAppointment(intent, controls) {
+      controls.beforeCall();
+      assert.match(controls.introduction, /on behalf/);
+      const booking = { id: 'fictional-visit-43', type: 'Fictional maintenance visit', startsAt: new Date(slotLabel(1)).toISOString(),
+        endsAt: new Date(slotLabel(2)).toISOString(), feeCents: 1500, currency: 'AUD', disclosures: ['Fictional customer name'] };
+      controls.approveBooking(booking);
+      sent.push(intent);
+      receipts.set(intent.operationId, { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider,
+        outcome: 'appointment-booked', id: 'fictional-call-43', version: 'fixture-v1', caseId: 'fictional-call-visit', acceptedAt: new Date().toISOString(), booking });
+      throw new Error('Fictional call result lost');
+    },
     dispatch(intent, current) {
       current();
       sent.push(intent);
@@ -69,19 +84,23 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const service = createMetadataService(host.api, { supplierProvider });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
-    'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs']);
+    'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
     try {
-      if (request.url === '/' || request.url === '/?finance') {
+      if (['/', '/?finance', '/?planner'].includes(request.url)) {
         response.setHeader('content-type', 'text/html');
         response.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module">
           import { mountLinkedSupplierOutbound } from '/supplier-outbound-page.mjs';
           import { mountLinkedFinanceTopicPage } from '/finance-topic-page.mjs';
-          const host={connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(){}},async request(method,params){
+          import { mountPlannerPage } from '/attention-page.mjs';
+          const signal=new AbortController().signal;
+          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(target){if(target.id==='planner')location.href='/?planner';}},async request(method,params){
             const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
             const body=await response.json(); if(!response.ok)throw new Error(body.message); return body;
           }};
-          (location.search ? mountLinkedFinanceTopicPage : mountLinkedSupplierOutbound)(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},signal:new AbortController().signal});
+          const mount=location.search==='?planner' ? mountPlannerPage : location.search==='?finance' ? mountLinkedFinanceTopicPage : mountLinkedSupplierOutbound;
+          mount(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},presented:true,signal});
         </script></html>`);
         return;
       }
@@ -163,6 +182,40 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('0');
     await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText(`Lowest first-year cash $200.00 on ${paymentOn}`, { exact: true }).waitFor();
     assert.equal(sent.length, 2);
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByLabel('Request type').selectOption('appointment-call');
+    await page.getByLabel('Provider', { exact: true }).fill('fictional-provider');
+    await page.getByLabel('Provider account', { exact: true }).fill('fictional-account');
+    await page.getByLabel('Recipient', { exact: true }).fill('fictional-booking-desk');
+    await page.getByLabel('Subject', { exact: true }).fill('Example maintenance appointment');
+    await page.getByLabel('Message body', { exact: true }).fill('Ask for a fictional maintenance appointment within the selected window.');
+    await page.getByLabel('Booking request ID').fill('fictional-appointment-request');
+    await page.getByLabel('Appointment type').fill('Fictional maintenance visit');
+    await page.getByLabel('Earliest appointment').fill(slotLabel(0));
+    await page.getByLabel('Latest appointment end').fill(slotLabel(3));
+    await page.getByLabel('Maximum appointment fee (AUD)').fill('25');
+    await page.getByLabel('Permitted disclosures, one per line').fill('Fictional customer name');
+    await page.getByRole('button', { name: 'Review exact request' }).click();
+    await page.getByText('Book one appointment within the reviewed limits', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Approve and call' }).click();
+    await page.getByText('Outcome uncertain. Check the provider result before sending again.', { exact: true }).waitFor();
+    const dashboardRequest = { schemaVersion: 1, activityOffset: 0, activityLimit: 10 };
+    let dashboard = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get', dashboardRequest)).result;
+    assert.equal(dashboard.openLoops.workspace.agenda.filter(item => item.kind === 'appointment').length, 0);
+    await page.reload();
+    await page.getByRole('button', { name: 'Reconcile provider result' }).click();
+    await page.getByText(/Appointment confirmed.*fictional-visit-43/).waitFor();
+    dashboard = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get', dashboardRequest)).result;
+    const visits = dashboard.openLoops.workspace.agenda.filter(item => item.kind === 'appointment');
+    assert.equal(visits.length, 1);
+    assert.equal(visits[0].at, new Date(slotLabel(1)).toISOString());
+    const bookingDetail = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.get', { schemaVersion: 1, loopId: visits[0].item.loopId });
+    assert.equal(bookingDetail.evidence[0].appointmentConfirmationId, 'fictional-visit-43');
+    assert.equal(sent.length, 3);
+    if (process.env.COMMAND_CENTER_APPOINTMENT_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_APPOINTMENT_SCREENSHOT });
+    await page.getByRole('button', { name: 'View in Planner' }).click();
+    await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+    await page.getByText(/appointment · Example maintenance appointment/).waitFor();
     await service.stop();
     const productionHost = fakePublishedApi(stateDir);
     plugin.register(productionHost.api);

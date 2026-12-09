@@ -40,7 +40,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     return { wrapper: label(text, input), input };
   };
   const kind = node('select');
-  const requestLabels = { 'supplier-email': 'Supplier email', 'support-request': 'Support ticket', 'quote-acceptance': 'Accept quote' };
+  const requestLabels = { 'supplier-email': 'Supplier email', 'support-request': 'Support ticket', 'quote-acceptance': 'Accept quote', 'appointment-call': 'Appointment call' };
   for (const [id, name] of Object.entries(requestLabels)) {
     const option = node('option', name);
     option.value = id;
@@ -75,9 +75,23 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   quote.append(node('legend', 'Quote terms'), quoteId.wrapper, quoteRevision.wrapper, quoteScope.wrapper, label('Quote terms', terms),
     quoteAmount.wrapper, expiry.wrapper, payment.wrapper, decision.wrapper, decisionRevision.wrapper);
   const quoteFields = [quoteId.input, quoteRevision.input, quoteScope.input, terms, quoteAmount.input, expiry.input, payment.input, decision.input, decisionRevision.input];
+  const appointment = node('fieldset');
+  const bookingRequest = field('Booking request ID');
+  const appointmentType = field('Appointment type');
+  const slotFrom = field('Earliest appointment', 'datetime-local');
+  const slotTo = field('Latest appointment end', 'datetime-local');
+  const maximum = field('Maximum appointment fee (AUD)', 'number');
+  maximum.input.min = '0';
+  maximum.input.step = '0.01';
+  const disclosure = node('textarea');
+  appointment.append(node('legend', 'Appointment limits'), bookingRequest.wrapper, appointmentType.wrapper, slotFrom.wrapper, slotTo.wrapper, maximum.wrapper,
+    label('Permitted disclosures, one per line', disclosure));
+  const appointmentFields = [bookingRequest.input, appointmentType.input, slotFrom.input, slotTo.input, maximum.input, disclosure];
   function selectKind() {
     quote.hidden = kind.value !== 'quote-acceptance';
+    appointment.hidden = kind.value !== 'appointment-call';
     for (const input of quoteFields) input.disabled = quote.hidden;
+    for (const input of appointmentFields) input.disabled = appointment.hidden;
     if (!quote.hidden) decisionRevision.input.required = !!decision.input.value;
   }
   selectKind();
@@ -97,6 +111,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   let approval;
   let providerAvailable = false;
   let state = 'editing';
+  let booked = false;
   let busy = false;
   const readable = () => !lifetime.aborted && host.connection.connected && host.connection.canRead;
   const writable = () => readable() && host.connection.canWrite;
@@ -106,12 +121,14 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     form.hidden = !editing || !readable();
     form.inert = busy || !readable();
     preview.hidden = !approval || editing || !readable();
+    approve.textContent = approval?.draft.appointment ? 'Approve and call' : 'Approve and send';
     approve.disabled = busy || !writable() || !providerAvailable || state !== 'reviewed';
     approve.hidden = state !== 'reviewed';
     reconcile.disabled = busy || !writable() || !providerAvailable || state !== 'unknown';
     reconcile.hidden = state !== 'unknown';
     revise.disabled = busy || !readable();
     revise.hidden = state === 'unknown';
+    planner.hidden = !booked || !readable();
   }
 
   function renderApproval(next) {
@@ -125,7 +142,8 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       ['Provider account', draft.mailboxBinding], ['Recipient', draft.recipient], ['Subject', draft.subject],
       ['Earliest send', new Date(draft.sendAfter).toLocaleString('en-AU')], ['Latest send', new Date(draft.sendBefore).toLocaleString('en-AU')],
       ['Follow-up', draft.reviewAt ? new Date(draft.reviewAt).toLocaleString('en-AU') : 'None scheduled'],
-      ['Allowed outcome', { sent: 'Send one email', 'ticket-created': 'Create one support ticket', 'quote-accepted': 'Accept the exact supplier quote' }[draft.allowedOutcome]]
+      ['Allowed outcome', { sent: 'Send one email', 'ticket-created': 'Create one support ticket', 'quote-accepted': 'Accept the exact supplier quote',
+        'appointment-booked': 'Book one appointment within the reviewed limits' }[draft.allowedOutcome]]
     ]) list.append(node('dt', name), node('dd', value));
     summary.append(node('h2', 'Review exact supplier request'), list, node('h3', 'Message body'), node('pre', draft.body), node('h3', 'Attachments'));
     const files = node('ul');
@@ -137,6 +155,15 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
         node('p', `${money(approved.cents)} · Expires ${new Date(approved.expiresAt).toLocaleString('en-AU')}`),
         node('p', `Planned payment ${approved.paymentOn} · ${money(approved.cents)}`));
       if (approved.decisionId) summary.append(node('p', `Linked decision ${approved.decisionId} · revision ${approved.decisionRevision}`));
+    }
+    if (draft.appointment) {
+      const approved = draft.appointment;
+      const disclosures = node('ul');
+      for (const item of approved.disclosures) disclosures.append(node('li', item));
+      summary.append(node('h3', 'Appointment limits'), node('p', 'Life identifies itself as calling on your behalf.'),
+        node('p', `${approved.type} · Maximum fee ${money(approved.maxFeeCents)}`),
+        node('p', `${new Date(approved.slotFrom).toLocaleString('en-AU')} to ${new Date(approved.slotTo).toLocaleString('en-AU')}`),
+        node('h4', 'Permitted disclosures'), approved.disclosures.length ? disclosures : node('p', 'None authorized.'));
     }
   }
 
@@ -160,10 +187,20 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     status.textContent = action === 'reconcile' ? 'Checking the original provider result…' : 'Submitting the approved request…';
     void run(methods.act, { action, input: approval.draft, logicalOperationId: approval.operationId, previewDigest: approval.intentDigest }, result => {
       state = result.status;
-      status.textContent = state === 'applied' ? `${{ sent: 'Email sent', 'ticket-created': 'Support ticket created', 'quote-accepted': 'Quote accepted' }[result.receipt.outcome]} · ${result.receipt.id}`
+      status.textContent = state === 'applied' ? `${{ sent: 'Email sent', 'ticket-created': 'Support ticket created', 'quote-accepted': 'Quote accepted',
+        'appointment-booked': 'Appointment confirmed' }[result.receipt.outcome]} · ${result.receipt.id}`
         : state === 'not-applied' ? 'The provider confirmed that the request was not applied.' : 'Outcome uncertain. Check the provider result before sending again.';
       if (result.purchase) status.textContent += ` · ${money(result.purchase.cents)} planned for ${result.purchase.paymentOn} in Finances.`;
       if (result.decisionStatus === 'changed') status.textContent += ' The linked decision changed and needs review.';
+      booked = Boolean(result.receipt?.booking);
+      if (booked) status.textContent += ` · ${new Date(result.receipt.booking.startsAt).toLocaleString('en-AU')} · Confirmation ${result.receipt.booking.id} in Planner.`;
+      if (result.review) {
+        const reason = { voicemail: 'The call reached voicemail.', 'different-slot': 'The provider offered a different time.', 'higher-fee': 'The provider requested a higher fee.',
+          'additional-disclosure': 'The provider requested information outside the approved disclosure.', 'different-type': 'The provider offered a different appointment type.' }[result.review.reason];
+        status.textContent = `${reason} No appointment was booked.`;
+        if (result.review.alternativeAt) status.textContent += ` Offered ${new Date(result.review.alternativeAt).toLocaleString('en-AU')}.`;
+        if (result.review.feeCents !== undefined) status.textContent += ` Quoted fee ${money(result.review.feeCents)}.`;
+      }
       status.focus();
     }, () => { state = 'unknown'; });
   }
@@ -190,7 +227,10 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const summary = node('div');
   const approve = button('Approve and send', () => send('send'));
   const reconcile = button('Reconcile provider result', () => send('reconcile'));
-  const revise = button('Return to draft', () => { state = 'editing'; status.textContent = ''; renderApproval(null); sync(); subject.input.focus(); });
+  const revise = button('Return to draft', () => { state = 'editing'; booked = false; status.textContent = ''; renderApproval(null); sync(); subject.input.focus(); });
+  const planner = button('View in Planner', () => {
+    if (readable() && booked) host.navigation.openPage({ id: 'planner', params: { topicId: props.topicId } });
+  });
   preview.append(summary, approve, reconcile, revise);
   const add = button('Add attachment', addAttachment);
   const review = node('button', 'Review exact request');
@@ -205,6 +245,9 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     if (kind.value === 'quote-acceptance') input.quote = { id: quoteId.input.value, revision: quoteRevision.input.value, scope: quoteScope.input.value,
       terms: terms.value, cents: Math.round(quoteAmount.input.valueAsNumber * 100), currency: 'AUD', expiresAt: new Date(expiry.input.value).toISOString(),
       paymentOn: payment.input.value, ...(decision.input.value ? { decisionId: decision.input.value, decisionRevision: decisionRevision.input.valueAsNumber } : {}) };
+    if (kind.value === 'appointment-call') input.appointment = { requestId: bookingRequest.input.value, type: appointmentType.input.value,
+      slotFrom: new Date(slotFrom.input.value).toISOString(), slotTo: new Date(slotTo.input.value).toISOString(),
+      maxFeeCents: Math.round(maximum.input.valueAsNumber * 100), disclosures: disclosure.value.split(/\r?\n/u).map(line => line.trim()).filter(Boolean) };
     void run(methods.review, { logicalOperationId: crypto.randomUUID(), input }, result => {
       providerAvailable = result.providerAvailable;
       renderApproval(result.approval);
@@ -214,13 +257,13 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     });
   });
   form.append(label('Request type', kind), provider.wrapper, account.wrapper, recipient.wrapper, subject.wrapper, label('Message body', body),
-    after.wrapper, before.wrapper, followUp.wrapper, quote, attachments, add, review);
+    after.wrapper, before.wrapper, followUp.wrapper, quote, appointment, attachments, add, review);
   const page = node('section');
   page.className = 'cc-cooking cc-outbound';
   const stylesheet = node('link');
   stylesheet.rel = 'stylesheet';
   stylesheet.href = new URL('./cooking.css', import.meta.url).href;
-  page.append(stylesheet, button('Back to Topic', returnToTopic), node('h1', `Supplier Requests · ${topicName}`), status, form, preview);
+  page.append(stylesheet, button('Back to Topic', returnToTopic), node('h1', `Supplier Requests · ${topicName}`), status, planner, form, preview);
   container.replaceChildren(page);
   sync();
   const unsubscribe = host.subscribe(() => {
@@ -232,6 +275,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       add.disabled = false;
       renderApproval(null);
       state = 'editing';
+      booked = false;
       providerAvailable = false;
       status.textContent = 'Open Supplier Requests again when read access is restored.';
     }

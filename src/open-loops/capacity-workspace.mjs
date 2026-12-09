@@ -1,5 +1,6 @@
 import { normalizeLoop } from './contracts.mjs';
 import { zonedDateAtNine } from './reminder-coordinator.mjs';
+import { confirmedAppointmentEvent } from './appointment-call.mjs';
 
 const terminal = new Set(['resolved', 'cancelled']);
 const rank = Object.freeze({ critical: 0, high: 1, normal: 2, low: 3 });
@@ -8,7 +9,7 @@ const dateOf = loop => loop.dueAt ?? (loop.dueDate ? zonedDateAtNine(loop.dueDat
 const firstScheduledAt = loop => [dateOf(loop), loop.reviewAt, loop.attention?.plannedAt].filter(Boolean).sort()[0];
 const compare = (left, right) => (rank[left.attention?.importance ?? 'normal'] - rank[right.attention?.importance ?? 'normal']) || (dateOf(left) ?? '9999').localeCompare(dateOf(right) ?? '9999') || left.loopId.localeCompare(right.loopId);
 const compareScheduled = (left, right) => (firstScheduledAt(left) ?? '9999').localeCompare(firstScheduledAt(right) ?? '9999') || compare(left, right);
-const ready = loop => ['confirmed'].includes(loop.state) && !(loop.attention?.dependencies?.length);
+const ready = loop => loop.state === 'confirmed' && loop.expectedEvent !== confirmedAppointmentEvent && !(loop.attention?.dependencies?.length);
 const decisionReasons = new Set(['decision-requested', 'response-requested', 'material-change', 'evidence-conflict', 'activated-blocker']);
 
 function mandatoryGroups(mandatory, today) {
@@ -29,7 +30,7 @@ export function projectCapacityWorkspace(input, { now = new Date().toISOString()
   const today = day(now);
   const nowMs = Date.parse(now);
   if (!Number.isFinite(nowMs)) throw new TypeError('capacity projection now is invalid');
-  const visible = loops.filter(loop => !terminal.has(loop.state));
+  const visible = loops.filter(loop => !terminal.has(loop.state) && (loop.expectedEvent !== confirmedAppointmentEvent || day(loop.dueAt) >= today));
   const mandatory = visible.filter(loop => {
     const due = dateOf(loop); const review = loop.reviewAt;
     return due && day(due) <= today || review && Date.parse(review) <= nowMs || decisionReasons.has(loop.attention?.reason);
@@ -59,7 +60,7 @@ export function projectCapacityWorkspace(input, { now = new Date().toISOString()
     suggestions: Object.freeze(suggestions)
   });
   const agenda = visible.flatMap(loop => [
-    ...(dateOf(loop) ? [{ kind: 'deadline', at: dateOf(loop), loop }] : []),
+    ...(dateOf(loop) ? [{ kind: loop.expectedEvent === confirmedAppointmentEvent ? 'appointment' : 'deadline', at: dateOf(loop), loop }] : []),
     ...(loop.reviewAt ? [{ kind: 'review', at: loop.reviewAt, loop }] : []),
     ...(loop.attention?.plannedAt ? [{ kind: 'planned', at: loop.attention.plannedAt, loop }] : [])
   ]).sort((left, right) => left.at.localeCompare(right.at) || left.loop.loopId.localeCompare(right.loop.loopId));

@@ -9,6 +9,7 @@ import test from 'node:test';
 import { createSupplierOutbound, reviewSupplierOutbound } from '../src/open-loops/supplier-outbound.mjs';
 import { createScopedMailboxIntake } from '../src/open-loops/scoped-mailbox-intake.mjs';
 import { projectCapacityWorkspace } from '../src/open-loops/capacity-workspace.mjs';
+import { appointmentIntroduction } from '../src/open-loops/appointment-call.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 
 const topicId = 'fictional-supplier-topic';
@@ -259,4 +260,63 @@ for (const competing of [false, true]) test(`accepted quote ${competing ? 'prese
   assert.equal(result.decisionStatus, competing ? 'changed' : 'recorded');
   assert.equal(decision.title, competing ? 'Different decision recorded by the operator' : incoming.title);
   assert.equal(metadata.listConfirmedSupplierPurchases(topicId, () => {}).length, 1);
+}));
+
+const appointment = { requestId: 'fixture-appointment-request', type: 'Fictional maintenance visit',
+  slotFrom: '2026-10-26T00:00:00.000Z', slotTo: '2026-10-26T08:00:00.000Z', maxFeeCents: 2500, disclosures: ['Fictional customer name'] };
+const booking = { id: 'fictional-booking-41', type: appointment.type, startsAt: '2026-10-26T04:00:00.000Z', endsAt: '2026-10-26T05:00:00.000Z',
+  feeCents: 2000, currency: 'AUD', disclosures: ['Fictional customer name'] };
+
+test('an allowed simulated call recovers the original booking and creates one Planner appointment', () => fixture(async ({ metadata, topic, provider, current, create, reopen }) => {
+  const operation = approve({ ...draft, kind: 'appointment-call', expectedTopicRevision: topic.revision, appointment });
+  let calls = 0;
+  let receipt;
+  const adapter = { ...provider, callAppointment(intent, controls) {
+    controls.beforeCall();
+    assert.equal(controls.introduction, appointmentIntroduction);
+    calls += 1;
+    controls.approveBooking(booking);
+    receipt = { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider, outcome: 'appointment-booked',
+      id: 'fixture-call-receipt', version: 'fixture-v1', caseId: 'fixture-call-case', acceptedAt, booking };
+    throw new Error('Fictional call interrupted after booking');
+  }, reconcile: () => receipt };
+  assert.equal((await create(adapter).send(operation, current)).status, 'unknown');
+  assert.equal(metadata.listOpenLoops().length, 0);
+  metadata = reopen();
+  const owner = create(adapter);
+  const result = await owner.reconcile(operation, current);
+  assert.equal(result.receipt.booking.id, booking.id);
+  assert.equal(result.receipt.booking.startsAt, booking.startsAt);
+  assert.deepEqual(await owner.send(operation, current), result);
+  assert.equal(calls, 1);
+  const loops = metadata.listOpenLoops();
+  assert.equal(loops.length, 1);
+  assert.deepEqual(projectCapacityWorkspace(loops, { now: acceptedAt }).agenda.map(entry => [entry.kind, entry.at]), [['appointment', booking.startsAt]]);
+  assert.deepEqual(projectCapacityWorkspace(loops, { now: '2026-10-27T00:00:00Z' }).agenda, []);
+  assert.equal(metadata.getOpenLoopObservation(loops[0].evidenceObservationIds[0]).facts.appointmentConfirmationId, booking.id);
+}));
+
+test('voicemail and choices beyond the call grant return for review without a booking', () => fixture(async ({ metadata, topic, provider, current, create }) => {
+  const choices = [
+    { reason: 'voicemail' },
+    { reason: 'different-slot', proposal: { ...booking, startsAt: '2026-10-27T04:00:00Z', endsAt: '2026-10-27T05:00:00Z' } },
+    { reason: 'higher-fee', proposal: { ...booking, feeCents: 3000 } },
+    { reason: 'additional-disclosure', proposal: { ...booking, disclosures: ['Unapproved fictional information'] } },
+    { reason: 'different-type', proposal: { ...booking, type: 'Fictional upgrade' } }
+  ];
+  for (const [index, choice] of choices.entries()) {
+    const operation = approve({ ...draft, kind: 'appointment-call', expectedTopicRevision: topic.revision,
+      appointment: { ...appointment, requestId: `fictional-request-${index}` } }, `fictional-call-${index}`);
+    const owner = create({ ...provider, callAppointment(intent, controls) {
+      controls.beforeCall();
+      if (choice.proposal) assert.throws(() => controls.approveBooking(choice.proposal), { code: 'outbound-appointment-outside-grant' });
+      return { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider, outcome: 'needs-review',
+        dispatchKeyClosed: true, reason: choice.reason, ...(choice.reason === 'higher-fee' ? { feeCents: choice.proposal.feeCents } : {}) };
+    } });
+    const result = await owner.send(operation, current);
+    assert.equal(result.status, 'not-applied');
+    assert.equal(result.review.reason, choice.reason);
+    assert.deepEqual(await owner.reconcile(operation, current), result);
+  }
+  assert.deepEqual(metadata.listOpenLoops(), []);
 }));

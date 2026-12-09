@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { appointmentIntroduction, appointmentReview, checkedAppointmentSlot, normalizeAppointmentGrant } from './appointment-call.mjs';
 
 export const supplierOutboundKind = 'supplier-outbound.v1';
-const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created', 'quote-acceptance': 'quote-accepted' };
-const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote'];
+const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created', 'quote-acceptance': 'quote-accepted', 'appointment-call': 'appointment-booked' };
+const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote', 'appointment'];
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 function value(input, name, max, verbatim = false) {
@@ -46,6 +47,8 @@ function normalizeDraft(input) {
     draft.quote = normalizeQuote(input.quote);
     if (draft.sendBefore > draft.quote.expiresAt) fail('outbound-invalid', 'The send window must end by the quote expiry.');
   } else if (input.quote !== undefined) fail('outbound-invalid', 'Quote terms require a quote acceptance request.');
+  if (draft.kind === 'appointment-call') draft.appointment = normalizeAppointmentGrant(input.appointment);
+  else if (input.appointment !== undefined) fail('outbound-invalid', 'Appointment terms require an appointment call request.');
   if (draft.sendAfter >= draft.sendBefore || draft.reviewAt && draft.reviewAt < draft.sendAfter || /[\r\n]/u.test(draft.subject) ||
       (draft.kind === 'supplier-email' && !/^[^\s@,;<>]+@[^\s@,;<>]+$/u.test(draft.recipient))) {
     fail('outbound-invalid', 'Review one recipient, subject and valid time window.');
@@ -72,13 +75,21 @@ function checkedReceipt(intent, response) {
   if (!response || response.operationId !== intent.operationId || response.intentDigest !== intent.intentDigest || response.provider !== intent.draft.provider) return null;
   // An empty provider search is not proof of absence. A terminal refusal must seal the dispatch key.
   if (response.outcome === 'not-applied' && response.dispatchKeyClosed === true) return Object.freeze({ outcome: 'not-applied' });
+  const appointment = intent.draft.appointment;
+  if (appointment && response.outcome === 'needs-review' && response.dispatchKeyClosed === true) {
+    const review = appointmentReview(response);
+    return review ? Object.freeze({ outcome: 'not-applied', review }) : null;
+  }
   if (response.outcome !== intent.draft.allowedOutcome) return null;
   const acceptedAt = instant(response.acceptedAt, 'Provider receipt time');
   if (acceptedAt < intent.draft.sendAfter || acceptedAt >= intent.draft.sendBefore) return null;
   const quote = intent.draft.quote;
   if (quote && (response.quoteId !== quote.id || response.quoteRevision !== quote.revision || response.cents !== quote.cents || response.currency !== quote.currency)) return null;
+  const booking = appointment ? { ...checkedAppointmentSlot(appointment, response.booking), id: value(response.booking.id, 'Confirmed booking identity', 300) } : undefined;
+  if (booking && booking.startsAt < acceptedAt) return null;
   return Object.freeze({ outcome: response.outcome, id: value(response.id, 'Provider receipt', 300), version: value(response.version, 'Provider version', 300),
-    caseId: value(response.caseId, 'Supplier case', 300), acceptedAt, ...(quote ? { quoteId: quote.id, quoteRevision: quote.revision, cents: quote.cents, currency: quote.currency } : {}) });
+    caseId: value(response.caseId, 'Supplier case', 300), acceptedAt, ...(quote ? { quoteId: quote.id, quoteRevision: quote.revision, cents: quote.cents, currency: quote.currency } : {}),
+    ...(booking ? { booking: Object.freeze(booking) } : {}) });
 }
 
 async function assertQuoteCurrent(intent, provider, current) {
@@ -116,6 +127,7 @@ export function createSupplierOutbound({ metadata, provider, clock = () => new D
   return Object.freeze({
     async send(operation, authority) {
       const { intent, current } = identify(operation, authority);
+      if (intent.draft.appointment && typeof provider.callAppointment !== 'function') fail('outbound-provider-unavailable', 'This provider has no appointment calling capability.');
       if (intent.draft.quote) {
         const recorded = metadata.readSupplierOutbound(intent, current, { allowMissing: true });
         if (recorded) return recorded;
@@ -127,6 +139,16 @@ export function createSupplierOutbound({ metadata, provider, clock = () => new D
       const beforeEffect = () => metadata.assertSupplierOutbound(intent, instant(clock(), 'Current time'), current);
       return settle(intent, current, () => {
         beforeEffect();
+        if (intent.draft.appointment) return provider.callAppointment(intent, {
+          introduction: appointmentIntroduction,
+          beforeCall: beforeEffect,
+          approveBooking(proposal) {
+            beforeEffect();
+            const slot = checkedAppointmentSlot(intent.draft.appointment, proposal);
+            if (slot.startsAt <= instant(clock(), 'Current time')) fail('outbound-appointment-outside-grant', 'The offered appointment has already started.');
+            return slot;
+          }
+        });
         return provider.dispatch(intent, beforeEffect);
       });
     },

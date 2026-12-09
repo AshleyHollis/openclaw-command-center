@@ -42,7 +42,7 @@ function unavailable(feature) {
   throw new SourceServiceError('capability-unavailable', `Command Center ${feature} ${reason}.`);
 }
 
-const publicEvidenceFields = Object.freeze(['summary', 'payee', 'purpose', 'amount', 'currency', 'dueAt', 'dueDate', 'dueTimeZone', 'authorityId', 'invoiceId', 'accountId', 'eventKind', 'subjectKind', 'subjectNamespace', 'subjectId', 'requirementKind', 'requirementNamespace', 'requirementId', 'purchaseNamespace', 'purchaseId', 'stageNamespace', 'stageId', 'installationRequired', 'fulfilmentKind', 'fulfilledItemIds', 'outstandingItemIds', 'expectedAt', 'note', 'replacementPurchaseId', 'replacedItemId', 'dispositionKind', 'obligationId', 'chosenOption', 'recordedChoice', 'observedChoice', 'conflictKind', 'rationale', 'assumption', 'assessment', 'material', 'decisionId', 'status', 'paymentState', 'resolvesClarificationId', 'interpretationOf', 'provenance', 'processorVersion', 'supersedesDecisionId', 'supersededByDecisionId', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'extractionStatus', 'pageCount', 'pageEvidence']);
+const publicEvidenceFields = Object.freeze(['summary', 'payee', 'purpose', 'amount', 'currency', 'dueAt', 'dueDate', 'dueTimeZone', 'authorityId', 'invoiceId', 'accountId', 'eventKind', 'subjectKind', 'appointmentConfirmationId', 'appointmentEndsAt', 'subjectNamespace', 'subjectId', 'requirementKind', 'requirementNamespace', 'requirementId', 'purchaseNamespace', 'purchaseId', 'stageNamespace', 'stageId', 'installationRequired', 'fulfilmentKind', 'fulfilledItemIds', 'outstandingItemIds', 'expectedAt', 'note', 'replacementPurchaseId', 'replacedItemId', 'dispositionKind', 'obligationId', 'chosenOption', 'recordedChoice', 'observedChoice', 'conflictKind', 'rationale', 'assumption', 'assessment', 'material', 'decisionId', 'status', 'paymentState', 'resolvesClarificationId', 'interpretationOf', 'provenance', 'processorVersion', 'supersedesDecisionId', 'supersededByDecisionId', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'extractionStatus', 'pageCount', 'pageEvidence']);
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, canonical(item)]))
   : value;
@@ -150,6 +150,8 @@ export function createMetadataService(api, { supplierProvider } = {}) {
     return operatorId;
   };
   const supplierProviderAvailable = typeof supplierProvider?.authorize === 'function' && typeof supplierProvider?.dispatch === 'function' && typeof supplierProvider?.reconcile === 'function';
+  const canUseSupplierProvider = approval => supplierProviderAvailable && (!approval?.draft.quote || typeof supplierProvider.readQuote === 'function') &&
+    (!approval?.draft.appointment || typeof supplierProvider.callAppointment === 'function');
   function supplierContext(runtime, topicId) {
     requireOperational();
     if (!metadataService) throw new SourceServiceError('unavailable', 'Supplier request storage is unavailable.');
@@ -578,7 +580,8 @@ export function createMetadataService(api, { supplierProvider } = {}) {
     },
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
-      return { providerAvailable: supplierProviderAvailable, approval: publicApproval(metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current)) };
+      const approval = metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current);
+      return { providerAvailable: canUseSupplierProvider(approval), approval: publicApproval(approval) };
     },
     supplierOutboundPurchases(input, runtime) {
       const { metadata, current } = supplierContext(runtime, input.topicId);
@@ -588,7 +591,7 @@ export function createMetadataService(api, { supplierProvider } = {}) {
       const { principalId, topic } = supplierContext(runtime, input.input?.topicId);
       if (input.input.expectedTopicRevision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Open it again before reviewing this request.');
       const approval = reviewSupplierOutbound(input.input, { principalId, logicalOperationId: input.logicalOperationId });
-      return { providerAvailable: supplierProviderAvailable && (!approval.draft.quote || typeof supplierProvider.readQuote === 'function'), approval: publicApproval(approval) };
+      return { providerAvailable: canUseSupplierProvider(approval), approval: publicApproval(approval) };
     },
     async supplierOutboundAct(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.input?.topicId);

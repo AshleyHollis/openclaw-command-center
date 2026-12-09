@@ -1,5 +1,6 @@
 import { normalizeLoop } from './contracts.mjs';
 import { zonedDateAtNine } from './reminder-coordinator.mjs';
+import { confirmedAppointmentEvent } from './appointment-call.mjs';
 
 const terminal = new Set(['resolved', 'cancelled']);
 
@@ -44,6 +45,7 @@ export function projectQuietAttention(input, { now = new Date().toISOString(), l
   const actionable = reason !== undefined && actions.length > 0 && !historicalOnly;
   if (actionable) return Object.freeze({ group: 'attention', reason, whyNow: explain(loop, reason), actions, loop });
   if (dueMs !== undefined && dueMs >= nowMs) return Object.freeze({ group: 'coming-up', dueAt: acceptedDueAt, loop });
+  if (loop.expectedEvent === confirmedAppointmentEvent) return Object.freeze({ group: 'terminal', loop });
   return Object.freeze({ group: loop.state === 'uncertain' ? 'reconciliation' : 'waiting', loop });
 }
 
