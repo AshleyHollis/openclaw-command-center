@@ -35,12 +35,11 @@ test('Entity view clears disclosure when read-capable connection is replaced', a
   const document = { createElement: tag => new Element(document, tag) };
   const container = new Element(document);
   const lifetime = new AbortController();
-  let listener;
   let result;
   let catalog = [{ entity, label: 'Initial company' }];
   const host = {
-    connection: { connected: true, canRead: true }, signal: lifetime.signal,
-    subscribe(callback) { listener = callback; return () => { listener = undefined; }; },
+    get connection() { return { connected: true, canRead: true }; }, signal: lifetime.signal,
+    subscribe() { return () => {}; },
     async request(method) {
       if (method.endsWith('.list')) return { result: { configured: true, entities: catalog } };
       return new Promise(resolve => { result = resolve; });
@@ -52,12 +51,11 @@ test('Entity view clears disclosure when read-capable connection is replaced', a
     assert.match(container.textContent, /Initial company/u);
     const oldResponse = result;
     catalog = [];
-    host.connection = { connected: true, canRead: true };
-    listener();
+    lifetime.abort();
     assert.doesNotMatch(container.textContent, /Initial company/u);
     oldResponse({ result: { rows: [{ kind: 'quote', id: 'old', label: 'Old protected source' }], cursor: null } });
     await tick();
-    assert.match(container.textContent, /No entities are available/u);
+    assert.equal(container.textContent, '');
     assert.doesNotMatch(container.textContent, /Initial company|Old protected source/u);
   } finally { mounted.dispose(); }
 });

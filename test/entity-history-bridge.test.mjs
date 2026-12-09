@@ -48,10 +48,11 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     assert.equal(params.agentId, 'main');
     nativeCalls.push(params.actionId);
     if (params.actionId === 'status') return { ok: true, result: { vault: 'vault', agent: 'main', scope: 'private', store: 'ready', snapshot: version } };
+    if (params.actionId === 'evidence_read') return { ok: true, result: { text, range: { startLine: 1, endLine: 1 } } };
     assert.equal(params.actionId, 'record');
     if (revokeOnRecord) authority = false;
     if (changeSnapshotOnRecord) version = 'version-2';
-    return { ok: true, result: { record: { id: 'claim', hash: binding.recordHash }, evidence: [{ sha256: digest(text), start_line: 1, end_line: 1 }] } };
+    return { ok: true, result: { record: { id: 'claim', hash: binding.recordHash }, evidence: [{ path: 'retained/fixture', sha256: digest(text), start_line: 1, end_line: 1 }] } };
   });
   const call = async (method, params) => {
     let reply;
@@ -86,4 +87,30 @@ test('configured catalog and gateway reader recheck exact evidence and independe
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('native retained original never falls back to a different path or Topic', async () => {
+  const { readBoundEntityHistory } = await import('../src/sources/entity-history.mjs');
+  const entity = { kind: 'company', agentId: 'main', vaultId: 'vault', recordId: 'fixture-company' };
+  const binding = { entity, id: 'approved', label: 'Fictional retained note', kind: 'note', date: null,
+    recordId: 'fixture-claim', recordHash: digest('approved'), sourceKind: 'knowledge',
+    evidencePath: 'retained/fixture', evidenceSha256: digest('full original'), startLine: 9, endLine: 9 };
+  let path = binding.evidencePath;
+  let checked = 0;
+  const read = () => readBoundEntityHistory({
+    input: { entity, originalId: binding.id }, assertCurrent() {}, loadBindings: () => [binding],
+    readKnowledge: () => ({ agentId: entity.agentId, vaultId: entity.vaultId, record: { id: binding.recordId, hash: binding.recordHash },
+      evidence: [{ path, sha256: binding.evidenceSha256, start_line: 9, end_line: 9 }] }),
+    readRetainedEvidence: evidence => {
+      assert.equal(evidence.path, binding.evidencePath);
+      assert.equal(evidence.sha256, binding.evidenceSha256);
+      return { text: 'Selected line', range: { startLine: 9, endLine: 9 } };
+    },
+    async assertKnowledgeCurrent() { checked++; },
+    prepareOriginal() { assert.fail('Retained evidence does not grant Topic access'); }
+  });
+  assert.deepEqual(await read(), { schemaVersion: 1, text: 'Selected line', startLine: 9, endLine: 9 });
+  assert.equal(checked, 1);
+  path = 'retained/other';
+  await assert.rejects(read, { code: 'not-found' });
 });

@@ -18,9 +18,9 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
     });
   }
 
-  async function readEntry(input, entry, { assertCurrent, readKnowledge, assertKnowledgeCurrent }, retainCatalogVisibility = false) {
+  async function readEntry(input, entry, { assertCurrent, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence }, retainCatalogVisibility = false) {
     return readBoundEntityHistory({
-      input, assertCurrent, readKnowledge, assertKnowledgeCurrent, prepareOriginal, retainCatalogVisibility,
+      input, assertCurrent, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, retainCatalogVisibility,
       loadBindings: () => entry?.bindings ?? [],
       listRelatedWork: visible => entry ? relatedWork(entry, visible) : []
     });
@@ -36,7 +36,6 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
           checks.push({ entry, visibility });
           assertCurrent();
         }
-        for (const { visibility } of checks) await visibility.verifyOriginals();
         await assertKnowledgeCurrent?.();
         assertCurrent();
         const entities = checks.filter(({ visibility }) => visibility.isVisible())

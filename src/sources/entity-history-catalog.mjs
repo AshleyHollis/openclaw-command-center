@@ -20,6 +20,7 @@ function parseCatalog(bytes) {
   if (!closed(file, ['schemaVersion', 'entries']) || file.schemaVersion !== 1
       || !Array.isArray(file.entries) || file.entries.length > 8) throw unavailable();
   const catalog = new Map();
+  let scope;
   for (const entry of file.entries) {
     if (!closed(entry, ['entity', 'label', 'bindings', 'relatedWork', 'claimPurpose'])
         || !validEntity(entry.entity) || !text(entry.label, 200)
@@ -27,11 +28,14 @@ function parseCatalog(bytes) {
         || !Array.isArray(entry.relatedWork) || entry.relatedWork.length > 12
         || (entry.claimPurpose !== undefined && !text(entry.claimPurpose, 200))) throw unavailable();
     if (entry.bindings.some(binding => !closed(binding, ['id', 'topicId', 'referenceId', 'path', 'kind',
-      'date', 'label', 'sourceKind', 'sessionKey', 'sessionId', 'entryId', 'recordId', 'recordHash', 'evidenceSha256', 'startLine', 'endLine', 'claim']))) throw unavailable();
+      'date', 'label', 'sourceKind', 'evidencePath', 'recordId', 'recordHash', 'evidenceSha256', 'startLine', 'endLine', 'claim', 'aliases', 'relationships']))) throw unavailable();
     const bindingIds = new Set(entry.bindings.map(binding => binding.id));
     if (entry.relatedWork.some(work => !closed(work, ['bindingId', 'loopId', 'stableSubjectId'])
         || !bindingIds.has(work.bindingId) || !text(work.loopId) || !text(work.stableSubjectId))
         || new Set(entry.relatedWork.map(work => work.loopId)).size !== entry.relatedWork.length) throw unavailable();
+    const nextScope = JSON.stringify([entry.entity.agentId, entry.entity.vaultId]);
+    if (scope !== undefined && nextScope !== scope) throw unavailable();
+    scope = nextScope;
     const key = entityKey(entry.entity);
     if (catalog.has(key)) throw unavailable();
     catalog.set(key, { ...entry, bindings: entry.bindings.map(binding => ({ ...binding, entity: entry.entity })) });

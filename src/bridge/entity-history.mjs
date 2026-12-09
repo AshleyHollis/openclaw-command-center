@@ -18,7 +18,7 @@ function boundedParams(params, list) {
 }
 
 function knowledgeReader(request, assertCurrent) {
-  const scopes = new Map();
+  let scope;
   async function action(agentId, actionId, payload) {
     assertCurrent();
     try {
@@ -38,19 +38,20 @@ function knowledgeReader(request, assertCurrent) {
 
   return {
     async readKnowledge({ agentId, vaultId, recordId }) {
-      if (!scopes.has(agentId)) scopes.set(agentId, await snapshot(agentId));
-      const before = scopes.get(agentId);
-      if (before?.vault !== vaultId) return null;
+      scope ??= { agentId, status: await snapshot(agentId) };
+      if (scope.agentId !== agentId || scope.status?.vault !== vaultId) return null;
       const value = await action(agentId, 'record', { id: recordId, includeEvidence: true });
       return value ? { agentId, vaultId, record: value.record, evidence: value.evidence } : null;
     },
+    async readRetainedEvidence({ agentId, vaultId, recordId, path, sha256, startLine, endLine }) {
+      if (scope?.agentId !== agentId || scope.status?.vault !== vaultId) return null;
+      return action(agentId, 'evidence_read', { id: recordId, path, sha256, startLine, endLine });
+    },
     async assertKnowledgeCurrent() {
-      for (const [agentId, before] of scopes) {
-        if (!before) continue;
-        const after = await snapshot(agentId);
-        if (after?.vault !== before.vault || after.snapshot !== before.snapshot) {
-          throw sourceError('conflict', 'Knowledge changed during Entity history read. Refresh to continue.');
-        }
+      if (!scope?.status) return;
+      const after = await snapshot(scope.agentId);
+      if (after?.vault !== scope.status.vault || after.snapshot !== scope.status.snapshot) {
+        throw sourceError('conflict', 'Knowledge changed during Entity history read. Refresh to continue.');
       }
     }
   };
