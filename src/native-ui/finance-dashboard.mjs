@@ -22,7 +22,7 @@ function forecastDifference(expected, scenario) {
 }
 
 /** Mount a Finance view from an already authorized report. Scenario controls are local. */
-export function mountFinanceDashboard(container, report, { openSource }) {
+export function mountFinanceDashboard(container, report, { openSource, embedded = false }) {
   const document = container.ownerDocument;
   const events = new AbortController();
   const listen = (node, type, callback) => node.addEventListener(type, callback, { signal: events.signal });
@@ -89,7 +89,10 @@ export function mountFinanceDashboard(container, report, { openSource }) {
   if (report.spending.status === 'needs-classification') {
     spending.append(element('p', `${report.spending.unclassifiedCount} unclassified transactions are excluded from this comparison.`));
   }
-  if (report.spending.status === 'partial') spending.append(element('p', 'One or more accounts have incomplete coverage for these dates.'));
+  if (report.spending.status === 'partial') {
+    const missing = report.spending.periods.filter(period => period.covered === false).map(period => `${period.from} to ${period.through}`);
+    spending.append(element('p', `Statement coverage is incomplete for ${missing.join(', ')}.`));
+  }
   if (report.spending.status === 'conflict') spending.append(element('p', 'The exports disagree about a transaction. Review the sources before comparing spending.'));
   spending.append(categoryList, sourceList);
   if (categories.length) showCategory(categories[0]);
@@ -97,9 +100,9 @@ export function mountFinanceDashboard(container, report, { openSource }) {
 
   const forecast = element('section');
   const forecastHeading = element('h2', 'Savings forecast');
-  const goal = element('p', `${report.goal.name} · ${money(report.goal.savedCents)} of ${money(report.goal.targetCents)} saved`);
-  const expected = savingsDuration(report.goal);
-  const baseline = element('p', `Expected: ${describeDuration(expected)}`);
+  const goal = element('p', report.goal ? `${report.goal.name} · ${money(report.goal.savedCents)} of ${money(report.goal.targetCents)} saved` : 'Enter a savings goal to estimate a funding date.');
+  const expected = report.goal ? savingsDuration(report.goal) : null;
+  const baseline = report.goal ? element('p', `Expected: ${describeDuration(expected)}`) : null;
   const scenario = element('p');
   scenario.setAttribute('role', 'status');
   const opportunities = element('fieldset');
@@ -107,6 +110,7 @@ export function mountFinanceDashboard(container, report, { openSource }) {
   const controls = [];
   function updateScenario() {
     const savings = controls.reduce((sum, { input, monthlyCents }) => sum + (input.checked ? monthlyCents : 0), 0);
+    if (!report.goal) { scenario.textContent = `${money(savings)} freed up per month`; return; }
     const duration = savingsDuration(report.goal, savings);
     const difference = forecastDifference(expected, duration);
     scenario.textContent = [`What-if: ${describeDuration(duration)}`, difference, `${money(savings)} freed up per month`].filter(Boolean).join(' · ');
@@ -139,10 +143,13 @@ export function mountFinanceDashboard(container, report, { openSource }) {
       }
     }
   }
-  forecast.append(forecastHeading, goal, baseline, opportunities, scenario);
+  forecast.append(forecastHeading, goal);
+  if (baseline) forecast.append(baseline);
+  forecast.append(opportunities, scenario);
   updateScenario();
   grid.append(spending, forecast);
-  page.append(heading, coverage, grid);
+  if (!embedded) page.append(heading);
+  page.append(coverage, grid);
   container.replaceChildren(page);
 
   return { dispose() { events.abort(); page.remove(); } };

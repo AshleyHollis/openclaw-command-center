@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { chromium } from 'playwright';
-import { parseFinanceCsv } from '../src/dashboard/finance-csv.mjs';
-import { compareFinanceSpending } from '../src/dashboard/finance-spending.mjs';
+import { parseFinanceCsv } from '../src/native-ui/finance-csv.mjs';
+import { compareFinanceSpending } from '../src/native-ui/finance-spending.mjs';
 import { savingsDuration } from '../src/native-ui/finance-dashboard.mjs';
 
 const accountId = 'fictional-account';

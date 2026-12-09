@@ -30,28 +30,29 @@ const manifest = {
 };
 await writeFile(path.join(plugin, 'openclaw.plugin.json'), JSON.stringify(manifest));
 await writeFile(path.join(plugin, 'package.json'), JSON.stringify({ name:'fictional-finances', version:'0.0.1', type:'module', openclaw:{extensions:['./server.mjs']} }));
-await writeFile(path.join(plugin, 'server.mjs'), "export default { id: 'fictional-finances', register() {} };\n");
-await Promise.all(['finance-dashboard.mjs','finance-dashboard.css'].map(name =>
-  copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name.replace('.mjs', '.js')))));
-await Promise.all(['finance-csv.mjs', 'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs'].map(name =>
-  copyFile(path.join(repo, 'dist', 'dashboard', name), path.join(assets, name))));
+await writeFile(path.join(plugin, 'server.mjs'), `
+export default { id: 'fictional-finances', register(api) {
+  api.registerGatewayMethod('command-center.v1.topics.get', ({ params, respond }) => {
+    const topic = params.topicId === 'fictional-topic' ? { topicId: 'fictional-topic', name: 'Fictional Topic', lifecycle: 'active' } : null;
+    respond(true, { topic });
+  }, { scope: 'operator.read' });
+} };
+`);
+await Promise.all([
+  'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-csv.mjs',
+  'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs'
+].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
-import { mountFinanceDashboard } from './finance-dashboard.js';
-import { loadFinanceSpending } from './finance-knowledge-source.mjs';
-const report = {
-  coverage: 'Fictional export through 20 October.',
-  goal: { name: 'Workshop upgrade', savedCents: 180000, targetCents: 600000, monthlyCents: 42000 }
-};
+import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
 export default { id: 'fictional-finances', activate(host) {
-  const removePage = host.ui.registerPage({ id: 'finances', label: 'Fictional Finances', mount(container, context) {
+  const removeFinances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: mountLinkedFinanceTopicPage });
+  const removeTopic = host.ui.registerPage({ id: 'topic', label: 'Fictional Topic', mount(container, context) {
     const doc = container.ownerDocument;
     const title = doc.createElement('h1');
-    title.textContent = 'Fictional Finances Topic';
-    const status = doc.createElement('p');
-    status.setAttribute('role', 'status');
-    status.dataset.financeLoadStatus = '';
-    const load = doc.createElement('button');
-    load.textContent = 'Read selected Knowledge export';
+    title.textContent = 'Fictional Topic';
+    const open = doc.createElement('button');
+    open.textContent = 'Open Finances';
+    open.onclick = () => context.host.navigation.openPage({ id: 'finances', params: { topicId: 'fictional-topic' } });
     const read = async (actionId, payload) => {
       context.signal.throwIfAborted();
       const response = await context.host.request('plugins.sessionAction', { pluginId: 'knowledge', actionId, payload });
@@ -81,31 +82,10 @@ export default { id: 'fictional-finances', activate(host) {
       if (saved.state !== 'published') throw new Error('Knowledge did not publish the fictional record');
       return { id: saved.id, path: attachment.evidence.path, sha256: attachment.evidence.sha256 };
     };
-    let view;
-    load.onclick = async () => {
-      load.disabled = true;
-      status.textContent = '';
-      try {
-        const spending = await loadFinanceSpending({
-          month: '2026-10', through: '2026-10-20',
-          sources: [{ locator: window.financeFixtureSelection, accounts: [{ accountId: 'fictional-account', coverage: [{ from: '2026-07-01', through: '2026-10-20' }] }] }],
-          signal: context.signal, readAttachment: input => read('attachment', input)
-        });
-        view = mountFinanceDashboard(container, { ...report, spending, opportunities: spending.recurring }, { openSource(reference) {
-          const result = doc.createElement('p');
-          result.textContent = reference.export.id + ' / record ' + reference.record;
-          container.append(result);
-        } });
-      } catch (error) {
-        status.textContent = error.message;
-        load.disabled = false;
-      }
-    };
-    container.replaceChildren(title, load, status);
-    return { dispose() { view?.dispose(); delete window.financeFixtureSeed; } };
+    container.replaceChildren(title, open);
+    return { dispose() { delete window.financeFixtureSeed; } };
   } });
-  const removeNav = host.ui.registerNavigation({ id: 'finances', label: 'Fictional Finances', page: { id: 'finances' } });
-  return () => { removeNav(); removePage(); };
+  return () => { removeTopic(); removeFinances(); };
 } };
 `);
 const socket = createServer();
@@ -168,20 +148,21 @@ try {
   }
   if (!ready) throw new Error('Isolated Gateway did not serve the Control UI');
   browser = await chromium.launch();
-  const page = await browser.newPage();
-  await page.route('**/*', route => {
+  const browserContext = await browser.newContext({ reducedMotion: 'reduce' });
+  await browserContext.route('**/*', route => {
     const requestUrl = new URL(route.request().url());
     return requestUrl.origin === origin || requestUrl.protocol === 'data:' ? route.continue() : route.abort();
   });
-  await page.routeWebSocket(/.*/u, socket => {
+  await browserContext.routeWebSocket(/.*/u, socket => {
     if (socket.url().startsWith(`ws://127.0.0.1:${port}/`)) socket.connectToServer();
     else socket.close();
   });
-  const route = new URL('/plugin?plugin=fictional-finances&id=finances', origin);
+  const page = await browserContext.newPage();
+  const route = new URL('/plugin?plugin=fictional-finances&id=topic', origin);
   route.hash = new URLSearchParams([['token', credential]]).toString();
   await page.goto(route.href);
   try {
-    await page.getByRole('heading',{ name: 'Fictional Finances Topic', exact: true }).waitFor({ timeout: 15000 });
+    await page.getByRole('heading',{ name: 'Fictional Topic', exact: true }).waitFor({ timeout: 15000 });
   } catch {
     const body = (await page.locator('body').innerText()).replaceAll(credential, '[redacted]').slice(0, 2600);
     throw new Error('Native Finance mount did not appear: ' + body);
@@ -197,30 +178,45 @@ try {
   for (let offset = 0; offset < exportBytes.length; offset += 32_768) {
     parts.push({ offset, bytes: exportBytes.subarray(offset, offset + 32_768).toString('base64') });
   }
-  const selection = await page.evaluate(async chunks => {
-    window.financeFixtureSelection = await window.financeFixtureSeed(chunks);
-    return window.financeFixtureSelection;
-  }, parts);
+  const selection = await page.evaluate(chunks => window.financeFixtureSeed(chunks), parts);
   if (seedModelCalls !== 1) throw new Error('Expected one fixture model call to provision Knowledge');
-  const selectExport = page.getByRole('button', { name: 'Read selected Knowledge export' });
-  const finance = page.getByRole('heading', { name: 'Finances', exact: true });
-  const failure = page.locator('[data-finance-load-status]').filter({ hasText: /\S/u });
-  await page.evaluate(() => { window.financeFixtureSelection = { ...window.financeFixtureSelection, sha256: '0'.repeat(64) }; });
-  await selectExport.click();
-  await failure.waitFor({ timeout: 15_000 });
-  if (await finance.count() || !/attachment unavailable|attachment changed/i.test(await failure.textContent())) {
-    throw new Error('Knowledge did not reject the incorrect attachment digest');
-  }
-  await page.evaluate(source => { window.financeFixtureSelection = source; }, selection);
-  await selectExport.click();
-  try { await finance.waitFor({ timeout: 15_000 }); }
-  catch { throw new Error('Selected export did not load: ' + (await failure.allTextContents()).join(' ')); }
+  await page.getByRole('button', { name: 'Open Finances' }).click();
+  try { await page.getByRole('heading', { name: 'Finances · Fictional Topic', exact: true }).waitFor({ timeout: 15_000 }); }
+  catch { throw new Error('Finances Topic did not open: ' + (await page.locator('body').innerText()).slice(0, 1600)); }
+  await page.getByLabel('Knowledge record ID or link').fill(selection.id);
+  await page.getByRole('button', { name: 'Find CSV attachments' }).click();
+  try { await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor({ timeout: 15_000 }); }
+  catch { throw new Error('Knowledge picker did not find the CSV: ' + (await page.locator('[data-finance-source-status]').textContent())); }
+  await page.getByRole('button', { name: 'Read selected CSV' }).click();
+  await page.getByLabel('fictional-account statement from').fill('2026-07-01');
+  await page.getByLabel('fictional-account statement through').fill('2026-10-20');
+  await page.getByRole('button', { name: 'Add statement' }).click();
   await page.getByRole('button', { name: /Household.*41\.00/ }).waitFor();
-  await page.getByRole('checkbox',{ name: /Example Music/ }).check();
+  await page.getByLabel('Savings goal', { exact: true }).fill('Workshop upgrade');
+  await page.getByLabel('Target amount (AUD)').fill('6000');
+  await page.getByLabel('Saved so far (AUD)').fill('1800');
+  await page.getByLabel('Expected monthly saving (AUD)').fill('420');
+  await page.getByRole('checkbox', { name: /Example Music/ }).check();
   const status = await page.getByRole('status').allTextContents();
   if (!status.some(line => line.includes('What-if: 9.3 months'))) throw new Error('Forecast did not update in installed Control UI');
-  await page.getByRole('button',{ name:'Open source for Example Supply Co' }).click();
-  await page.getByText(selection.id + ' / record 1',{ exact:true }).waitFor();
+  await page.getByRole('button', { name: 'Open source for Example Supply Co' }).click();
+  const link = page.getByRole('link', { name: 'Open Knowledge source record for CSV row 1' });
+  const source = new URL(await link.getAttribute('href'));
+  if (source.origin !== origin || source.searchParams.get('p.record') !== selection.id || !(await link.evaluate(node => node === document.activeElement))) {
+    throw new Error('Finance did not open the exact source link from the selected row');
+  }
+  const opened = browserContext.waitForEvent('page');
+  await link.click();
+  const knowledge = await opened;
+  await knowledge.getByRole('heading', { name: 'Fictional transaction export', exact: true }).waitFor({ timeout: 15_000 });
+  await knowledge.close();
+  if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) await page.locator('.cc-finance-topic').screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT, animations: 'disabled' });
+  if (process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.cc-finance-topic').screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, animations: 'disabled' });
+  }
+  await page.getByRole('button', { name: 'Back to Topic' }).click();
+  await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
   console.log('Stock OpenClaw Control UI read a published Knowledge CSV, compared spending, and ran the what-if and source handoff.');
 } catch (error) {
   console.error(String(error.message).replaceAll(credential, '[redacted]'));

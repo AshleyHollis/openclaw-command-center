@@ -149,6 +149,17 @@ async function fixture(run, options = {}) {
   }
 }
 
+test('Finances opens and returns to the exact Topic under current read access', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'Open Finances', exact: true }).click();
+  await page.getByRole('heading', { name: 'Finances · Fictional project', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Back to Topic', exact: true }).click();
+  await page.getByRole('heading', { name: 'Fictional project', exact: true }).waitFor();
+  assert.ok((await page.evaluate(() => window.requests.filter(item => item.method.endsWith('topics.get')))).every(item => item.params.topicId === '11111111-1111-4111-8111-111111111111'));
+  await page.evaluate(() => { window.setConnection({ canRead: false }); window.navigate('finances'); });
+  await page.getByText('Open Finances from an accessible Topic.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Find CSV attachments' }).count(), 0);
+}, { start: 'topic' }));
+
 test('Imported History Previous returns to the actual prior byte-limited page', { timeout: 30000 }, () => fixture(async page => {
   await page.evaluate(() => window.openHistory('a'.repeat(64)));
   await page.getByText('Messages 1–10 of 30.', { exact: true }).waitFor();
@@ -418,7 +429,7 @@ for (const mismatch of ['Id', 'Reference']) test(`an acknowledgement with the wr
 
 test('default native activation exposes existing Topics and quiet Attention without Topic provisioning', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View Notes for Fictional project' }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.registeredPages), ['topics', 'topic', 'histories', 'attention', 'planner']);
+  assert.deepEqual(await page.evaluate(() => window.registeredPages), ['topics', 'topic', 'finances', 'histories', 'attention', 'planner']);
   assert.equal(await page.locator('form').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Create Topic', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Refresh Topics' }).focus(); await page.keyboard.press('Enter');

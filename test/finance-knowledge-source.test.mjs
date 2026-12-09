@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { loadFinanceSpending, readFinanceKnowledgeSource } from '../src/dashboard/finance-knowledge-source.mjs';
-import { inferFinanceRecurringCharges } from '../src/dashboard/finance-recurring.mjs';
+import { loadFinanceSpending, readFinanceKnowledgeSource } from '../src/native-ui/finance-knowledge-source.mjs';
+import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
 
 const amountLine = (index) => `example-${index},2026-09-03,fictional-account,-12.34,Café Example,expense\n`;
 const exportBytes = Buffer.from('transaction_id,date,account,amount,description,kind\n' + Array.from({ length: 1800 }, (_, index) => amountLine(index)).join(''));

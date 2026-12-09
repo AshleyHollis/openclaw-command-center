@@ -45,11 +45,21 @@ export async function readFinanceKnowledgeSource({ locator, readAttachment, sign
 
 /** Combine declared statement windows for the selected exports. File rows never establish coverage. */
 export async function loadFinanceSpending({ month, through, sources, readAttachment, signal }) {
+  const loaded = [];
+  for (const { locator, accounts } of sources) {
+    const records = await readFinanceKnowledgeSource({ locator, readAttachment, signal });
+    loaded.push({ accounts, records });
+  }
+  signal?.throwIfAborted();
+  return projectFinanceSpending({ month, through, sources: loaded });
+}
+
+/** Recalculate a report from selected, verified originals without fetching again. */
+export function projectFinanceSpending({ month, through, sources }) {
   const accountWindows = new Map();
   const transactions = [];
-  for (const { locator, accounts } of sources) {
+  for (const { accounts, records } of sources) {
     const selectedAccounts = new Set(accounts.map(entry => entry.accountId));
-    const records = await readFinanceKnowledgeSource({ locator, readAttachment, signal });
     if (records.some(record => !selectedAccounts.has(record.accountId))) {
       throw new Error('A transaction belongs to an account outside the selected statement coverage');
     }
@@ -60,7 +70,6 @@ export async function loadFinanceSpending({ month, through, sources, readAttachm
       for (const interval of coverage) intervals.push(interval);
     }
   }
-  signal?.throwIfAborted();
   const accounts = Array.from(accountWindows, ([accountId, coverage]) => ({ accountId, coverage }));
   const spending = compareFinanceSpending({ month, through, accounts, transactions });
   const usableCoverage = spending.status === 'ready' || spending.status === 'needs-classification';
