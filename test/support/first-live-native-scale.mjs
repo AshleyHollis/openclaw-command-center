@@ -168,19 +168,28 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(firstCatalog.nextOffset, 50);
   onProgress('notes-next-click');
   started = now();
-  await ready(async () => await content.evaluate(node => {
-    const next = [...node.getRootNode().querySelectorAll('nav[aria-label="Root file pages"] button')]
-      .find(button => button.textContent === 'Next files' && !button.disabled);
-    if (!next) return false;
-    next.click();
-    return true;
-  }));
-  await ready(async () => observed().notePages?.get(50)?.value?.offset === 50);
-  await ready(async () => await content.evaluate(node => {
-    const pager = node.getRootNode().querySelector('nav[aria-label="Root file pages"]');
-    const range = pager?.querySelector('[role="status"]')?.textContent?.match(/^Files 51–100 of (\d+)\.$/u);
-    return Number(range?.[1]) >= 100;
-  }));
+  const pager = nativePage.getByRole('navigation', { name: 'Root file pages', exact: true });
+  const next = pager.getByRole('button', { name: 'Next files', exact: true });
+  // Readiness polls may run more than once. Activate the measured action
+  // exactly once so a valid third page cannot mask the intended transition.
+  try {
+    await next.click({ timeout: 20_000 });
+    onProgress('notes-next-dispatched');
+    await waitForConsecutiveReadiness(async () => observed().notePages?.get(50)?.value?.offset === 50,
+      host.earlyExit, { deadlineMs: 20_000, delayMs: 100, signal });
+    onProgress('notes-second-catalog-observed');
+    await pager.getByRole('status').filter({ hasText: /^Files 51–100 of \d+\.$/u }).waitFor({ timeout: 20_000 });
+  } catch (cause) {
+    const rootPager = await pager.evaluateAll(navs => navs.slice(0, 2).map(nav => ({
+      visible: nav.getClientRects().length > 0,
+      range: nav.querySelector('[role="status"]')?.textContent?.match(/^Files \d+–\d+ of \d+\.$/u)?.[0],
+      nextDisabled: nav.querySelector('button:last-child')?.disabled
+    }))).catch(() => []);
+    const catalogueOffsets = [...(observed().notePages?.keys() ?? [])].slice(-5);
+    throw new Error('The measured Notes page transition did not reach files 51–100: ' + JSON.stringify({
+      rootPager, catalogueOffsets, secondPageRead: observed().notePages?.has(50) ?? false
+    }), { cause });
+  }
   onProgress('notes-next-rendered');
   observations.noteNextPageMs = now() - started;
   assertNotePage(observed().notePages.get(50).value, 50);

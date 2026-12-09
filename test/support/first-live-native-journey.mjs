@@ -1001,6 +1001,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let browserChatSend;
       let browserChatAcknowledgement;
       const scaleResponses = { notePages: new Map(), rosters: [], rosterOverflow: false };
+      const scaleNoteTraceOffsets = new Set([0, 50, 100, 2_500, 4_950]);
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
       const messageText = 'Fictional native Conversation message for exact Session readback.';
       const attachmentMessageText = 'File this fictional native attachment into the exact Topic Documents folder.';
@@ -1024,6 +1025,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           if (message?.type === 'req' && (['command-center.v1.topics.list', 'command-center.v1.topics.get', 'command-center.v1.notes.read', 'command-center.v1.sessions.resolve-native', ...(scale ? ['command-center.v1.notes.browse', 'command-center.v1.sessions.browse', 'command-center.v1.sessions.create'] : [])].includes(message.method) && message.params?.schemaVersion === 1 || message.method === 'sessions.list') && requests.size < 32) {
             requests.set(message.id, { method: message.method, params: message.params });
             if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(message.method)) progress(`browser-rpc-request:${message.method}`);
+            if (scale && message.method === 'command-center.v1.notes.browse' && scaleNoteTraceOffsets.has(message.params.offset)) {
+              progress(`browser-note-catalog-request:${message.params.offset}`);
+            }
           }
           if (message?.type === 'req' && message.method === 'chat.send' && [messageText, attachmentMessageText].includes(message.params?.message)) {
             browserChatSend = message;
@@ -1036,6 +1040,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           if (browserChatSend?.id === message.id) browserChatAcknowledgement = message;
           const request = requests.get(message.id);
           requests.delete(message.id);
+          if (scale && request?.method === 'command-center.v1.notes.browse' && scaleNoteTraceOffsets.has(request.params.offset)) {
+            progress(`browser-note-catalog-${message.ok === true ? 'response' : 'refused'}:${request.params.offset}`);
+          }
           if (!request || message.ok !== true) return;
           if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(request.method)) progress(`browser-rpc-response:${request.method}`);
           const value = message.payload?.result ?? message.payload;
