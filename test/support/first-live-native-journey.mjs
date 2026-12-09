@@ -1555,14 +1555,24 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       if (phoneTopic) {
         await retainNativeJourneyStage('phone-chat-draft');
         const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
+        const closeMobileFiles = chatPane.locator('.chat-mobile-host:not([hidden]) .chat-mobile-host__header')
+          .getByRole('button', { name: 'Close', exact: true });
+        const revealComposer = async () => {
+          await composer.or(closeMobileFiles).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
+          if (await closeMobileFiles.isVisible()) await closeMobileFiles.click({ timeout: 10_000 });
+          await composer.waitFor({ timeout: 15_000 });
+        };
         const draft = 'Fictional unsent phone Conversation draft.';
         const documentOwner = await page.evaluate(() => performance.timeOrigin);
+        await revealComposer();
+        await retainNativeJourneyStage('phone-enter-chat-draft');
         await composer.fill(draft, { timeout: 15_000 });
         await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 });
         const phoneTopicHeading = nativePage.getByRole('heading', { name: fixture.name, exact: true });
         await phoneTopicHeading.waitFor({ timeout: 15_000 });
         await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter', { timeout: 15_000 });
-        await composer.waitFor({ state: 'visible', timeout: 15_000 });
+        await retainNativeJourneyStage('phone-return-chat-draft');
+        await revealComposer();
         assert.equal(await chatPane.evaluate(pane => pane.sessionKey), fixture.sessionKey);
         assert.equal(await composer.inputValue(), draft);
         assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner);
