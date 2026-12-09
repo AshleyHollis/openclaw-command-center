@@ -352,7 +352,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const authenticatedOperatorId = typeof principal === 'string' && principal.trim() !== '' ? principal : null;
         const operatorMutation = method === 'command-center.v1.attention.act' || method.startsWith('command-center.v1.open-loops.') && WRITE_METHODS.includes(method);
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
-        const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') ? authenticatedOperatorId : null;
+        const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') || intakeResumeMethods.has(method) ? authenticatedOperatorId : null;
         let runtime = {};
         if (CHAT_CAPTURE_METHODS.includes(method)) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });

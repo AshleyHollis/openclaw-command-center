@@ -514,3 +514,30 @@ test('assignment bridge keeps transport request IDs internal and retains the exa
   assert.deepEqual(result, { schemaVersion: 1, status: 'applied', logicalOperationId, topicId: params.topicId, referenceId: 'conversation-assignment:fictional', sessionKey: params.sessionKey, sessionId: params.expectedSessionId, topicRevision: 5 });
   await assert.rejects(() => invokeBridgeMethod({ sessionsAssignTopic: async (input) => ({ schemaVersion: 1, status: 'applied', logicalOperationId: input.logicalOperationId, sessionKey: input.sessionKey, sessionId: input.expectedSessionId, topicRevision: 5 }) }, 'command-center.v1.sessions.assign-topic', params, 'gateway-frame-2'), /omitted required result field topicId/i);
 });
+
+test('Intake assignment and reconciliation forward the same authenticated operator to their owner', async () => {
+  const handlers = new Map();
+  const received = [];
+  const inspect = (input, runtime) => {
+    runtime.intakeResumeAuthority.assertCurrent();
+    received.push([input.authenticatedOperatorId, runtime.intakeResumeAuthority.principalId]);
+    return { schemaVersion: 1, status: 'unknown' };
+  };
+  registerBridgeMethods({ registerGatewayMethod(method, handler) { handlers.set(method, handler); } }, {
+    intakeResumeApply: inspect, intakeResumeReconcile: inspect
+  });
+  const client = { connId: 'fictional-intake-connection', authenticatedUserProfile: { profileId: 'fictional-intake-operator' },
+    connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
+  const context = { authenticated: true, getClientConnIds: matches => new Set(matches(client) ? [client.connId] : []) };
+  const params = { schemaVersion: 1, sourceExternalId: 'fictional-email', sourceVersion: 'v1', outcomeId: 'reply',
+    expectedOutcomeRevision: 'sha256:' + 'a'.repeat(64), topicId: 'fictional-existing-topic', expectedTopicRevision: 1,
+    logicalOperationId: randomUUID() };
+  for (const method of ['apply', 'reconcile']) {
+    let response;
+    await handlers.get('command-center.v1.intake-resume.' + method)({
+      req: { id: 'fictional-intake-' + method }, params, client, context, respond: (...args) => { response = args; }
+    });
+    assert.equal(response[0], true, JSON.stringify(response));
+  }
+  assert.deepEqual(received, Array.from({ length: 2 }, () => ['fictional-intake-operator', 'fictional-intake-operator']));
+});
