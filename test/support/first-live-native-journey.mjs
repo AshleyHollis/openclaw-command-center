@@ -1533,7 +1533,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(browserNote?.input.path, fixture.notePath);
       assert.equal(browserNote?.value.sourceReference?.topicId, fixture.topicId);
       await retainNativeJourneyStage('filename-filter');
-      await filter.fill(planned.path);
+      const showFiles = nativePage.getByRole('button', { name: 'Show Files', exact: true });
+      if (phoneTopic && await showFiles.isVisible()) await showFiles.press('Enter', { timeout: 10_000 });
+      await filter.fill(planned.path, { timeout: 15_000 });
       const plannedButton = workspace.getByRole('button', { name: usesNativeExplorer ? 'Plan.md' : `Read ${planned.path}`, exact: true });
       await tabTo(plannedButton);
       await plannedButton.press('Enter');
