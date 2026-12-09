@@ -155,13 +155,15 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
         lostResponseRace: milestones.some(milestone => ['installed-accepted-Handle-reply-lost-and-exact-replay', 'lost-assignment-response-and-restart'].includes(milestone)) ? 'passed' : 'browser-disabled',
         ...(intakeResumeOnly ? {} : { queuedAuthorityRace: 'native-owner-evidence-only' }), liveEmailRead: false };
     };
-    const cli = async (plan, { status = 'healthy-processed' } = {}) => {
+    const cli = async (plan, { status = 'healthy-processed', expectedFailure, retryAttempt } = {}) => {
       acceptedPlanDigests.push(producerIntakePlanDigest(plan));
       const planPath = path.join(world.tempRoot, `accepted-${plan.runId}.json`);
       await writeFile(planPath, JSON.stringify(plan));
       const wrapper = path.join(descriptor.runtimeRoot, descriptor.executable);
-      const output = await withDeadline('installed accepted email intake', deadlineSignal => execFileAsync(process.execPath,
-        [wrapper, 'command-center', 'intake', 'apply', '--plan', planPath, '--digest', producerIntakePlanDigest(plan)], {
+      const digest = producerIntakePlanDigest(plan);
+      const args = [wrapper, 'command-center', 'intake', retryAttempt ? 'resume' : 'apply', '--plan', planPath, '--digest', digest];
+      if (retryAttempt) args.push('--attempt', retryAttempt);
+      const execution = withDeadline('installed accepted email intake', deadlineSignal => execFileAsync(process.execPath, args, {
           cwd: descriptor.checkout, timeout: 60_000, maxBuffer: 1_000_000, signal: deadlineSignal,
           env: { PATH: process.env.PATH, HOME: world.root, [fixtureEnvironment]: world.manifestPath,
             OPENCLAW_CONFIG_PATH: world.manifest.configPath, OPENCLAW_STATE_DIR: path.join(world.root, '.openclaw'),
@@ -169,6 +171,11 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
             NODE_OPTIONS: `--import=${new URL('../../src/isolated-child-guard.mjs', import.meta.url).href}`,
             COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1' }
         }), 70_000, signal);
+      if (expectedFailure) {
+        await assert.rejects(execution, error => error.code === 1 && String(error.stderr).trim().endsWith(expectedFailure));
+        return;
+      }
+      const output = await execution;
       assert.ok(output.stdout.includes('"status":' + JSON.stringify(status)), 'Expected installed producer status ' + status);
     };
     const inspectAccepted = (rawId, version, outcomeId) => {

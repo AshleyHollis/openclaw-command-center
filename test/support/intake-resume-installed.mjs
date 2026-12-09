@@ -47,7 +47,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
       sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: path.join(topic.folder, topic.notePath),
       observedRevision: record.retainedNoteRevision });
   } finally { metadata.close(); }
-  await cli(fixture, { status: 'incomplete' });
+  await cli(fixture, { expectedFailure: 'producer-outcomes-unsettled' });
   const admitted = snapshot();
   assert.equal(admitted.selected.status, 'unresolved-topic');
   assert.equal(admitted.sibling.status, 'unresolved-topic');
@@ -123,7 +123,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(recoveryIntent, browserIntent);
   await review.getByRole('button', { name: 'Open assigned Topic', exact: true }).click({ timeout: 15_000 });
   await page.waitForURL(url => url.searchParams.get('p.topicId') === topic.topicId, { timeout: 30_000 });
-  await cli(fixture, { status: 'incomplete' });
+  await cli(fixture, { status: 'nothing-to-retry', retryAttempt: 'fictional-installed-retry' });
   assert.deepEqual(snapshot(), committed);
   return ['exact-admitted-outcome-via-installed-Intake', 'lost-assignment-response-and-restart',
     'competing-assignment-refused', 'producer-retry-preserved-sibling-and-cursor'];
