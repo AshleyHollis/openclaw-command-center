@@ -63,6 +63,8 @@ export async function selectNativeCategoryGrouping(page) {
     const invitation = sidebar.locator('button[aria-label="Dismiss and don\'t show again"]:visible').first();
     if (await invitation.count()) await invitation.click({ timeout: 10_000 });
 
+    await selectNativeSidebarView(sidebar, 'sessions');
+
     // Team mode deliberately offers only roster filters. Switch through the
     // native workspace menu to the single-agent presentation before choosing
     // a category grouping, which exists only in that presentation's menu.
@@ -146,6 +148,8 @@ export async function organizeNativeTopicConversations({ page, nativePage, fixtu
   const status = row.getByRole('status');
   await status.filter({ hasText: /Conversations organized|Setup stopped/ }).waitFor({ timeout: 30_000 });
   assert.match(await status.textContent(), /1 Conversations organized\. 0 already grouped and preserved\. 0 blocked and left unchanged\./);
+  // The host's Sessions control navigates away from Topics on desktop.
+  await selectNativeCategoryGrouping(page);
   // Sidebar reconciliation can briefly retain a hidden predecessor beside
   // the current section. Bind the journey to the visible native section.
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
@@ -891,7 +891,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       // the revisioned entry and reports activation on its own live connection.
       progress('native-page-load');
       const topicsStarted = scaleNow();
-      await page.goto(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }), { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      const topicsUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
+      await page.goto(topicsUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       const loadedEntry = await entryResponse;
       assert.equal(hasSuccessfulBrowserResponse(loadedEntry), true, `The actual native loader must fetch its granted revisioned asset: ${JSON.stringify({ expectedEntryPath: entryUrl.pathname, observed: loadedEntry.observed, responses: evidence.responses, errors: evidence.errors })}`);
       assert.deepEqual(await loadedEntry.value.body(), await readFile(path.join(process.cwd(), 'dist/native-ui/entry.mjs')), 'Native entry bytes must belong to the sealed candidate');
@@ -1463,10 +1464,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.ok(fixtureTopic, 'The native journey must exercise an existing Topic, not an empty Topics diagnostic');
       assert.equal(fixtureTopic.usable, true, 'The existing Topic must have verified source bindings');
       assert.equal(fixtureTopic.topicId, fixture.topicId);
-      progress('primary-sidebar-grouping');
-      await selectNativeCategoryGrouping(page);
       progress('primary-sidebar-roster');
       await organizeNativeTopicConversations({ page, nativePage, fixture, observedRosters: () => scaleResponses.rosters });
+      await page.goto(topicsUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       const planned = catalogJourney ? { path: 'Z Projects/Alpha/Planning/Plan.md',
         text: await readFile(path.join(fixture.folder, 'Z Projects', 'Alpha', 'Planning', 'Plan.md'), 'utf8') } : undefined;
       const catalogPages = catalogJourney ? await readNativeCatalogPagesToPath({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,

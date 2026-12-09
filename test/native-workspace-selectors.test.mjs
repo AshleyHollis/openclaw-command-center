@@ -70,17 +70,25 @@ test('native grouping journey selects a Topic row relative to its shadow-root pa
         document.getElementById('sidebar').hidden = false;
         document.getElementById('expand').hidden = true;
       });
+      const sessions = document.createElement('button');
+      sessions.dataset.navigationView = 'sessions';
+      sessions.textContent = 'Sessions';
+      sessions.addEventListener('click', () => {
+        document.querySelector('openclaw-plugin-page').hidden = true;
+        sessions.setAttribute('aria-pressed', 'true');
+      });
+      document.getElementById('sidebar').prepend(sessions);
     });
     await page.evaluate(() => {
       const root = document.querySelector('openclaw-plugin-page').attachShadow({ mode: 'open' });
       root.innerHTML = '<ul><li><button>View Notes for Sample</button><details><summary>More</summary><button id="organize">Organize Conversations in native group</button><p role="status"></p></details></li></ul>';
       root.querySelector('#organize').onclick = () => { root.querySelector('[role="status"]').textContent = '1 Conversations organized. 0 already grouped and preserved. 0 blocked and left unchanged. Existing groups and Notes bindings were preserved.'; };
     });
-    await selectNativeCategoryGrouping(page);
+    await organizeNativeTopicConversations({ page, nativePage: page.locator('openclaw-plugin-page'), fixture: { name: 'Sample', sessionKey: 'agent:main:sample' } });
+    assert.equal(await page.locator('openclaw-plugin-page').isVisible(), false);
     await assertNativeGroupingPickerCompleted(page);
     assert.equal(await page.locator('body').getAttribute('data-clicked-sort'), 'visible-global-sort');
     assert.equal(await page.locator('#native-conversations').evaluate(element => element.open), true);
-    await organizeNativeTopicConversations({ page, nativePage: page.locator('openclaw-plugin-page'), fixture: { name: 'Sample', sessionKey: 'agent:main:sample' } });
   } finally { await browser.close(); }
 });
 
