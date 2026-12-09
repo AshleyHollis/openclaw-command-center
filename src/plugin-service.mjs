@@ -755,8 +755,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         approval: publicApproval(approval), ...(emailAccounts.length ? { emailAccounts } : {}) };
     },
     supplierOutboundPurchases(input, runtime) {
-      const { metadata, current } = supplierContext(runtime, input.topicId);
-      return { purchases: metadata.listConfirmedSupplierPurchases(input.topicId, current) };
+      const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
+      return { purchases: metadata.listConfirmedSupplierPurchases(input.topicId, current, input.view === 'source' ? principalId : null) };
     },
     async supplierOutboundReview(input, runtime) {
       const { metadata, principalId, topic, current } = supplierContext(runtime, input.input?.topicId);

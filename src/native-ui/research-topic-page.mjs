@@ -1,7 +1,7 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
-import { knowledgeRecordUrl } from './topic-knowledge.mjs';
+import { createTopicKnowledgeReader, knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
-import { parseResearchOptions, researchQuoteStatus } from './research-options.mjs';
+import { parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from './research-options.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 
 export function mountLinkedResearchTopicPage(container, context, purchases) {
@@ -17,6 +17,7 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
   const lifetime = new AbortController();
   const signal = AbortSignal.any([lifetime.signal, context.signal]);
   const { host } = context;
+  const reader = createTopicKnowledgeReader(host, signal);
   let selected;
   const comparing = new Set();
   const node = (tag, text) => {
@@ -53,6 +54,60 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
     link.target = '_blank';
     link.rel = 'noopener';
     return link;
+  }
+
+  function evidenceRow(reference, label) {
+    const row = node('li');
+    if (typeof reference === 'string') {
+      row.append(source(reference, label));
+      return row;
+    }
+    const detail = node('details');
+    const status = node('p');
+    const expected = selected;
+    let opening = 0;
+    status.setAttribute('role', 'status');
+    detail.append(node('summary', label), status);
+    detail.addEventListener('toggle', async () => {
+      const request = ++opening;
+      const active = () => request === opening && !signal.aborted && selected === expected && detail.open &&
+        host.connection.connected && host.connection.canRead;
+      status.replaceChildren();
+      if (!active()) return;
+      status.textContent = 'Checking the recorded attachment version…';
+      try {
+        const id = await verifyEquipmentEvidence(reader, expected.scope, reference);
+        if (active()) status.replaceChildren(source(id, 'Open Knowledge evidence'));
+      } catch {
+        if (active()) status.textContent = 'The recorded evidence version is unavailable.';
+      }
+    }, { signal });
+    row.append(detail);
+    return row;
+  }
+
+  async function showAcceptedQuotes(loaded, links) {
+    const active = () => selected === loaded && !signal.aborted && host.connection.connected && host.connection.canRead;
+    try {
+      const response = await host.request('command-center.v1.supplier-outbound.purchases', {
+        schemaVersion: 1, topicId: context.props.topicId, view: 'source'
+      });
+      if (!active()) return;
+      const quotes = new Map((response.result ?? response).purchases.map(quote => [quote.id, quote]));
+      for (const [asset, line] of links) {
+        const quote = quotes.get(asset.acceptedQuote.purchaseId);
+        if (quote?.quoteRevision !== asset.acceptedQuote.quoteRevision || !quote?.confirmedAt || !quote.financeTopicId) {
+          line.textContent = 'The linked quote confirmation is unavailable.';
+          continue;
+        }
+        line.replaceChildren(`Quote confirmed ${quote.confirmedAt.slice(0, 10)} · ${money(quote.cents)} planned for ${quote.paymentOn} · `,
+          button('Open planned payment in Finances', () => {
+            if (active()) host.navigation.openPage({ id: 'finances', params: { topicId: quote.financeTopicId } });
+          }));
+      }
+    } catch {
+      if (active()) for (const [, line] of links) line.textContent = 'The linked quote confirmation is unavailable.';
+    }
   }
 
   function renderComparison() {
@@ -103,27 +158,31 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
         shortlist.append(field(option.name, check));
       }
       if (selected.data.equipment.length) equipment.append(node('h2', 'Equipment history'));
+      const quoteLinks = [];
       for (const asset of selected.data.equipment) {
         equipment.append(node('h3', asset.name));
         const list = node('ul');
         for (const { type, date, evidence } of asset.history) {
-          const row = node('li');
-          row.append(source(evidence, `${type.charAt(0).toUpperCase()}${type.slice(1)} ${date}`));
-          list.append(row);
+          list.append(evidenceRow(evidence, `${type.charAt(0).toUpperCase()}${type.slice(1)} ${date}`));
         }
         for (const [label, id] of [['Manual', asset.manual], ['Warranty', asset.warranty]]) {
           if (!id) continue;
-          const row = node('li');
-          row.append(source(id, label));
-          list.append(row);
+          list.append(evidenceRow(id, label));
+        }
+        if (asset.acceptedQuote) {
+          const line = node('li', 'Checking the linked quote confirmation…');
+          line.setAttribute('aria-live', 'polite');
+          list.append(line);
+          quoteLinks.push([asset, line]);
         }
         equipment.append(list);
       }
+      if (quoteLinks.length) void showAcceptedQuotes(selected, quoteLinks);
     }
     renderComparison();
   }
 
-  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research',
+  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research', clearOnSelectionChange: true,
     onLoad({ text, locator, scope }) {
       selected = { locator, scope, data: parseResearchOptions(text) };
       comparing.clear();

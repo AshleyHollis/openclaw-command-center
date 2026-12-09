@@ -136,6 +136,21 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   statements.set('fictional-savings-preview', savingsSource(500));
   const kitchenTopicId = 'fictional-kitchen-topic';
   const financeTopicId = 'fictional-home-bills';
+  const acceptanceId = randomUUID();
+  function equipmentEvidence(id, filename, value) {
+    const bytes = Buffer.from(value);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    statements.set(id, { bytes, sha256, filename });
+    return { id, path: filename, sha256 };
+  }
+  const deliveryEvidence = equipmentEvidence('fictional-equipment-delivery', 'fictional-delivery.txt', 'The fictional pump arrived.');
+  const warrantyEvidence = equipmentEvidence('fictional-equipment-warranty', 'fictional-warranty.txt', 'Fictional warranty terms.');
+  equipmentEvidence('fictional-equipment-research', 'fictional-research.json', JSON.stringify({
+    schemaVersion: 1, options: [{ id: 'example-pump', name: 'Fictional replacement pump', compatibility: 'uncertain', finding: 'Check the fictional pump connections.' }],
+    equipment: [{ name: 'Fictional replacement pump', acceptedQuote: { purchaseId: acceptanceId, quoteRevision: 'QuoteVersion1' },
+      delivered: { date: '2026-10-08', evidence: deliveryEvidence }, manual: 'fictional-manual-record', warranty: warrantyEvidence },
+    { name: 'Wrong quote revision', acceptedQuote: { purchaseId: acceptanceId, quoteRevision: 'QuoteVersion2' } }]
+  }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
     { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) }
@@ -155,6 +170,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
     'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
@@ -165,6 +181,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           import { mountLinkedSupplierOutbound } from '/supplier-outbound-page.mjs';
           import { mountLinkedFinanceTopicPage } from '/finance-topic-page.mjs';
           import { mountLinkedCookingTopicPage } from '/cooking-topic-page.mjs';
+          import { mountLinkedResearchTopicPage } from '/research-topic-page.mjs';
           import { mountAttentionPage, mountPlannerPage } from '/attention-page.mjs';
           const query = new URLSearchParams(location.search);
           const signal=new AbortController().signal;
@@ -176,7 +193,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             const body=await response.json(); if(!response.ok)throw Object.assign(new Error(body.message), {code:body.code}); return body;
           }};
           const mount=query.has('planner') ? mountPlannerPage : query.has('dashboard') ? mountAttentionPage : query.has('finance') ? mountLinkedFinanceTopicPage :
-            query.has('cooking') ? mountLinkedCookingTopicPage : mountLinkedSupplierOutbound;
+            query.has('cooking') ? mountLinkedCookingTopicPage : query.has('research') ? mountLinkedResearchTopicPage : mountLinkedSupplierOutbound;
           const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
           mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? linkedTopic,
             shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section')},presented:true,signal});
@@ -258,7 +275,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         quoteEmail: { scope: { accountBinding: outlookGrant.id, folders: ['ExampleFolder'], sinceUtc: '2026-10-02T00:00:00Z',
           beforeUtc: '2026-10-05T00:00:00Z', maxMessages: 10, batchKind: 'bounded' }, externalId: 'OriginalQuote15', version: 'QuoteVersion1',
           reference: 'EX-15', expiresAt: '2026-10-05T00:00:00Z', cents: 36_000 } },
-      { principalId: 'fictional-operator', logicalOperationId: randomUUID() });
+      { principalId: 'fictional-operator', logicalOperationId: acceptanceId });
       seed.claimSupplierOutbound(acceptance, '2026-10-04T01:05:00.000Z', () => {});
       seed.finishSupplierOutbound(acceptance, { outcome: 'sent', id: 'FictionalAcceptance', version: 'FixtureSentV1',
         caseId: 'fictional-acceptance-case', internetMessageId: '<fixture-acceptance@example.test>', acceptedAt: '2026-10-04T01:15:00.000Z' }, () => {});
@@ -716,6 +733,36 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('The original Outlook reply is unavailable.', { exact: true }).waitFor();
     assert.equal(await supplierConfirmation.count(), 0);
     outlookGrant.topicIds.push(topicId);
+    async function loadEquipment() {
+      await page.getByLabel('Knowledge record ID or link').fill('fictional-equipment-research');
+      await page.getByRole('button', { name: 'Find research attachments' }).click();
+      await page.getByRole('button', { name: 'Load research options' }).click();
+      await page.getByRole('heading', { name: 'Equipment history' }).waitFor();
+    }
+    await page.goto(`http://127.0.0.1:${server.address().port}/?research`);
+    await loadEquipment();
+    await page.getByText(/Quote confirmed 2026-10-05 · \$360\.00 planned/).waitFor();
+    await page.getByText('The linked quote confirmation is unavailable.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/^Installed /).count(), 0);
+    assert.equal(await page.getByText(/^Purchased /).count(), 0);
+    await page.getByText('Delivered 2026-10-08', { exact: true }).press('Enter');
+    const deliveryLink = page.getByRole('link', { name: 'Open Knowledge evidence', exact: true });
+    await deliveryLink.waitFor();
+    assert.equal(new URL(await deliveryLink.getAttribute('href')).searchParams.get('p.record'), deliveryEvidence.id);
+    await page.getByText('Warranty', { exact: true }).press('Enter');
+    const warrantyLink = page.locator('details').filter({ hasText: 'Warranty' }).getByRole('link', { name: 'Open Knowledge evidence', exact: true });
+    await warrantyLink.waitFor();
+    assert.equal(new URL(await warrantyLink.getAttribute('href')).searchParams.get('p.record'), warrantyEvidence.id);
+    equipmentEvidence(warrantyEvidence.id, warrantyEvidence.path, 'Different warranty attachment revision.');
+    await page.reload();
+    await loadEquipment();
+    await page.getByText(/Quote confirmed 2026-10-05 · \$360\.00 planned/).waitFor();
+    await page.getByText('Warranty', { exact: true }).press('Enter');
+    await page.getByText('The recorded evidence version is unavailable.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open planned payment in Finances', exact: true }).click();
+    await page.getByRole('heading', { name: 'Finances · Fictional Home', exact: true }).waitFor();
+    assert.equal((await host.authenticatedGatewayRequest('command-center.v1.supplier-outbound.purchases',
+      { schemaVersion: 1, topicId, view: 'source' }, { profileId: 'fictional-other-operator' })).result.purchases.length, 0);
     await service.stop();
     const productionHost = fakePublishedApi(stateDir);
     plugin.register(productionHost.api);

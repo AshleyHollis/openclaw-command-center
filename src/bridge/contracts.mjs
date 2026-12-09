@@ -155,6 +155,9 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (method === 'command-center.v1.supplier-outbound.purchases' && field === 'view') {
+    return Object.freeze({ type: 'string', enum: ['source'] });
+  }
   if (field === 'action' && method === 'command-center.v1.supplier-outbound.act') return { type: 'string', enum: ['send', 'reconcile'] };
   if (field === 'expectedRevisions') return Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ source: { enum: ['topic', 'reference'] }, id: { type: 'string', minLength: 1 }, revision: { type: ['string', 'integer'] } }), required: ['source', 'id', 'revision'] }) });
   if (field === 'expectedTopicRevision') return Object.freeze({ type: 'integer', minimum: 0 });
@@ -283,7 +286,8 @@ function actionResultSchema(method) {
   const supplierPurchase = { type: 'object', additionalProperties: false, properties: {
     id: { type: 'string' }, title: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' }, paymentOn: { type: 'string' },
     quoteId: { type: 'string' }, quoteRevision: { type: 'string' }, receiptId: { type: 'string' },
-    sourceLoopId: { type: 'string' }, sourceTopicId: { type: 'string' }
+    sourceLoopId: { type: 'string' }, sourceTopicId: { type: 'string' },
+    financeTopicId: { type: 'string' }, confirmedAt: { type: 'string' }
   } };
   if (method === 'command-center.v1.supplier-outbound.purchases') return { type: 'object', additionalProperties: false,
     properties: { purchases: { type: 'array', items: supplierPurchase } }, required: ['purchases'] };
@@ -674,7 +678,7 @@ const required = Object.freeze({
   'command-center.v1.open-loops.renovation-decision-revise': ['loopId', 'expectedRevision', 'chosenOption', 'rationale', 'decidedAt']
 });
 const fields = Object.freeze({
-  'command-center.v1.supplier-outbound.purchases': ['topicId'],
+  'command-center.v1.supplier-outbound.purchases': ['topicId', 'view'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
   'command-center.v1.finance-plan.shopping-plans': ['topicId'],

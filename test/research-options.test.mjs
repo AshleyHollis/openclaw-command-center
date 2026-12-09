@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseResearchOptions, researchQuoteStatus } from '../src/native-ui/research-options.mjs';
+import { parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from '../src/native-ui/research-options.mjs';
 import { createTopicPurchasePreview, verifyTopicPurchasePreview } from '../src/native-ui/topic-purchase-preview.mjs';
 
 const scope = { agent: 'fictional-agent', vault: 'fictional-vault' };
@@ -41,6 +41,23 @@ test('carries a preview once for the same Topic and clears it when read access i
   host.connection.canRead = true;
   assert.equal(transfer.take('example-topic'), undefined);
   transfer.dispose();
+});
+
+test('checks pinned equipment evidence against both the current digest and Knowledge scope', async () => {
+  let current = scope;
+  let candidate = locator;
+  const reader = {
+    scope: () => current,
+    attachments(id) {
+      assert.equal(id, locator.id);
+      return [candidate];
+    }
+  };
+  assert.equal(await verifyEquipmentEvidence(reader, scope, locator), locator.id);
+  candidate = { ...locator, sha256: 'b'.repeat(64) };
+  await assert.rejects(verifyEquipmentEvidence(reader, scope, locator), /evidence version is unavailable/);
+  current = { ...scope, vault: 'fictional-replacement' };
+  await assert.rejects(verifyEquipmentEvidence(reader, scope, locator), /store changed/);
 });
 
 test('rechecks an exact Knowledge attachment and refuses a replaced digest or scope', async () => {

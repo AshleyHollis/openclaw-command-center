@@ -1,4 +1,5 @@
 import { parseFinanceDate } from './finance-csv.mjs';
+import { sameKnowledgeScope } from './topic-knowledge.mjs';
 
 const states = new Set(['verified', 'uncertain', 'incompatible']);
 const recordId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u;
@@ -14,6 +15,25 @@ function evidenceId(value) {
   if (value == null) return null;
   if (typeof value !== 'string' || !recordId.test(value)) throw new TypeError('Use a Knowledge record ID for linked evidence.');
   return value;
+}
+
+function equipmentEvidence(value) {
+  if (value == null || typeof value === 'string') return evidenceId(value);
+  if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3 ||
+      !nonblank(value.path) || value.path.length > 500 || /[\x00-\x1f\x7f]/u.test(value.path) ||
+      typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(value.sha256) ||
+      !value.id) throw new TypeError('Use an exact Knowledge attachment for equipment evidence.');
+  return { id: evidenceId(value.id), path: value.path, sha256: value.sha256 };
+}
+
+export async function verifyEquipmentEvidence(reader, scope, evidence) {
+  if (!sameKnowledgeScope(scope, await reader.scope())) throw new Error('The Knowledge store changed.');
+  const sources = await reader.attachments(evidence.id, '');
+  if (!sameKnowledgeScope(scope, await reader.scope()) ||
+      !sources.some(source => source.path === evidence.path && source.sha256 === evidence.sha256)) {
+    throw new Error('The recorded evidence version is unavailable.');
+  }
+  return evidence.id;
 }
 
 export function parseResearchOptions(text) {
@@ -50,11 +70,18 @@ export function parseResearchOptions(text) {
       const event = asset[type];
       if (event == null) return [];
       const date = optionalDate(event.date);
-      const evidence = evidenceId(event.evidence);
+      const evidence = equipmentEvidence(event.evidence);
       if (!date || !evidence) throw new TypeError('Equipment events need their own dates and Knowledge records.');
       return [{ type, date, evidence }];
     });
-    return { name: asset.name.trim(), history, manual: evidenceId(asset.manual), warranty: evidenceId(asset.warranty) };
+    const quote = asset.acceptedQuote;
+    if (quote != null && (typeof quote !== 'object' || Array.isArray(quote) || Object.keys(quote).length !== 2 ||
+        typeof quote.purchaseId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(quote.purchaseId) ||
+        !nonblank(quote.quoteRevision) || quote.quoteRevision.length > 300)) {
+      throw new TypeError('Link a confirmed purchase by its exact identity and quote revision.');
+    }
+    return { name: asset.name.trim(), history, manual: equipmentEvidence(asset.manual), warranty: equipmentEvidence(asset.warranty),
+      ...(quote ? { acceptedQuote: { purchaseId: quote.purchaseId, quoteRevision: quote.quoteRevision } } : {}) };
   });
   return { options, equipment };
 }

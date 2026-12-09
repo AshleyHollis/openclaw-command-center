@@ -110,17 +110,26 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     return row ? JSON.parse(row.result_identity).intent : null;
   });
 
-  service.listConfirmedSupplierPurchases = (topicId, assertCurrent) => inspect(db => {
+  service.listConfirmedSupplierPurchases = (topicId, assertCurrent, sourcePrincipal = null) => inspect(db => {
     assertCurrent();
+    const eligible = sourcePrincipal === null
+      ? "coalesce(json_extract(result_identity, '$.confirmation.financeTopicId'), json_extract(result_identity, '$.intent.draft.topicId')) = ?"
+      : "json_extract(result_identity, '$.intent.draft.topicId') = ? AND json_extract(result_identity, '$.intent.principalId') = ?";
     return db.prepare(`SELECT json_extract(result_identity, '$.result.purchase') AS purchase, result_status,
       json_extract(result_identity, '$.result.loopId') AS sourceLoopId,
-      json_extract(result_identity, '$.intent.draft.topicId') AS sourceTopicId FROM operation_journal
+      json_extract(result_identity, '$.intent.draft.topicId') AS sourceTopicId,
+      coalesce(json_extract(result_identity, '$.confirmation.financeTopicId'), json_extract(result_identity, '$.intent.draft.topicId')) AS financeTopicId,
+      CASE WHEN ? = 0 THEN NULL WHEN result_status = 'quote-confirmed' THEN (
+        SELECT occurred_at FROM source_observations WHERE observation_id = json_extract(result_identity, '$.result.purchase.receiptId')
+      ) ELSE json_extract(result_identity, '$.result.receipt.acceptedAt') END AS confirmedAt
+      FROM operation_journal
       WHERE operation_kind = ? AND state = 'applied' AND result_status IN ('quote-accepted', 'quote-confirmed')
-      AND coalesce(json_extract(result_identity, '$.confirmation.financeTopicId'), json_extract(result_identity, '$.intent.draft.topicId')) = ?
-      ORDER BY created_at, logical_operation_id`)
-      .all(supplierOutboundKind, topicId).map(row => ({
+      AND ${eligible} ORDER BY created_at, logical_operation_id`)
+      .all(sourcePrincipal === null ? 0 : 1, supplierOutboundKind, topicId,
+        ...(sourcePrincipal === null ? [] : [sourcePrincipal])).map(row => ({
         ...JSON.parse(row.purchase),
-        ...(row.result_status === 'quote-confirmed' && row.sourceLoopId ? { sourceLoopId: row.sourceLoopId, sourceTopicId: row.sourceTopicId } : {})
+        ...(row.result_status === 'quote-confirmed' && row.sourceLoopId ? { sourceLoopId: row.sourceLoopId, sourceTopicId: row.sourceTopicId } : {}),
+        ...(sourcePrincipal !== null && row.confirmedAt ? { financeTopicId: row.financeTopicId, confirmedAt: row.confirmedAt } : {})
       }));
   });
 
