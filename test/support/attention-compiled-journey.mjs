@@ -457,8 +457,15 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
         await card.getByRole('button', { name: 'Preview review time', exact: true }).click();
         await card.locator('form[data-bill-later-form]').getByRole('status').filter({ hasText: 'Australia/Brisbane (UTC+10:00)' }).waitFor({ timeout: 5_000 });
         await card.getByRole('button', { name: 'Save Later', exact: true }).click();
-        await waitForConsecutiveReadiness(async () => (await read(first.loopId)).eligibility.reviewAt === expectedReviewAt, host.earlyExit,
-          { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
+        await waitForConsecutiveReadiness(async () => {
+          try { return (await read(first.loopId)).eligibility.reviewAt === expectedReviewAt; }
+          catch (error) {
+            // The read owner rejects a snapshot if the in-flight Save Later
+            // commits during the read. Retry only that read, never the write.
+            if (error.message === 'Authenticated command-center.v1.bill-actions.read failed: conflict (Later eligibility changed during predecessor read.)') return false;
+            throw error;
+          }
+        }, host.earlyExit, { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
         first = await read(first.loopId);
         assert.equal(first.eligibility.timeZone, 'Australia/Brisbane'); assert.equal(first.eligibility.offsetMinutes, 600);
         assert.equal(first.eligibility.eligible, false); assert.equal((await nativeCard(first)).status, 'todo');

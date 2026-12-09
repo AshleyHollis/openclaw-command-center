@@ -33,12 +33,16 @@ export async function selectNativeSidebarView(sidebar, view, activate = button =
   if (await control.isVisible() && await control.getAttribute('aria-pressed') !== 'true') await activate(control);
 }
 
-export async function resolveNativeManageTopicsLink(page, openPages) {
+export async function resolveNativeManageTopicsLink(page, openPages = button => button.press('Enter', { timeout: 10_000 })) {
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();
-  const link = sidebar.locator('[data-sidebar-entry="plugin:command-center/topics"]')
-    .getByRole('link', { name: 'Manage Topics', exact: true }).first();
+  const entry = '[data-sidebar-entry="plugin:command-center/topics"]';
+  const link = page.getByRole('link', { name: 'Manage Topics', exact: true })
+    .and(page.locator(`${entry}, ${entry} a`)).first();
   if (!await link.isVisible()) {
-    await selectNativeSidebarView(sidebar, 'pages', openPages);
+    const railPages = sidebar.locator('button[data-rail-more]');
+    if (await railPages.isVisible()) {
+      if (await railPages.getAttribute('aria-expanded') !== 'true') await openPages(railPages);
+    } else await selectNativeSidebarView(sidebar, 'pages', openPages);
     await link.waitFor({ state: 'visible', timeout: 10_000 });
   }
   return link;
