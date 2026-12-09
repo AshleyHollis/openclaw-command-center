@@ -80,16 +80,18 @@ export function rememberNativeScaleNotePage(pages, input, value) {
 }
 
 export async function openNativeSessionRoster(page) {
-  const sidebar = page.locator('openclaw-app-sidebar');
+  const sidebar = page.locator('openclaw-app-sidebar:visible').first();
   const sessions = sidebar.getByRole('link', { name: 'Sessions', exact: true });
-  // Native sidebar preferences need not pin Sessions. Open the host's own
-  // overflow menu without changing preferences or bypassing its navigation.
-  if (!await sessions.isVisible()) {
-    await sidebar.getByRole('button', { name: 'Edit pinned items', exact: true }).click();
+  if (await sessions.isVisible()) {
+    await sessions.click({ timeout: 10_000 });
+  } else {
+    const ownerMenu = sidebar.locator('.sidebar-agent-card__main, .sidebar-workspace-header__main').filter({ visible: true }).first();
+    await ownerMenu.click({ timeout: 10_000 });
+    await page.getByRole('menuitem', { name: 'Show all', exact: true }).click({ timeout: 10_000 });
   }
-  await sessions.click();
+  await page.waitForURL(url => url.pathname.endsWith('/sessions'), { timeout: 10_000 });
   const roster = page.locator('openclaw-sessions-page');
-  await roster.waitFor();
+  await roster.waitFor({ timeout: 10_000 });
   return roster;
 }
 
@@ -304,7 +306,8 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   }
   onProgress('native-roster');
   const roster = await openNativeSessionRoster(page);
-  await roster.getByPlaceholder('Filter by key, agent, label, kind…', { exact: true }).fill('Fictional Native Scale');
+  onProgress('native-roster-open');
+  await roster.getByPlaceholder('Filter by key, agent, label, kind…', { exact: true }).fill('Fictional Native Scale', { timeout: 10_000 });
   await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
   const rosterRows = new Map();
   while (true) {
