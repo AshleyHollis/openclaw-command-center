@@ -46,13 +46,14 @@ await Promise.all([
   'savings-comparison-panel.mjs', 'savings-comparison.mjs'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
-import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
+import { createFinancePlanDrafts, mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
 import { mountLinkedCookingTopicPage } from './cooking-topic-page.mjs';
 import { mountLinkedResearchTopicPage } from './research-topic-page.mjs';
 import { createTopicPurchasePreview } from './topic-purchase-preview.mjs';
 export default { id: 'fictional-finances', activate(host) {
   const purchases = createTopicPurchasePreview(host);
-  const removeFinances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: (surface, context) => mountLinkedFinanceTopicPage(surface, context, purchases) });
+  const plans = createFinancePlanDrafts(host);
+  const removeFinances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: (surface, context) => mountLinkedFinanceTopicPage(surface, context, purchases, plans) });
   const removeCooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry', mount: mountLinkedCookingTopicPage });
   const removeResearch = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: (surface, context) => mountLinkedResearchTopicPage(surface, context, purchases) });
   const removeTopic = host.ui.registerPage({ id: 'topic', label: 'Fictional Topic', mount(container, context) {
@@ -102,7 +103,7 @@ export default { id: 'fictional-finances', activate(host) {
     container.replaceChildren(title, open, cook, research);
     return { dispose() { delete window.financeFixtureSeed; } };
   } });
-  return () => { purchases.dispose(); removeTopic(); removeResearch(); removeCooking(); removeFinances(); };
+  return () => { plans.dispose(); purchases.dispose(); removeTopic(); removeResearch(); removeCooking(); removeFinances(); };
 } };
 `);
 const socket = createServer();
@@ -394,9 +395,10 @@ try {
   await purchaseSource.waitFor();
   if (await page.getByLabel('Optional purchase (AUD)').inputValue() !== '800.00') throw new Error('Finances did not receive the verified quote amount');
   if (new URL(await purchaseSource.getAttribute('href')).searchParams.get('p.record') !== shortlist.id) throw new Error('Finances lost the quoted source version');
-  await page.getByLabel('Projection start', { exact: true }).fill('2026-10-20');
-  await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1000');
-  await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('500');
+  await projection('Expected plan').getByText('Lowest first-year cash $300.00 on 2026-11-11', { exact: true }).waitFor();
+  await projection('Expected plan').getByText('Goal funding · 2027-08-20', { exact: true }).waitFor();
+  if (await page.getByLabel('Later purchase date').inputValue()) throw new Error('The old optional purchase date leaked into a different quote scenario');
+  await page.getByRole('button', { name: 'Remove commitment' }).press('Enter');
   await page.getByRole('region', { name: 'Buy now', exact: true }).getByText('Lowest first-year cash $200.00 on 2026-10-20', { exact: true }).waitFor();
   await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText('Lowest first-year cash $1,000.00 on 2026-10-20', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Back to Topic', exact: true }).press('Enter');

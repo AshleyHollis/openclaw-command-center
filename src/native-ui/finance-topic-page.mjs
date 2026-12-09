@@ -6,13 +6,30 @@ import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
 
-export function mountLinkedFinanceTopicPage(container, context, purchases) {
+/** Keep entered assumptions for each Topic during the current authorized UI activation. */
+export function createFinancePlanDrafts(host) {
+  const drafts = new Map();
+  const canRead = () => host.connection.connected && host.connection.canRead && !host.signal.aborted;
+  const unsubscribe = host.subscribe(() => { if (!canRead()) drafts.clear(); });
+  return {
+    read: topicId => canRead() ? drafts.get(topicId) : undefined,
+    update(topicId, draft) { if (canRead()) drafts.set(topicId, draft); },
+    dispose() { drafts.clear(); unsubscribe(); }
+  };
+}
+
+export function mountLinkedFinanceTopicPage(container, context, purchases, plans) {
   return mountLinkedTopicView(container, context, { label: 'Finances',
-    mount: (surface, current, topic) => mountFinanceTopicPage(surface, current, topic, purchases?.take(current.props.topicId)) });
+    mount(surface, current, topic) {
+      const { topicId } = current.props;
+      return mountFinanceTopicPage(surface, current, topic, purchases?.take(topicId), {
+        draft: plans?.read(topicId), update: draft => plans?.update(topicId, draft)
+      });
+    } });
 }
 
 /** Mount the source selection and session-local Finances dashboard for the current Topic. */
-export function mountFinanceTopicPage(container, context, { topicName, returnToTopic }, purchasePreview) {
+export function mountFinanceTopicPage(container, context, { topicName, returnToTopic }, purchasePreview, plan) {
   const doc = container.ownerDocument;
   const pageUrl = doc.defaultView.location.href;
   const host = context.host;
@@ -133,6 +150,8 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   const target = field('number', 'Target amount (AUD)');
   const saved = field('number', 'Saved so far (AUD)');
   const monthly = field('number', 'Expected monthly saving (AUD)');
+  const goalInputs = [goal.input, target.input, saved.input, monthly.input];
+  goalInputs.forEach((input, index) => { input.value = plan?.draft?.goal[index] ?? ''; });
   const through = field('date', 'Compare spending through');
   const sourceLink = element('a', 'Open Knowledge source record');
   sourceLink.target = '_blank';
@@ -145,7 +164,9 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     return name && amounts.every(Number.isSafeInteger) && amounts[0] > 0
       ? { name, targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
   }
-  const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal });
+  const updatePlan = cash => plan?.update({ goal: goalInputs.map(input => input.value), cash });
+  const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal,
+    draft: plan?.draft?.cash, updateDraft: updatePlan });
   const savings = mountSavingsComparisonPanel(doc, { host, signal });
 
   function clearReport() {
@@ -292,7 +313,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   back.type = 'button';
   listen(back, 'click', returnToTopic);
   for (const control of [goal, target, saved, monthly]) {
-    listen(control.input, 'input', cashPanel.render);
+    listen(control.input, 'input', () => { updatePlan(cashPanel.readDraft()); cashPanel.render(); });
     listen(control.input, 'change', render);
   }
   listen(through.input, 'change', render);
@@ -305,6 +326,8 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     candidates = [];
     attachments.replaceChildren();
     discardSources();
+    goalInputs.forEach(input => { input.value = ''; });
+    cashPanel.clearDraft();
     cashPanel.clearPreview();
     cashPanel.setConfirmedPurchases([], 'Confirmed purchase plans are unavailable.');
     read.disabled = true;

@@ -2,7 +2,7 @@ import { projectFinanceCash, cashProjectionMonths } from './finance-cash-project
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
 
-export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal }) {
+export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal, draft, updateDraft }) {
   const node = (tag, text) => {
     const element = doc.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -20,6 +20,9 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   const asOf = field('date', 'Projection start');
   const available = field('number', 'Available cash (AUD)');
   const monthly = field('number', 'Monthly cash after regular income and costs (AUD)');
+  asOf.input.value = draft?.start ?? '';
+  available.input.value = draft?.available ?? '';
+  monthly.input.value = draft?.monthly ?? '';
   const purchase = field('number', 'Optional purchase (AUD)');
   purchase.input.min = '0';
   const later = field('date', 'Later purchase date');
@@ -45,13 +48,18 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   timeline.append(timelineLabel);
   result.append(summary, timeline);
 
-  function addBill() {
+  function addBill(values = {}) {
     const name = field('text', 'Name');
     const cost = field('number', 'Amount (AUD)');
     const ceiling = field('number', 'Upper estimate (AUD, optional)');
     const date = field('date', 'Due date');
     const annual = field('checkbox', 'Repeats yearly');
     cost.input.min = ceiling.input.min = '0';
+    name.input.value = values.name ?? '';
+    cost.input.value = values.cost ?? '';
+    ceiling.input.value = values.ceiling ?? '';
+    date.input.value = values.date ?? '';
+    annual.input.checked = values.annual === true;
     const entry = node('fieldset');
     const remove = node('button', 'Remove commitment');
     remove.type = 'button';
@@ -60,12 +68,23 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
     remove.addEventListener('click', () => {
       bills.splice(bills.indexOf(bill), 1);
       entry.remove();
-      render();
+      update();
       add.focus();
-    });
+    }, { signal });
     entry.append(node('legend', 'Commitment'), name.label, cost.label, ceiling.label, date.label, annual.label, remove);
     entries.append(entry);
-    name.input.focus();
+    return name.input;
+  }
+
+  function readDraft() {
+    return { start: asOf.input.value, available: available.input.value, monthly: monthly.input.value,
+      bills: bills.map(({ name, cost, ceiling, date, annual }) => ({
+        name: name.input.value, cost: cost.input.value, ceiling: ceiling.input.value, date: date.input.value, annual: annual.input.checked
+      })) };
+  }
+
+  function update() {
+    updateDraft?.(readDraft());
     render();
   }
 
@@ -175,12 +194,19 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   heading.tabIndex = -1;
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
     asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, add, node('h3', 'Compare an optional purchase'), purchaseStatus, purchaseSource, purchase.label, later.label, result);
-  panel.addEventListener('input', render, { signal });
-  add.addEventListener('click', addBill, { signal });
+  panel.addEventListener('input', update, { signal });
+  add.addEventListener('click', () => { addBill().focus(); update(); }, { signal });
   purchase.input.addEventListener('input', () => { purchaseSource.hidden = true; purchaseSource.replaceChildren(); }, { signal });
+  for (const bill of draft?.bills ?? []) addBill(bill);
   render();
   return {
-    panel, render, focus: () => heading.focus(),
+    panel, render, readDraft, focus: () => heading.focus(),
+    clearDraft() {
+      asOf.input.value = available.input.value = monthly.input.value = purchase.input.value = later.input.value = '';
+      bills.length = 0;
+      entries.replaceChildren();
+      render();
+    },
     setConfirmedPurchases(next, note = '') {
       purchases = next;
       confirmedStatus.textContent = note;

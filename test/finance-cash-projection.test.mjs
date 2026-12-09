@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectFinanceCash } from '../src/native-ui/finance-cash-projection.mjs';
 import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
+import { createFinancePlanDrafts } from '../src/native-ui/finance-topic-page.mjs';
 
 const assumptions = {
   asOf: '2026-10-20', cashCents: 100_000, monthlyCashCents: 50_000,
@@ -64,4 +65,26 @@ test('uses the last day of each month when transaction evidence supports month-e
     goal: { targetCents: 4_000, savedCents: 0, monthlyCents: 0 },
     cancellations: [{ date: asOfJanuary.nextAvoidableOn, cents: asOfJanuary.cents, monthEnd: asOfJanuary.monthEnd }] });
   assert.equal(result.fundedOn, '2027-03-31');
+});
+
+test('keeps finance assumptions scoped to the exact Topic and clears them when read access is lost', () => {
+  const connection = { connected: true, canRead: true };
+  const activation = new AbortController();
+  let changed;
+  const plans = createFinancePlanDrafts({ connection, signal: activation.signal, subscribe(listener) {
+    changed = listener;
+    return () => { changed = undefined; };
+  } });
+  plans.update('fictional-first', { goal: ['Example first'] });
+  plans.update('fictional-second', { goal: ['Example second'] });
+  assert.deepEqual(plans.read('fictional-first').goal, ['Example first']);
+  assert.deepEqual(plans.read('fictional-second').goal, ['Example second']);
+  connection.canRead = false;
+  changed();
+  plans.update('fictional-first', { goal: ['Should not be retained'] });
+  connection.canRead = true;
+  assert.equal(plans.read('fictional-first'), undefined);
+  assert.equal(plans.read('fictional-second'), undefined);
+  plans.dispose();
+  assert.equal(changed, undefined);
 });
