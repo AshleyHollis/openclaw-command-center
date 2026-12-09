@@ -88,6 +88,7 @@ test('sealed Solid Planner and Dashboard views use the native lifecycle and reti
       second.dispose();
       const navigation = [];
       const topicReplies = [];
+      const coverageReplies = [];
       const tick = () => new Promise(resolve => setTimeout(resolve, 0));
       host.navigation = { openPage: target => navigation.push(target) };
       host.request = async (method, params) => {
@@ -97,8 +98,20 @@ test('sealed Solid Planner and Dashboard views use the native lifecycle and reti
           return pending.promise;
         }
         if (method === 'command-center.v1.open-loops.list') return { loops: [], offset: 0 };
+        if (method === 'command-center.v1.open-loops.get') {
+          const pending = Promise.withResolvers();
+          coverageReplies.push({ loopId: params.loopId, pending });
+          return pending.promise;
+        }
         if (method === 'command-center.v1.dashboard.get') {
-          return { attention: [], inProgress: [], topics: [], activity: { records: [
+          return { attention: [], inProgress: [], topics: [], intakeCoverage: [{
+            sourceKind: 'email', status: 'partial', discovery: { scope: 'bounded', scannedCount: 2, remainingCount: 1, failedReadCount: 1 },
+            sourceCounts: { observed: 2, accounted: 1 }, recentSources: [{ checkpoint: 'fictional-checkpoint', outcomes: [
+              { summary: 'Fictional bill', status: 'applied', target: { kind: 'open-loop', loopId: 'fictional-loop' } },
+              { summary: 'Fictional retained Note', status: 'retained', target: { kind: 'topic-note', topicId: 'fictional-topic',
+                sourceReferenceId: 'fictional-note', sourcePath: 'Overview.md', sourceVersion: 'fictional-version' } }
+            ] }]
+          }], activity: { records: [
             { activityId: 'fictional-activity', operationKind: 'Fictional plan update', outcome: 'recorded', topicId: 'fictional-topic', sourceReferenceId: 'fictional-source',
               navigation: { kind: 'source', verified: true, topicId: 'fictional-topic', referenceId: 'fictional-source' } },
             { operationKind: 'Unmatched source', topicId: 'fictional-topic', sourceReferenceId: 'other-source',
@@ -128,13 +141,35 @@ test('sealed Solid Planner and Dashboard views use the native lifecycle and reti
       await tick();
       topicReplies[1].resolve({ topic: { topicId: 'fictional-topic' } });
       await tick();
+      const coverage = root.querySelector('[data-dashboard-section=coverage]');
+      const partialCoverageShown = coverage.textContent.includes('2 scanned · 1 remaining · 1 failed reads') &&
+        coverage.textContent.includes('1 of 2 admitted sources accounted for');
+      const recent = coverage.querySelector('.cc-coverage-card details');
+      const reviewAction = recent.querySelector('button');
+      recent.open = true;
+      reviewAction.click();
+      coverageReplies[0].pending.resolve({ loop: { loopId: 'fictional-loop' } });
+      await tick();
+      const exactEvidenceOpened = recent.querySelector('[data-intake-outcome-evidence]')?.open === true;
+      reviewAction.focus();
+      refreshDashboard.click();
+      await tick();
+      const newCoverage = root.querySelector('[data-dashboard-section=coverage]');
+      const restoredReview = newCoverage.querySelector('.cc-coverage-card details button');
+      const coverageFocusRestored = document.activeElement === restoredReview && restoredReview !== reviewAction;
+      restoredReview.click();
+      coverageReplies[1].pending.resolve({ loop: { loopId: 'different-fictional-loop' } });
+      await tick();
+      const wrongEvidenceHidden = !newCoverage.querySelector('[data-intake-outcome-evidence]');
+      [...newCoverage.querySelectorAll('button')].find(button => button.textContent.trim() === 'Open retained Note').click();
       const dashboardResult = {
         title: root.querySelector('h1').textContent,
         activityReplaced: !activity.isConnected && root.querySelectorAll('[data-dashboard-section=activity]').length === 1,
         oneExactAction,
         exactFocusRestored,
         disabledWhilePending,
-        navigation
+        partialCoverageShown, exactEvidenceOpened, coverageFocusRestored, wrongEvidenceHidden,
+        readLoops: coverageReplies.map(({ loopId }) => loopId), navigation
       };
       dashboardScope.abort();
       dashboard.dispose();
@@ -156,7 +191,15 @@ test('sealed Solid Planner and Dashboard views use the native lifecycle and reti
         oneExactAction: true,
         exactFocusRestored: true,
         disabledWhilePending: true,
-        navigation: [{ id: 'topic', params: { topicId: 'fictional-topic' } }]
+        partialCoverageShown: true,
+        exactEvidenceOpened: true,
+        coverageFocusRestored: true,
+        wrongEvidenceHidden: true,
+        readLoops: ['fictional-loop', 'fictional-loop'],
+        navigation: [
+          { id: 'topic', params: { topicId: 'fictional-topic' } },
+          { id: 'topic', params: { topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Overview.md', evidenceSourceVersion: 'fictional-version' } }
+        ]
       },
       subscribers: 0,
       mountedChildren: 0,

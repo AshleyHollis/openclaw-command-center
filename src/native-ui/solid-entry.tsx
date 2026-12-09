@@ -2,6 +2,7 @@
 import { render } from '@solidjs/web';
 import type { ControlUiView } from 'openclaw/plugin-sdk/control-ui';
 import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
+import type { intakeCoverageView } from './intake-coverage.mjs';
 import { createNativePlugin } from './registration.mjs';
 
 function mountTitle(container: HTMLElement, title: { eyebrow: string; heading: string; subtitle: string }) {
@@ -41,7 +42,57 @@ function mountActivity(container: HTMLElement, rows: ActivityRow[]) {
   ), container);
 }
 
-const renderers = { mountTitle, mountActivity };
+type CoverageView = ReturnType<typeof intakeCoverageView>;
+type CoverageTarget = CoverageView['rows'][number]['sources'][number]['outcomes'][number]['target'];
+
+function mountCoverage(container: HTMLElement, view: CoverageView, open: (target: CoverageTarget, button: HTMLButtonElement) => Promise<void>) {
+  return render(() => (
+    <>
+      <h3>Intake coverage</h3>
+      {!view.rows.length && <p>{view.unknownCoverage}</p>}
+      {view.rows.map(row => (
+        <article class="cc-coverage-card">
+          <h4>{row.heading}</h4>
+          {row.paragraphs.map(text => <p>{text}</p>)}
+          {row.counts && <p class="cc-coverage-note">{row.counts}</p>}
+          {!!row.sources.length && (
+            <details>
+              <summary>{row.recentLabel}</summary>
+              {row.sources.map(source => (
+                <div class="cc-coverage-source">
+                  <strong>{source.heading}</strong>
+                  <p>{source.summary}</p>
+                  {source.checkpoint && (
+                    <details>
+                      <summary>Technical source checkpoint</summary>
+                      <code>{source.checkpoint}</code>
+                    </details>
+                  )}
+                  {source.enumeration && <p>{source.enumeration}</p>}
+                  <ul>
+                    {source.outcomes.map(outcome => (
+                      <li>
+                        <span>{outcome.summary}</span>
+                        {outcome.actionLabel && (
+                          <button type="button" data-focus-identity={outcome.focusIdentity} onClick={event => void open(outcome.target, event.currentTarget)}>
+                            {outcome.actionLabel}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </details>
+          )}
+        </article>
+      ))}
+      <p class="cc-coverage-note">{view.coverageNote}</p>
+    </>
+  ), container);
+}
+
+const renderers = { mountTitle, mountActivity, mountCoverage };
 const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
 const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Map<string, unknown>) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 
