@@ -186,8 +186,9 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
         const read = input.kind === 'allocation' ? readAllocation : readReview;
         return read(input.requestId, runtime, true);
       }
-      const rows = metadata.listPendingEntityReviews(runtime.principalId, 25);
-      const listed = new Set(rows.map(item => item.requestId));
+      const pending = metadata.listPendingEntityReviews(runtime.principalId, 25);
+      const listed = new Set(pending.map(item => item.requestId));
+      const rows = [];
       // A saved terminal answer may be absent from the pending work list
       // while its previous, active Attention revision still needs closing.
       for (const episode of attention.ownerEpisodes(ENTITY_REVIEW_CAPABILITY, () => assertOperator(runtime))) {
@@ -201,6 +202,7 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
           publicationPending: true });
         listed.add(episode.stableSubjectId);
       }
+      rows.push(...pending);
       assertOperator(runtime);
       return { items: rows.slice(0, 24), ...(rows.length > 24 ? { limited: true } : {}) };
     },

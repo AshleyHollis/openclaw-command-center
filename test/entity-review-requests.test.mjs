@@ -332,11 +332,22 @@ test('merge interruption rolls back before commit and recovers after commit befo
     requestId: accepted.requestId, kind: 'preview-merge', publicationPending: true
   }]);
   assert.deepEqual((await f.owner.inbox({}, { ...f.runtime, principalId: 'fictional-other' })).items, []);
-  assert.equal(f.episodes()[0].state, 'Active');
+  f.setAvailable(true);
+  for (let index = 0; index < 25; index++) {
+    const selection = { ...f.selection, survivor: f.member(50 + index * 2), absorbed: f.member(51 + index * 2) };
+    await f.owner.request(requestIntent(f.plan(selection), 'fixture-saturated-review-' + index), f.runtime);
+  }
+  f.setAvailable(false);
+  const saturated = await f.owner.inbox({}, f.runtime);
+  assert.deepEqual(saturated.items[0], { requestId: accepted.requestId, kind: 'preview-merge', publicationPending: true });
+  assert.equal(saturated.items.length, 24);
+  assert.equal(saturated.limited, true);
+  const terminalEpisode = () => f.episodes().find(episode => episode.stableSubjectId === accepted.requestId);
+  assert.equal(terminalEpisode().state, 'Active');
   await f.owner.recoverPublication(recover(accepted.requestId, 2), f.runtime);
-  assert.deepEqual((await f.owner.inbox({}, f.runtime)).items, []);
+  assert.equal((await f.owner.inbox({}, f.runtime)).items.some(item => item.requestId === accepted.requestId), false);
   assert.deepEqual(await f.owner.read(accepted.requestId, f.runtime), { requestId: accepted.requestId, state: 'approved' });
-  assert.equal(f.episodes()[0].state, 'Resolved');
+  assert.equal(terminalEpisode().state, 'Resolved');
   assert.deepEqual(await f.owner.answer(approve, f.runtime), receipt);
 });
 
