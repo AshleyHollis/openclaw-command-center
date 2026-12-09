@@ -579,7 +579,12 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
         await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
         assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner, 'Native navigation must retain the document owner.');
         await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click();
-        await nativePage.getByRole('button', { name: 'Review agreed plan', exact: true }).click();
+        const conversationDetails = nativePage.locator('details.reader-topic-details');
+        const disclosure = conversationDetails.getByText('Conversations and history', { exact: true });
+        await disclosure.waitFor({ state: 'visible', timeout: 30_000 });
+        if (!await conversationDetails.evaluate(details => details.open)) await disclosure.press('Enter', { timeout: 10_000 });
+        const sourceConversation = conversationDetails.locator(`[data-topic-conversations] [data-session-id="${fixture.sessionId}"]`);
+        await sourceConversation.getByRole('button', { name: 'Review agreed plan', exact: true }).click({ timeout: 30_000 });
         const plans = nativePage.getByRole('region', { name: 'Conversation plans', exact: true });
         await plans.getByLabel('Source Conversation message').locator('option').first().waitFor({ state: 'attached', timeout: 30_000 });
         await plans.getByLabel('Agreed outcome', { exact: true }).fill(outcome);
