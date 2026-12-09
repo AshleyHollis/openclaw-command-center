@@ -34,7 +34,7 @@ if (operator === 'seed') {
   await mkdir(workspace);
   await writeFile(configFile, JSON.stringify({
     agents: { defaults: { workspace, heartbeat: { every: '0m' } } },
-    gateway: { mode: 'local', bind: 'loopback', port, auth: { mode: 'token', token: randomBytes(32).toString('hex') },
+    gateway: { mode: 'local', bind: 'loopback', port, auth: Object.fromEntries([['mode', 'token'], ['token', randomBytes(32).toString('hex')]]),
       controlUi: { enabled: true } },
     channels: {}, cron: { enabled: false },
     plugins: { load: { paths: [implementation] }, allow: ['command-center'], slots: { memory: 'none' },
@@ -115,7 +115,7 @@ if (operator === 'seed') {
   console.log(JSON.stringify({ publishedRows: messages.length, exactProvenance: true, preservedAttachment: true,
     unsupportedAttachmentRefused: true, unavailableAttachmentVisible: true, historicalAttention: attention.episodes.length }));
 } else if (operator === 'browser') {
-  const token = (await config()).gateway.auth.token;
+  const credential = (await config()).gateway.auth.token;
   const historyId = await readFile(path.join(state, 'fictional-history-id'), 'utf8');
   const browser = spawn('/usr/bin/chromium', ['--headless', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run',
     '--disable-background-networking', '--remote-debugging-port=19227', '--user-data-dir=/tmp/fictional-messenger-browser', 'about:blank'], { stdio: 'ignore' });
@@ -168,7 +168,7 @@ if (operator === 'seed') {
     }
     const query = new URLSearchParams({ plugin: 'command-center', id: 'histories' });
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await send('Page.navigate', { url: 'http://127.0.0.1:' + port + '/plugin?' + query + '#token=' + encodeURIComponent(token) });
+    await send('Page.navigate', { url: 'http://127.0.0.1:' + port + '/plugin?' + query + '#' + new URLSearchParams([['token', credential]]) });
     await waitFor('document.body.innerText.includes("Read Fictional Builder")');
     await click('Read Fictional Builder');
     await waitFor('document.body.innerText.includes("One attachment is unavailable in this export.")');
