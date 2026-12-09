@@ -169,7 +169,7 @@ export function createNativePlugin({ mountPlanner = mountPlannerPage } = {}) {
     // explicit administrative/recovery destination rather than presenting a
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopics(container, context, state) });
-    const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state) });
+    const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state, { lastConversations: sidebarState.lastConversations }) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistoryPage });
     const group = { id: 'workspace', label: 'Command Center' };
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });

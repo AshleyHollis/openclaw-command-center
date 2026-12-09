@@ -1315,7 +1315,7 @@ async function exerciseFreshScenarioFixture({ descriptor, buildReceipt, kind, wi
           await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
           await nativePage.getByRole('button', { name: `View Notes for ${nativeFixture.name}`, exact: true }).press('Enter');
           await nativePage.getByRole('heading', { name: nativeFixture.name, exact: true }).waitFor({ timeout: 30_000 });
-          await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+          await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
           const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
           await chatPane.waitFor({ timeout: 30_000 });
           await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, nativeFixture.sessionKey, { timeout: 30_000 });

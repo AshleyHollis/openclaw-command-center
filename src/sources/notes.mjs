@@ -499,10 +499,12 @@ export class NoteAdapter {
       const state = await this.readState(snapshot.root, entry.path, 'browse', entry.sourceKind);
       if (!sameStat(entry.stat, state.stat)) throw sourceError('conflict', 'The Note catalog changed after its snapshot was created.');
       const revision = revisionForBytes(state.bytes);
+      const modified = new Date(state.stat.mtimeMs);
       return {
         schemaVersion: 1,
         path: entry.path,
         revision,
+        ...(!Number.isNaN(modified.valueOf()) ? { modifiedAt: modified.toISOString() } : {}),
         sourceReference: this.noteReference(snapshot.root, entry.path, revision, snapshot.referencesByExternalSourceId, entry.sourceKind),
         sourceKind: entry.sourceKind,
         ...(snapshot.includeText ? { text: state.bytes.toString('utf8') } : {})

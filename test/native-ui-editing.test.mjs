@@ -322,9 +322,9 @@ test('healthy native Sessions remain usable when Notes are unavailable', { timeo
     window.changeTopicPolicy({ usable: false, recovery: [{ referenceId: 'folder:fictional', sourceKind: 'note_folder', state: 'required' }] });
   });
   await page.getByText('Notes capability is unavailable.', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isEnabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
-  await page.getByRole('button', { name: 'Open Topic in Chat' }).focus();
+  await page.getByRole('button', { name: 'Continue Chat' }).focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.opened.length === 1);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Discussion without Notes');
@@ -346,7 +346,7 @@ test('healthy native Notes remain usable when Sessions require recovery', { time
   await page.getByRole('button', { name: 'Read brief.md' }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="Note content"]')?.textContent === 'Authoritative brief');
   assert.equal(await page.getByRole('region', { name: 'Note content', exact: true }).innerText(), 'Authoritative brief');
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
 }));
@@ -368,7 +368,7 @@ test('refused Conversation creation does not strand a pending Notes catalog', { 
 test('failed native Chat navigation does not strand a pending Notes catalog', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.delayBrowse = true; window.navigationFailure = true; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
-  await page.getByRole('button', { name: 'Open Topic in Chat' }).click();
+  await page.getByRole('button', { name: 'Continue Chat' }).click();
   await page.getByText('Native Chat is temporarily unavailable.', { exact: true }).waitFor();
   await page.evaluate(() => window.finishBrowse());
   await page.getByRole('button', { name: 'Read brief.md' }).click();
@@ -382,7 +382,7 @@ for (const transition of ['write permission loss', 'read permission loss', 'disp
 test(`pending Notes cannot restore Session controls after ${transition}`, { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.delayBrowse = true; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isEnabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isEnabled(), true);
   const requestsBeforeTransition = await page.evaluate(() => window.posts);
   await page.evaluate(async (transition) => {
@@ -395,12 +395,12 @@ test(`pending Notes cannot restore Session controls after ${transition}`, { time
   }, transition);
   if (transition === 'write permission loss') {
     assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
-    assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isEnabled(), true);
   } else {
     assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
     if (transition === 'disposal') assert.equal(await page.locator('#mount').innerText(), '');
-    else assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+    else assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
   }
   assert.deepEqual(await page.evaluate(() => window.posts), requestsBeforeTransition);
   assert.equal(await page.evaluate(() => window.requests.filter(request => request.method.endsWith('sessions.create')).length), 0);
@@ -414,7 +414,7 @@ test('a stale Topic response cannot restore controls after switching to an inval
   await page.evaluate(() => window.updateTopic('22222222-2222-4222-8222-222222222222'));
   await page.getByText('The exact Topic is unavailable.', { exact: true }).waitFor();
   await page.evaluate(async () => { window.finishTopic(); await new Promise((resolve) => setTimeout(resolve, 0)); });
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
 }));

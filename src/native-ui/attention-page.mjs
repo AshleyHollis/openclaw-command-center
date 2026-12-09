@@ -2,6 +2,7 @@ import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 import { createIntakeReview } from './intake-review.mjs';
 import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+import { readTopicAttention, topicAttentionLabel } from './topic-overview.mjs';
 
 const text = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null);
 const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -21,6 +22,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let presented = context.presented;
   let recordId = context.props.notificationRecord;
   let attentionRecordId = context.props.attentionRecord;
+  let topicAttentionEpisode = context.props.topicAttentionEpisode;
   let topicFilter = context.props.topicId;
   let generation = 0;
   let selected;
@@ -112,12 +114,16 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   const content = element('section'); content.setAttribute('aria-label', 'Attention items'); content.style.overflowWrap = 'anywhere';
   const style = element('style');
   style.textContent = attentionStyles;
-  const toolbar = element('div'); toolbar.className = 'cc-toolbar'; toolbar.append(topics, switchView, intake, refresh);
+  const backToTopic = element('button', 'Back to Topic overview'); backToTopic.type = 'button'; backToTopic.hidden = true;
+  const toolbar = element('div'); toolbar.className = 'cc-toolbar'; toolbar.append(backToTopic, topics, switchView, intake, refresh);
   const pageHeader = element('header'); pageHeader.className = 'cc-page-head'; pageHeader.append(titleGroup, toolbar);
   container.classList.add('cc-command-center-page');
   container.replaceChildren(style, pageHeader, status, content);
   const readable = () => host.connection.connected && host.connection.canRead;
   const current = (pending) => !signal.aborted && presented && readable() && pending === generation;
+  backToTopic.addEventListener('click', () => {
+    if (!signal.aborted && presented && !backToTopic.hidden) host.navigation.openPage({ id: 'topic', params: { topicId: topicFilter, returnTo: 'needs-you' } });
+  }, { signal });
   const writable = () => !signal.aborted && presented && readable() && host.connection.canWrite;
   const report = (message) => { status.textContent = host.redact(message); };
   const setBusy = (busy) => { content.setAttribute('aria-busy', String(busy)); refresh.disabled = busy; };
@@ -1279,7 +1285,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   async function load(message = '', removedLoopId, capture = true) {
     if (capture && content.childElementCount) captureTransientUiState();
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
-    intake.hidden = Boolean(recordId || attentionRecordId) || pageMode === 'planner';
+    const scopedAttention = pageMode === 'dashboard' && nonBlank(topicAttentionEpisode) && nonBlank(topicFilter) && !recordId && !attentionRecordId;
+    backToTopic.hidden = !scopedAttention;
+    intake.hidden = Boolean(recordId || attentionRecordId || scopedAttention) || pageMode === 'planner';
     if (signal.aborted || !presented) return;
     if (!readable()) {
       clearDrafts();
@@ -1289,6 +1297,21 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     setBusy(true); report('Loading Attention…');
     try {
+      if (scopedAttention) {
+        const topicTarget = topicFilter;
+        const episodeTarget = topicAttentionEpisode;
+        const projection = await readTopicAttention(host, topicTarget);
+        if (!current(pending)) return;
+        const episode = projection.actions.find(row => row.episodeId === episodeTarget);
+        if (episode) {
+          selected = { ...episode, context: topicAttentionLabel(episode) };
+          render(selected);
+          report(message || 'Attention item ready.');
+        } else {
+          report('The exact Attention item is no longer available for this Topic.');
+        }
+        return;
+      }
       const response = await host.request('command-center.v1.dashboard.get', { schemaVersion: 1, activityOffset: 0, activityLimit: 20 });
       if (!current(pending)) return;
       const dashboard = unwrap(response);
@@ -1450,7 +1473,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   void load();
   if (signal.aborted) cleanup();
   return {
-    update(next) { if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord && topicFilter === next.props.topicId && presented === next.presented) return; recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord; topicFilter = next.props.topicId; presented = next.presented; void load(); },
+    update(next) { if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord && topicAttentionEpisode === next.props.topicAttentionEpisode && topicFilter === next.props.topicId && presented === next.presented) return; recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord; topicAttentionEpisode = next.props.topicAttentionEpisode; topicFilter = next.props.topicId; presented = next.presented; void load(); },
     focus() { refresh.focus(); },
     dispose() { lifetime.abort(); cleanup(); }
   };

@@ -134,9 +134,9 @@ test('host navigation resolver always enforces native Chat policy and exact Sess
 test('Note browse bridge exposes only one bounded opaque catalog page', async () => {
   const reference = { version: 1, referenceId: 'note:page', topicId: 'topic-page', sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/vault/page.md', observedRevision: 'sha256:page', createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' };
   const result = await invokeBridgeMethod({
-    notesBrowse: async () => ({ schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', sourceKind: 'note', sourceReference: reference, privateField: 'withheld' }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot', privateField: 'withheld' })
+    notesBrowse: async () => ({ schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', modifiedAt: '2026-09-04T10:01:00.000Z', sourceKind: 'note', sourceReference: reference, privateField: 'withheld' }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot', privateField: 'withheld' })
   }, 'command-center.v1.notes.browse', { schemaVersion: 1, topicId: 'topic-page', limit: 100, offset: 0 });
-  assert.deepEqual(result, { schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', sourceKind: 'note', sourceReference: reference }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot' });
+  assert.deepEqual(result, { schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', modifiedAt: '2026-09-04T10:01:00.000Z', sourceKind: 'note', sourceReference: reference }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot' });
 });
 
 test('registered deferred Session send refuses before reaching a host turn', async () => {

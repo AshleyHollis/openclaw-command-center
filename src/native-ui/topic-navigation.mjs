@@ -19,7 +19,8 @@ export function createNativeTopicNavigation(host) {
   async function open({ topicId, referenceId, expectedSessionId, expectedSessionKey }, current = ++generation) {
       const target = await resolve({ topicId, referenceId, expectedSessionId }, current);
       if (expectedSessionKey && target.sessionKey !== expectedSessionKey) throw new Error('The authoritative Conversation changed after this result was created.');
-      host.sessions.openChat(target);
+      const openChat = host.sessions.openChat ?? host.sessions.open;
+      openChat.call(host.sessions, target);
       return Object.freeze({ referenceId, sessionId: expectedSessionId });
   }
   async function resolve({ topicId, referenceId, expectedSessionId }, current = ++generation) {

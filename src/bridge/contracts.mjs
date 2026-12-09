@@ -254,7 +254,7 @@ function actionResultSchema(method) {
   });
   if (method === 'command-center.v1.notes.browse') {
     const sourceReference = Object.freeze({ type: 'object' });
-    const note = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, path: { type: 'string' }, revision: { type: 'string' }, sourceKind: { enum: ['note', 'document'] }, sourceReference }), required: ['schemaVersion', 'path', 'revision', 'sourceKind', 'sourceReference'] });
+    const note = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, path: { type: 'string' }, revision: { type: 'string' }, modifiedAt: { type: 'string', format: 'date-time' }, sourceKind: { enum: ['note', 'document'] }, sourceReference }), required: ['schemaVersion', 'path', 'revision', 'sourceKind', 'sourceReference'] });
     return Object.freeze({
       type: 'object', additionalProperties: false,
       properties: Object.freeze({ schemaVersion: { const: 1 }, notes: { type: 'array', items: note }, total: { type: 'integer' }, offset: { type: 'integer' }, nextOffset: { type: ['integer', 'null'] }, hasMore: { type: 'boolean' }, cursor: { type: 'string' } }),
@@ -808,7 +808,7 @@ function sanitizeJob(value) {
 }
 
 function sanitizeNote(value) {
-  const result = copyClosed(value, ['schemaVersion', 'path', 'text', 'revision', 'sourceKind', 'sourceReference'], 'Note');
+  const result = copyClosed(value, ['schemaVersion', 'path', 'text', 'revision', 'modifiedAt', 'sourceKind', 'sourceReference'], 'Note');
   if (result.sourceReference !== undefined) result.sourceReference = sanitizeSourceReference(result.sourceReference);
   return result;
 }

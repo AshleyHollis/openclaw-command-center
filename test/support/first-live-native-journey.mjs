@@ -496,7 +496,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
       await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
-      await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
@@ -1345,7 +1345,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       // representative pre-Chat view for inspected visual acceptance.
       await retainTopicNotesScreenshot(page, 'topic-notes-reader-1440');
       await retainNativeJourneyStage('open-native-chat');
-      await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
@@ -1366,7 +1366,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
       await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).press('Enter');
       await assertNativeFormattedNote(nativePage.getByRole('region', { name: 'Note content', exact: true }), fixture);
-      await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
@@ -1459,7 +1459,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       }
       assert.equal(await nativePage.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
       assert.equal(await nativePage.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
-      await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
@@ -1681,7 +1681,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(await readFile(path.join(fixture.folder, fixture.notePath), 'utf8'), fixture.noteText);
       assert.equal(await nativePage.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
       assert.equal(await nativePage.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
-      await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
       assert.equal(browserNavigation?.input.topicId, fixture.topicId);
