@@ -40,6 +40,7 @@ export function mountSavingsComparisonPanel(doc, context) {
   const checkDate = item => `Checked ${item.checkedOn} · ${item.expiresOn ? `Expires ${item.expiresOn}` : 'Expiry unverified'}`;
   const availability = item => item.available === true ? 'Available at check' : item.available === false ? 'Unavailable at check' : 'Availability unverified';
   const pack = item => `${item.count} × ${item.size} ${item.unit}`;
+  const market = item => item.market && [item.market.store, item.market.area, item.market.channel].filter(Boolean).join(' · ');
   const listText = (values, empty = 'None recorded') => values === null ? 'Unverified' : values.join(', ') || empty;
 
   function productPanel(item) {
@@ -62,13 +63,25 @@ export function mountSavingsComparisonPanel(doc, context) {
           : offer.savingCents >= 0 ? `${money(offer.savingCents)} estimated saving` : `${money(-offer.savingCents)} more at planned quantity`;
         row.append(node('strong', offer.provider), node('p', `${pack(offer)} · ${money(offer.cents)} per pack · ${money(offer.unitCents)} per ${unitLabel[offer.unit]}`),
           node('p', `${checkDate(offer)} · ${availability(offer)} · ${timingLabel[offer.status]}`),
-          node('p', offer.match ? saving : 'Different product or pack size'), source(offer.evidence, 'Open offer evidence'));
+          ...(offer.market ? [node('p', market(offer))] : []),
+          node('p', !offer.match ? 'Different product or pack size' : !offer.marketMatch
+            ? 'Shopping area or fulfilment channel differs or is unverified' : saving),
+          source(offer.evidence, 'Open offer evidence'));
+        if (offer.listingUrl) {
+          const listing = node('a', 'Open retailer listing');
+          listing.href = offer.listingUrl;
+          listing.target = '_blank';
+          listing.rel = 'noopener noreferrer';
+          row.append(' · ', listing);
+        }
         return row;
       }));
     }
     quantity.addEventListener('input', refresh);
     refresh();
     section.append(node('h4', item.name), node('p', `Watched pack ${pack(item)} · Usual price ${money(item.usual.cents)} at ${item.usual.provider}`),
+      ...(item.market ? [node('p', `Shopping area · ${market(item)}`)] : []),
+      ...(item.usual.market ? [node('p', `Usual price checked at ${market(item.usual)}`)] : []),
       source(item.usual.evidence, 'Open usual price evidence'), label, options);
     return section;
   }

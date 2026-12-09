@@ -127,10 +127,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     return new Date(day.getTime() - day.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
   };
   const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
+  const market = { area: 'Fictional North', channel: 'pickup' };
   const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
   const savingsSource = saving => {
-    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, products: [{ ...pack, name: 'Fictional Soda', quantity: 3,
-      usual: { ...offer, provider: 'Usual shop', cents: 800 }, offers: [{ ...offer, cents: saving }] }] }));
+    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
+      usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: 'Fictional usual store' } },
+      offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
+        listingUrl: 'https://grocer.example.test/products/fictional-soda' },
+      { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } }] }] }));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename: 'fictional-savings.json' };
   };
   statements.set('fictional-savings-record', savingsSource(650));
@@ -548,6 +552,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();
     await savings.getByRole('button', { name: 'Load savings options' }).click();
     await savings.getByText('$9.00 estimated saving', { exact: true }).waitFor();
+    await savings.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).waitFor();
+    const listing = savings.getByRole('link', { name: 'Open retailer listing', exact: true });
+    assert.equal(await listing.getAttribute('href'), 'https://grocer.example.test/products/fictional-soda');
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
     assert.equal(await savings.getByRole('button', { name: 'Watch this attachment' }).count(), 0);
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();

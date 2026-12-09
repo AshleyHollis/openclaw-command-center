@@ -2,6 +2,7 @@ import { parseFinanceDate } from './finance-csv.mjs';
 
 const dayMillis = 86_400_000;
 const units = new Set(['ml', 'g', 'each']);
+const channels = new Set(['in-store', 'pickup', 'delivery']);
 export const maxSavingsComparisonBytes = 256 * 1024;
 
 function text(value) {
@@ -37,9 +38,27 @@ function check(input) {
   return { checkedOn, expiresOn, evidence: input.evidence == null ? null : text(input.evidence) };
 }
 
+function market(input, requiresStore = false) {
+  if (input == null) return null;
+  if (typeof input !== 'object' || Array.isArray(input) || !channels.has(input.channel) ||
+      Object.keys(input).some(key => !['area', 'channel', ...(requiresStore ? ['store'] : [])].includes(key))) {
+    throw new TypeError('Use a shopping area and fulfilment channel for local prices.');
+  }
+  return { area: text(input.area), channel: input.channel, ...(requiresStore ? { store: text(input.store) } : {}) };
+}
+
+function listingUrl(input) {
+  if (input == null) return null;
+  if (typeof input !== 'string' || input.length > 2048) throw new TypeError('Use an HTTPS link to the listing.');
+  const url = new URL(input);
+  if (url.protocol !== 'https:' || url.username || url.password) throw new TypeError('Use an HTTPS link to the listing.');
+  return url.href;
+}
+
 function deal(input) {
   if (![true, false, null].includes(input.available)) throw new TypeError('Availability must be true, false or null.');
-  return { ...pack(input), ...check(input), provider: text(input.provider), cents: integer(input.cents), available: input.available };
+  return { ...pack(input), ...check(input), provider: text(input.provider), cents: integer(input.cents), available: input.available,
+    market: market(input.market, true), listingUrl: listingUrl(input.listingUrl) };
 }
 
 function policy(input) {
@@ -53,7 +72,7 @@ function policy(input) {
 export function parseSavingsComparisons(raw) {
   const input = JSON.parse(raw);
   if (input?.schemaVersion !== 1) throw new TypeError('Choose a version 1 savings comparison attachment.');
-  const products = entries(input.products ?? [], item => ({ ...pack(item), name: text(item.name), quantity: integer(item.quantity, 1),
+  const products = entries(input.products ?? [], item => ({ ...pack(item), name: text(item.name), quantity: integer(item.quantity, 1), market: market(item.market),
     usual: deal(item.usual), offers: entries(item.offers, deal) }));
   const policies = entries(input.policies ?? [], item => ({ name: text(item.name), renewalOn: date(item.renewalOn),
     current: { ...policy(item.current), evidence: item.current.evidence == null ? null : text(item.current.evidence) },
@@ -76,14 +95,21 @@ function samePack(item, offer) {
   return offer.productId === item.productId && offer.unit === item.unit && offer.size === item.size && offer.count === item.count;
 }
 
+function sameMarket(left, right) {
+  if (!left || !right) return left == null && right == null;
+  return left.channel === right.channel && left.area.toLowerCase() === right.area.toLowerCase();
+}
+
 export function compareWatchedProduct(item, on, quantity = item.quantity) {
+  const expectedMarket = item.market ?? item.usual.market ?? null;
+  const baseline = samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) && timing(item.usual, on) === 'current';
   return item.offers.map(offer => {
     const match = samePack(item, offer);
+    const marketMatch = sameMarket(expectedMarket, offer.market);
     const status = timing(offer, on);
-    const valid = match && status === 'current' && offer.available === true;
-    const baseline = samePack(item, item.usual) && timing(item.usual, on) === 'current';
+    const valid = match && marketMatch && status === 'current' && offer.available === true;
     const savingCents = valid && baseline ? (item.usual.cents - offer.cents) * quantity : null;
-    return { ...offer, match, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
+    return { ...offer, match, marketMatch, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
       unitCents: offer.cents * (offer.unit === 'each' ? 1 : 1000) / offer.size / offer.count };
   }).sort((left, right) => (right.savingCents ?? -Infinity) - (left.savingCents ?? -Infinity));
 }

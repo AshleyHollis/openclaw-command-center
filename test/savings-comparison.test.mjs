@@ -41,3 +41,24 @@ test('compares coverage gaps and exclusions and surfaces upcoming renewals and e
     { name: 'Example soda · Exact pack', date: '2026-10-22' }, { name: 'Fictional policy renewal', date: '2026-11-06' }
   ] });
 });
+
+test('keeps a retailer price tied to its checked shopping area and channel', () => {
+  const area = { area: 'Fictional North', channel: 'pickup' };
+  const [item] = input.products;
+  const fixture = { schemaVersion: 1, products: [{ ...item, market: area,
+    usual: deal('Usual shop', 800, { market: { ...area, store: 'Example North' } }),
+    offers: [deal('Local offer', 700, { market: { ...area, area: 'fictional north', store: 'Fictional store' },
+      listingUrl: 'https://grocer.example.test/products/example-soda' }),
+    deal('Different area', 300, { market: { ...area, area: 'Fictional South', store: 'Example South' } }),
+    deal('Different channel', 200, { market: { ...area, channel: 'delivery', store: 'Example online' } }),
+    deal('Public price', 100)] }] };
+  const parsed = parseSavingsComparisons(JSON.stringify(fixture));
+  const offers = compareWatchedProduct(parsed.products[0], '2026-10-20');
+  assert.deepEqual(offers.map(offer => [offer.provider, offer.savingCents]), [
+    ['Local offer', 300], ['Different area', null], ['Different channel', null], ['Public price', null]
+  ]);
+  assert.equal(offers[0].listingUrl, 'https://grocer.example.test/products/example-soda');
+  assert.deepEqual(savingsReviewTiming(parsed, '2026-10-20').timely.map(row => row.name), ['Example soda · Local offer']);
+  fixture.products[0].offers[0].listingUrl = 'javascript:alert(0)';
+  assert.throws(() => parseSavingsComparisons(JSON.stringify(fixture)), /HTTPS link/);
+});
