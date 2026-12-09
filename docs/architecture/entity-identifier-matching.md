@@ -114,3 +114,21 @@ Conflicting or changed evidence stays unlinked. The current
 implementation requires an approved retained snapshot and an operator-run
 matching command. It does not schedule background access or expand phone
 permissions.
+
+
+### Retained sent SMS keep-separate decisions
+
+From retained SMS review, choose the exact sent message and the established
+Entity to keep separate. Command Center records the source scope, stable native
+message identity, reviewed message revision and excluded Entity. The operator
+can withdraw the decision against its current revision. Once a message has
+been explicitly linked to that Entity, review and correct the existing link
+before recording the exclusion.
+
+A retained copy of the same native original remains covered even if the
+message revision changes. Another SMS to the same number can qualify
+independently. A competing keep-separate decision for an otherwise verified
+recipient requires review and creates no link or Attention item by itself.
+Matching rechecks the decision inventory in the association transaction.
+Merge review includes exclusions for affected source roles. Separation uses
+them as placement exclusions alongside the confirmed source evidence.

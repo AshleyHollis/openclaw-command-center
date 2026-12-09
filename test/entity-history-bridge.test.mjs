@@ -372,10 +372,11 @@ test('separation retains a later SMS only with current recipient evidence for a 
   const messages = [
     { id: 1, address: '+12025550101', body: 'Fictional recipient evidence' },
     { id: 2, address: '+12025550101', body: 'Fictional automatic follow-up' },
-    { id: 3, address: '+12025550102', body: 'Fictional manual follow-up' }
+    { id: 3, address: '+12025550102', body: 'Fictional manual follow-up' },
+    { id: 4, address: '+12025550101', body: 'Fictional excluded follow-up' }
   ].map(row => ({ ...row, date: date + row.id, dateSent: 0, threadId: 1, type: 2 }));
   const snapshot = JSON.stringify({ schemaVersion: 1, accountScope: 'fictional-separation-handset',
-    query: { startTime: date, endTime: date + 3, limit: 10, offset: 0 },
+    query: { startTime: date, endTime: date + 4, limit: 10, offset: 0 },
     payload: { ok: true, count: messages.length, messages } });
   await writeFile(join(root, 'sms-history.json'), snapshot);
   const makeOwner = () => createEntityHistoryOwner({ metadata, smsConfig: { root, expectedSha256: digest(snapshot) } });
@@ -383,8 +384,10 @@ test('separation retains a later SMS only with current recipient evidence for a 
   const makeReview = () => createEntityReviewRequests({ metadata, attention,
     prepareReview: owner.prepareReviewPlan, prepareAllocation: owner.prepareReviewAllocation });
   let review = makeReview();
+  let afterKnowledgeCheck;
   const runtime = {
-    principalId: 'fixture-operator', assertCurrent() {}, async assertKnowledgeCurrent() {},
+    principalId: 'fixture-operator', assertCurrent() {},
+    async assertKnowledgeCurrent() { await afterKnowledgeCheck?.(); },
     async readKnowledge({ agentId, vaultId, recordId }) {
       return { agentId, vaultId, record: { id: recordId, type: 'person', revision: 1, hash: digest(recordId) } };
     }
@@ -395,7 +398,7 @@ test('separation retains a later SMS only with current recipient evidence for a 
       knowledge: { kind: 'person', agentId: 'main', vaultId: 'fictional-vault', recordId, revision: 1, hash: digest(recordId) }
     }), runtime)));
   const page = await owner.sms.list({ offset: 0 }, runtime);
-  const [manual, automatic, anchor] = page.items;
+  const [blocked, manual, automatic, anchor] = page.items;
   const sms = ({ sourceId, messageId, messageRevision }) => ({ sourceId, messageId, messageRevision });
   const confirm = ({ entityId, entityRevision }, item) => owner.confirmIdentity(command('sms-correspondent', {
     entityId, entityRevision, ...sms(item), expectedRevision: null, logicalOperationId: 'confirm-' + item.messageId
@@ -420,10 +423,30 @@ test('separation retains a later SMS only with current recipient evidence for a 
   const member = ({ entityId, entityRevision }, topologyRevision) => ({ entityId, entityRevision, topologyRevision });
   const merge = command('preview-merge', { survivor: member(survivor, 0), absorbed: member(absorbed, 0) });
   const merged = await review.answer(approval(await request(await preview(merge), 'request-merge'), 'approve-merge'), runtime);
-  const matched = await owner.confirmIdentity(command('sms-match-recipients', { sourceId: page.sourceId,
-    snapshotRevision: page.snapshotRevision, logicalOperationId: 'match-later-sms' }), runtime);
+  const protection = command('sms-keep-separate', { ...sms(blocked),
+    entityId: absorbed.entityId, entityRevision: absorbed.entityRevision, expectedRevision: null,
+    logicalOperationId: 'keep-exact-follow-up-separate' });
+  const matchIntent = command('sms-match-recipients', { sourceId: page.sourceId,
+    snapshotRevision: page.snapshotRevision, logicalOperationId: 'match-later-sms' });
+  let blockReceipt;
+  afterKnowledgeCheck = async () => {
+    afterKnowledgeCheck = undefined;
+    blockReceipt = await owner.confirmIdentity(protection, runtime);
+  };
+  await assert.rejects(owner.confirmIdentity(matchIntent, runtime), { code: 'conflict' });
+  assert.equal(metadata.getOperation(matchIntent.logicalOperationId), null);
+  assert.equal(metadata.getSmsAssociation(automatic), null);
+  assert.deepEqual(blockReceipt, { entityId: absorbed.entityId, protectionRevision: 1, keptSeparate: true });
+  await assert.rejects(confirm(absorbed, blocked), { code: 'conflict' });
+  await assert.rejects(owner.confirmIdentity({ ...protection, logicalOperationId: 'stale-protection' }, runtime), { code: 'conflict' });
+  const reviewedPage = await owner.sms.list({ offset: 0, entityId: absorbed.entityId }, runtime);
+  assert.equal(reviewedPage.items.find(item => item.messageId === blocked.messageId).keptSeparate, true);
+  const matched = await owner.confirmIdentity(matchIntent, runtime);
   assert.equal(matched.linked, 1);
+  assert.equal(matched.needsReview, 1);
+  assert.equal(metadata.getSmsAssociation(blocked), null);
   await confirm(survivor, manual);
+  await owner.confirmIdentity({ ...protection, ...sms(manual), logicalOperationId: 'exclude-sms-placement-member' }, runtime);
   const separation = command('preview-separation', { survivor: member(survivor, 1), absorbed: member(absorbed, 1),
     mergeId: merged.mergeId, mergeRevision: merged.mergeRevision });
   const plan = await preview(separation);
@@ -431,6 +454,8 @@ test('separation retains a later SMS only with current recipient evidence for a 
   assert.equal(placement(plan, automatic).entityId, absorbed.entityId);
   assert.equal(placement(plan, automatic).status, 'allocated');
   assert.equal(placement(plan, manual).status, 'unresolved');
+  assert.equal(placement(plan, manual).reason, 'protected-identity');
+  assert.deepEqual(placement(plan, manual).candidateEntityIds, [survivor.entityId]);
   const approve = approval(await request(plan, 'request-separation'), 'approve-separation');
   const competing = await assign(third);
   await assert.rejects(review.answer(approve, runtime), { code: 'conflict' });
@@ -450,6 +475,17 @@ test('separation retains a later SMS only with current recipient evidence for a 
   owner = makeOwner();
   review = makeReview();
   assert.deepEqual(await review.answer(approve, runtime), separated);
+  assert.deepEqual(await owner.confirmIdentity(protection, runtime), blockReceipt);
+  assert.deepEqual(await owner.confirmIdentity(matchIntent, runtime), matched);
+  assert.equal(metadata.getSmsAssociation(blocked), null);
+  const withdrawal = { ...protection, action: 'sms-withdraw-keep-separate', expectedRevision: 1, logicalOperationId: 'allow-exact-follow-up' };
+  assert.deepEqual(await owner.confirmIdentity(withdrawal, runtime), {
+    entityId: absorbed.entityId, protectionRevision: 2, keptSeparate: false
+  });
+  assert.deepEqual(await owner.confirmIdentity(protection, runtime), blockReceipt);
+  const afterWithdrawal = await owner.confirmIdentity({ ...matchIntent, logicalOperationId: 'match-allowed-follow-up' }, runtime);
+  assert.equal(afterWithdrawal.linked, 1);
+  assert.equal(metadata.getSmsAssociation(blocked).entityId, absorbed.entityId);
   assert.equal((await owner.sms.read({ ...sms(automatic), entityId: absorbed.entityId, associationRevision: 1 }, runtime)).original.text,
     'Fictional automatic follow-up');
   await assert.rejects(owner.sms.read({ ...sms(manual), entityId: survivor.entityId, associationRevision: 1 }, runtime), { code: 'not-found' });

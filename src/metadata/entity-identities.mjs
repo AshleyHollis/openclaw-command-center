@@ -10,6 +10,7 @@ const kinds = Object.freeze({ establish: 'entity.establish.v1', relink: 'entity.
   'email-sender': 'entity.email-sender.v1', 'email-company': 'entity.email-company.v1', 'quote-issuer': 'entity.quote-issuer.v1', 'messenger-sender': 'entity.messenger-sender.v1',
   'messenger-senders': 'entity.messenger-senders.v1',
   'quote-copy': 'entity.quote-copy.v1', 'filed-document-issuer': 'entity.filed-document-issuer.v1', 'sms-correspondent': 'entity.sms-correspondent.v1',
+  'sms-keep-separate': 'entity.sms-keep-separate.v1', 'sms-withdraw-keep-separate': 'entity.sms-withdraw-keep-separate.v1',
   'contact-assignment': 'entity.contact-assignment.v1', 'contact-assignment-withdraw': 'entity.contact-assignment-withdraw.v1',
   'sms-match-recipients': 'entity.sms-match-recipients.v1', 'sms-establish-recipient': 'entity.sms-establish-recipient.v1',
   'sms-authorize-recipient': 'entity.sms-authorize-recipient.v1', 'sms-withdraw-recipient': 'entity.sms-withdraw-recipient.v1' });
@@ -164,14 +165,15 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
   }
 
   function normalizeSms(input) {
-    const { schemaVersion, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision } = input;
+    const { schemaVersion, action, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision } = input;
     if (!closed(input, ['schemaVersion', 'action', 'logicalOperationId', 'entityId', 'entityRevision', 'sourceId',
       'messageId', 'messageRevision', 'expectedRevision'])
       || schemaVersion !== 1 || !identifier(logicalOperationId) || !identifier(entityId) || !positive(entityRevision)
-      || ![sourceId, messageId, messageRevision].every(digestId) || !(expectedRevision === null || positive(expectedRevision))) {
-      fail('invalid-request', 'Confirm the exact SMS original and its correspondent.');
+      || ![sourceId, messageId, messageRevision].every(digestId) || !(expectedRevision === null || positive(expectedRevision))
+      || action === 'sms-withdraw-keep-separate' && expectedRevision === null) {
+      fail('invalid-request', 'Confirm the exact SMS original and its Entity.');
     }
-    return { schemaVersion, action: 'sms-correspondent', logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision };
+    return { schemaVersion, action, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision };
   }
 
   function normalizeContactAssignment(input) {
@@ -229,7 +231,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
           : input?.action === 'messenger-sender' ? normalizeMessenger(input)
             : input?.action === 'messenger-senders' ? normalizeMessengerBatch(input)
             : input?.action === 'filed-document-issuer' ? normalizeFiledDocument(input)
-              : input?.action === 'sms-correspondent' ? normalizeSms(input)
+              : ['sms-correspondent', 'sms-keep-separate', 'sms-withdraw-keep-separate'].includes(input?.action) ? normalizeSms(input)
                 : ['contact-assignment', 'contact-assignment-withdraw'].includes(input?.action) ? normalizeContactAssignment(input)
                   : input?.action === 'sms-match-recipients' ? normalizeSmsMatch(input)
                     : ['sms-establish-recipient', 'sms-authorize-recipient'].includes(input?.action) ? normalizeSmsEstablishment(input)
@@ -368,11 +370,44 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
         AND newer.message_id = linked.message_id AND newer.revision > linked.revision)
     ORDER BY source_id, message_id LIMIT ?`).all(entityId, limit));
 
+  const protectionTable = 'entity_sms_protection_revisions';
+  const currentProtection = `NOT EXISTS (SELECT 1 FROM ${protectionTable} AS newer
+    WHERE newer.source_id = protection.source_id AND newer.message_id = protection.message_id
+      AND newer.entity_id = protection.entity_id AND newer.revision > protection.revision)`;
+  const protectionFields = 'message_id AS messageId, entity_id AS entityId, revision, decision_id AS decisionId, active';
+  service.listSmsMatchProtections = (sourceId, messageIds, entityId = null, includeWithdrawn = false) => {
+    if (!messageIds.length) return [];
+    const rows = inspect(db => db.prepare(`SELECT ${protectionFields} FROM ${protectionTable} AS protection
+      WHERE source_id = ? AND message_id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR entity_id = ?)
+        AND ${currentProtection} ${includeWithdrawn ? '' : 'AND active = 1'}
+      ORDER BY message_id, entity_id LIMIT 8001`).all(sourceId, JSON.stringify(messageIds), entityId, entityId));
+    if (rows.length > 8000) fail('capability-unavailable', 'The retained SMS protection inventory is unavailable.');
+    return rows;
+  };
+
+  function commitSmsProtection(db, request, proof) {
+    const { sourceId, messageId, entityId, entityRevision, messageRevision, expectedRevision, logicalOperationId } = request;
+    const active = request.action === 'sms-keep-separate';
+    const [previous] = service.listSmsMatchProtections(sourceId, [messageId], entityId, true);
+    if (proof?.direction !== 'sent' || proof.sourceId !== sourceId || proof.messageId !== messageId
+      || proof.messageRevision !== messageRevision
+      || db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(entityId)?.revision !== entityRevision
+      || (previous?.revision ?? null) !== expectedRevision || Boolean(previous?.active) === active
+      || active && service.getSmsAssociation(request)?.entityId === entityId) {
+      fail('conflict', 'The SMS protection or Entity changed.');
+    }
+    const protectionRevision = (expectedRevision ?? 0) + 1;
+    db.prepare(`INSERT INTO ${protectionTable} (source_id, message_id, entity_id, revision, message_revision, decision_id, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sourceId, messageId, entityId, protectionRevision, messageRevision, logicalOperationId, Number(active));
+    return Object.freeze({ entityId, protectionRevision, keptSeparate: active });
+  }
+
   function commitSms(db, request, proof) {
     const { sourceId, messageId, messageRevision, entityId, entityRevision, expectedRevision } = request;
     const previous = service.getSmsAssociation(request);
     if (db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(entityId)?.revision !== entityRevision
       || (previous?.revision ?? null) !== expectedRevision || (previous && previous.messageRevision !== messageRevision)
+      || service.listSmsMatchProtections(sourceId, [messageId], entityId).length
       || proof?.sourceId !== sourceId || proof.messageId !== messageId || proof.messageRevision !== messageRevision) {
       fail('conflict', 'The selected SMS original or correspondent changed.');
     }
@@ -514,6 +549,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
       fail('conflict', 'The approved SMS snapshot changed.');
     }
     if (!isDeepStrictEqual(service.listSmsAssociations(request.sourceId, proof.messageIds), proof.previous)
+      || !isDeepStrictEqual(service.listSmsMatchProtections(request.sourceId, proof.messageIds), proof.protections)
       || proof.assessments.some(({ contact, candidates, authorizations }) => !isDeepStrictEqual(service.listApplicableEntityContactAssignments(contact), candidates)
         || !isDeepStrictEqual(service.listSmsRecipientAuthorizations(contact), authorizations))) {
       fail('conflict', 'A message link or reusable contact changed during matching.');
@@ -843,6 +879,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
               : request.action === 'messenger-senders' ? commitMessengerBatch(db, request, runtime.messengerProofs)
               : request.action === 'filed-document-issuer' ? commitFiledDocument(db, request, runtime.filedDocumentProof)
                 : request.action === 'sms-correspondent' ? commitSms(db, request, runtime.smsProof)
+                  : ['sms-keep-separate', 'sms-withdraw-keep-separate'].includes(request.action) ? commitSmsProtection(db, request, runtime.smsProof)
                   : ['contact-assignment', 'contact-assignment-withdraw'].includes(request.action) ? commitContactAssignment(db, request, runtime)
                     : request.action === 'sms-match-recipients' ? commitSmsMatches(db, request, runtime)
                       : request.action === 'sms-establish-recipient' ? commitSmsEstablishment(db, request, runtime)

@@ -37,7 +37,7 @@ export function validateEntityHistoryReadParams(params, method) {
     : method === reviewInboxMethod ? ['schemaVersion', 'requestId', 'kind']
     : method === messengerMethod ? ['schemaVersion', 'entityId', 'historyId', 'messageId', 'associationRevision']
     : method === smsMethod ? ['schemaVersion', 'entityId', 'sourceId', 'messageId', 'associationRevision']
-    : method === listSmsMethod ? ['schemaVersion', 'offset', 'snapshotRevision']
+    : method === listSmsMethod ? ['schemaVersion', 'offset', 'snapshotRevision', 'entityId']
     : method === filedDocumentMethod ? ['schemaVersion', 'entityId', 'referenceId', 'associationRevision']
     : method === reviewFiledDocumentMethod ? ['schemaVersion', 'topicId', 'referenceId', 'path', 'observedRevision']
     : method === reviewEmailMethod ? ['schemaVersion', 'topicId', 'referenceId', 'path', 'observedRevision',

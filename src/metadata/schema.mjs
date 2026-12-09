@@ -26,7 +26,7 @@ export const metadataTableNames = Object.freeze([
   'entities', 'entity_knowledge_links', 'entity_affiliation_revisions', 'entity_email_sender_revisions', 'entity_quote_issuer_revisions',
   'entity_messenger_sender_revisions', 'entity_filed_document_revisions', 'entity_sms_correspondent_revisions',
   'entity_contact_assignment_revisions', 'entity_sms_recipient_authorizations', 'entity_review_request_revisions', 'entity_merge_revisions', 'entity_separation_allocations',
-  'entity_separation_allocation_answers', 'entity_email_company_revisions'
+  'entity_separation_allocation_answers', 'entity_email_company_revisions', 'entity_sms_protection_revisions'
 ]);
 export const paraCategories = Object.freeze(['project', 'area', 'resource', 'archive']);
 export const topicLifecycles = Object.freeze(['provisioning', 'active', 'retired']);
@@ -782,6 +782,17 @@ CREATE TABLE entity_separation_allocation_answers (
   PRIMARY KEY (allocation_id, revision)
 ) STRICT;
 
+CREATE TABLE entity_sms_protection_revisions (
+  source_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  message_revision TEXT NOT NULL,
+  decision_id TEXT NOT NULL,
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  PRIMARY KEY (source_id, message_id, entity_id, revision)
+) STRICT;
+
 CREATE TABLE entity_sms_correspondent_revisions (
   source_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
@@ -816,6 +827,7 @@ const baseColumns = Object.freeze({
   entity_email_sender_revisions: [['source_external_id', 'TEXT', 1, 1], ['source_version', 'TEXT', 1, 2], ['revision', 'INTEGER', 1, 3], ['outcome_id', 'TEXT', 1, 0], ['entity_id', 'TEXT', 1, 0]],
   entity_quote_issuer_revisions: [['quote_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['company_id', 'TEXT', 1, 0], ['source_external_id', 'TEXT', 1, 0], ['source_version', 'TEXT', 1, 0], ['outcome_id', 'TEXT', 1, 0], ['mailbox_id', 'TEXT', 1, 0], ['message_id', 'TEXT', 1, 0], ['attachment_id', 'TEXT', 1, 0], ['attachment_hash', 'TEXT', 1, 0], ['attachment_name', 'TEXT', 1, 0], ['quote_day', 'TEXT', 0, 0]],
   entity_messenger_sender_revisions: [['history_id', 'TEXT', 1, 1], ['message_id', 'TEXT', 1, 2], ['revision', 'INTEGER', 1, 3], ['message_revision', 'TEXT', 1, 0], ['message_day', 'TEXT', 1, 0], ['entity_id', 'TEXT', 1, 0]],
+  entity_sms_protection_revisions: [['source_id', 'TEXT', 1, 1], ['message_id', 'TEXT', 1, 2], ['entity_id', 'TEXT', 1, 3], ['revision', 'INTEGER', 1, 4], ['message_revision', 'TEXT', 1, 0], ['decision_id', 'TEXT', 1, 0], ['active', 'INTEGER', 1, 0]],
   entity_sms_correspondent_revisions: [['source_id', 'TEXT', 1, 1], ['message_id', 'TEXT', 1, 2], ['revision', 'INTEGER', 1, 3], ['message_revision', 'TEXT', 1, 0], ['entity_id', 'TEXT', 1, 0], ['automatic_basis', 'TEXT', 0, 0]],
   entity_sms_recipient_authorizations: [['authorization_id', 'TEXT', 1, 1], ['operator_id', 'TEXT', 1, 0], ['contact_key', 'TEXT', 1, 0], ['knowledge_json', 'TEXT', 1, 0], ['proof_json', 'TEXT', 1, 0], ['from_day', 'TEXT', 1, 0], ['until_day', 'TEXT', 0, 0], ['state', 'TEXT', 1, 0], ['entity_id', 'TEXT', 0, 0]],
   entity_contact_assignment_revisions: [['assignment_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['entity_id', 'TEXT', 1, 0], ['contact_key', 'TEXT', 1, 0], ['source_scope', 'TEXT', 1, 0], ['identifier_kind', 'TEXT', 1, 0], ['role', 'TEXT', 1, 0], ['from_day', 'TEXT', 1, 0], ['until_day', 'TEXT', 0, 0], ['evidence_json', 'TEXT', 1, 0], ['evidence_revision', 'TEXT', 1, 0], ['operator_id', 'TEXT', 1, 0], ['withdrawn', 'INTEGER', 1, 0]],
@@ -876,6 +888,7 @@ const baseForeignKeys = Object.freeze({
   entity_quote_issuer_revisions: ['entities|company_id|entity_id|RESTRICT'],
   entity_messenger_sender_revisions: ['entities|entity_id|entity_id|RESTRICT'],
   entity_filed_document_revisions: ['entities|company_id|entity_id|RESTRICT'],
+  entity_sms_protection_revisions: ['entities|entity_id|entity_id|RESTRICT'],
   entity_sms_correspondent_revisions: ['entities|entity_id|entity_id|RESTRICT'],
   entity_contact_assignment_revisions: ['entities|entity_id|entity_id|RESTRICT'],
   entity_sms_recipient_authorizations: ['entities|entity_id|entity_id|RESTRICT'],
@@ -1036,7 +1049,7 @@ const topicAnalysisTables = Object.freeze(['topic_analysis_settings', 'topic_ana
 const openLoopTables = Object.freeze(['source_observations', 'open_loops', 'open_loop_evidence', 'open_loop_operations']);
 const v9Tables = Object.freeze(metadataTableNames.filter(table => !['entities', 'entity_knowledge_links', 'entity_affiliation_revisions',
   'entity_email_sender_revisions', 'entity_email_company_revisions', 'entity_quote_issuer_revisions', 'entity_messenger_sender_revisions', 'entity_filed_document_revisions',
-  'entity_sms_correspondent_revisions', 'entity_contact_assignment_revisions', 'entity_sms_recipient_authorizations', 'entity_review_request_revisions',
+  'entity_sms_correspondent_revisions', 'entity_sms_protection_revisions', 'entity_contact_assignment_revisions', 'entity_sms_recipient_authorizations', 'entity_review_request_revisions',
   'entity_merge_revisions', 'entity_separation_allocations', 'entity_separation_allocation_answers'].includes(table)));
 const v8Tables = Object.freeze(v9Tables.filter((table) => !openLoopTables.includes(table)));
 const v7Tables = Object.freeze(v8Tables.filter((table) => !topicAnalysisTables.includes(table)));

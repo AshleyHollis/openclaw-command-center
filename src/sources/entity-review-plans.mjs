@@ -145,7 +145,8 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
         proof = await sources.messenger(item.historyId, [item], runtime);
       } else if (kind === 'sms') {
         proof = await sources.sms([item], runtime);
-        if (!isDeepStrictEqual(slots.sms(item, proof.messages.get(item.messageId).direction), record.effect.target)) throw conflict();
+        if (!isDeepStrictEqual(slots.sms(item, proof.messages.get(item.messageId).direction), record.effect.target)
+          || destination && proof.protections.forMessage(item.messageId).some(item => item.entityId === destination)) throw conflict();
       } else if (kind === 'affiliation') {
         affiliate = metadata.getEntityKnowledgeLink(item.personId === entityId ? item.companyId : item.personId);
         if (!await verifyKnowledgeLink(affiliate, runtime)) throw unavailable();
@@ -218,13 +219,14 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
     } catch (error) { close(); throw error; }
   }
 
-  function separate(selection, previous, effects, smsAttributions) {
+  function separate(selection, previous, effects, smsAttributions, smsExclusions) {
     const current = new Map(effects.map(effect => [key(effect), effect]));
     const protectedDecisions = new Set(effects.filter(isProtectedClaim).flatMap(effect => effect.witnessIds));
     const items = effects.map(effect => {
       const { assertedEntityId: entityId, target, witnessIds: [witnessId] } = effect;
       const prior = previous.get(key(effect));
-      const witnesses = [];
+      const witnesses = [...(smsExclusions.get(key(effect)) ?? [])];
+      for (const witness of witnesses) protectedDecisions.add(witness.witnessId);
       if (prior?.assertedEntityId === entityId && prior.target.revision === target.revision && prior.witnessIds[0] === witnessId) {
         witnesses.push({ kind: 'prior-association', entityId, witnessId });
       } else if (prior && target.revision > prior.target.revision && target.kind !== 'contact-assignment') {
@@ -247,7 +249,9 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
       return { target, witnesses };
     });
     const planned = planEntitySeparation({ survivorId: selection.survivor.entityId, absorbedId: selection.absorbed.entityId, items })
-      .map(effect => effect.witnessIds.length ? effect : { ...effect, witnessIds: current.get(key(effect)).witnessIds });
+      .map(effect => effect.status === 'unresolved'
+        ? { ...effect, witnessIds: [...new Set([...effect.witnessIds, ...current.get(key(effect)).witnessIds])].sort(order) }
+        : effect);
     return { effects: planned, protectedDecisionIds: [...protectedDecisions].sort(order) };
   }
   const isProtectedClaim = ({ target }) => target.kind === 'claim' && ['correction', 'preference'].includes(target.role);
@@ -297,6 +301,8 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
       if (selection.action === 'preview-separation' && !baseline) throw conflict();
       const previous = baseline && new Map(baseline.effects.map(effect => [key(effect), effect]));
       const smsAttributions = new Map();
+      const smsExclusions = new Map();
+      const memberIds = new Set(links.map(link => link.entityId));
       const leased = [];
       const close = () => { for (const proof of leased) proof.close?.(); };
       const retain = proof => {
@@ -345,6 +351,9 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
               const original = sms.messages.get(item.messageId);
               const target = slots.sms(item, original.direction);
               add(entityId, target, item, 'sms', original);
+              const exclusions = sms.protections.forMessage(item.messageId).filter(item => memberIds.has(item.entityId))
+                .map(({ kind, entityId, decisionId }) => ({ kind, entityId, witnessId: digest([target, decisionId]) }));
+              if (exclusions.length) smsExclusions.set(entityReviewSlotKey(target), exclusions);
               if (previous && !previous.has(entityReviewSlotKey(target))) {
                 const attribution = sources.smsRecipientAttribution(item, original, entityId);
                 if (attribution) smsAttributions.set(entityReviewSlotKey(target), retain(attribution).basis);
@@ -380,9 +389,10 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
           for (const proof of leased) proof.assertCurrent();
         };
         assertCurrent();
-        const planned = previous ? separate(selection, previous, effects, smsAttributions)
+        const planned = previous ? separate(selection, previous, effects, smsAttributions, smsExclusions)
           : { effects: effects.sort((a, b) => order(key(a), key(b))),
-            protectedDecisionIds: effects.filter(isProtectedClaim).flatMap(effect => effect.witnessIds).sort(order) };
+            protectedDecisionIds: [...effects.filter(isProtectedClaim).flatMap(effect => effect.witnessIds),
+              ...[...smsExclusions.values()].flat().map(witness => witness.witnessId)] };
         const protectedDecisionIds = [...new Set([...planned.protectedDecisionIds, ...observedProtections.map(({ witnessId }) => witnessId)])].sort(order);
         if (protectedDecisionIds.length >= limit) throw unavailable();
         const draft = { schemaVersion: 1, action: 'review-plan', selection, ...planned, protectedDecisionIds };

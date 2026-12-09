@@ -769,7 +769,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         if (intent.action === 'quote-copy') return await confirmQuoteCopy(intent, runtime);
         if (['messenger-sender', 'messenger-senders'].includes(intent.action)) return await confirmMessengerSender(intent, runtime);
         if (intent.action === 'filed-document-issuer') return await filedDocuments.confirm(intent, runtime);
-        if (intent.action === 'sms-correspondent') return await sms.confirm(intent, runtime);
+        if (['sms-correspondent', 'sms-keep-separate', 'sms-withdraw-keep-separate'].includes(intent.action)) return await sms.confirm(intent, runtime);
         if (intent.action === 'sms-match-recipients') return await sms.matchSent(intent, runtime);
         if (['sms-establish-recipient', 'sms-authorize-recipient'].includes(intent.action)) return await sms.establishRecipient(intent, runtime);
         if (intent.action === 'sms-withdraw-recipient') return metadata.commitEntityIdentity(intent, runtime);

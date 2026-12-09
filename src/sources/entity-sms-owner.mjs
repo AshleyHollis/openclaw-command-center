@@ -18,7 +18,7 @@ function smsContact(message) {
   });
 }
 
-function matchRecipients(contact, candidates) {
+function matchRecipients(contact, candidates, protections) {
   const reference = { kind: contact.kind, issuer: 'android-sms', accountScope: contact.scope,
     role: contact.role, value: contact.value };
   const byEntity = new Map();
@@ -31,7 +31,7 @@ function matchRecipients(contact, candidates) {
   const { sourceId, messageId, messageRevision } = contact.evidence;
   return matchEntityIdentifiers({
     instanceId: 'command-center', original: { sourceKind: 'sms', sourceScope: sourceId, id: messageId, revision: messageRevision },
-    role: 'recipient', occurredOn: contact.occurredOn, confirmations: [], protections: [],
+    role: 'recipient', occurredOn: contact.occurredOn, confirmations: [], protections,
     identifiers: [{ ...reference, verification: 'owner-verified-assignment', witnessId: contact.evidenceRevision, from: contact.occurredOn, until: null }],
     candidates: [...byEntity.values()]
   });
@@ -39,6 +39,18 @@ function matchRecipients(contact, candidates) {
 
 export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) {
   const prepare = () => readEntitySmsSnapshot(config);
+  const readProtections = (sourceId, messageIds) => {
+    const list = () => metadata.listSmsMatchProtections(sourceId, messageIds);
+    const records = list();
+    const byMessage = new Map();
+    for (const { messageId, entityId, decisionId } of records) {
+      if (!byMessage.has(messageId)) byMessage.set(messageId, []);
+      byMessage.get(messageId).push({ kind: 'keep-separate', entityId, decisionId });
+    }
+    return { records, forMessage: messageId => byMessage.get(messageId) ?? [], assertCurrent() {
+      if (!isDeepStrictEqual(list(), records)) throw sourceError('conflict', 'The retained SMS identity protection changed.');
+    } };
+  };
   const associations = snapshot => metadata.listSmsAssociations(snapshot.sourceId, [...snapshot.messages.keys()]);
   const isUnresolved = (binding, { sourceId, messageId, direction }) =>
     metadata.isEntitySlotUnresolved(slots.sms({ sourceId, messageId, revision: binding.revision }, direction));
@@ -55,7 +67,8 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       if (message.messageRevision !== row.messageRevision) throw unavailable();
       messages.set(message.messageId, message);
     }
-    return { messages, assertCurrent: snapshot.assertCurrent, close() {} };
+    const protections = readProtections(snapshot.sourceId, [...messages.keys()]);
+    return { messages, protections, assertCurrent() { snapshot.assertCurrent(); protections.assertCurrent(); }, close() {} };
   }
 
   function prepareRecipientAttribution(binding, message, entityId) {
@@ -66,7 +79,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
     const candidates = metadata.listApplicableEntityContactAssignments(contact);
     const authorizations = metadata.listSmsRecipientAuthorizations(contact);
     if (authorizations.length || candidates.length > 100) return null;
-    const result = matchRecipients(contact, candidates);
+    const result = matchRecipients(contact, candidates, []);
     if (result.status !== 'match' || result.entity.entityId !== entityId
       || !result.witnessIds.includes(basis.assignmentId)) return null;
     const assignment = candidates.find(item => item.assignmentId === basis.assignmentId
@@ -92,7 +105,8 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
     },
     async list(input, runtime) {
       if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= maxRetainedSmsRows
-        || (input.snapshotRevision !== undefined && !isSmsDigest(input.snapshotRevision))) {
+        || (input.snapshotRevision !== undefined && !isSmsDigest(input.snapshotRevision))
+        || (input.entityId !== undefined && (typeof input.entityId !== 'string' || !input.entityId.trim() || input.entityId.length > 300))) {
         throw sourceError('invalid-request', 'Select a valid retained SMS page.');
       }
       runtime.assertCurrent();
@@ -100,12 +114,25 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       if (input.snapshotRevision !== undefined && input.snapshotRevision !== snapshot.snapshotRevision) {
         throw sourceError('conflict', 'The retained SMS snapshot changed. Reopen the retained SMS review.');
       }
+      const link = input.entityId !== undefined && metadata.getEntityKnowledgeLink(input.entityId);
+      if (input.entityId !== undefined) {
+        if (!await verifyKnowledgeLink(link, runtime)) throw unavailable();
+        await runtime.assertKnowledgeCurrent();
+        if (!isDeepStrictEqual(metadata.getEntityKnowledgeLink(input.entityId), link)) throw unavailable();
+      }
       const linked = new Map(associations(snapshot).map(binding => [binding.messageId, binding]));
       const next = input.offset + 20;
-      const items = [...snapshot.messages.values()].sort(ordered).slice(input.offset, next).map(message => {
+      const page = [...snapshot.messages.values()].sort(ordered).slice(input.offset, next);
+      const protections = link ? new Map(metadata.listSmsMatchProtections(snapshot.sourceId,
+        page.map(message => message.messageId), input.entityId, true).map(record => [record.messageId, record])) : new Map();
+      const items = page.map(message => {
         const { sourceId, messageId, messageRevision, timestamp, direction, address, body } = message;
         const binding = linked.get(messageId);
-        return { sourceId, messageId, messageRevision, timestamp, direction, address, excerpt: body?.slice(0, 240) ?? null,
+        const protection = protections.get(messageId);
+        return { sourceId, messageId, messageRevision, timestamp, direction, address,
+          ...(link && direction === 'sent' ? { canKeepSeparate: binding?.entityId !== link.entityId,
+            ...(protection ? { protectionRevision: protection.revision, keptSeparate: Boolean(protection.active) } : {}) } : {}),
+          excerpt: body?.slice(0, 240) ?? null,
           associationRevision: matched(binding, message) ? binding.revision : null,
           ...(matched(binding, message) && (isUnresolved(binding, message) ? { placement: 'unresolved' }
             : binding.automatic ? { automatic: true } : {})) };
@@ -154,6 +181,8 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
         throw sourceError('conflict', 'The approved SMS snapshot changed.');
       }
       const previous = associations(snapshot);
+      const messageIds = [...snapshot.messages.keys()];
+      const protections = readProtections(sourceId, messageIds);
       const previouslyLinked = new Set(previous.map(binding => binding.messageId));
       const matches = [];
       const establishments = new Map();
@@ -199,7 +228,9 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
           continue;
         }
         if (candidates.length > 100) { counts.needsReview++; continue; }
-        const result = matchRecipients(contact, candidates);
+        const candidateIds = new Set(candidates.map(candidate => candidate.entityId));
+        const exclusions = protections.forMessage(message.messageId).filter(item => candidateIds.has(item.entityId));
+        const result = matchRecipients(contact, candidates, exclusions);
         if (result.status === 'unmatched') { counts.unmatched++; continue; }
         if (result.status === 'review-needed') { counts.needsReview++; continue; }
         const { entityId, revision } = result.entity;
@@ -215,7 +246,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       await runtime.assertKnowledgeCurrent();
       return metadata.commitEntityIdentity(intent, {
         ...runtime, smsMatchProof: { sourceId, snapshotRevision, counts, matches, previous, establishments: [...establishments.values()],
-          messageIds: [...snapshot.messages.keys()], assessments: [...applicable.values()] },
+          messageIds, protections: protections.records, assessments: [...applicable.values()] },
         assertCurrent() { runtime.assertCurrent(); snapshot.assertCurrent(); }
       });
     },
@@ -228,9 +259,9 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       const message = find(snapshot, intent);
       if (message.messageRevision !== intent.messageRevision || !message.address?.trim()) throw unavailable();
       await runtime.assertKnowledgeCurrent();
-      const { sourceId, messageId, messageRevision } = message;
+      const { sourceId, messageId, messageRevision, direction } = message;
       return metadata.commitEntityIdentity(intent, {
-        ...runtime, smsProof: { sourceId, messageId, messageRevision },
+        ...runtime, smsProof: { sourceId, messageId, messageRevision, direction },
         assertCurrent() { runtime.assertCurrent(); snapshot.assertCurrent(); }
       });
     },

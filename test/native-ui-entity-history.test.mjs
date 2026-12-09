@@ -410,7 +410,9 @@ test('retained SMS continuation carries the snapshot revision and can reopen aft
     assert.match(container.textContent, /The retained SMS changed. Reopen the review to start again./u);
     await click('Link retained SMS');
     assert.deepEqual(requests, [
-      { schemaVersion: 1, offset: 0 }, { schemaVersion: 1, offset: 20, snapshotRevision: revision }, { schemaVersion: 1, offset: 0 }
+      { schemaVersion: 1, entityId: 'fictional-sms-entity', offset: 0 },
+      { schemaVersion: 1, entityId: 'fictional-sms-entity', offset: 20, snapshotRevision: revision },
+      { schemaVersion: 1, entityId: 'fictional-sms-entity', offset: 0 }
     ]);
   } finally { mounted.dispose(); }
 });
@@ -567,6 +569,63 @@ test('matching sent SMS uses one exact snapshot across Entities and retries the 
     assert.deepEqual(attempts[0], { schemaVersion: 1, action: 'sms-match-recipients', logicalOperationId: attempts[0].logicalOperationId,
       sourceId, snapshotRevision });
     assert.match(container.textContent, /2 linked · 1 already linked · 3 unmatched · 1 unresolved · 4 skipped/u);
+  } finally { mounted.dispose(); }
+});
+
+test('retained SMS can be kept separate from the selected Entity and withdrawn at the shown revision', async () => {
+  const document = { createElement: tag => new Element(document, tag) };
+  const container = new Element(document);
+  const lifetime = new AbortController();
+  const sourceId = 'a'.repeat(64);
+  const messageId = 'b'.repeat(64);
+  const messageRevision = 'c'.repeat(64);
+  const snapshotRevision = 'd'.repeat(64);
+  const attempts = [];
+  let keptSeparate = false;
+  let protectionRevision;
+  const entity = { entityId: 'fictional-entity', entityRevision: 2, kind: 'person', label: 'Fictional person' };
+  const host = {
+    connection: { connected: true, canRead: true, canWrite: true }, signal: lifetime.signal, subscribe() { return () => {}; },
+    async request(method, input) {
+      if (method.endsWith('.sms.list')) {
+        assert.equal(input.entityId, entity.entityId);
+        return { sourceId, snapshotRevision, items: [{ sourceId, messageId, messageRevision, direction: 'sent',
+          timestamp: Date.parse('2026-12-06T01:00:00Z'), address: '+12025550101', associationRevision: null,
+          canKeepSeparate: true, keptSeparate, protectionRevision }], window: { offset: 0 }, nextOffset: null };
+      }
+      if (method.endsWith('.list')) return { configured: true, smsConfigured: true, entities: [entity] };
+      if (method.endsWith('.confirm')) {
+        attempts.push(input);
+        if (attempts.length === 1) throw Error('Fictional response loss');
+        keptSeparate = input.action === 'sms-keep-separate';
+        protectionRevision = keptSeparate ? 1 : 2;
+        return { entityId: entity.entityId, keptSeparate, protectionRevision };
+      }
+      return { rows: [], cursor: null };
+    }
+  };
+  const mounted = mountNativeEntityHistory(container, { host, signal: lifetime.signal, presented: true });
+  const button = label => container.find(node => node.tag === 'button' && !node.hidden && node.textContent === label);
+  const click = label => button(label).dispatchEvent(new Event('click'));
+  try {
+    await tick();
+    click('Link retained SMS');
+    await tick();
+    click('Review link');
+    click('Keep separate from Fictional person');
+    await tick();
+    click('Retry the same SMS decision');
+    await tick();
+    assert.deepEqual(attempts[0], attempts[1]);
+    assert.deepEqual(attempts[0], { schemaVersion: 1, action: 'sms-keep-separate', logicalOperationId: attempts[0].logicalOperationId,
+      entityId: entity.entityId, entityRevision: 2, sourceId, messageId, messageRevision, expectedRevision: null });
+    click('Review link');
+    assert.equal(button('Confirm SMS link').disabled, true);
+    click('Withdraw keep-separate decision');
+    await tick();
+    assert.equal(attempts[2].expectedRevision, 1);
+    assert.equal(attempts[2].action, 'sms-withdraw-keep-separate');
+    assert.match(container.textContent, /Keep-separate decision withdrawn/u);
   } finally { mounted.dispose(); }
 });
 
