@@ -13,6 +13,10 @@ for (const manifest of [packageJson, lockfile.packages['']]) {
   delete manifest.devDependencies.openclaw;
   delete manifest.peerDependencies.openclaw;
 }
+// Older npm versions can still open a detached file dependency in the lock.
+for (const name of Object.keys(lockfile.packages)) {
+  if (name === 'node_modules/openclaw' || name.startsWith('node_modules/openclaw/')) delete lockfile.packages[name];
+}
 
 await mkdir(output);
 await Promise.all([
