@@ -112,3 +112,114 @@ test('late provisional intake receipts cannot hide applied outcomes or admit a s
     assert.throws(() => inspectEmailIntakeResumeSelection(metadata, request), { code: 'conflict' });
   } finally { metadata?.close(); await temporary.cleanup(); }
 });
+
+test('Assign and resume commits only the selected obligation and replays its exact receipt after reopen', async () => {
+  const temporary = await temporaryStateDir('command-center-intake-resume-commit-');
+  let metadata;
+  const open = () => openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+  try {
+    metadata = open();
+    addTopic(metadata);
+    metadata.createTopic({ topicId: 'topic-fictional-project', name: 'Fictional project', paraCategory: 'project', lifecycle: 'active', createdAt: '2026-09-22T00:00:00.000Z' });
+    const { plan, receipt, request } = admitAssignmentCandidate(metadata);
+    metadata.createSourceReference({ version: 1, referenceId: 'note:fictional-retained', topicId: 'topic-fictional-project', sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+    const capture = createCommitmentCaptureService({ metadata });
+    const sibling = { schemaVersion: 1, logicalOperationId: 'capture-sibling', sourceKind: 'email', sourceExternalId: plan.sourceExternalId, sourceVersion: plan.sourceVersion,
+      topicId: 'topic-fictional-home', title: 'Send fictional reference', obligationId: 'send-reference', provenance: 'explicit', occurredAt: plan.observedAt, observedAt: plan.observedAt };
+    const { loop: siblingLoop } = await capture.capture(sibling);
+    recordIntakeOutcome(metadata, { ...receipt, outcomeId: sibling.obligationId, status: 'applied', summary: sibling.title, loopId: siblingLoop.loopId });
+    const original = loadIntakeSourceAccount(metadata, receipt);
+    const input = { schemaVersion: 1, logicalOperationId: 'resume-fictional', principalId: 'operator-fictional',
+      selection: { ...request, topicId: 'topic-fictional-project' }, sourceReferenceId: 'note:fictional-retained', observedAt: '2026-09-22T01:05:00.000Z' };
+    const authority = { assertCurrent() {}, assertEvidenceCurrent(evidence) {
+      assert.deepEqual(evidence, { topicId: 'topic-fictional-project', referenceId: 'note:fictional-retained', path: plan.acceptedExtraction.notePath, revision: plan.retainedNoteRevision });
+    } };
+
+    const result = metadata.commitEmailIntakeResume(input, authority);
+    assert.equal(result.status, 'applied');
+    assert.equal(metadata.getOpenLoop(result.loopId).topicId, 'topic-fictional-project');
+    const after = loadIntakeSourceAccount(metadata, receipt);
+    assert.deepEqual(after.plan, original.plan);
+    assert.deepEqual(after.account.outcomes[1], original.account.outcomes[1]);
+    assert.equal(after.account.outcomes[0].loopId, result.loopId);
+
+    metadata.close();
+    metadata = open();
+    assert.deepEqual(metadata.commitEmailIntakeResume({ ...input, observedAt: '2026-09-23T00:00:00.000Z' }, authority), result);
+    assert.throws(() => metadata.commitEmailIntakeResume({ ...input, logicalOperationId: 'competing-resume' }, authority), { code: 'conflict' });
+    assert.throws(() => metadata.commitEmailIntakeResume({ ...input, principalId: 'different-operator' }, authority), { code: 'open-loop-intent-mismatch' });
+    await assert.rejects(() => createCommitmentCaptureService({ metadata }).capture({
+      ...sibling, logicalOperationId: 'stale-producer-capture', obligationId: 'pay-invoice', title: 'Pay fictional invoice'
+    }), { code: 'open-loop-observation-conflict' });
+    assert.deepEqual(loadIntakeSourceAccount(metadata, receipt), after);
+  } finally {
+    metadata?.close();
+    await temporary.cleanup();
+  }
+});
+
+test('Assign and resume rolls back the effect and accounting when Note authority is lost before commit', async () => {
+  const temporary = await temporaryStateDir('command-center-intake-resume-fence-');
+  let metadata;
+  try {
+    metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+    addTopic(metadata);
+    const { plan, receipt, request } = admitAssignmentCandidate(metadata);
+    metadata.createSourceReference({ version: 1, referenceId: 'note:fictional-retained', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+    const input = { schemaVersion: 1, logicalOperationId: 'resume-revoked', principalId: 'operator-fictional',
+      selection: request, sourceReferenceId: 'note:fictional-retained', observedAt: plan.observedAt };
+    let checks = 0;
+    assert.throws(() => metadata.commitEmailIntakeResume(input, { assertCurrent() {}, assertEvidenceCurrent() {
+      checks += 1;
+      if (checks === 2) throw new Error('Note authority changed');
+    } }), /Note authority changed/);
+    assert.equal(checks, 2);
+    assert.deepEqual(metadata.listOpenLoopObservations(), []);
+    assert.equal(loadIntakeSourceAccount(metadata, receipt).account.outcomes[0].status, 'unresolved-topic');
+    const result = metadata.commitEmailIntakeResume(input, { assertCurrent() {}, assertEvidenceCurrent() {} });
+    assert.equal(result.status, 'applied');
+  } finally {
+    metadata?.close();
+    await temporary.cleanup();
+  }
+});
+
+test('authenticated Intake owner verifies the retained Note and reconciles without a second write', async () => {
+  const temporary = await temporaryStateDir('command-center-intake-resume-owner-');
+  let metadata;
+  try {
+    metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+    addTopic(metadata);
+    const { plan, receipt, request } = admitAssignmentCandidate(metadata);
+    metadata.createSourceReference({ version: 1, referenceId: 'folder:fictional', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/fictional' });
+    metadata.createSourceReference({ version: 1, referenceId: 'note:fictional-retained', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+    const { createEmailIntakeResumeOwner } = await import('../src/open-loops/intake-resume.mjs');
+    const { invokeBridgeMethod } = await import('../src/bridge/register.mjs');
+    const input = { ...request, logicalOperationId: 'dcb5ebc9-dc2e-4890-9a78-47d3a222e226' };
+    const authority = { principalId: 'operator-fictional', assertCurrent() {} };
+    let checks = 0;
+    const owner = createEmailIntakeResumeOwner({ metadata, sourceService: {
+      commitWithExactNoteRevision(evidence, commit) {
+        assert.deepEqual(evidence, { schemaVersion: 1, topicId: request.topicId, referenceId: 'note:fictional-retained', observedRevision: plan.retainedNoteRevision, path: 'Inbox/reference.md' });
+        return commit(() => { checks += 1; });
+      }
+    } });
+    const invoke = (suffix, value, caller = authority) => invokeBridgeMethod({
+      intakeResumeApply: (params, runtime) => owner.apply(params, runtime.authority),
+      intakeResumeReconcile: (params, runtime) => owner.reconcile(params, runtime.authority)
+    }, 'command-center.v1.intake-resume.' + suffix, value, null, caller.principalId, { authority: caller });
+    assert.deepEqual(await invoke('reconcile', input), { schemaVersion: 1, status: 'not-applied' });
+    assert.equal(checks, 0);
+    const result = await invoke('apply', input);
+    assert.equal(result.status, 'applied');
+    assert.equal(checks, 2);
+    assert.deepEqual(await invoke('reconcile', input), result);
+    assert.deepEqual(await invoke('apply', input), result);
+    assert.equal(checks, 2);
+    await assert.rejects(() => invoke('reconcile', input, { principalId: 'foreign-operator', assertCurrent() {} }), { code: 'open-loop-intent-mismatch' });
+    assert.equal(loadIntakeSourceAccount(metadata, receipt).account.outcomes[0].loopId, result.loopId);
+  } finally {
+    metadata?.close();
+    await temporary.cleanup();
+  }
+});

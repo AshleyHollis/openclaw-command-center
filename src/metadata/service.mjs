@@ -56,6 +56,7 @@ import { TOPIC_BOOTSTRAP_OPERATION, installTopicBootstrapMetadata } from './topi
 import { RECONCILIATION_OPERATION, installReconciliationMetadata } from './reconciliation.mjs';
 import { CONDITIONAL_PRIMARY_MODE, PROVISIONING_PRIMARY_OPERATION, installProvisioningPrimaryMetadata, assertConditionalFolderClaims } from './provisioning-primary.mjs';
 import { installOpenLoopMetadata } from './open-loops.mjs';
+import { planIntakeOutcomeOperation } from '../open-loops/intake-accounting.mjs';
 import { installMessageIntake } from './message-intake.mjs';
 import { installOpenLoopActions } from './open-loop-actions.mjs';
 import { CLARIFICATION_PROPOSAL_OPERATION, CLARIFICATION_WORKER_DISPOSITION_OPERATION, installClarificationProposalMetadata } from './clarification-proposals.mjs';
@@ -1209,7 +1210,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   }));
   service.listProjectionBookkeeping = () => readMany('SELECT * FROM projection_bookkeeping ORDER BY projection_id', [], mapProjection);
 
-  service.commitIntakeAccountingOperation = (input) => {
+  function commitIntakeAccountingOperation(input, db, assignedTopicId) {
     const value = objectValue(input, 'intake accounting operation');
     allowedKeys(value, ['logicalOperationId', 'intentDigest', 'operationKind', 'state', 'resultStatus', 'resultIdentity', 'observedRevision', 'createdAt'], 'intake accounting operation');
     const logicalOperationId = requiredString(value.logicalOperationId, 'logicalOperationId');
@@ -1225,7 +1226,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     let result;
     try { result = JSON.parse(resultIdentity); } catch { throw new CommandCenterMetadataError('invalid-value', 'Intake accounting result is invalid.'); }
     if (!result || result.schemaVersion !== 1 || result.sourceKind !== match[2] || result.sourceVersion !== observedRevision) throw new CommandCenterMetadataError('invalid-value', 'Intake accounting result does not match its operation identity.');
-    return mutate(null, db => {
+    const commit = db => {
       const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
       if (existing) {
         if (existing.operation_kind !== operationKind || existing.intent_digest !== intentDigest) throw new CommandCenterMetadataError('intent-mismatch', 'Intake accounting identity was reused with a different result.');
@@ -1242,7 +1243,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
           const loop = db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(result.loopId);
           const plannedTopicName = plan.acceptedExtraction?.proposedTopic;
           const matchingTopics = typeof plannedTopicName === 'string' ? db.prepare("SELECT topic_id FROM topics WHERE name = ? AND lifecycle = 'active'").all(plannedTopicName) : [];
-          const topicMatchesPlan = matchingTopics.length === 1 && matchingTopics[0].topic_id === loop?.topic_id;
+          const topicMatchesPlan = assignedTopicId === undefined
+            ? matchingTopics.length === 1 && matchingTopics[0].topic_id === loop?.topic_id
+            : match[2] === 'email' && result.status === 'applied' && loop?.topic_id === assignedTopicId;
           const evidence = db.prepare(`SELECT 1 FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
             WHERE e.loop_id = ? AND o.source_system = 'command-center-capture' AND o.source_kind = ? AND o.external_source_id = ?
               AND json_extract(o.facts_json, '$.sourceVersion') = ? AND json_extract(o.facts_json, '$.obligationId') = ? LIMIT 1`).get(result.loopId, result.sourceKind, result.sourceExternalId, result.sourceVersion, result.outcomeId);
@@ -1280,8 +1283,11 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
         (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(logicalOperationId, logicalOperationId, intentDigest, operationKind, state, resultStatus, resultIdentity, observedRevision, createdAt, createdAt);
       return Object.freeze({ disposition: 'recorded', operation: mapOperation(db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId)) });
-    });
-  };
+    };
+    return db ? commit(db) : mutate(null, commit);
+  }
+
+  service.commitIntakeAccountingOperation = input => commitIntakeAccountingOperation(input);
 
   service.commitIntakeReceiptOperation = (input) => {
     const value = objectValue(input, 'intake receipt operation');
@@ -2543,7 +2549,10 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   installImportedHistoryMetadata(service, { mutate, inspect, readMany, ...reconciliationClaims, ErrorType: CommandCenterMetadataError });
   installTopicBootstrapMetadata(service, { mutate, inspect, readMany, assertMutation, ...reconciliationClaims, ErrorType: CommandCenterMetadataError });
   installProvisioningPrimaryMetadata(service, { mutate, inspect, readMany, assertMutation, ...reconciliationClaims, ErrorType: CommandCenterMetadataError });
-  installOpenLoopMetadata(service, { mutate, inspect, ErrorType: CommandCenterMetadataError });
+  installOpenLoopMetadata(service, {
+    mutate, inspect, ErrorType: CommandCenterMetadataError,
+    recordAssignedIntakeOutcome: (db, result, topicId) => commitIntakeAccountingOperation(planIntakeOutcomeOperation(result), db, topicId)
+  });
   installMessageIntake(service, { ErrorType: CommandCenterMetadataError });
   installOpenLoopActions(service, { ErrorType: CommandCenterMetadataError });
   installClarificationProposalMetadata(service, { mutate, inspect, ErrorType: CommandCenterMetadataError });

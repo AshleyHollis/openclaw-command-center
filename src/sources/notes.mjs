@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
 import { link, mkdir, open, readdir, rename, rmdir, writeFile, lstat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -226,7 +226,7 @@ export class NoteAdapter {
     }
   }
 
-  async readState(root, relativePath, operation = 'read', sourceKind = sourceKindForTopicFilePath(relativePath)) {
+  async readState(root, relativePath, operation = 'read', sourceKind = sourceKindForTopicFilePath(relativePath), useVerifiedState) {
     await assertSafeTopicFilePath(root, relativePath, { sourceKind });
     const parent = await this.openParent(root, relativePath, { operation, sourceKind });
     let file;
@@ -241,7 +241,16 @@ export class NoteAdapter {
       const named = await lstat(parent.target);
       await this.assertChainStable(parent.chain);
       if (!sameStat(before, after) || !sameIdentity(after, named)) throw sourceError('conflict', 'The Note changed while it was being read.', { currentRevision: revisionForBytes(bytes), currentPath: parent.relativePath });
-      return { bytes, stat: after, relativePath: parent.relativePath };
+      const state = { bytes, stat: after, relativePath: parent.relativePath };
+      if (!useVerifiedState) return state;
+      const assertCurrent = () => {
+        try {
+          if (sameStat(after, fstatSync(file.fd)) && sameStat(after, lstatSync(parent.target))
+            && parent.chain.every(entry => sameIdentity(entry.stat, lstatSync(entry.namedPath)))) return;
+        } catch { /* Closed descriptors and missing names are stale evidence. */ }
+        throw sourceError('conflict', 'The exact Note changed before the Intake write.');
+      };
+      return useVerifiedState(state, assertCurrent);
     } finally {
       await file?.close();
       await parent.handle.close();
@@ -306,6 +315,33 @@ export class NoteAdapter {
       ...(input.returnBytes === true ? { bytes: Buffer.from(state.bytes) } : {}),
       revision,
       sourceReference
+    });
+  }
+
+  async commitWithExactNoteRevision({ referenceId, path: notePath, observedRevision }, commit) {
+    if (!this.recovery.owned) return this.recovery.run(() => this.commitWithExactNoteRevision({ referenceId, path: notePath, observedRevision }, commit));
+    this.recovery.assertReadAdmission();
+    nonBlank(referenceId, 'referenceId');
+    nonBlank(observedRevision, 'observedRevision');
+    const root = await this.resolveRoot();
+    return this.readState(root, notePath, 'read', 'note', (state, assertCurrentFile) => {
+      if (revisionForBytes(state.bytes) !== observedRevision) throw sourceError('conflict', 'The exact retained Note revision changed.');
+      const assertCurrent = () => {
+        this.assertCurrentRoot(root);
+        const reference = this.metadata?.getSourceReference?.(referenceId);
+        if (reference?.topicId !== this.topicId || reference.sourceSystem !== 'obsidian' || reference.sourceKind !== 'note'
+          || reference.observedRevision !== observedRevision || effectiveSourceLocator(this.metadata, reference) !== `${root}/${state.relativePath}`) {
+          throw sourceError('source-recovery', 'The exact retained Note binding is unavailable.');
+        }
+        assertCurrentFile();
+      };
+      assertCurrent();
+      const result = commit(assertCurrent);
+      if (result?.then) {
+        void Promise.resolve(result).catch(() => {});
+        throw sourceError('capability-unavailable', 'The retained Note commit must be synchronous.');
+      }
+      return result;
     });
   }
 

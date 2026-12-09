@@ -121,17 +121,22 @@ function outcomeOperationId(outcome) {
   return stableUuid(`command-center:intake-outcome:${outcome.sourceKind}:${outcome.sourceExternalId}:${outcome.sourceVersion}:${outcome.outcomeId}${suffix}`);
 }
 
-export function recordIntakeOutcome(metadata, input) {
-  if (!metadata?.commitIntakeAccountingOperation) throw new TypeError('Intake accounting requires metadata ownership.');
+export function planIntakeOutcomeOperation(input) {
   const outcome = normalizeIntakeOutcome(input);
   const logicalOperationId = outcomeOperationId(outcome);
   const intent = { schemaVersion: 1, sourceKind: outcome.sourceKind, sourceExternalId: outcome.sourceExternalId, sourceVersion: outcome.sourceVersion, outcomeId: outcome.outcomeId, kind: outcome.kind };
   const { recordedAt: _recordedAt, ...semanticResult } = outcome;
   const intentDigest = digest({ ...intent, result: semanticResult });
-  const committed = metadata.commitIntakeAccountingOperation({ logicalOperationId, intentDigest, operationKind: `intake-outcome.${outcome.sourceKind}.v1`, state: ['failed', 'unknown'].includes(outcome.status) ? 'not-applied' : 'applied', resultStatus: outcome.status, resultIdentity: JSON.stringify(outcome), observedRevision: outcome.sourceVersion, createdAt: outcome.recordedAt });
+  return Object.freeze({ logicalOperationId, intentDigest, operationKind: `intake-outcome.${outcome.sourceKind}.v1`, state: ['failed', 'unknown'].includes(outcome.status) ? 'not-applied' : 'applied', resultStatus: outcome.status, resultIdentity: JSON.stringify(outcome), observedRevision: outcome.sourceVersion, createdAt: outcome.recordedAt });
+}
+
+export function recordIntakeOutcome(metadata, input) {
+  if (!metadata?.commitIntakeAccountingOperation) throw new TypeError('Intake accounting requires metadata ownership.');
+  const operation = planIntakeOutcomeOperation(input);
+  const committed = metadata.commitIntakeAccountingOperation(operation);
   let durableOutcome;
   try { durableOutcome = JSON.parse(committed.operation.resultIdentity); } catch { fail('conflict', 'The durable intake outcome is unavailable.'); }
-  return Object.freeze({ schemaVersion: 1, disposition: committed.disposition, logicalOperationId, outcome: Object.freeze(durableOutcome) });
+  return Object.freeze({ schemaVersion: 1, disposition: committed.disposition, logicalOperationId: operation.logicalOperationId, outcome: Object.freeze(durableOutcome) });
 }
 
 function parsedResult(operation) { try { return JSON.parse(operation?.resultIdentity ?? 'null'); } catch { return null; } }
@@ -176,7 +181,7 @@ export function inspectEmailIntakeResumeSelection(metadata, input) {
   }
   return Object.freeze({
     schemaVersion: 1, source, outcomeId, expectedOutcomeRevision, topicId,
-    expectedTopicRevision: topic.revision, obligation: Object.freeze(obligation),
+    expectedTopicRevision: topic.revision, observedAt: selected.plan.observedAt, obligation: Object.freeze(obligation),
     notePath: extraction.notePath, retainedNoteRevision: selected.plan.retainedNoteRevision
   });
 }

@@ -140,7 +140,11 @@ function captureAuthenticatedConversationAuthority({ client, context, signal, se
   return Object.freeze({ principalId, assertCurrent });
 }
 
+const intakeResumeMethods = new Set(['command-center.v1.intake-resume.apply', 'command-center.v1.intake-resume.reconcile']);
+
 const handlerMap = Object.freeze({
+  'command-center.v1.intake-resume.apply': (service, params, runtime) => service.intakeResumeApply(params, runtime),
+  'command-center.v1.intake-resume.reconcile': (service, params, runtime) => service.intakeResumeReconcile(params, runtime),
   'command-center.v1.histories.list': (service, params, runtime) => service.historiesList(params, runtime),
   'command-center.v1.histories.read': (service, params, runtime) => service.historiesRead(params, runtime),
   'command-center.v1.histories.attachment-read': (service, params, runtime) => service.historiesAttachmentRead(params, runtime),
@@ -326,6 +330,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Interpretation operator identity changed.');
           runtime = { ...runtime, assertCurrent: authority.assertCurrent };
+        }
+        if (intakeResumeMethods.has(method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Intake resume operator identity changed.');
+          runtime = { ...runtime, intakeResumeAuthority: authority };
         }
         const coreSessionSend = method === 'command-center.v1.sessions.send' ? context.getGatewayMethodRegistry?.()?.getHandler?.('sessions.send') : null;
         if (method === 'command-center.v1.sessions.send' && client && typeof coreSessionSend === 'function') {

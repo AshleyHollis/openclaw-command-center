@@ -16,6 +16,7 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
+import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
 import { clarificationInterpretationOperationId, loadPendingClarificationContext } from './open-loops/clarification-context.mjs';
 import { createClarificationWorker } from './open-loops/clarification-worker.mjs';
@@ -148,6 +149,35 @@ export function createMetadataService(api) {
     if (!operatorId) throw new SourceServiceError('unauthenticated', `Authenticated operator identity is required for ${action}.`);
     return operatorId;
   };
+  async function runIntakeResume(action, input, runtime) {
+    requireOperational();
+    const currentAuthority = runtime?.intakeResumeAuthority;
+    if (!currentAuthority || currentAuthority.principalId !== requireOperator(input, 'Intake resume')
+      || typeof currentAuthority.assertCurrent !== 'function') {
+      throw new SourceServiceError('unauthenticated', 'Current Intake resume authority is unavailable.');
+    }
+    const currentMetadata = metadataService;
+    const currentSources = sourceService;
+    const authority = {
+      principalId: currentAuthority.principalId,
+      assertCurrent() {
+        requireOperational();
+        if (!currentMetadata || !currentSources || currentMetadata !== metadataService || currentSources !== sourceService) {
+          throw new SourceServiceError('capability-unavailable', 'The Intake resume owners changed.');
+        }
+        return currentAuthority.assertCurrent();
+      }
+    };
+    try {
+      return await createEmailIntakeResumeOwner({ metadata: currentMetadata, sourceService: currentSources })[action](input, authority);
+    } catch (error) {
+      if (error instanceof SourceServiceError) throw error;
+      if (['conflict', 'open-loop-intent-mismatch', 'open-loop-observation-conflict', 'open-loop-stale-revision'].includes(error?.code)) {
+        throw new SourceServiceError('conflict', 'The recorded Intake outcome or assignment no longer matches the reviewed intent.');
+      }
+      throw error;
+    }
+  }
   const reminderSummary = (status, plan) => Object.freeze({ status, action: plan.action, referenceId: plan.referenceId, ...(plan.reason ? { reason: plan.reason } : {}) });
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
@@ -609,6 +639,8 @@ export function createMetadataService(api) {
         ...(interpretationStatus ? { interpretation: { status: interpretationStatus } } : {}),
         ...(followUp ? { followUp } : {}), ...(supportingNote ? { supportingNote } : {}) });
     },
+    intakeResumeApply(input, runtime) { return runIntakeResume('apply', input, runtime); },
+    intakeResumeReconcile(input, runtime) { return runIntakeResume('reconcile', input, runtime); },
     async openLoopsCapture(input = {}) {
       requireOperational();
       const operatorId = requireOperator(input, 'quick capture');

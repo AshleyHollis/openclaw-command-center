@@ -124,6 +124,8 @@ export default definePluginEntry({
         if (property === 'openLoopsList') return (input) => service.openLoopsList(input);
         if (property === 'openLoopsGet') return (input) => service.openLoopsGet(input);
         if (property === 'openLoopsCapture') return (input) => service.openLoopsCapture(input);
+        if (property === 'intakeResumeApply') return (input, runtime) => service.intakeResumeApply(input, runtime);
+        if (property === 'intakeResumeReconcile') return (input, runtime) => service.intakeResumeReconcile(input, runtime);
         if (property === 'openLoopsIngestSelected') return (input) => service.openLoopsIngestSelected(input);
         if (property === 'openLoopsDecide') return (input, runtime) => service.openLoopsDecide(input, runtime);
         if (property === 'openLoopsClarify') return (input) => service.openLoopsClarify(input);
