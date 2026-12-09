@@ -4,7 +4,7 @@ import type { ControlUiView } from 'openclaw/plugin-sdk/control-ui';
 import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
 import type { intakeCoverageView } from './intake-coverage.mjs';
 import { mountHistoryPage } from './history-page.mjs';
-import { createNativePlugin } from './registration.mjs';
+import { createNativePlugin, mountTopics } from './registration.mjs';
 
 function mountTitle(container: HTMLElement, title: { eyebrow: string; heading: string; subtitle: string }) {
   return render(() => (
@@ -137,9 +137,60 @@ function mountHistoryMessages(container: HTMLElement, rows: HistoryRowMessage[],
 
 const mountHistory: ControlUiView = (container, context) => mountHistoryPage(container, context, { mountHistoryCatalog, mountHistoryMessages });
 
+type TopicDirectoryRow = {
+  name: string;
+  canChat: boolean;
+  setup?: HTMLElement;
+  expanded: boolean;
+  remember: (role: string, element: HTMLElement) => void;
+  openChat: () => void;
+  openNotes: () => void;
+  toggleOptions: (element: HTMLDetailsElement) => void;
+};
+
+function mountTopicDirectory(container: HTMLElement, groups: { heading: string; rows: TopicDirectoryRow[] }[], recovery: { name: string }[]) {
+  return render(() => (
+    <>
+      {groups.map(group => (
+        <>
+          <h2>{group.heading}</h2>
+          <ul>
+            {group.rows.map(topic => (
+              <li>
+                <div class="cc-topic-row">
+                  <button type="button" class="cc-topic-title" aria-label={'Open ' + topic.name + ' in Chat'} disabled={!topic.canChat}
+                    ref={button => topic.remember('chat', button)} onClick={topic.openChat}>{topic.name}</button>
+                  <button type="button" aria-label={'View Notes for ' + topic.name} ref={button => topic.remember('notes', button)}
+                    onClick={topic.openNotes}>Notes</button>
+                  {topic.setup && (
+                    <details open={topic.expanded} onToggle={event => topic.toggleOptions(event.currentTarget)}>
+                      <summary aria-label={'More options for ' + topic.name} ref={summary => topic.remember('more', summary)}>More</summary>
+                      {topic.setup}
+                    </details>
+                  )}
+                </div>
+                {!topic.canChat && ' — Source Recovery required'}
+              </li>
+            ))}
+          </ul>
+        </>
+      ))}
+      {!!recovery.length && (
+        <>
+          <h2>Source Recovery</h2>
+          <ul>{recovery.map(topic => <li>{topic.name} — Source Recovery required.</li>)}</ul>
+        </>
+      )}
+    </>
+  ), container);
+}
+
+const mountTopicsPage = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], state: Parameters<typeof mountTopics>[2]) =>
+  mountTopics(container, context, state, mountTopicDirectory);
+
 const renderers = { mountTitle, mountActivity, mountCoverage };
 const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
 const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Map<string, unknown>) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 
-export { mountTopics } from './registration.mjs';
-export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory });
+export { mountTopics };
+export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory, mountTopicsPage });

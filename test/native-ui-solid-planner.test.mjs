@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { build, distRoot } from '../src/build.mjs';
 
-test('sealed Solid workspace views preserve exact Activity, Intake and history interactions', async () => {
+test('sealed Solid workspace views preserve exact Activity, Intake, history and Topic directory interactions', async () => {
   const receipt = await build();
   const files = new Set(receipt.files.map(file => file.path));
   const server = createServer(async (request, response) => {
@@ -284,6 +284,55 @@ test('sealed Solid workspace views preserve exact Activity, Intake and history i
       .filter(read => read.method.endsWith('histories.read')).map(read => [read.params.historyId, read.params.offset]));
     assert.deepEqual(offsets, [['fictional-history', 0], ['fictional-history', 1], ['fictional-history', 0]]);
     await page.evaluate(() => window.fictionalHistoryFixture.dispose());
+
+    await page.evaluate(async () => {
+      const { default: plugin } = await import('/native-ui/entry.mjs');
+      const pages = new Map();
+      const destinations = [];
+      const lifetime = new AbortController();
+      const host = {
+        signal: lifetime.signal,
+        connection: { connected: true, canRead: true, canWrite: false },
+        redact: message => message,
+        subscribe: () => () => {},
+        ui: {
+          registerPage(page) { pages.set(page.id, page); return () => pages.delete(page.id); },
+          registerNavigation: () => () => {}
+        },
+        navigation: { openPage: destination => destinations.push(destination) },
+        async request(method) {
+          if (method.endsWith('sources.status')) return { mode: 'ready' };
+          if (method.endsWith('topics.list')) return {
+            activeGroups: { project: [
+              { topicId: 'fictional-exact-topic', name: 'Fictional exact Topic' },
+              { topicId: 'fictional-repair-topic', name: 'Fictional repair Topic', recovery: [{ state: 'required', sourceKind: 'session' }] }
+            ], area: [], resource: [] },
+            recovery: [{ topicId: 'fictional-unavailable-topic', name: 'Fictional unavailable Topic' }]
+          };
+          throw new Error('Unexpected fictional Topic request');
+        }
+      };
+      const deactivate = plugin.activate(host);
+      const view = pages.get('topics').mount(document.querySelector('main'), { host, signal: lifetime.signal, props: {}, presented: true });
+      window.fictionalTopicsFixture = { destinations, dispose() { view.dispose(); deactivate(); } };
+    });
+    await page.getByRole('heading', { name: 'Projects', exact: true }).waitFor();
+    const repair = page.getByRole('button', { name: 'Open Fictional repair Topic in Chat', exact: true });
+    assert.equal(await repair.isDisabled(), true);
+    await page.getByText('Fictional unavailable Topic — Source Recovery required.', { exact: true }).waitFor();
+    const options = page.locator('summary[aria-label="More options for Fictional exact Topic"]');
+    await options.click();
+    const notes = page.getByRole('button', { name: 'View Notes for Fictional exact Topic', exact: true });
+    await notes.focus();
+    const oldNotes = await notes.elementHandle();
+    await page.getByRole('button', { name: 'Refresh Topics', exact: true }).evaluate(button => button.click());
+    await oldNotes.waitForElementState('hidden');
+    assert.equal(await notes.evaluate(button => document.activeElement === button), true);
+    assert.equal(await options.evaluate(summary => summary.parentElement.open), true);
+    await notes.click();
+    const destinations = await page.evaluate(() => window.fictionalTopicsFixture.destinations);
+    assert.deepEqual(destinations, [{ id: 'topic', params: { topicId: 'fictional-exact-topic' } }]);
+    await page.evaluate(() => window.fictionalTopicsFixture.dispose());
 
   } finally {
     await browser?.close();

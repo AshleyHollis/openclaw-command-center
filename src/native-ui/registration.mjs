@@ -11,7 +11,7 @@ import { mountTopicSidebar, createTopicSidebarState } from './topic-sidebar.mjs'
 import { topicSourceAvailable } from './topic-source-availability.mjs';
 
 /** Native Control UI contribution. OpenClaw owns Chat, its roster and its drafts. */
-export function mountTopics(container, context, state = createNativeState()) {
+export function mountTopics(container, context, state = createNativeState(), mountDirectory) {
   const host = context.host;
   let presented = context.presented;
   const lifetime = new AbortController();
@@ -57,6 +57,7 @@ export function mountTopics(container, context, state = createNativeState()) {
   container.replaceChildren(styles, heading, status, refresh, ...(creation ? [creation.form] : [scopeNotice]), list);
   let generation = 0;
   let groupSetups = [];
+  let disposeDirectory;
   let focusTargets = new Map();
   const expandedOptions = new Set();
   const activeElement = () => {
@@ -66,12 +67,61 @@ export function mountTopics(container, context, state = createNativeState()) {
   };
   const current = (value) => !signal.aborted && presented && host.connection.connected && host.connection.canRead && value === generation;
   const report = (error) => { if (!signal.aborted && error?.name !== 'AbortError') status.textContent = host.redact(error?.message || 'Topics are unavailable.'); };
+  function removeDirectory() {
+    disposeDirectory?.(); disposeDirectory = undefined;
+    list.replaceChildren();
+  }
+
+  function renderDirectory(groups, recoveryTopics) {
+    const fragment = document.createDocumentFragment();
+    for (const { heading, rows } of groups) {
+      const title = document.createElement('h2'); title.textContent = heading;
+      const group = document.createElement('ul');
+      for (const topic of rows) {
+        const row = document.createElement('li');
+        const actions = document.createElement('div'); actions.className = 'cc-topic-row';
+        const chat = document.createElement('button');
+        chat.type = 'button'; chat.textContent = topic.name; chat.className = 'cc-topic-title';
+        chat.setAttribute('aria-label', 'Open ' + topic.name + ' in Chat'); chat.disabled = !topic.canChat;
+        chat.onclick = topic.openChat;
+        topic.remember('chat', chat);
+        const notes = document.createElement('button'); notes.type = 'button'; notes.textContent = 'Notes';
+        notes.setAttribute('aria-label', 'View Notes for ' + topic.name); notes.onclick = topic.openNotes;
+        topic.remember('notes', notes);
+        actions.append(chat, notes);
+        if (topic.setup) {
+          const options = document.createElement('details');
+          const label = document.createElement('summary'); label.textContent = 'More';
+          label.setAttribute('aria-label', 'More options for ' + topic.name);
+          options.open = topic.expanded;
+          options.ontoggle = () => topic.toggleOptions(options);
+          options.append(label, topic.setup); actions.append(options);
+          topic.remember('more', label);
+        }
+        row.append(actions);
+        if (!topic.canChat) row.append(document.createTextNode(' — Source Recovery required'));
+        group.append(row);
+      }
+      fragment.append(title, group);
+    }
+    if (recoveryTopics.length) {
+      const title = document.createElement('h2'); title.textContent = 'Source Recovery';
+      const recovery = document.createElement('ul');
+      for (const topic of recoveryTopics) {
+        const item = document.createElement('li'); item.textContent = topic.name + ' — Source Recovery required.';
+        recovery.append(item);
+      }
+      fragment.append(title, recovery);
+    }
+    list.replaceChildren(fragment);
+  }
+
   async function load() {
     const pending = ++generation;
     groupSetups.forEach(setup => setup.dispose()); groupSetups = [];
     if (signal.aborted || !presented) return;
     if (!host.connection.connected || !host.connection.canRead) {
-      list.replaceChildren();
+      removeDirectory();
       status.textContent = 'Connect with read access to view Topics.';
       return;
     }
@@ -90,80 +140,49 @@ export function mountTopics(container, context, state = createNativeState()) {
       const focusedKey = [...focusTargets].find(([, control]) => control === focused)?.[0];
       const focusRoot = focusedKey ? focused.getRootNode() : null;
       const nextFocusTargets = new Map();
-      const fragment = document.createDocumentFragment();
+      const groups = [];
       let count = 0;
-      for (const category of ['project', 'area', 'resource']) {
+      for (const [category, heading] of [['project', 'Projects'], ['area', 'Areas'], ['resource', 'Resources']]) {
         const topics = destination.activeGroups[category];
         if (!Array.isArray(topics)) throw new Error('The Topic destination is incomplete.');
         if (!topics.length) continue;
-        const title = document.createElement('h2');
-        title.textContent = { project: 'Projects', area: 'Areas', resource: 'Resources' }[category];
-        fragment.append(title);
-        const group = document.createElement('ul');
-        for (const topic of topics) {
-          const row = document.createElement('li');
-          const actions = document.createElement('div'); actions.className = 'cc-topic-row';
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = topic.name;
-          button.className = 'cc-topic-title';
-          button.setAttribute('aria-label', `Open ${topic.name} in Chat`);
-          button.disabled = !topicSourceAvailable(topic, 'session') || mode === 'recovery-only';
-          button.addEventListener('click', () => {
-            if (!presented) return;
+        const rows = topics.map(topic => {
+          const canChat = topicSourceAvailable(topic, 'session') && mode !== 'recovery-only';
+          const remember = (key, element) => nextFocusTargets.set(JSON.stringify([key, topic.topicId]), element);
+          const openChat = () => {
+            if (!current(pending) || !canChat) return;
             status.textContent = 'Opening native Chat…';
             void navigation.openPrimary(topic.topicId).then(() => {
-              if (!signal.aborted && presented) status.textContent = 'Opened in native Chat.';
-            }).catch(report);
-          }, { signal });
-          nextFocusTargets.set(JSON.stringify(['chat', topic.topicId]), button);
-          actions.append(button);
-          const notes = document.createElement('button');
-          notes.type = 'button'; notes.textContent = 'Notes';
-          notes.setAttribute('aria-label', `View Notes for ${topic.name}`);
-          notes.addEventListener('click', () => {
-            if (!presented) return;
+              if (current(pending)) status.textContent = 'Opened in native Chat.';
+            }).catch(error => { if (current(pending)) report(error); });
+          };
+          const openNotes = () => {
+            if (!current(pending)) return;
             navigation.cancel();
             host.navigation.openPage({ id: 'topic', params: { topicId: topic.topicId } });
-          }, { signal });
-          nextFocusTargets.set(JSON.stringify(['notes', topic.topicId]), notes);
-          actions.append(notes);
-          if (topicSourceAvailable(topic, 'session') && mode !== 'recovery-only') {
-            const setup = createTopicGroupSetup({ host, document, topicId: topic.topicId, signal, presented: () => presented && pending === generation });
-            const options = document.createElement('details');
-            const label = document.createElement('summary'); label.textContent = 'More';
-            label.setAttribute('aria-label', `More options for ${topic.name}`);
-            options.open = expandedOptions.has(topic.topicId);
-            options.addEventListener('toggle', () => {
-              if (!options.isConnected) return;
-              if (options.open) expandedOptions.add(topic.topicId); else expandedOptions.delete(topic.topicId);
-            }, { signal });
-            options.append(label, setup.container);
-            groupSetups.push(setup); actions.append(options);
-            nextFocusTargets.set(JSON.stringify(['more', topic.topicId]), label);
-            nextFocusTargets.set(JSON.stringify(['group', topic.topicId]), setup.container.querySelector('button'));
+          };
+          const toggleOptions = options => {
+            if (!options.isConnected || !current(pending)) return;
+            if (options.open) expandedOptions.add(topic.topicId); else expandedOptions.delete(topic.topicId);
+          };
+          let setup;
+          if (canChat) {
+            const owner = createTopicGroupSetup({ host, document, topicId: topic.topicId, signal, presented: () => current(pending) });
+            groupSetups.push(owner);
+            setup = owner.container;
+            remember('group', setup.querySelector('button'));
           }
-          row.append(actions);
-          if (button.disabled) row.append(document.createTextNode(' — Source Recovery required'));
-          group.append(row);
-          count += 1;
-        }
-        fragment.append(group);
+          return { name: topic.name, canChat, setup, expanded: expandedOptions.has(topic.topicId), remember, openChat, openNotes, toggleOptions };
+        });
+        groups.push({ heading, rows });
+        count += rows.length;
       }
       const recoveryTopics = destination.recovery ?? [];
       if (!Array.isArray(recoveryTopics)) throw new Error('The Topic recovery destination is incomplete.');
-      if (recoveryTopics.length) {
-        const title = document.createElement('h2'); title.textContent = 'Source Recovery';
-        const recoveryList = document.createElement('ul');
-        for (const topic of recoveryTopics) {
-          const row = document.createElement('li');
-          row.textContent = `${topic.name} — Source Recovery required.`;
-          recoveryList.append(row);
-        }
-        fragment.append(title, recoveryList);
-      }
       if (!current(pending)) return;
-      list.replaceChildren(fragment);
+      removeDirectory();
+      if (mountDirectory) disposeDirectory = mountDirectory(list, groups, recoveryTopics);
+      else renderDirectory(groups, recoveryTopics);
       focusTargets = nextFocusTargets;
       const focusUnclaimed = focusedKey && focusRoot?.isConnected && (activeElement() === document.body
         || focusRoot.host && focusRoot.activeElement === null && activeElement() === focusRoot.host);
@@ -172,7 +191,7 @@ export function mountTopics(container, context, state = createNativeState()) {
       const summary = count ? `${count} Topics. Conversations open in native Chat.` : recoveryTopics.length ? `${recoveryTopics.length} Topics require Source Recovery.` : 'No active Topics.';
       status.textContent = mode === 'recovery-only' ? 'Recovery-only · diagnostics and safe reads only. Changes are unavailable until recovery is resolved.'
         : mode === 'degraded' ? `Degraded · some capabilities are unavailable. ${summary}` : summary;
-    } catch (error) { if (current(pending)) { list.replaceChildren(); report(error); } }
+    } catch (error) { if (current(pending)) { removeDirectory(); report(error); } }
   }
   refresh.addEventListener('click', () => void load(), { signal });
   const canRead = () => host.connection.connected && host.connection.canRead;
@@ -196,7 +215,7 @@ export function mountTopics(container, context, state = createNativeState()) {
       if (presented) void load();
     },
     focus() { refresh.focus(); },
-    dispose() { groupSetups.forEach(setup => setup.dispose()); creation?.dispose(); lifetime.abort(); unsubscribe(); container.replaceChildren(); }
+    dispose() { groupSetups.forEach(setup => setup.dispose()); creation?.dispose(); lifetime.abort(); unsubscribe(); removeDirectory(); container.replaceChildren(); }
   };
 }
 
@@ -204,6 +223,7 @@ export function mountTopics(container, context, state = createNativeState()) {
 export function createNativePlugin({
   mountPlanner = mountPlannerPage,
   mountHistory = mountHistoryPage,
+  mountTopicsPage = mountTopics,
   mountDashboard = (container, context, intakeResumes) => mountAttentionPage(container, context, undefined, undefined, undefined, intakeResumes)
 } = {}) {
   function activate(host) {
@@ -229,7 +249,7 @@ export function createNativePlugin({
     // Topic browsing now lives beside native Chat. Keep this page as the
     // explicit administrative/recovery destination rather than presenting a
     // second competing workspace in the primary navigation.
-    const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopics(container, context, state) });
+    const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state, { lastConversations: sidebarState.lastConversations }) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistory });
     const group = { id: 'workspace', label: 'Command Center' };
