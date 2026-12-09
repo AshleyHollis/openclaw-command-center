@@ -4,6 +4,7 @@ import type { ControlUiView } from 'openclaw/plugin-sdk/control-ui';
 import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
 import type { intakeCoverageView } from './intake-coverage.mjs';
 import { mountHistoryPage } from './history-page.mjs';
+import { mountTopicPage } from './topic-page.mjs';
 import { createNativePlugin, mountTopics } from './registration.mjs';
 
 function mountTitle(container: HTMLElement, title: { eyebrow: string; heading: string; subtitle: string }) {
@@ -208,9 +209,41 @@ function mountIntakeRows(container: HTMLUListElement, rows: IntakeReceiptRow[]) 
   )), container);
 }
 
+function renderTopicOverview(root: HTMLElement, controls: {
+  info: HTMLElement;
+  chat: HTMLButtonElement;
+  chatDestination: HTMLElement;
+  attentionStatus: HTMLElement;
+  review: HTMLButtonElement;
+  recentStatus: HTMLElement;
+  changes: HTMLUListElement;
+}) {
+  return render(() => (
+    <>
+      {controls.info}
+      <div class="topic-overview-start">
+        <div>{controls.chat}{controls.chatDestination}</div>
+        <section>
+          <h2>Needs you</h2>
+          {controls.attentionStatus}
+          {controls.review}
+        </section>
+      </div>
+      <section>
+        <h2>Recent changes</h2>
+        {controls.recentStatus}
+        {controls.changes}
+      </section>
+    </>
+  ), root);
+}
+
+const mountTopicWorkspace: typeof mountTopicPage = (container, context, state, options) =>
+  mountTopicPage(container, context, state, { ...options, renderOverview: renderTopicOverview });
+
 const renderers = { mountTitle, mountActivity, mountCoverage, mountIntakeRows };
 const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
 const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Parameters<typeof mountAttentionPage>[5]) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 
 export { mountTopics };
-export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory, mountTopicsPage });
+export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory, mountTopicsPage, mountTopicWorkspace });

@@ -113,7 +113,7 @@ async function writeNativeUiBundle() {
     format: 'esm',
     minify: true,
     legalComments: 'none',
-    external: ['./attention-page.mjs', './history-page.mjs', './registration.mjs']
+    external: ['./attention-page.mjs', './history-page.mjs', './registration.mjs', './topic-page.mjs']
   });
   const runtimeLicenses = [
     [installedPackageRoot('solid-js'), 'solid-js'],

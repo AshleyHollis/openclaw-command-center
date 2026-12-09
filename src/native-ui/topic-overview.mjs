@@ -25,22 +25,27 @@ export function topicAttentionLabel(episode) {
   return episode.diagnosis?.reason || episode.attentionReason || 'Attention item';
 }
 
-export function mountTopicOverview({ document, element, signal, chat, heading, onReview, onNote, onConversation }) {
-  const root = element('section'); root.className = 'topic-overview'; root.setAttribute('aria-label', 'Topic overview');
+function renderOverview(root, controls, element) {
+  const { info, chat, chatDestination, attentionStatus, review, recentStatus, changes } = controls;
   const start = element('div'); start.className = 'topic-overview-start';
-  const resume = element('div');
+  const resume = element('div'); resume.append(chat, chatDestination);
+  const needs = element('section'); needs.append(element('h2', 'Needs you'), attentionStatus, review);
+  const recent = element('section'); recent.append(element('h2', 'Recent changes'), recentStatus, changes);
+  start.append(resume, needs); root.append(info, start, recent);
+  return () => root.replaceChildren();
+}
+
+export function mountTopicOverview({ element, signal, chat, heading, onReview, onNote, onConversation, render = renderOverview }) {
+  const root = element('section'); root.className = 'topic-overview'; root.setAttribute('aria-label', 'Topic overview');
   const chatDestination = element('p'); chatDestination.id = 'topic-continue-destination-' + crypto.randomUUID();
   chat.setAttribute('aria-describedby', chatDestination.id);
-  resume.append(chat, chatDestination);
-  const needs = element('section'); const needsHeading = element('h2', 'Needs you');
   const attentionStatus = element('p'); attentionStatus.setAttribute('role', 'status');
   attentionStatus.id = 'topic-attention-status-' + crypto.randomUUID();
   const review = element('button', 'Review action'); review.type = 'button'; review.hidden = true; review.setAttribute('aria-describedby', attentionStatus.id);
-  const recent = element('section'); recent.append(element('h2', 'Recent changes'));
   const recentStatus = element('p'); recentStatus.setAttribute('role', 'status');
-  const changes = element('ul'); recent.append(recentStatus, changes);
+  const changes = element('ul');
   const info = element('p'); info.className = 'topic-overview-meta';
-  needs.append(needsHeading, attentionStatus, review); start.append(resume, needs); root.append(info, start, recent);
+  const dispose = render(root, { info, chat, chatDestination, attentionStatus, review, recentStatus, changes }, element);
   let episode;
   let noteComplete;
   let conversationsComplete;
@@ -77,7 +82,7 @@ export function mountTopicOverview({ document, element, signal, chat, heading, o
     }));
   }
   return {
-    root, back,
+    root, back, dispose,
     reset() {
       episode = undefined; noteRows = []; conversationRows = []; noteComplete = undefined; conversationsComplete = undefined;
       sourceControl = undefined; back.hidden = true; review.hidden = true; info.replaceChildren();

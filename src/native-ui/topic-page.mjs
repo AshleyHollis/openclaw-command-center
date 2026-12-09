@@ -22,7 +22,7 @@ export function nativeExplorerCatalogEntries(allNotes, pageNotes, limit = native
 }
 
 /** Topic policy stays in the backend; OpenClaw owns routing and Chat. */
-export function mountTopicPage(container, context, state = createNativeState(), { panel = false, docked = false, useNativeExplorer = true, verifyContext, proposalPanel, lastConversations = new Map() } = {}) {
+export function mountTopicPage(container, context, state = createNativeState(), { panel = false, docked = false, useNativeExplorer = true, verifyContext, proposalPanel, lastConversations = new Map(), renderOverview } = {}) {
   const host = context.host;
   let activeContext = context;
   const lifetime = new AbortController();
@@ -168,7 +168,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const focusReader = element('button', 'Go to reader'); focusReader.type = 'button';
   const focusFiles = element('button', 'Go to Files'); focusFiles.type = 'button'; noteModes.append(focusFiles);
   focusReader.classList.add('reader-skip'); focusFiles.classList.add('reader-skip');
-  const overview = panel ? null : mountTopicOverview({ document, element, signal, chat, heading,
+  const overview = panel ? null : mountTopicOverview({ element, signal, chat, heading, render: renderOverview,
     onReview(episode) {
       if (!presented || !readable()) return;
       cancel();
@@ -1031,6 +1031,6 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const nativeSearch = nativeExplorerHost.querySelector('input[type="search"]');
       (nativeSearch ?? (selected ? (noteView === 'reading' ? content : source) : refresh)).focus();
     },
-    dispose() { resize.disconnect(); cancel(); clearDocumentUrls(); nativeExplorer?.dispose(); creation?.dispose(); noteCreation?.dispose(); lifetime.abort(); unsubscribe(); unsubscribeDraft(); container.replaceChildren(); }
+    dispose() { resize.disconnect(); cancel(); clearDocumentUrls(); nativeExplorer?.dispose(); creation?.dispose(); noteCreation?.dispose(); lifetime.abort(); overview?.dispose(); unsubscribe(); unsubscribeDraft(); container.replaceChildren(); }
   };
 }
