@@ -42,7 +42,7 @@
         "revision": { "$ref": "#/definitions/revision" }
       },
       "oneOf": [
-        { "properties": { "kind": { "const": "source-role" }, "role": { "enum": ["sender", "recipient", "referenced-subject", "document-issuer"] } } },
+        { "properties": { "kind": { "const": "source-role" }, "role": { "enum": ["sender", "recipient", "referenced-subject", "document-issuer", "business-company"] } } },
         { "properties": { "kind": { "const": "affiliation" }, "role": { "enum": ["person", "company"] } } },
         { "properties": { "kind": { "const": "contact-assignment" }, "role": { "enum": ["sender", "recipient", "referenced-subject"] } } },
         { "properties": { "kind": { "const": "claim" }, "role": { "enum": ["assertion", "correction", "preference"] } } }

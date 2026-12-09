@@ -155,7 +155,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
 
   async function prepareReviewEmail(item, entityId, runtime) {
     const note = readAcceptedEmailNote(metadata, item);
-    if (!note) throw emailUnavailable();
+    if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) throw emailUnavailable();
     const lease = await prepareOriginal(note, runtime.assertCurrent, { retainContent: false });
     const assertNote = () => {
       runtime.assertCurrent();
@@ -277,10 +277,11 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     });
   }
 
-  async function confirmEmailSender(intent, runtime) {
+  async function confirmEmailAssociation(intent, runtime) {
     const link = metadata.getEntityKnowledgeLink(intent.entityId);
-    if (link?.entityRevision !== intent.entityRevision || !await verifyKnowledgeLink(link, runtime)) {
-      throw sourceError('conflict', 'The sender Entity is unavailable or has changed.');
+    if (link?.entityRevision !== intent.entityRevision || intent.action === 'email-company' && link.kind !== 'company'
+      || !await verifyKnowledgeLink(link, runtime)) {
+      throw sourceError('conflict', 'The selected Entity is unavailable or has changed.');
     }
     const note = readAcceptedEmailNote(metadata, intent);
     if (!note || note.observedRevision !== intent.noteRevision) {
@@ -458,7 +459,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     const { assertCurrent } = runtime;
     const members = new Set(Array.isArray(entityId) ? entityId : [entityId]);
     const list = () => {
-      const candidates = metadata.listEntityEmailHistory(entityId, { ...query, includeQuoteContext: true });
+      const candidates = metadata.listEntityEmailHistory(entityId, { ...query, includeQuoteContext: true, includeCompany: true });
       const window = query.sourceOffset === undefined ? candidates : candidates.slice(0, Math.max(0, query.limit - 1));
       return { items: window.filter(item => !metadata.isEntitySlotUnresolved(slots.email(item))),
         limited: query.limit > 0 && candidates.length === query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
@@ -480,7 +481,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       for (const item of selected.items.slice(0, query.limit - 1)) {
         assertCurrent();
         const note = readAcceptedEmailNote(metadata, item);
-        if (!note) continue;
+        if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) continue;
         let lease;
         try {
           lease = await prepareOriginal(note, assertCurrent);
@@ -513,7 +514,8 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
             if (!isDeepStrictEqual(readAcceptedEmailNote(metadata, item), note)) return [];
             const email = item.quoteId ? { entityId: item.entityId, quoteId: item.quoteId, quoteRevision: item.revision,
               ...(item.quoteContext ? { quoteContext: true } : {}) }
-              : { entityId: item.entityId, sourceExternalId: item.sourceExternalId, sourceVersion: item.sourceVersion };
+              : { entityId: item.entityId, sourceExternalId: item.sourceExternalId, sourceVersion: item.sourceVersion,
+                ...(item.companyEmail ? { companyRevision: item.revision } : {}) };
             const id = createHash('sha256').update(JSON.stringify(email)).digest('hex');
             const label = item.label ?? note.path.split('/').at(-1)?.replace(/\.md$/iu, '').slice(0, 200) ?? 'Outlook email';
             return [{ id: 'email:' + id, email, kind: item.kind, date: item.date, documentRevision: item.documentRevision,
@@ -648,8 +650,11 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         const current = graphRuntime.assertCurrent();
         const sender = metadata.getEmailSenderAssociation(evidence);
         const unresolved = sender && metadata.isEntitySlotUnresolved(slots.email({ ...evidence, ...sender }));
+        const company = metadata.getEmailCompanyAssociation(evidence);
+        const unresolvedCompany = company && metadata.isEntitySlotUnresolved(slots.email({ ...evidence, ...company, companyEmail: true }));
         const identityWork = sender ? [] : readEmailIdentityWork(metadata, evidence, note);
         return { evidence, ...(identityWork.length ? { identityWork } : {}), sender: unresolved ? { revision: sender.revision, placement: 'unresolved' } : sender ? { ...sender } : null,
+          ...(company ? { company: unresolvedCompany ? { revision: company.revision, placement: 'unresolved' } : { ...company } } : {}),
           ...(current && !sender && senderSuggestion ? { senderSuggestion } : {}),
           original: current && original || { status: 'unavailable' },
           attachments: current && attachments || { status: 'unavailable' } };
@@ -678,11 +683,13 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     },
     async readEmail(input, runtime) {
       const { assertCurrent, assertKnowledgeCurrent, signal } = runtime;
-      const { quoteId, quoteContext, attachmentId, byteOffset = 0 } = input;
+      const { quoteId, quoteContext, companyRevision, attachmentId, byteOffset = 0 } = input;
       const byQuote = quoteId !== undefined;
+      const byCompany = companyRevision !== undefined;
       if (!emailKey(input.entityId, 300)
         || (byQuote ? !emailKey(quoteId, 300) || input.sourceExternalId !== undefined || input.sourceVersion !== undefined
           : !emailKey(input.sourceExternalId, 500) || !emailKey(input.sourceVersion, 300))
+        || (byCompany && (byQuote || !Number.isSafeInteger(companyRevision) || companyRevision < 1))
         || (attachmentId !== undefined && (byQuote || !isGraphReadId(attachmentId)))
         || (input.quoteRevision !== undefined && (!byQuote || !Number.isSafeInteger(input.quoteRevision) || input.quoteRevision < 1))
         || (quoteContext !== undefined && (quoteContext !== true || !byQuote || input.quoteRevision === undefined || input.byteOffset !== undefined))
@@ -695,19 +702,21 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       }
       assertCurrent();
       const resolve = () => {
-        const association = byQuote ? metadata.getEntityQuote(input) : metadata.getEntityEmailSender(input);
+        const association = byQuote ? metadata.getEntityQuote(input)
+          : byCompany ? metadata.getEntityEmailCompany(input) : metadata.getEntityEmailSender(input);
         return association && !metadata.isEntitySlotUnresolved(slots.email({
-          ...input, ...association, revision: association.associationRevision
+          ...input, ...association, companyEmail: byCompany, revision: association.associationRevision
         })) ? association : null;
       };
       const binding = resolve();
       const link = byQuote ? metadata.getEntityKnowledgeLink(input.entityId) : binding;
       if (!binding || (input.quoteRevision !== undefined && binding.quoteRevision !== input.quoteRevision)
+        || byCompany && binding.associationRevision !== companyRevision
         || !await verifyKnowledgeLink(link, runtime)) throw emailUnavailable();
 
       const outcome = { ...(byQuote ? binding : input), outcomeId: binding.outcomeId };
       const note = readAcceptedEmailNote(metadata, outcome);
-      if (!note) throw emailUnavailable();
+      if (!note || byCompany && note.observedRevision !== binding.noteRevision) throw emailUnavailable();
       const lease = await prepareOriginal(note, assertCurrent);
       try {
         const assertEvidenceCurrent = () => {
@@ -755,7 +764,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         const previous = metadata.reconcileEntityIdentity(intent, runtime);
         if (previous) return previous;
         if (intent.action === 'affiliate') return await confirmAffiliation(intent, runtime);
-        if (intent.action === 'email-sender') return await confirmEmailSender(intent, runtime);
+        if (['email-sender', 'email-company'].includes(intent.action)) return await confirmEmailAssociation(intent, runtime);
         if (intent.action === 'quote-issuer') return await confirmQuote(intent, runtime);
         if (intent.action === 'quote-copy') return await confirmQuoteCopy(intent, runtime);
         if (['messenger-sender', 'messenger-senders'].includes(intent.action)) return await confirmMessengerSender(intent, runtime);

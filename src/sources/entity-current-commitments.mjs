@@ -43,7 +43,7 @@ function readEmailWork(metadata, item, note, eligible = () => true) {
 export async function prepareEntityCurrentCommitments({ entityId, workId, metadata, prepareOriginal, prepareFiledDocument, runtime }) {
   const { assertCurrent, requestWorkboard } = runtime;
   const currentWork = { workId };
-  const list = () => metadata.listEntityEmailHistory(entityId, { kind: 'message', limit: sourceLimit + 1, currentWork })
+  const list = () => metadata.listEntityEmailHistory(entityId, { kind: 'message', limit: sourceLimit + 1, currentWork, includeCompany: true })
     .filter(item => !metadata.isEntitySlotUnresolved(slots.email(item)));
   const selection = list();
   const listDocuments = () => prepareFiledDocument ? metadata.listEntityFiledDocuments(entityId, { limit: sourceLimit + 1, currentWork })
@@ -80,7 +80,7 @@ export async function prepareEntityCurrentCommitments({ entityId, workId, metada
     for (const item of selection.slice(0, sourceLimit)) {
       assertCurrent();
       const note = readAcceptedEmailNote(metadata, item);
-      if (!note) continue;
+      if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) continue;
       const outcomes = listAcceptedEmailCommitmentOutcomes(metadata, item)
         .filter(outcome => !workId || outcome.loopId === workId)
         .filter(outcome => hasEvidence(metadata.getOpenLoop(outcome.loopId), { item, note }, outcome));

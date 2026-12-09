@@ -61,6 +61,7 @@ async function fixture(run, options = {}) {
       const topic = { topicId, name: 'Fictional project', revision: 4, usable: true, lifecycle: 'active', sourceReferences: [{ topicId, referenceId: 'folder:fictional', sourceSystem: 'obsidian', sourceKind: 'note_folder' }] };
       window.posts = []; window.requests = []; window.opened = []; window.mode = 'success';
       let emailSender = null;
+      let emailCompany;
       let emailQuote = null;
       window.recovery = options.recovery ?? { status: 'clear' };
       window.recoveryUnavailable = options.recoveryUnavailable ?? false;
@@ -151,10 +152,10 @@ async function fixture(run, options = {}) {
               revision: 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
             } } };
             if (!params.includeOriginal) return { result: { evidence } };
-            return { result: { evidence, sender: emailSender,
+            return { result: { evidence, sender: emailSender, company: emailCompany,
               ...(options.emailIdentityRequest ? { identityWork: [{ loopId: 'fictional-reply', revision: 5, title: 'Confirm fictional timing' }] } : {}),
               original: { status: 'available', subject: 'Fictional quote email', sender: { address: 'sender@example.test' }, text: 'Fictional message' },
-              attachments: { files: [{ attachmentId: 'fixture-attachment', name: 'Quote.pdf', totalBytes: 3 }], complete: true } } };
+              attachments: { files: options.emailWithoutQuote ? [] : [{ attachmentId: 'fixture-attachment', name: 'Quote.pdf', totalBytes: 3 }], complete: true } } };
           }
           if (options.emailIdentityRequest && method.endsWith('entity-identity.review.preview')) {
             return { result: { plan: { planDigest: 'sha256:' + 'a'.repeat(64) } } };
@@ -163,6 +164,12 @@ async function fixture(run, options = {}) {
             if (params.action === 'request-review') return { result: { requestId: 'fictional-sender-review' } };
             if (params.action === 'email-sender') {
               emailSender = { entityId: params.entityId, revision: 1 };
+              return { result: { associationRevision: 1 } };
+            }
+            if (params.action === 'email-company') {
+              const first = !emailCompany;
+              emailCompany = { entityId: params.entityId, revision: 1 };
+              if (options.emailWithoutQuote && first) throw new Error('Fictional response lost after commit');
               return { result: { associationRevision: 1 } };
             }
             emailQuote = { entityId: params.entityId, quoteId: 'fixture-quote', quoteDate: params.quoteDate, revision: 1 };
@@ -621,6 +628,26 @@ test('a selected retained email Note can confirm its sender and independently ve
   await page.evaluate(() => window.navigate('topics'));
   assert.equal(await page.getByRole('region', { name: 'Review retained email' }).count(), 0);
 }, { start: 'topic', emailReview: true }));
+
+test('a retained email without a quote confirms its company and retries the same intent', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
+  const choice = page.getByRole('combobox', { name: 'Company for this email', exact: true });
+  await choice.selectOption('fictional-company');
+  assert.equal(await page.getByRole('combobox', { name: 'Original attachment', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Review company link', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Confirm company link', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Retry the same confirmation', exact: true }).press('Enter');
+  await page.getByText('Company link confirmed.', { exact: true }).waitFor();
+  assert.equal(await choice.inputValue(), 'fictional-company');
+  assert.equal(await page.getByRole('combobox', { name: 'Email sender', exact: true }).inputValue(), '');
+  const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')).map(row => row.params));
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.equal(writes[0].action, 'email-company');
+  assert.equal(writes[0].expectedRevision, null);
+  assert.equal(writes[0].entityRevision, 2);
+}, { start: 'topic', emailReview: true, emailWithoutQuote: true }));
 
 test('a retained email can send one exact commitment and sender candidate to Attention', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');

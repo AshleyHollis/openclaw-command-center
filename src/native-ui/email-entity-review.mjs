@@ -97,6 +97,7 @@ export function createEmailEntityReview(document, signal) {
         const receipt = await request(confirmMethod, pending);
         const messages = {
           'email-sender': [receipt?.associationRevision, 'Email sender confirmed.'],
+          'email-company': [receipt?.associationRevision, 'Company link confirmed.'],
           'quote-issuer': [receipt?.quoteId, 'Quote issuer confirmed.'],
           'request-review': [receipt?.requestId, 'Sender review sent to Attention.']
         };
@@ -125,7 +126,8 @@ export function createEmailEntityReview(document, signal) {
 
     function reviewSelection(intent, message, region) {
       if (!available() || pending) return;
-      const confirm = button(intent.action === 'email-sender' ? 'Confirm sender' : 'Confirm quote issuer');
+      const labels = { 'email-sender': 'Confirm sender', 'email-company': 'Confirm company link', 'quote-issuer': 'Confirm quote issuer' };
+      const confirm = button(labels[intent.action]);
       confirm.addEventListener('click', () => {
         if (!available() || pending) return;
         pending = { ...intent, logicalOperationId: crypto.randomUUID() };
@@ -223,8 +225,23 @@ export function createEmailEntityReview(document, signal) {
         }
         showContact();
 
-        const files = review.attachments?.files ?? [];
         const companies = entities.filter(item => item.kind === 'company');
+        if (companies.length) {
+          const company = choices('Choose a company', companies.map(item => [item.entityId, describe(item)]));
+          company.value = review.company?.entityId ?? '';
+          const reviewCompany = button('Review company link');
+          const companyConfirmation = element('div');
+          company.addEventListener('change', () => companyConfirmation.replaceChildren(), { signal: active });
+          reviewCompany.addEventListener('click', () => {
+            const chosen = companies.find(item => item.entityId === company.value);
+            if (!chosen) { status.textContent = 'Choose the company before confirming.'; return; }
+            reviewSelection({ ...review.evidence, action: 'email-company', entityId: chosen.entityId,
+              entityRevision: chosen.entityRevision, expectedRevision: review.company?.revision ?? null },
+            'Include this email in company history for ' + describe(chosen) + '.', companyConfirmation);
+          }, { signal: active });
+          controls.append(field('Company for this email', company), reviewCompany, companyConfirmation);
+        }
+        const files = review.attachments?.files ?? [];
         if (files.length && companies.length) {
           const attachment = choices('Choose an attachment', files.map(item => [
             item.attachmentId, item.name + ' · ' + item.totalBytes + ' bytes' +

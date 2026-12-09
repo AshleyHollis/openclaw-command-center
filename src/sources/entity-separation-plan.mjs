@@ -1,7 +1,7 @@
 import { sourceError } from './errors.mjs';
 
 const rolesByKind = Object.freeze({
-  'source-role': ['sender', 'recipient', 'referenced-subject', 'document-issuer'],
+  'source-role': ['sender', 'recipient', 'referenced-subject', 'document-issuer', 'business-company'],
   affiliation: ['person', 'company'],
   'contact-assignment': ['sender', 'recipient', 'referenced-subject'],
   claim: ['assertion', 'correction', 'preference']

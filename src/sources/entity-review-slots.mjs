@@ -5,9 +5,9 @@ const source = (identity, role, revision) => slot('source-role', digest(identity
 export const entityReviewSlotKey = ({ kind, id, role }) => JSON.stringify([kind, id, role]);
 
 export const entityReviewSlots = Object.freeze({
-  email: ({ sourceExternalId, sourceVersion, quoteId, revision, quoteRevision }) => quoteId
+  email: ({ sourceExternalId, sourceVersion, quoteId, revision, quoteRevision, companyEmail }) => quoteId
     ? source(['outlook-quote', quoteId], 'document-issuer', quoteRevision ?? revision)
-    : source(['email', sourceExternalId, sourceVersion], 'sender', revision),
+    : source([companyEmail ? 'email-company' : 'email', sourceExternalId, sourceVersion], companyEmail ? 'business-company' : 'sender', revision),
   messenger: ({ historyId, messageId, revision }) => source(['messenger', historyId, messageId], 'sender', revision),
   sms: ({ sourceId, messageId, revision }, direction) => source(['sms', sourceId, messageId], direction === 'sent' ? 'recipient' : 'sender', revision),
   document: ({ referenceId, revision }) => source(['filed-document', referenceId], 'document-issuer', revision),

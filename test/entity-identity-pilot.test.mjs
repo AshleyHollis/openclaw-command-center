@@ -317,7 +317,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
     summary: 'Fictional next email', topicId: suggestionNote.topicId, sourceReferenceId: suggestionNote.referenceId,
     sourcePath: suggestionNote.path, sourceReferenceVersion: suggestionNote.observedRevision, recordedAt: at });
   metadata.recordEmailReaderLocator({ ...location, sourceExternalId: suggestionSource.sourceExternalId, messageId: suggestionOriginalId,
-    graph: { ...location.graph, immutableMessageId: suggestionOriginalId }, observedAt: at });
+    graph: { ...datedGraph, immutableMessageId: suggestionOriginalId }, observedAt: at });
   const suggestionReview = { schemaVersion: 1, ...suggestionNote, includeOriginal: true };
   const nextMessage = { ...message, id: suggestionOriginalId, from: { emailAddress: { address: 'Fixture.Sales@example.test' } } };
   serveGraph = () => Response.json(nextMessage);
@@ -1167,6 +1167,54 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.deepEqual(companySenderRows.map(row => row.email), [{
     entityId: established.entityId, sourceExternalId: original.sourceExternalId, sourceVersion: original.sourceVersion
   }]);
+  const companyLink = { ...sender, action: 'email-company', sourceExternalId: suggestionSource.sourceExternalId,
+    noteRevision: suggestionNote.observedRevision, entityId: nextCompany.entityId, entityRevision: 1,
+    expectedRevision: null, logicalOperationId: 'fixture-company-link-no-quote' };
+  const priorCompanyRows = (await call(companyMessages, readHistory)).rows;
+  assert.equal(priorCompanyRows.some(row => row.email.sourceExternalId === companyLink.sourceExternalId), false);
+  assert.equal((await call({ ...companyLink, entityId: person.entityId, entityRevision: person.entityRevision })).code, 'conflict');
+  assert.equal((await call({ ...companyLink, noteRevision: 'different-fictional-note' })).code, 'conflict');
+  let check = 0;
+  beforeStatus = () => { if (++check === 2) current = false; };
+  assert.equal((await call(companyLink)).code, 'unauthenticated');
+  beforeStatus = undefined;
+  current = true;
+  assert.equal(metadata.getEmailCompanyAssociation(suggestionSource), null);
+  assert.equal(metadata.getOperation(companyLink.logicalOperationId), null);
+  const companyReceipt = await call(companyLink);
+  assert.deepEqual(companyReceipt, { entityId: nextCompany.entityId, associationRevision: 1 });
+  assert.equal((await call({ ...companyLink, logicalOperationId: 'duplicate-company-link' })).code, 'conflict');
+  const timelineRow = (await call(companyMessages, readHistory)).rows.find(row => row.email.companyRevision === 1);
+  const companyRead = { schemaVersion: 1, ...timelineRow.email, includeOriginal: true };
+  assert.equal(companyRead.sourceExternalId, companyLink.sourceExternalId);
+  assert.equal(timelineRow.date, '2026-12-03');
+  serveGraph = () => Response.json(nextMessage);
+  const readBusiness = await call(companyRead, readEmail);
+  assert.equal(readBusiness.original.text, nextMessage.body.content);
+  assert.deepEqual((await call({ schemaVersion: 1, ...suggestionNote, includeOriginal: true }, reviewEmail)).company,
+    { entityId: nextCompany.entityId, revision: 1 });
+  assert.equal(metadata.getEmailSenderAssociation(suggestionSource).entityId, person.entityId);
+  assert.equal((await call({ ...companyRead, companyRevision: undefined }, readEmail)).code, 'not-found');
+  const correctedCompany = { ...companyLink, entityId: established.entityId, entityRevision: 3,
+    expectedRevision: 1, logicalOperationId: 'fixture-correct-company-link' };
+  assert.equal((await call({ ...correctedCompany, logicalOperationId: companyLink.logicalOperationId })).code, 'conflict');
+  const correctionReceipt = await call(correctedCompany);
+  assert.deepEqual(correctionReceipt, { entityId: established.entityId, associationRevision: 2 });
+  assert.equal((await call(companyRead, readEmail)).code, 'not-found');
+  assert.equal((await call({ ...companyRead, entityId: established.entityId }, readEmail)).code, 'not-found');
+  metadata.close();
+  metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+  assert.deepEqual(await call(companyLink), companyReceipt);
+  assert.deepEqual(await call(correctedCompany), correctionReceipt);
+  assert.deepEqual(await call({ ...companyRead, entityId: established.entityId, companyRevision: 2 }, readEmail), readBusiness);
+  assert.equal(metadata.getEmailSenderAssociation(suggestionSource).entityId, person.entityId);
+  assert.equal(metadata.getEntityQuote({ entityId: established.entityId, quoteId: secondQuote.quoteId }).quoteRevision, 2);
+  const dualRole = { ...companyLink, ...original, entityId: established.entityId, entityRevision: 3,
+    outcomeId: sender.outcomeId, noteRevision: sender.noteRevision, logicalOperationId: 'fixture-company-already-sender' };
+  assert.equal((await call(dualRole)).associationRevision, 1);
+  const bothRoles = (await call({ ...companyMessages, entityId: established.entityId }, readHistory)).rows;
+  assert.equal(bothRoles.filter(row => row.email.sourceExternalId === original.sourceExternalId).length, 1);
+  assert.equal(bothRoles.find(row => row.email.sourceExternalId === original.sourceExternalId).email.companyRevision, undefined);
   client.connect.scopes = ['operator.read'];
   assert.equal((await call(relink)).code, 'unauthenticated');
 });

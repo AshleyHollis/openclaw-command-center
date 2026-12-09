@@ -1,6 +1,8 @@
 const tables = Object.freeze({
   email: { table: 'entity_email_sender_revisions', keys: { source_external_id: 'sourceExternalId', source_version: 'sourceVersion' },
     copy: ['outcome_id'], owner: 'entity_id' },
+  emailCompany: { table: 'entity_email_company_revisions', keys: { source_external_id: 'sourceExternalId', source_version: 'sourceVersion' },
+    copy: ['outcome_id', 'note_revision'], owner: 'entity_id' },
   quote: { table: 'entity_quote_issuer_revisions', keys: { quote_id: 'quoteId' }, owner: 'company_id',
     copy: ['source_external_id', 'source_version', 'outcome_id', 'mailbox_id', 'message_id', 'attachment_id',
       'attachment_hash', 'attachment_name', 'quote_day'] },
@@ -19,7 +21,8 @@ const tables = Object.freeze({
 });
 
 export function appendEntityAllocationEffect(db, { kind, item, entityId: assertedEntityId }, target, destination, operatorId) {
-  const type = kind === 'affiliation' ? target.role : kind === 'email' && item.quoteId ? 'quote' : kind;
+  const type = kind === 'affiliation' ? target.role
+    : kind === 'email' ? item.quoteId ? 'quote' : item.companyEmail ? 'emailCompany' : 'email' : kind;
   const storage = tables[type];
   if (!storage || item.revision !== target.revision) return false;
   const { table, keys, owner, copy } = storage;

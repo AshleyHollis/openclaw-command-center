@@ -14,7 +14,7 @@ const memberSummary = (link, record) => ({ entityId: link.entityId, kind: link.k
   label: ([record.title, record.name].find(value => typeof value === 'string' && value.trim()) ?? link.kind).trim().slice(0, 200) });
 
 function effectSummary(kind, item, target) {
-  const type = kind === 'email' ? item.quoteId ? 'Outlook quote' : 'Email'
+  const type = kind === 'email' ? item.quoteId ? 'Outlook quote' : item.companyEmail ? 'Email company' : 'Email'
     : kind === 'sms' ? 'SMS' : kind === 'messenger' ? 'Messenger'
       : kind === 'document' ? 'Filed ' + item.kind : kind === 'contact' ? 'Confirmed contact'
         : kind === 'catalog' ? (item.claim ? item.claim.field + ' ' + item.claim.kind : 'Retained Knowledge evidence') : 'Affiliation';
@@ -25,7 +25,8 @@ function effectSummary(kind, item, target) {
 
 export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, prepareCatalogReview, sources }) {
   const inventoryReaders = {
-    email: entityId => metadata.listEntityEmailHistory(entityId, { limit }),
+    email: entityId => metadata.listEntityEmailHistory(entityId, { limit, includeCompany: true })
+      .map(({ companyEmail, noteRevision, ...item }) => companyEmail ? { ...item, companyEmail: true, noteRevision } : item),
     messenger: entityId => metadata.listEntityMessengerHistory(entityId, { limit }),
     sms: entityId => metadata.listEntitySmsAssociations(entityId, limit),
     document: entityId => metadata.listEntityFiledDocuments(entityId, { limit }),
@@ -33,7 +34,7 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
     affiliation: entityId => metadata.listEntityAffiliations(entityId, limit)
   };
   const supportedSlots = {
-    'source-role': { sender: ['email', 'messenger', 'sms'], recipient: ['sms'], 'document-issuer': ['email', 'document'] },
+    'source-role': { sender: ['email', 'messenger', 'sms'], recipient: ['sms'], 'document-issuer': ['email', 'document'], 'business-company': ['email'] },
     'contact-assignment': { sender: ['contact'], recipient: ['contact'] },
     affiliation: { person: ['affiliation'], company: ['affiliation'] }
   };

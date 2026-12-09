@@ -803,7 +803,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   let database = opened.database;
   database?.function('email_reader_locator_prefix', { deterministic: true, directOnly: true }, emailReaderLocatorOperationPrefix);
   database?.function('entity_email_slot_id', { deterministic: true, directOnly: true },
-    (sourceExternalId, sourceVersion, quoteId) => entityReviewSlots.email({ sourceExternalId, sourceVersion, quoteId }).id);
+    (sourceExternalId, sourceVersion, quoteId, companyEmail) => entityReviewSlots.email({ sourceExternalId, sourceVersion, quoteId, companyEmail }).id);
   let closed = false;
   let projectionService;
 

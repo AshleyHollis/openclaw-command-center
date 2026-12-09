@@ -53,7 +53,8 @@ test('reviewed merges and separations preserve separate claims and their protect
     async readKnowledge({ agentId, vaultId, recordId }) {
       return { agentId, vaultId, record: recordId === evidence.recordId
         ? { id: recordId, hash: evidence.recordHash, about: people.map(person => person.recordId) }
-        : { id: recordId, type: 'person', revision: 1, hash: digest(recordId), title: 'Fictional Cedar' },
+        : { id: recordId, type: recordId.startsWith('fictional-company') ? 'company' : 'person',
+          revision: 1, hash: digest(recordId), title: 'Fictional Cedar' },
       evidence: contacts.map(item => ({ sha256: item.evidenceSha256, start_line: item.startLine, end_line: item.endLine })) };
     }
   };
@@ -212,6 +213,31 @@ test('reviewed merges and separations preserve separate claims and their protect
   sourceCurrent = false;
   await assert.rejects(owner.read({ entityId: second.entityId, originalId: 'later contact' }, runtime), { code: 'not-found' });
   assert.deepEqual(review.reconcileAllocation(claimIntent, runtime), placed);
+  sourceCurrent = true;
+
+  const [companyA, companyB] = await Promise.all(['fictional-company-a', 'fictional-company-b'].map(recordId => owner.confirmIdentity({
+    schemaVersion: 1, action: 'establish', logicalOperationId: 'establish-' + recordId,
+    knowledge: { ...scope, kind: 'company', recordId, revision: 1, hash: digest(recordId) }
+  }, runtime)));
+  const companyMerge = { ...merge, survivor: member(companyA, 0), absorbed: member(companyB, 0) };
+  const mergedCompany = await review.answer(approval(await request(await preview(companyMerge), 'company-merge'), 'approve-company-merge'), runtime);
+  await owner.confirmIdentity({ ...email, action: 'email-company', logicalOperationId: 'later-company-link',
+    entityId: companyA.entityId, entityRevision: 1, expectedRevision: null }, runtime);
+  const companySeparation = { ...separation, survivor: member(companyA, 1), absorbed: member(companyB, 1),
+    mergeId: mergedCompany.mergeId, mergeRevision: mergedCompany.mergeRevision };
+  const companyPlan = await preview(companySeparation);
+  assert.deepEqual(companyPlan.effects.map(effect => [effect.target.role, effect.status]), [['business-company', 'unresolved']]);
+  const separatedCompanies = await review.answer(approval(await request(companyPlan, 'company-separation'), 'approve-company-separation'), runtime);
+  const companyPlacement = await review.readAllocation(separatedCompanies.allocationIds[0], runtime);
+  const { sourceExternalId, sourceVersion } = email;
+  const companyRead = { entityId: companyA.entityId, sourceExternalId, sourceVersion, companyRevision: 1 };
+  await assert.rejects(owner.readEmail(companyRead, runtime), { code: 'not-found' });
+  const placeCompany = allocate(companyPlacement, companyB.entityId, 'place-email-company');
+  const placedCompany = await review.answerAllocation(placeCompany, runtime);
+  assert.deepEqual(await review.answerAllocation(placeCompany, runtime), placedCompany);
+  assert.equal((await owner.readEmail({ ...companyRead, entityId: companyB.entityId, companyRevision: 2 }, runtime)).retainedNote.text, original);
+  assert.equal(metadata.getEmailSenderAssociation(email).entityId, second.entityId);
+  assert.deepEqual(metadata.getOpenLoop(loop.loopId), resolvedEvidence);
 });
 
 test('configured catalog and gateway reader recheck exact evidence and independent work', async () => {

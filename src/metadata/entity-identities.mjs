@@ -7,7 +7,7 @@ import { normalizeContactEvidence } from '../sources/entity-contact-evidence.mjs
 import { entityReviewSlots as slots } from '../sources/entity-review-slots.mjs';
 
 const kinds = Object.freeze({ establish: 'entity.establish.v1', relink: 'entity.relink.v1', affiliate: 'entity.affiliate.v1',
-  'email-sender': 'entity.email-sender.v1', 'quote-issuer': 'entity.quote-issuer.v1', 'messenger-sender': 'entity.messenger-sender.v1',
+  'email-sender': 'entity.email-sender.v1', 'email-company': 'entity.email-company.v1', 'quote-issuer': 'entity.quote-issuer.v1', 'messenger-sender': 'entity.messenger-sender.v1',
   'messenger-senders': 'entity.messenger-senders.v1',
   'quote-copy': 'entity.quote-copy.v1', 'filed-document-issuer': 'entity.filed-document-issuer.v1', 'sms-correspondent': 'entity.sms-correspondent.v1',
   'contact-assignment': 'entity.contact-assignment.v1', 'contact-assignment-withdraw': 'entity.contact-assignment-withdraw.v1',
@@ -76,16 +76,16 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
       personRevision, companyId, companyRevision, relationship, from, until };
   }
 
-  function normalizeEmailSender(input) {
+  function normalizeEmailAssociation(input) {
     if (!closed(input, ['schemaVersion', 'action', 'logicalOperationId', 'sourceExternalId', 'sourceVersion',
       'outcomeId', 'noteRevision', 'entityId', 'entityRevision', 'expectedRevision'])
       || input.schemaVersion !== 1 || ![input.logicalOperationId, input.sourceVersion, input.outcomeId, input.noteRevision, input.entityId].every(identifier)
       || typeof input.sourceExternalId !== 'string' || input.sourceExternalId.length > 500 || !input.sourceExternalId.trim()
       || !positive(input.entityRevision) || !(input.expectedRevision === null || positive(input.expectedRevision))) {
-      fail('invalid-request', 'Confirm an exact accepted email, retained Note revision, and sender Entity.');
+      fail('invalid-request', 'Confirm an exact accepted email, retained Note revision, and Entity.');
     }
     const { logicalOperationId, sourceExternalId, sourceVersion, outcomeId, noteRevision, entityId, entityRevision, expectedRevision } = input;
-    return { schemaVersion: 1, action: 'email-sender', logicalOperationId, sourceExternalId, sourceVersion,
+    return { schemaVersion: 1, action: input.action, logicalOperationId, sourceExternalId, sourceVersion,
       outcomeId, noteRevision, entityId, entityRevision, expectedRevision };
   }
 
@@ -223,7 +223,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
       fail('unauthenticated', 'An authenticated Entity operator is required.');
     }
     const canonical = input?.action === 'affiliate' ? normalizeAffiliation(input)
-      : input?.action === 'email-sender' ? normalizeEmailSender(input)
+      : ['email-sender', 'email-company'].includes(input?.action) ? normalizeEmailAssociation(input)
         : input?.action === 'quote-issuer' ? normalizeQuote(input)
           : input?.action === 'quote-copy' ? normalizeQuoteCopy(input)
           : input?.action === 'messenger-sender' ? normalizeMessenger(input)
@@ -265,19 +265,25 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     return Object.freeze({ affiliationId, affiliationRevision, personId, companyId, relationship, from, until });
   }
 
-  function commitEmailSender(db, request) {
+  const emailTable = company => company ? 'entity_email_company_revisions' : 'entity_email_sender_revisions';
+  const commitEmailSender = (db, request) => commitEmailAssociation(db, request, false);
+
+  function commitEmailAssociation(db, request, company) {
     const { sourceExternalId, sourceVersion, outcomeId, noteRevision, entityId, entityRevision, expectedRevision } = request;
+    const entity = db.prepare('SELECT revision, kind FROM entities WHERE entity_id = ?').get(entityId);
     if (readAcceptedEmailNote(service, request)?.observedRevision !== noteRevision
-      || db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(entityId)?.revision !== entityRevision) {
+      || entity?.revision !== entityRevision || company && entity.kind !== 'company') {
       fail('conflict', 'The selected email evidence or Entity changed.');
     }
-    const previous = db.prepare(`SELECT revision FROM entity_email_sender_revisions
+    const table = emailTable(company);
+    const previous = db.prepare(`SELECT revision FROM ${table}
       WHERE source_external_id = ? AND source_version = ? ORDER BY revision DESC LIMIT 1`).get(sourceExternalId, sourceVersion);
-    if ((previous?.revision ?? null) !== expectedRevision) fail('conflict', 'The email sender link changed after selection.');
+    if ((previous?.revision ?? null) !== expectedRevision) fail('conflict', 'The email association changed after selection.');
     const associationRevision = (expectedRevision ?? 0) + 1;
-    db.prepare(`INSERT INTO entity_email_sender_revisions
-      (source_external_id, source_version, revision, outcome_id, entity_id) VALUES (?, ?, ?, ?, ?)`)
-      .run(sourceExternalId, sourceVersion, associationRevision, outcomeId, entityId);
+    db.prepare(`INSERT INTO ${table}
+      (source_external_id, source_version, revision, outcome_id, entity_id${company ? ', note_revision' : ''})
+      VALUES (?, ?, ?, ?, ?${company ? ', ?' : ''})`)
+      .run(sourceExternalId, sourceVersion, associationRevision, outcomeId, entityId, ...(company ? [noteRevision] : []));
     return Object.freeze({ associationRevision, entityId });
   }
 
@@ -632,12 +638,12 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     return result;
   };
 
-  service.getEntityEmailSender = ({ entityId, sourceExternalId, sourceVersion }) => inspect(db => {
+  const readEmailLink = ({ entityId, sourceExternalId, sourceVersion }, company) => inspect(db => {
     const link = db.prepare(`SELECT sender.entity_id AS entityId, sender.revision AS associationRevision,
         sender.outcome_id AS outcomeId, knowledge.agent_id AS agentId, knowledge.vault_id AS vaultId,
         knowledge.record_id AS recordId, knowledge.record_revision AS recordRevision, knowledge.record_hash AS recordHash,
-        entity.kind
-      FROM entity_email_sender_revisions AS sender
+        entity.kind${company ? ', sender.note_revision AS noteRevision' : ''}
+      FROM ${emailTable(company)} AS sender
       JOIN entities AS entity ON entity.entity_id = sender.entity_id
       JOIN entity_knowledge_links AS knowledge
         ON knowledge.entity_id = entity.entity_id AND knowledge.revision = entity.revision AND knowledge.active = 1
@@ -646,10 +652,14 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     return link?.entityId === entityId ? Object.freeze(link) : null;
   });
 
-  service.getEmailSenderAssociation = ({ sourceExternalId, sourceVersion }) => inspect(db => db.prepare(`
-    SELECT entity_id AS entityId, revision FROM entity_email_sender_revisions
+  service.getEntityEmailSender = input => readEmailLink(input, false);
+  service.getEntityEmailCompany = input => readEmailLink(input, true);
+  const readEmailAssociation = ({ sourceExternalId, sourceVersion }, company) => inspect(db => db.prepare(`
+    SELECT entity_id AS entityId, revision FROM ${emailTable(company)}
     WHERE source_external_id = ? AND source_version = ? ORDER BY revision DESC LIMIT 1
   `).get(sourceExternalId, sourceVersion) ?? null);
+  service.getEmailSenderAssociation = input => readEmailAssociation(input, false);
+  service.getEmailCompanyAssociation = input => readEmailAssociation(input, true);
 
   const knowledgeLinks = `SELECT entity.entity_id AS entityId, entity.kind, entity.revision AS entityRevision,
       knowledge.agent_id AS agentId, knowledge.vault_id AS vaultId, knowledge.record_id AS recordId,
@@ -681,45 +691,60 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
 
   const emailSentDay = alias => `SELECT CASE WHEN COUNT(*) = 1 AND MIN(firstDay) = MAX(lastDay) THEN MAX(lastDay) END
     FROM (${emailReaderGraphAnchors(`email_reader_locator_prefix(${alias}.sourceExternalId, ${alias}.sourceVersion)`)})`;
-  const emailSlotResolved = (alias, role) => `NOT EXISTS (SELECT 1 FROM entity_separation_allocations AS slot
+  const emailSlotResolved = (alias, role, company = '0') => `NOT EXISTS (SELECT 1 FROM entity_separation_allocations AS slot
     WHERE slot.target_kind = 'source-role' AND slot.target_role = '${role}' AND slot.target_revision = ${alias}.revision
-      AND slot.target_id = entity_email_slot_id(${alias}.sourceExternalId, ${alias}.sourceVersion, ${alias}.quoteId))`;
-  const quoteContextRows = `UNION ALL
-    SELECT 'message', (${emailSentDay('witness')}), quoteId, revision, sourceExternalId, sourceVersion,
-      outcomeId, NULL, entityId, NULL, 1
-    FROM (
-      SELECT quote.*, row_number() OVER (PARTITION BY sourceExternalId, sourceVersion ORDER BY quoteId) AS witnessOrder
-      FROM history AS quote WHERE quote.kind = 'quote' AND ${emailSlotResolved('quote', 'document-issuer')}
-        AND NOT EXISTS (SELECT 1 FROM history AS sender
-          WHERE sender.kind = 'message' AND sender.sourceExternalId = quote.sourceExternalId
-            AND sender.sourceVersion = quote.sourceVersion AND ${emailSlotResolved('sender', 'sender')})
-    ) AS witness WHERE witnessOrder = 1`;
-
-  service.listEntityEmailHistory = (entityId, { kind, since, until, limit, currentWork, sourceOffset = 0, includeQuoteContext = false }) => inspect(db => db.prepare(`WITH history AS (
-    SELECT 'message' AS kind, (
+      AND slot.target_id = entity_email_slot_id(${alias}.sourceExternalId, ${alias}.sourceVersion, ${alias}.quoteId, ${company}))`;
+  const sameEmail = (left, right) => `${left}.sourceExternalId = ${right}.sourceExternalId AND ${left}.sourceVersion = ${right}.sourceVersion`;
+  const messageRows = ({ company, currentWork, includeQuoteContext, includeCompany }) => `SELECT 'message' AS kind, (
       SELECT CASE WHEN COUNT(*) = 1 AND MIN(firstDay) = MAX(lastDay) THEN MAX(lastDay) END
       FROM (${emailReaderGraphAnchors('email_reader_locator_prefix(sender.source_external_id, sender.source_version)')})
     ) AS date, NULL AS quoteId, sender.revision AS revision,
       sender.source_external_id AS sourceExternalId, sender.source_version AS sourceVersion, sender.outcome_id AS outcomeId,
-      NULL AS label, sender.entity_id AS entityId, NULL AS documentRevision${includeQuoteContext ? ', 0 AS quoteContext' : ''}
-    FROM entity_email_sender_revisions AS sender
-    WHERE sender.entity_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM entity_email_sender_revisions AS newer
+      NULL AS label, sender.entity_id AS entityId, NULL AS documentRevision
+      ${includeQuoteContext ? ', 0 AS quoteContext' : ''}
+      ${includeCompany ? company ? ', 1 AS companyEmail, sender.note_revision AS noteRevision' : ', 0 AS companyEmail, NULL AS noteRevision' : ''}
+    FROM ${emailTable(company)} AS sender
+    WHERE sender.entity_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM ${emailTable(company)} AS newer
       WHERE newer.source_external_id = sender.source_external_id AND newer.source_version = sender.source_version AND newer.revision > sender.revision)
     ${currentWork ? `AND EXISTS (SELECT 1 ${currentCommitmentEvidence}
       AND observation.source_kind = 'email' AND observation.external_source_id = sender.source_external_id
-      AND json_extract(observation.facts_json, '$.sourceVersion') = sender.source_version)` : ''}
-    UNION ALL
-    SELECT 'quote', quote.quote_day, quote.quote_id, quote.revision, quote.source_external_id, quote.source_version,
-      quote.outcome_id, quote.attachment_name, quote.company_id, quote.attachment_hash${includeQuoteContext ? ', 0' : ''}
-    FROM entity_quote_issuer_revisions AS quote
-    WHERE quote.company_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM entity_quote_issuer_revisions AS newer
-      WHERE newer.quote_id = quote.quote_id AND newer.revision > quote.revision)
-  )
-  SELECT * FROM (SELECT * FROM history ${includeQuoteContext ? quoteContextRows : ''})
-  WHERE (? IS NULL OR kind = ?) AND (? IS NULL OR date >= ?) AND (? IS NULL OR date <= ?)
-  ORDER BY date DESC, quoteId, sourceExternalId, sourceVersion LIMIT ? OFFSET ?`)
-    .all(historyMembers(entityId), ...(currentWork ? [currentWork.workId ?? null, currentWork.workId ?? null] : []),
-      historyMembers(entityId), kind ?? null, kind ?? null, since ?? null, since ?? null, until ?? null, until ?? null, limit, sourceOffset));
+      AND json_extract(observation.facts_json, '$.sourceVersion') = sender.source_version)` : ''}`;
+
+  service.listEntityEmailHistory = (entityId, { kind, since, until, limit, currentWork, sourceOffset = 0,
+    includeQuoteContext = false, includeCompany = false }) => inspect(db => {
+    const options = { currentWork, includeQuoteContext, includeCompany };
+    const distinct = includeQuoteContext && includeCompany ? `WHERE companyEmail = 0 OR NOT EXISTS (
+      SELECT 1 FROM history AS sender WHERE sender.kind = 'message' AND sender.companyEmail = 0
+        AND ${sameEmail('sender', 'link')} AND ${emailSlotResolved('sender', 'sender')})` : '';
+    const quoteContextRows = `UNION ALL
+      SELECT 'message', (${emailSentDay('witness')}), quoteId, revision, sourceExternalId, sourceVersion,
+        outcomeId, NULL, entityId, NULL, 1${includeCompany ? ', 0, NULL' : ''}
+      FROM (
+        SELECT quote.*, row_number() OVER (PARTITION BY sourceExternalId, sourceVersion ORDER BY quoteId) AS witnessOrder
+        FROM history AS quote WHERE quote.kind = 'quote' AND ${emailSlotResolved('quote', 'document-issuer')}
+          AND NOT EXISTS (SELECT 1 FROM visible AS direct WHERE direct.kind = 'message' AND ${sameEmail('direct', 'quote')}
+            AND (${includeCompany ? `(direct.companyEmail = 1 AND ${emailSlotResolved('direct', 'business-company', '1')}) OR
+              (direct.companyEmail = 0 AND ${emailSlotResolved('direct', 'sender')})` : emailSlotResolved('direct', 'sender')}))
+      ) AS witness WHERE witnessOrder = 1`;
+    const members = historyMembers(entityId);
+    const messageParameters = [members, ...(currentWork ? [currentWork.workId ?? null, currentWork.workId ?? null] : [])];
+    return db.prepare(`WITH history AS (
+      ${messageRows({ ...options, company: false })}
+      ${includeCompany ? `UNION ALL ${messageRows({ ...options, company: true })}` : ''}
+      UNION ALL
+      SELECT 'quote', quote.quote_day, quote.quote_id, quote.revision, quote.source_external_id, quote.source_version,
+        quote.outcome_id, quote.attachment_name, quote.company_id, quote.attachment_hash
+        ${includeQuoteContext ? ', 0' : ''}${includeCompany ? ', 0, NULL' : ''}
+      FROM entity_quote_issuer_revisions AS quote
+      WHERE quote.company_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM entity_quote_issuer_revisions AS newer
+        WHERE newer.quote_id = quote.quote_id AND newer.revision > quote.revision)
+    ), visible AS (SELECT * FROM history AS link ${distinct})
+    SELECT * FROM (SELECT * FROM visible ${includeQuoteContext ? quoteContextRows : ''})
+    WHERE (? IS NULL OR kind = ?) AND (? IS NULL OR date >= ?) AND (? IS NULL OR date <= ?)
+    ORDER BY date DESC, quoteId, sourceExternalId, sourceVersion${includeCompany ? ', companyEmail' : ''} LIMIT ? OFFSET ?`)
+      .all(...messageParameters, ...(includeCompany ? messageParameters : []), members,
+        kind ?? null, kind ?? null, since ?? null, since ?? null, until ?? null, until ?? null, limit, sourceOffset);
+  });
 
   service.getEntityQuote = ({ entityId, quoteId }) => inspect(db => {
     const quote = db.prepare(`SELECT quote_id AS quoteId, revision AS quoteRevision, company_id AS entityId,
@@ -811,7 +836,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
       const previous = receipt(db, request);
       if (previous) return previous;
       const result = request.action === 'affiliate' ? commitAffiliation(db, request)
-        : request.action === 'email-sender' ? commitEmailSender(db, request)
+        : ['email-sender', 'email-company'].includes(request.action) ? commitEmailAssociation(db, request, request.action === 'email-company')
           : request.action === 'quote-issuer' ? commitQuote(db, request, runtime.quoteProof)
             : request.action === 'quote-copy' ? commitQuoteCopy(db, request, runtime.quoteCopyProof)
             : request.action === 'messenger-sender' ? commitMessengerSender(db, request, runtime.messengerProof)

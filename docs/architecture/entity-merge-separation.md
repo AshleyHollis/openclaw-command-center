@@ -52,9 +52,9 @@ initial merge commits the resolution, decision and receipt in one transaction.
 The terminal Attention projection can recover from the local receipt.
 
 The first merge preview checks two current, same-kind Knowledge links and
-inventories retained email senders, exact Graph quote issuers, Messenger
-senders, retained SMS roles, filed issuers, reusable contact evidence and
-affiliations. It refuses the entire preview when any selected source is
+inventories retained email senders, explicitly confirmed email companies, exact
+Graph quote issuers, Messenger senders, retained SMS roles, filed issuers,
+reusable contact evidence and affiliations. It refuses the entire preview when any selected source is
 unavailable, a legacy catalog binding or correction needs review, or the
 inventory exceeds its bound. The request owner repeats these checks before
 publishing or answering the review. A history request for either member checks
@@ -69,8 +69,8 @@ revision of a reviewed source role or affiliation endpoint follows its current
 assertion. A sent SMS matched after the merge stays with its asserted member
 when the exact recipient assignment was reviewed before the merge and still
 uniquely identifies that member on the message date. A new role without an
-independently proven placement remains unresolved. The separation transaction closes the exact merge and records each
-unresolved slot with its exact revision. Entity attribution withholds those
+independently proven placement remains unresolved. The separation transaction
+closes the exact merge and records each unresolved slot with its exact revision. Entity attribution withholds those
 slots while the original owners retain their sources. A subsequent explicit
 source correction applies to the next association revision.
 
