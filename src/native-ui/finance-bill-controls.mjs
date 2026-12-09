@@ -70,10 +70,15 @@ export function mountFinanceBillControls(doc, { host, signal, topicId, draft, on
     const linked = selected.get(bill?.id);
     refreshButton.disabled = !readable() || loading;
     compare.disabled = !available || sameBill(linked ?? {}, bill);
+    compare.hidden = !available;
     clearPreview.hidden = !previewId;
     include.disabled = !available || (selected.size >= 100 && !linked) || sameBill(linked ?? {}, bill);
+    include.hidden = !available;
     include.textContent = linked ? 'Update linked bill' : 'Include as an extra bill';
     review.disabled = !readable() || !bill?.observationId;
+    review.hidden = !bill?.observationId;
+    details.hidden = !bill;
+    status.hidden = status.textContent === '';
     details.textContent = bill ? (bill.status === 'available' ? `${money(bill.cents)} due ${bill.dueOn}` : reasons[bill.status]) : '';
     const included = [];
     const unavailable = [];
@@ -112,8 +117,8 @@ export function mountFinanceBillControls(doc, { host, signal, topicId, draft, on
     const previous = picker.value;
     catalog.clear();
     picker.replaceChildren();
-    render();
     status.textContent = 'Checking current bills…';
+    render();
     try {
       const response = await host.request('command-center.v1.finance-plan.bills', { schemaVersion: 1, topicId, linkedIds: [...selected.keys()] });
       if (run !== generation || !readable()) return;

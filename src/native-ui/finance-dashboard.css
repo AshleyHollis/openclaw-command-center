@@ -96,6 +96,7 @@
 .cc-finance-bills { margin-block: .75rem; }
 .cc-finance-bills button { margin: .25rem .5rem .25rem 0; }
 .cc-finance-bills select { inline-size: min(22rem, 100%); }
+.cc-finance-bills [hidden] { display: none; }
 .cc-finance-cash [role="status"] { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 .cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
