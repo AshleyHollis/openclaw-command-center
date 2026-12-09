@@ -904,10 +904,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     });
     copyCitation.setAttribute('aria-disabled', 'true');
     try {
-      const href = target && host.navigation?.pageHref?.(target);
+      const href = target && host.navigation?.pageHref?.(target, { preserveSearch: false });
       if (typeof href !== 'string' || !href) throw new Error('Citation route unavailable');
       const url = new URL(href, document.location.href);
-      if (url.origin !== document.location.origin || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      if (url.origin !== document.location.origin || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
         throw new Error('Citation route unavailable');
       }
       await document.defaultView.navigator.clipboard.writeText(fileName(descriptor.path) + '\n' + url.href);

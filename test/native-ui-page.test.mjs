@@ -53,7 +53,11 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         // Match the public Control UI SDK exactly: native Chat receives only
         // the resolver-authorized Session key and agent id through openChat.
         sessions: { ...(weekAway ? { open: value => window.opened.push(value), selectedKey: 'agent:fictional:venue', rows: [{ key: 'agent:fictional:venue', sessionId: 'venue-session', updatedAt: Date.parse('2026-11-20T12:00:00Z') }] } : { openChat: value => window.opened.push(value) }), normalizeKey: (key) => key, refresh: async () => {} },
-        navigation: { pageHref: target => '/life/plugins/command-center/' + target.id + '?' + new URLSearchParams(target.params), openPage: (target) => {
+        navigation: { pageHref: (target, options) => {
+          if (options?.preserveSearch !== false) throw new Error('Citation must exclude ambient search');
+          const params = Object.entries(target.params).map(([key, value]) => ['p.' + key, value]);
+          return '/life/plugins/command-center/' + target.id + '?' + new URLSearchParams(params) + (window.citationFragment ? '#fictional-fragment' : '');
+        }, openPage: (target) => {
           view.dispose();
           context = { ...context, props: target.params };
           view = registrations.get(`page:${target.id}`).mount(document.querySelector('#mount'), context);
@@ -177,7 +181,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       view = registrations.get(panel ? 'replacement:topic-files' : evidence ? 'page:topic' : 'page:topics').mount(document.querySelector('#mount'), context);
       window.overviewFixture = (state, venue) => { attentionState = state; venueAvailable = venue; };
       window.changeCitationRevision = () => { citationRevision = 'note-v2'; };
-      window.followCitation = (href) => host.navigation.openPage({ id: 'topic', params: Object.fromEntries(new URL(href).searchParams) });
+      window.followCitation = (href) => host.navigation.openPage({ id: 'topic', params: Object.fromEntries([...new URL(href).searchParams].map(([key, value]) => [key.slice(2), value])) });
       window.selectUnbound = () => { context = { ...context, props: { sessionKey: 'agent:fictional:unbound', agentId: 'fictional' } }; view.update(context); };
       window.setPresented = (presented) => view.update?.({ ...context, presented });
       window.setConnected = (connected) => { host.connection = { ...host.connection, connected }; for (const listener of subscribers) listener(); };
@@ -225,9 +229,16 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       assert.equal(title, 'Résumé draft.md');
       assert.equal(new URL(href).pathname, '/life/plugins/command-center/topic');
       assert.deepEqual(Object.fromEntries(new URL(href).searchParams), {
-        topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Invoices/Résumé draft.md', evidenceSourceVersion: 'note-v1'
+        'p.topicId': 'fictional-topic', 'p.sourceReferenceId': 'fictional-note', 'p.sourcePath': 'Invoices/Résumé draft.md', 'p.evidenceSourceVersion': 'note-v1'
       });
       assert.equal(href.includes('private'), false);
+      await page.evaluate(() => { window.citationFragment = true; });
+      await copy.press('Enter');
+      await page.getByText('The Note citation could not be copied.').waitFor();
+      assert.equal(await page.evaluate(() => window.copiedCitation), title + '\n' + href);
+      await page.evaluate(() => { window.citationFragment = false; });
+      await copy.press('Enter');
+      await page.getByText('Note citation copied.').waitFor();
       await page.evaluate(() => { window.clipboardDenied = true; });
       await copy.press('Enter');
       await page.getByText('The Note citation could not be copied.').waitFor();

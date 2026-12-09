@@ -316,6 +316,7 @@ test('Topic Page browser runner is mandatory, pinned, and included in the ordina
 test('native Chat diagnostic requires the real authenticated mount and native round trip', () => {
   assert.deepEqual(resolveRealHostAcceptancePlan('native-chat-handoff').scenarioIds, ['native-topic-chat-handoff']);
   assert.deepEqual(resolveRealHostAcceptancePlan('native-chat-pointer-handoff').scenarioIds, ['focused-control-ui-migration-readiness', 'authenticated-control-ui-mount', 'focused-native-chat-pointer-handoff']);
+  assert.deepEqual(resolveRealHostAcceptancePlan('topic-resume-citation').scenarioIds, ['native-topic-notes-workspace']);
   assert.deepEqual(resolveRealHostAcceptancePlan('topic-notes-visual').scenarioIds, ['native-topic-files-workspace']);
 });
 

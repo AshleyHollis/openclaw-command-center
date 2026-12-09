@@ -106,6 +106,7 @@ const focusedRealHostScenarios = Object.freeze({
   'diagnostic-native-ui-session-authority': Object.freeze(['native-control-ui-activation']),
   'diagnostic-scale-startup': Object.freeze(['diagnostic-scale-startup']),
   'native-control-ui-activation': Object.freeze(['native-control-ui-activation']),
+  'topic-resume-citation': Object.freeze(['native-topic-notes-workspace']),
   'topic-notes-visual': Object.freeze(['native-topic-files-workspace']),
   'topic-document-tools': Object.freeze(['topic-document-tools']),
   'startup-authenticated-topic-analysis': Object.freeze(['pinned-host-startup', 'focused-verified-note-locator', 'startup-authenticated-topic-analysis']),

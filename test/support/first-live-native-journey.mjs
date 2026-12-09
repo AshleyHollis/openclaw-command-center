@@ -1327,6 +1327,35 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).press('Enter');
       const noteContent = nativePage.getByRole('region', { name: 'Note content', exact: true });
       await assertNativeFormattedNote(noteContent, fixture);
+      await retainNativeJourneyStage('copy-exact-note-citation');
+      const origin = new URL(page.url()).origin;
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      const copy = nativePage.getByRole('button', { name: 'Copy citation', exact: true });
+      await copy.press('Enter');
+      await nativePage.getByText('Note citation copied.', { exact: true }).waitFor({ timeout: 10_000 });
+      assert.equal(await copy.evaluate(button => button.getRootNode().activeElement === button), true, 'Copy must retain keyboard focus');
+      const citation = await page.evaluate(() => navigator.clipboard.readText());
+      const citationLines = citation.split('\n');
+      assert.equal(citationLines.length, 2, 'Citation must contain only a Note name and link');
+      assert.equal(citationLines[0], fixture.notePath.split('/').at(-1));
+      const citationUrl = new URL(citationLines[1]);
+      assert.ok(citationUrl.origin === origin && !citationUrl.hash && !citationUrl.password && !citationUrl.username, 'The copied destination must be a clean local route');
+      assert.equal(citationUrl.searchParams.get('p.topicId'), fixture.topicId);
+      assert.equal(citationUrl.searchParams.get('p.sourceReferenceId'), browserNote?.value.sourceReference?.referenceId);
+      assert.equal(citationUrl.searchParams.get('p.sourcePath'), fixture.notePath);
+      assert.equal(citationUrl.searchParams.get('p.evidenceSourceVersion'), browserNote?.value.revision);
+      assert.ok([...citationUrl.searchParams.keys()].every(key => ['plugin', 'id', 'p.topicId', 'p.sourceReferenceId', 'p.sourcePath', 'p.evidenceSourceVersion'].includes(key)), 'The citation must exclude ambient query parameters');
+      await retainNativeJourneyStage('open-exact-copied-citation');
+      const citationPage = await createPage();
+      try {
+        const topicsUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
+        await citationPage.goto(topicsUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        await citationPage.getByRole('button', { name: 'View Notes for ' + fixture.name, exact: true }).waitFor({ timeout: 30_000 });
+        await citationPage.goto(citationUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        await assertNativeFormattedNote(citationPage.getByRole('region', { name: 'Note content', exact: true }), fixture);
+        await citationPage.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+        await citationPage.getByRole('button', { name: 'View Notes for ' + fixture.name, exact: true }).waitFor({ timeout: 30_000 });
+      } finally { await citationPage.close(); }
       await retainNativeJourneyStage('source-toggle');
       await assertNativeNoteSource(nativePage, fixture);
       assert.equal(browserNote?.input.topicId, fixture.topicId);
@@ -1357,7 +1386,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await retainNativeJourneyStage('complete');
       result = { existingTopicVerified: true, treeBrowsing: true, filenameFiltering: true, authoritativeFormattedRead: true,
         sourceToggle: true, keyboardFileSelection: true, centrePanePromotion: true, paneSwap: true,
-        nativeChatDraftRetained: true, exactNativeChatHandoff: true };
+        nativeChatDraftRetained: true, exactNativeChatHandoff: true, exactNoteCitationCopied: true, exactCitationOpened: true, citationBrowserBack: true };
       } else if (chatHandoffOnly) {
       await waitForConsecutiveReadiness(async () => !!browserTopics?.activeGroups, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
       const fixtureTopic = browserTopics.activeGroups[fixture.paraCategory].find((topic) => topic.topicId === fixture.topicId);
