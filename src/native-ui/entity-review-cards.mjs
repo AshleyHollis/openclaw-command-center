@@ -76,7 +76,8 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
       const items = element('ul');
       for (const [index, item] of rows.entries()) {
         const row = element('li');
-        const open = button(operations.has(key(item.requestId)) ? 'Recover review answer' : titles[item.kind],
+        const open = button(operations.has(key(item.requestId)) ? 'Recover review answer'
+          : item.publicationPending ? 'Recover Attention publication' : titles[item.kind],
           () => void openCard(item));
         open.setAttribute('aria-label', open.textContent + ' ' + (index + 1));
         row.append(open);
@@ -101,7 +102,7 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
       return;
     }
     try {
-      const card = await request(inbox, item);
+      const card = await request(inbox, { requestId: item.requestId, kind: item.kind });
       if (!active(view)) return;
       if (card.publication === 'pending' && (card.requestId ?? card.allocationId) === item.requestId
         && Number.isSafeInteger(card.requestRevision)) {

@@ -187,6 +187,20 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
         return read(input.requestId, runtime, true);
       }
       const rows = metadata.listPendingEntityReviews(runtime.principalId, 25);
+      const listed = new Set(rows.map(item => item.requestId));
+      // A saved terminal answer may be absent from the pending work list
+      // while its previous, active Attention revision still needs closing.
+      for (const episode of attention.ownerEpisodes(ENTITY_REVIEW_CAPABILITY, () => assertOperator(runtime))) {
+        if (rows.length >= 25) break;
+        if (episode.state !== 'Active' || listed.has(episode.stableSubjectId)) continue;
+        const allocation = episode.evidenceFacts.allocationId === episode.stableSubjectId;
+        const record = allocation ? metadata.getEntitySeparationAllocation(episode.stableSubjectId)
+          : metadata.getEntityReviewRequest(episode.stableSubjectId);
+        if (record?.operatorId !== runtime.principalId || record.revision <= episode.evidenceFacts.requestRevision) continue;
+        rows.push({ requestId: episode.stableSubjectId, kind: allocation ? 'allocation' : record.plan.selection.action,
+          publicationPending: true });
+        listed.add(episode.stableSubjectId);
+      }
       assertOperator(runtime);
       return { items: rows.slice(0, 24), ...(rows.length > 24 ? { limited: true } : {}) };
     },

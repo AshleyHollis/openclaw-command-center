@@ -328,8 +328,13 @@ test('merge interruption rolls back before commit and recovers after commit befo
   assert.deepEqual(await f.owner.read(accepted.requestId, f.runtime), {
     requestId: accepted.requestId, state: 'approved', publication: 'pending', requestRevision: 2
   });
+  assert.deepEqual((await f.owner.inbox({}, f.runtime)).items, [{
+    requestId: accepted.requestId, kind: 'preview-merge', publicationPending: true
+  }]);
+  assert.deepEqual((await f.owner.inbox({}, { ...f.runtime, principalId: 'fictional-other' })).items, []);
   assert.equal(f.episodes()[0].state, 'Active');
   await f.owner.recoverPublication(recover(accepted.requestId, 2), f.runtime);
+  assert.deepEqual((await f.owner.inbox({}, f.runtime)).items, []);
   assert.deepEqual(await f.owner.read(accepted.requestId, f.runtime), { requestId: accepted.requestId, state: 'approved' });
   assert.equal(f.episodes()[0].state, 'Resolved');
   assert.deepEqual(await f.owner.answer(approve, f.runtime), receipt);
@@ -419,6 +424,7 @@ test('a separation closes the reviewed merge and records unresolved exact slots 
   assert.deepEqual(await f.owner.readAllocation(allocationId, f.runtime), {
     allocationId, state: 'allocated', publication: 'pending', requestRevision: 3
   });
+  assert.deepEqual((await f.owner.inbox({}, f.runtime)).items, [{ requestId: allocationId, kind: 'allocation', publicationPending: true }]);
   assert.equal(f.episodes().find(episode => episode.stableSubjectId === allocationId).state, 'Active');
   await f.owner.recoverPublication(recover(allocationId, 3, 'allocation'), f.runtime);
   assert.deepEqual(await f.owner.readAllocation(allocationId, f.runtime), { allocationId, state: 'allocated' });

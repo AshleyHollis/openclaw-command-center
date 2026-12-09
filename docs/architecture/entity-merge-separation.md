@@ -96,7 +96,9 @@ Attention has not acknowledged that revision.
 
 The Attention dashboard opens pending Entity decisions through the
 authenticated review inbox. The inbox scopes request IDs to the operator
-and verifies the original evidence before showing a card. Cards submit the
+and verifies the original evidence before showing a card. It also surfaces
+saved answers whose active Attention projection still needs repair, so the
+operator can recover them after reopening the dashboard. Cards submit the
 same protected owner commands and reconcile an uncertain delivery by its
 original intent. Deferred and answered placements leave the active list.
 Entity History starts reviews from the selected survivor or an exact active
