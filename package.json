@@ -73,7 +73,7 @@
       },
       "host": {
         "range": "=2026.12.3",
-        "commit": "7caab78a8ea7871ec7f8d4f38249e9a74aae09be"
+        "commit": "26c436c0659da5b31f4b6e254c48b05e10bf70ad"
       },
       "pluginApi": {
         "package": "openclaw",
