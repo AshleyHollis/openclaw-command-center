@@ -138,6 +138,7 @@ async function fixture(run, options = {}) {
           scope?.abort(); view?.dispose(); scope = new AbortController();
           context = { host: { ...host, signal: AbortSignal.any([lifetime.signal, scope.signal]) }, signal: scope.signal, props: target.params ?? {}, presented: true };
           view = pages.get(target.id).mount(mount, context);
+          if (options.focusPage) view.focus?.();
         } },
         async request(method, params) {
           window.requests.push({ method, params });
@@ -563,6 +564,20 @@ test('Topics loads secondary page modules only when their registered pages open'
     assert.equal(await fetched(module), true, module);
   }
 }, { messengerLink: true }));
+
+test('keyboard focus follows lazy Entity history from loading to the page heading', { timeout: 30000 }, () => fixture(async page => {
+  const pendingImport = Promise.withResolvers();
+  await page.route('**/native-ui/entity-history-page.mjs', async route => {
+    await pendingImport.promise;
+    await route.continue();
+  });
+  try {
+    await page.evaluate(() => window.navigate('entity-history'));
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Loading Entity history…');
+    pendingImport.resolve();
+    await page.waitForFunction(() => document.activeElement.matches('h1') && document.activeElement.textContent === 'Entity history');
+  } finally { pendingImport.resolve(); }
+}, { messengerLink: true, focusPage: true }));
 
 test('leaving a pending Imported History module keeps the new Topics view', { timeout: 30000 }, () => fixture(async page => {
   let release;

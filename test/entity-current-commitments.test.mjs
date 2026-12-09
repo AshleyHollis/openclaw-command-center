@@ -272,4 +272,17 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.deepEqual(bounded.currentCommitments.map(work => work.loopId), [corrected, ...documentLoops.slice(0, 11)].map(loop => loop.loopId));
   assert.deepEqual(bounded.currentCommitments[0], details.work);
   assert.equal(bounded.commitmentsLimited, true);
+
+  // The Open Loops owner ranks a calendar date at 09:00 in its own timezone.
+  // Both date-only items fall after the January 11 UTC midnight item.
+  // Misranking both pushes that earlier item out before the projection sorts.
+  const laterDates = [[documentLoops.at(-2), 'Pacific/Honolulu'], [documentLoops.at(-3), 'America/Anchorage']];
+  for (const [index, [loop, dueTimeZone]] of laterDates.entries()) {
+    metadata.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: 'correct-filed-date-zone-' + index,
+      loopId: loop.loopId, expectedRevision: loop.revision, decision: 'correct-date', dueDate: '2027-01-11',
+      dueTimeZone, actorId: 'fictional-operator', rationale: 'Fictional local calendar date.', updatedAt: '2026-12-06T00:00:00.000Z' });
+  }
+  const mixed = await read({ entityId });
+  assert.deepEqual(mixed.currentCommitments.map(work => work.loopId), [corrected, ...documentLoops.slice(0, 11)].map(loop => loop.loopId));
+  assert.equal((await read({ entityId, workId: laterDates[0][0].loopId })).work.dueTimeZone, 'Pacific/Honolulu');
 });

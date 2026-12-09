@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { listAcceptedEmailCommitmentOutcomes, readAcceptedEmailNote } from '../open-loops/intake-accounting.mjs';
 import { readBoundBillWorkboardCard } from '../open-loops/bill-actions.mjs';
+import { openLoopDeadlineMs } from '../open-loops/quiet-attention.mjs';
 import { hiddenSourceErrors } from './entity-history.mjs';
 import { entityReviewSlots as slots } from './entity-review-slots.mjs';
 import { sourceError } from './errors.mjs';
@@ -109,8 +110,8 @@ export async function prepareEntityCurrentCommitments({ entityId, workId, metada
     }
     const initial = [...candidates].map(([loopId, evidence]) => ({ loop: metadata.getOpenLoop(loopId), evidence }))
       .filter(({ loop, evidence }) => evidence.some(({ source, outcome }) => hasEvidence(loop, source, outcome)))
-      .sort((a, b) => (a.loop.dueAt ?? a.loop.dueDate ?? '9999').localeCompare(b.loop.dueAt ?? b.loop.dueDate ?? '9999')
-        || a.loop.loopId.localeCompare(b.loop.loopId));
+      .map(value => ({ ...value, deadline: openLoopDeadlineMs(value.loop) }))
+      .sort((a, b) => a.deadline - b.deadline || a.loop.loopId.localeCompare(b.loop.loopId));
     const boards = new Map();
     const projected = [];
     let visibleCount = 0;

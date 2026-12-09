@@ -60,6 +60,7 @@ import { TOPIC_BOOTSTRAP_OPERATION, installTopicBootstrapMetadata } from './topi
 import { RECONCILIATION_OPERATION, installReconciliationMetadata } from './reconciliation.mjs';
 import { CONDITIONAL_PRIMARY_MODE, PROVISIONING_PRIMARY_OPERATION, installProvisioningPrimaryMetadata, assertConditionalFolderClaims } from './provisioning-primary.mjs';
 import { installOpenLoopMetadata } from './open-loops.mjs';
+import { openLoopDeadlineMs } from '../open-loops/quiet-attention.mjs';
 import { BILL_ACTION_KINDS, installBillActionMetadata } from './bill-actions.mjs';
 import { PLAN_KINDS } from '../conversation-plans/contract.mjs';
 import { installConversationPlanMetadata } from './conversation-plans.mjs';
@@ -802,6 +803,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   const operating = evaluateOperatingMode({ core: opened.core, capabilities: normalizedCapabilities });
   let database = opened.database;
   database?.function('email_reader_locator_prefix', { deterministic: true, directOnly: true }, emailReaderLocatorOperationPrefix);
+  database?.function('open_loop_deadline_ms', { deterministic: true, directOnly: true },
+    (dueAt, timing) => openLoopDeadlineMs({ dueAt, ...(timing === null ? {} : JSON.parse(timing)) }));
   database?.function('entity_email_slot_id', { deterministic: true, directOnly: true },
     (sourceExternalId, sourceVersion, quoteId, companyEmail) => entityReviewSlots.email({ sourceExternalId, sourceVersion, quoteId, companyEmail }).id);
   let closed = false;

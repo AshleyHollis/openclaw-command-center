@@ -168,7 +168,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
           && (intent.until === null || observed.occurredOn < intent.until)) matches.push(observed);
       }
       await runtime.assertKnowledgeCurrent();
-      return metadata.commitEntityIdentity(intent, { ...runtime, contactProof: { ...contact, timestamp: message.timestamp },
+      return metadata.commitEntityIdentity(intent, { ...runtime, contactProof: { ...contact, timestamp: message.timestamp, providerRowKey: message.providerRowKey },
         smsMatchProof: { sourceId, snapshotRevision, previous, matches, messageIds: [...snapshot.messages.keys()] },
         assertCurrent() { runtime.assertCurrent(); snapshot.assertCurrent(); }
       });
@@ -211,8 +211,12 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
             counts.notEligible++;
             continue;
           }
-          const anchor = snapshot.messages.get(authorization.contact.evidence.messageId);
-          if (anchor && anchor.messageRevision !== authorization.contact.evidence.messageRevision) {
+          const { evidence, providerRowKey } = authorization.contact;
+          const anchor = snapshot.messages.get(evidence.messageId);
+          const observedId = snapshot.providerMessageIds.get(providerRowKey);
+          // Earlier authorizations did not retain a row key, so require their exact anchor.
+          if ((anchor && anchor.messageRevision !== evidence.messageRevision)
+            || (observedId && observedId !== evidence.messageId) || (!anchor && !providerRowKey)) {
             counts.needsReview++;
             continue;
           }

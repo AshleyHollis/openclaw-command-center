@@ -334,7 +334,10 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     rows.push(...(sms?.rows ?? []));
     rows.sort(compareRows);
     const coverage = emailHistory || prepareMessengerHistory || filedDocuments || prepareSmsHistory ? [
-      messenger ? confirmedCoverage('messenger', messenger.rows, messenger.limited)
+      messenger?.partial && !messenger.rows.length
+        ? { source: 'messenger', scope: 'unknown', reason: 'source-unavailable', ...(messenger.limited ? { limited: true } : {}) }
+        : messenger ? { ...confirmedCoverage('messenger', messenger.rows, messenger.limited),
+          ...(messenger.partial ? { partialOriginals: true } : {}) }
         : { source: 'messenger', scope: 'unknown', ...(messengerCoverageReason ? { reason: messengerCoverageReason } : {}) },
       confirmedCoverage('filed-documents', [
         ...(filedDocuments?.rows ?? []),

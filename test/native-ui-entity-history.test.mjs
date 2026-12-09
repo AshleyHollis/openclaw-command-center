@@ -26,6 +26,7 @@ class Element extends EventTarget {
   replaceWith(node) { this.replacement = node; }
   setAttribute(key, value) { this.attributes[key] = value; }
   focus() { this.ownerDocument.activeElement = this; }
+  getRootNode() { return this.ownerDocument; }
   find(predicate) {
     if (predicate(this)) return this;
     for (const child of this.children) {
@@ -56,7 +57,11 @@ test('the source filter continues through an empty bounded history window', asyn
   };
   const mounted = mountNativeEntityHistory(container, { host, signal: lifetime.signal, presented: true });
   try {
+    mounted.focus();
+    assert.match(document.activeElement.textContent, /Loading Entity history/);
     await tick();
+    assert.equal(document.activeElement.tag, 'h1');
+    assert.equal(document.activeElement.textContent, 'Entity history');
     const filters = container.find(node => node.attributes['aria-label'] === 'History filters');
     const source = filters.find(node => node.tag === 'select' && node.children[0].value === '');
     source.value = 'messenger';

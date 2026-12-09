@@ -582,7 +582,10 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       LIMIT 1`).get(loopId, sourceExternalId, note.topicId, sourceVersion, outcomeId, note.referenceId, note.path, note.observedRevision)));
   service.listExactFiledCommitmentIds = (document, { workId = null, limit = 13 } = {}) => inspect(db =>
     db.prepare(`SELECT DISTINCT l.loop_id AS loopId,
-      COALESCE(l.due_at, (SELECT json_extract(observation.facts_json, '$.dueDate') ${calendarTimingEvidence('l.loop_id')}), '9999') AS deadline
+      open_loop_deadline_ms(l.due_at, CASE WHEN l.due_at IS NULL THEN
+        (SELECT json_object('dueDate', json_extract(observation.facts_json, '$.dueDate'),
+                            'dueTimeZone', json_extract(observation.facts_json, '$.dueTimeZone'))
+          ${calendarTimingEvidence('l.loop_id')}) END) AS deadline
       FROM source_observations AS o JOIN open_loop_evidence AS e USING (observation_id) JOIN open_loops AS l USING (loop_id)
       WHERE o.source_system = 'command-center-capture' AND o.source_kind = 'document'
         AND o.external_source_id = :referenceId AND o.topic_id = :topicId AND l.topic_id = :topicId

@@ -430,6 +430,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       if (!threads.has(item.historyId)) threads.set(item.historyId, []);
       threads.get(item.historyId).push(item);
     }
+    const expectedRows = selected.items.slice(0, limit).length;
     const groups = [];
     for (const [historyId, items] of threads) {
       try { groups.push({ items, ...await openMessengerGroup(historyId, items.map(item => item.messageId), runtime) }); }
@@ -451,7 +452,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
             date: item.date, kind: 'message', label: 'Messenger · ' + message.author.slice(0, 160), messenger }];
         });
       });
-      return { rows, limited: selected.limited };
+      return { rows, limited: selected.limited, partial: rows.length < expectedRows };
     };
   }
 

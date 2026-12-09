@@ -529,7 +529,9 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal((await call(messengerRead, readMessenger)).code, 'not-found');
   messengerCurrent = false;
   const unavailableHistory = await call({ schemaVersion: 1, entityId: established.entityId }, readHistory);
-  assert.equal(unavailableHistory.coverage[0].visibleCount, 0);
+  assert.deepEqual(unavailableHistory.coverage[0], {
+    source: 'messenger', scope: 'unknown', reason: 'source-unavailable'
+  });
   assert.equal(unavailableHistory.rows.some(row => row.messenger), false);
   const documentRevision = 'sha256:' + 'b'.repeat(64);
   for (const [index, kind] of ['quote', 'invoice', 'receipt'].entries()) {
@@ -909,8 +911,29 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.deepEqual((await call({ schemaVersion: 1, offset: 0 }, listSms)).pendingRecipients.map(item => item.authorizationId),
     [authorizedRecipient.authorizationId]);
   rawQuiet[0].address = originalAddress;
+  const { date: originalDate, type: originalType } = rawQuiet[0];
+  for (const [label, correction] of [['date', { date: originalDate - 1 }], ['direction', { type: 1 }], ['draft', { type: 3 }]]) {
+    Object.assign(rawQuiet[0], { date: originalDate, type: originalType }, correction);
+    await retainSms();
+    const correctedPage = await call({ schemaVersion: 1, offset: 0 }, listSms);
+    assert.ok(!correctedPage.items.some(item => item.messageId === anchor.messageId));
+    const blocked = await runQuietMatch(correctedPage, 'fixture-corrected-recipient-' + label);
+    assert.equal(blocked.created, undefined);
+    assert.equal(blocked.linked, 0);
+    assert.equal(blocked.needsReview, 1);
+    assert.equal(metadata.getEntityByKnowledgeRecord(quietKnowledge), null);
+  }
+  Object.assign(rawQuiet[0], { date: originalDate, type: originalType });
   await retainSms();
-  const normalResults = await Promise.all([runQuietMatch(withLater, 'fixture-automatic-create'), runQuietMatch(withLater, 'fixture-competing-automatic-create')]);
+  const originalStart = retained.query.startTime;
+  const fullRetained = retained.payload.messages;
+  retained.query.startTime = messageAt + 20;
+  retained.payload.messages = fullRetained.filter(item => item.date >= retained.query.startTime);
+  retained.payload.count = retained.payload.messages.length;
+  await retainSms();
+  const laterWindow = await call({ schemaVersion: 1, offset: 0 }, listSms);
+  assert.ok(laterWindow.items.every(item => item.messageId !== anchor.messageId));
+  const normalResults = await Promise.all([runQuietMatch(laterWindow, 'fixture-automatic-create'), runQuietMatch(laterWindow, 'fixture-competing-automatic-create')]);
   assert.equal(normalResults.reduce((total, item) => total + (item.created ?? 0), 0), 1);
   const createdId = metadata.getEntityByKnowledgeRecord(quietKnowledge);
   assert.ok(createdId);
@@ -920,7 +943,11 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal(createdLink.entityId, createdId);
   assert.equal((await call({ schemaVersion: 1, entityId: createdId, sourceId: withLater.sourceId,
     messageId: eligibleMessage.messageId, associationRevision: 1 }, readSms)).original.direction, 'sent');
-  assert.deepEqual(await runQuietMatch(withLater, 'fixture-automatic-create'), normalResults[0]);
+  assert.deepEqual(await runQuietMatch(laterWindow, 'fixture-automatic-create'), normalResults[0]);
+  retained.query.startTime = originalStart;
+  retained.payload.messages = fullRetained;
+  retained.payload.count = fullRetained.length;
+  await retainSms();
   assert.equal((await call({ ...withdrawRecipient, logicalOperationId: 'fixture-withdraw-established', authorizationId: authorizedRecipient.authorizationId })).code, 'conflict');
   const copyReference = {
     referenceId: 'fictional-verified-quote-copy', topicId: 'fixture-topic',
@@ -1097,7 +1124,8 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   for (const [query, source] of [[timeline, 'messenger'], [companyTimeline, 'filed-documents']]) {
     const shortened = await call(query, readHistory);
     assert.deepEqual(shortened.coverage.find(entry => entry.source === source), {
-      source, scope: 'confirmed-links', visibleCount: 47, from: '2026-12-05', through: '2026-12-05', limited: true
+      source, scope: 'confirmed-links', visibleCount: 47, from: '2026-12-05', through: '2026-12-05', limited: true,
+      ...(source === 'messenger' ? { partialOriginals: true } : {})
     });
     const older = await call({ ...query, filter: { ...query.filter, until: '2026-12-04' } }, readHistory);
     assert.deepEqual(older.coverage.find(entry => entry.source === source), {
@@ -1129,6 +1157,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const sparse = { ...timeline, filter: { ...timeline.filter, source: 'messenger' } };
   const emptyWindow = await call(sparse, readHistory);
   assert.deepEqual(emptyWindow.rows, []);
+  assert.deepEqual(emptyWindow.coverage, [{ source: 'messenger', scope: 'unknown', reason: 'source-unavailable', limited: true }]);
   assert.equal(emptyWindow.cursor.offset, 0);
   const nextWindow = await call({ ...sparse, cursor: emptyWindow.cursor }, readHistory);
   assert.equal(nextWindow.rows.length, 1);

@@ -493,7 +493,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
   function commitSmsAuthorization(db, request, runtime) {
     const contact = runtime.contactProof;
     if (request.snapshotRevision !== runtime.smsMatchProof?.snapshotRevision || !digestId(contact?.key)
-      || contact.role !== 'recipient' || !Number.isSafeInteger(contact.timestamp) || request.sourceId !== contact.evidence.sourceId || request.messageId !== contact.evidence.messageId
+      || contact.role !== 'recipient' || !digestId(contact.providerRowKey) || !Number.isSafeInteger(contact.timestamp) || request.sourceId !== contact.evidence.sourceId || request.messageId !== contact.evidence.messageId
       || request.messageRevision !== contact.evidence.messageRevision || service.getSmsAssociation(contact.evidence)
       || contact.occurredOn < request.from || request.until !== null && contact.occurredOn >= request.until) {
       fail('conflict', 'The original recipient evidence changed.');

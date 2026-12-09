@@ -69,25 +69,27 @@ export async function readEntitySmsSnapshot(config) {
     const { query } = pages[0];
     const rows = pages.flatMap(page => page.payload.messages);
     const sourceId = hashFields(['android-sms-v1', accountScope]);
-    const nativeIds = new Set();
+    const providerMessageIds = new Map();
     const messages = new Map();
     for (const row of rows) {
       const { id, threadId, address, date, dateSent, type, body, transportType } = row;
-      if (!positive(id) || nativeIds.has(id) || !Number.isSafeInteger(threadId) || threadId < 0 || !timestamp(date)
+      if (!positive(id)) throw unavailable();
+      const providerRowKey = hashFields([sourceId, id]);
+      if (providerMessageIds.has(providerRowKey) || !Number.isSafeInteger(threadId) || threadId < 0 || !timestamp(date)
         || date < query.startTime || date > query.endTime || !(dateSent === 0 || timestamp(dateSent))
         || !Number.isInteger(type) || type < 0 || type > 6 || (transportType !== undefined && transportType !== 'sms')
         || !(address === null || typeof address === 'string' && Buffer.byteLength(address) <= 512)
         || !(body === null || typeof body === 'string' && Buffer.byteLength(body) <= maxMessageBytes)) throw unavailable();
-      nativeIds.add(id);
-      if (type !== 1 && type !== 2) continue;
       const messageId = hashFields([sourceId, id, date, type]);
+      providerMessageIds.set(providerRowKey, messageId);
+      if (type !== 1 && type !== 2) continue;
       const messageRevision = hashFields([messageId, threadId, address, dateSent, body]);
       messages.set(messageId, Object.freeze({
-        sourceId, messageId, messageRevision, direction: type === 1 ? 'received' : 'sent',
+        sourceId, messageId, messageRevision, providerRowKey, direction: type === 1 ? 'received' : 'sent',
         date: new Date(date).toISOString().slice(0, 10), timestamp: date, address, body
       }));
     }
-    return { sourceId, snapshotRevision: config.expectedSha256, assertCurrent, messages, window: Object.freeze({
+    return { sourceId, snapshotRevision: config.expectedSha256, assertCurrent, messages, providerMessageIds, window: Object.freeze({
       startTime: query.startTime, endTime: query.endTime, offset: query.offset,
       limit: query.limit, count: messages.size, skippedCount: rows.length - messages.size,
       pageLimitReached: pages.at(-1).payload.count === query.limit

@@ -648,7 +648,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
           if (entry.scope === 'unknown') {
             const reason = entry.reason === 'not-configured' ? 'Source not configured'
               : entry.reason === 'source-unavailable' ? 'Source unavailable' : 'Coverage unknown';
-            sources.append(element('li', label + ' · ' + reason));
+            sources.append(element('li', label + ' · ' + reason + (entry.limited ? ' · More linked originals can be checked' : '')));
             continue;
           }
           const range = entry.from && entry.through ? (entry.from === entry.through ? ' · ' + entry.from : ' · ' + entry.from + ' to ' + entry.through) : '';
@@ -659,7 +659,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
           sources.append(element('li', label + ' · ' + (entry.visibleCount ? count + range : 'No accessible links') +
             (entry.limited ? filter?.source ? ' · More linked originals can be checked'
               : ' · Choose this source to browse more' : '') +
-            retainedRange + (entry.partialProviderWindow ? ' · Only part of the provider search is retained' : '')));
+            (entry.partialOriginals ? ' · Some originals are unavailable' : '') + retainedRange + (entry.partialProviderWindow ? ' · Only part of the provider search is retained' : '')));
         }
         coverage.append(element('h2', 'Source coverage'), sources, element('p', filter?.source
           ? 'Link counts and link dates describe the current source window.'
@@ -748,6 +748,7 @@ export function mountNativeEntityHistory(container, context) {
     if (!readable()) return;
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
+    status.tabIndex = -1;
     status.textContent = 'Loading Entity history…';
     container.append(status);
     const current = () => readable() && onPage === generation;
@@ -759,6 +760,7 @@ export function mountNativeEntityHistory(container, context) {
         status.textContent = 'Entity history has no approved sources.';
         return;
       }
+      const restoreFocus = status.getRootNode().activeElement === status;
       unmount = mountEntityHistory(container, {
         entities: result?.entities ?? [], initialEntityId, entityListTruncated: result?.entityListTruncated, signal, refreshCatalog: () => void render(),
         ...(host.navigation?.openPage ? { openWorkboard: value => host.navigation.openPage(nativeWorkboardCardTarget(value)) } : {}),
@@ -865,9 +867,16 @@ export function mountNativeEntityHistory(container, context) {
           return response?.result ?? response;
         }
       });
+      if (restoreFocus) focusPage();
     } catch {
       if (current()) status.textContent = 'Entity history is unavailable.';
     }
+  }
+  function focusPage() {
+    const target = container.firstElementChild;
+    if (!target || !readable()) return;
+    target.tabIndex = -1;
+    target.focus();
   }
   let connected = readable();
   let canConfirm = writable();
@@ -883,6 +892,7 @@ export function mountNativeEntityHistory(container, context) {
   });
   void render();
   return {
+    focus: focusPage,
     update(next) {
       if (presented === next.presented) return;
       presented = next.presented;

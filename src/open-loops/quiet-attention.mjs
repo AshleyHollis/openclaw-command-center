@@ -21,6 +21,15 @@ function explain(loop, reason) {
   return `${loop.title} has conflicting evidence to reconcile.`;
 }
 
+function openLoopDueInstant({ dueAt, dueDate, dueTimeZone }) {
+  return dueAt ?? (dueDate == null ? undefined : zonedDateAtNine(dueDate, dueTimeZone));
+}
+
+export function openLoopDeadlineMs(loop) {
+  const due = openLoopDueInstant(loop);
+  return due === undefined ? Number.MAX_SAFE_INTEGER : instant(due, 'accepted due time');
+}
+
 export function projectQuietAttention(input, { now = new Date().toISOString(), leadTimeMs = 3 * 24 * 60 * 60 * 1000 } = {}) {
   const loop = normalizeLoop(input);
   const nowMs = instant(now, 'now');
@@ -29,7 +38,7 @@ export function projectQuietAttention(input, { now = new Date().toISOString(), l
   if (loop.state === 'action-running') return Object.freeze({ group: 'in-progress', loop });
   if (loop.state === 'suggested') return Object.freeze({ group: 'suggested', loop });
 
-  const acceptedDueAt = loop.dueAt ?? (loop.dueDate === undefined ? undefined : zonedDateAtNine(loop.dueDate, loop.dueTimeZone));
+  const acceptedDueAt = openLoopDueInstant(loop);
   const dueMs = acceptedDueAt === undefined ? undefined : instant(acceptedDueAt, 'accepted due time');
   const explicitReason = loop.attention?.reason;
   const reviewMs = loop.reviewAt === undefined ? undefined : instant(loop.reviewAt, 'reviewAt');
@@ -55,8 +64,7 @@ export function projectQuietInbox(loops, options = {}) {
     const key = ({ 'in-progress': 'inProgress', 'coming-up': 'comingUp' })[projected.group] ?? projected.group;
     groups[key].push(projected);
   }
-  const sortableDue = item => item.dueAt ?? item.loop.dueAt ?? (item.loop.dueDate ? zonedDateAtNine(item.loop.dueDate, item.loop.dueTimeZone) : '9999-12-31T23:59:59Z');
-  const byDue = (left, right) => Date.parse(sortableDue(left)) - Date.parse(sortableDue(right)) || left.loop.loopId.localeCompare(right.loop.loopId);
+  const byDue = (left, right) => openLoopDeadlineMs(left.loop) - openLoopDeadlineMs(right.loop) || left.loop.loopId.localeCompare(right.loop.loopId);
   groups.attention.sort(byDue);
   groups.comingUp.sort(byDue);
   return Object.freeze(Object.fromEntries(Object.entries(groups).map(([key, value]) => [key, Object.freeze(value)])));
