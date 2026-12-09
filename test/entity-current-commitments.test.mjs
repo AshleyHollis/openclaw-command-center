@@ -6,7 +6,7 @@ import test from 'node:test';
 import { registerEntityHistoryBridge, registerEntityIdentityBridge } from '../src/bridge/entity-history.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createBillActionAdapter } from '../src/open-loops/bill-actions.mjs';
-import { planCommitmentCapture } from '../src/open-loops/commitment-capture.mjs';
+import { createCommitmentCaptureService, planCommitmentCapture } from '../src/open-loops/commitment-capture.mjs';
 import { recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
 import { createEntityHistoryOwner } from '../src/sources/entity-history-owner.mjs';
 import { createAttentionService } from '../src/attention/service.mjs';
@@ -79,9 +79,16 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   });
   const paymentId = loops.get('payment').loopId;
   await bill.admit({ schemaVersion: 1, loopId: paymentId, logicalOperationId: id(33), tenantId: 'fictional-tenant', boardId: 'fictional-board' });
+  const filed = { topicId: note.topicId, referenceId: 'fixture-filed-quote', path: 'Fictional.pdf',
+    observedRevision: 'sha256:' + 'b'.repeat(64) };
+  const prepareFiled = () => ({ note: { revision: filed.observedRevision, verifiedBytes: true }, assertCurrent() {}, close() {} });
   let available = true;
   let authorized = true;
   const owner = createEntityHistoryOwner({ metadata, async prepareOriginal(exact) {
+    if (exact.sourceKind === 'document') {
+      assert.deepEqual(exact, { ...filed, sourceKind: 'document' });
+      return prepareFiled();
+    }
     assert.deepEqual(exact, note);
     const assertCurrent = () => { if (!available) throw Object.assign(new Error('Fictional Note withdrawn'), { code: 'source-recovery' }); };
     assertCurrent();
@@ -232,4 +239,37 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.equal((await read({ entityId: other.entityId, workId: replyId })).work?.loopId, replyId);
   available = false;
   assert.equal((await read({ entityId: other.entityId, workId: replyId })).code, 'not-found');
+
+  // Calendar-date corrections must be considered before the per-document cap.
+  metadata.createSourceReference({ version: 1, referenceId: filed.referenceId, topicId: filed.topicId,
+    sourceSystem: 'obsidian', sourceKind: 'document', externalSourceId: '/fictional/Fictional.pdf', observedRevision: filed.observedRevision });
+  const saved = await write({ ...filed, action: 'filed-document-issuer', logicalOperationId: 'confirm-filed-quote',
+    entityId, entityRevision: selected.entityRevision, expectedRevision: null, documentKind: 'quote', documentDate: '2026-12-01' });
+  assert.equal(saved.associationRevision, 1);
+  const capture = createCommitmentCaptureService({ metadata, sourceService: {
+    documents: { readOriginalDocument: (_input, useOriginal) => useOriginal(true) },
+    prepareNotesRecall: prepareFiled
+  } });
+  const documentLoops = [];
+  for (let index = 0; index < 14; index++) {
+    const { loop } = await capture.capture({ schemaVersion: 1, logicalOperationId: 'capture-filed-' + index,
+      sourceKind: 'document', sourceExternalId: filed.referenceId, sourceVersion: filed.observedRevision, sourceReferenceId: filed.referenceId,
+      sourcePath: filed.path, sourceReferenceVersion: filed.observedRevision, topicId: filed.topicId,
+      title: 'Fictional filed commitment ' + index, obligationId: 'filed-' + index, provenance: 'explicit',
+      occurredAt: instant, observedAt: instant, dueAt: new Date(Date.UTC(2027, 0, index + 1)).toISOString() });
+    documentLoops.push(loop);
+  }
+  const corrected = documentLoops.at(-1);
+  for (const [offset, dueDate] of ['2026-12-15', '2026-12-20'].entries()) {
+    metadata.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: 'correct-filed-date-' + offset,
+      loopId: corrected.loopId, expectedRevision: corrected.revision + offset, decision: 'correct-date', dueDate,
+      dueTimeZone: 'Australia/Brisbane', actorId: 'fictional-operator', rationale: 'The fictional quote gives a calendar date.',
+      updatedAt: new Date(Date.UTC(2026, 11, 3 + offset)).toISOString() });
+  }
+  const details = await read({ entityId, workId: corrected.loopId });
+  assert.equal(details.work?.dueDate, '2026-12-20');
+  const bounded = await read({ entityId });
+  assert.deepEqual(bounded.currentCommitments.map(work => work.loopId), [corrected, ...documentLoops.slice(0, 11)].map(loop => loop.loopId));
+  assert.deepEqual(bounded.currentCommitments[0], details.work);
+  assert.equal(bounded.commitmentsLimited, true);
 });

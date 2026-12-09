@@ -13,6 +13,11 @@ const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
 const CHANGE_OPERATION = RECONCILE_OPERATION;
 const evidenceRoles = new Set(['origin', 'update', 'resolution', 'conflict']);
 
+const calendarTimingEvidence = loopId => `FROM open_loop_evidence AS timing JOIN source_observations AS observation USING (observation_id)
+    WHERE timing.loop_id = ${loopId} AND json_type(observation.facts_json, '$.dueDate') = 'text'
+      AND json_type(observation.facts_json, '$.dueTimeZone') = 'text'
+    ORDER BY timing.linked_at DESC, timing.observation_id DESC LIMIT 1`;
+
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, canonical(item)]));
@@ -74,10 +79,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     if (!row) return null;
     const evidenceObservationIds = db.prepare('SELECT observation_id FROM open_loop_evidence WHERE loop_id = ? ORDER BY observation_id').all(row.loop_id).map(item => item.observation_id);
     const attention = JSON.parse(row.attention_json);
-    const dateTiming = row.due_at === null ? db.prepare(`SELECT json_extract(o.facts_json, '$.dueDate') AS due_date, json_extract(o.facts_json, '$.dueTimeZone') AS due_time_zone
-      FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
-      WHERE e.loop_id = ? AND json_type(o.facts_json, '$.dueDate') = 'text' AND json_type(o.facts_json, '$.dueTimeZone') = 'text'
-      ORDER BY e.linked_at DESC, e.observation_id DESC LIMIT 1`).get(row.loop_id) : null;
+    const dateTiming = row.due_at === null ? db.prepare(`SELECT json_extract(observation.facts_json, '$.dueDate') AS due_date, json_extract(observation.facts_json, '$.dueTimeZone') AS due_time_zone
+      ${calendarTimingEvidence('?')}`).get(row.loop_id) : null;
     return freeze({
       schemaVersion: 1,
       loopId: row.loop_id,
@@ -578,7 +581,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
         AND json_extract(o.facts_json, '$.sourceReferenceVersion') = ? AND json_extract(o.facts_json, '$.provenance') = 'explicit'
       LIMIT 1`).get(loopId, sourceExternalId, note.topicId, sourceVersion, outcomeId, note.referenceId, note.path, note.observedRevision)));
   service.listExactFiledCommitmentIds = (document, { workId = null, limit = 13 } = {}) => inspect(db =>
-    db.prepare(`SELECT DISTINCT l.loop_id AS loopId, COALESCE(l.due_at, '9999') AS deadline
+    db.prepare(`SELECT DISTINCT l.loop_id AS loopId,
+      COALESCE(l.due_at, (SELECT json_extract(observation.facts_json, '$.dueDate') ${calendarTimingEvidence('l.loop_id')}), '9999') AS deadline
       FROM source_observations AS o JOIN open_loop_evidence AS e USING (observation_id) JOIN open_loops AS l USING (loop_id)
       WHERE o.source_system = 'command-center-capture' AND o.source_kind = 'document'
         AND o.external_source_id = :referenceId AND o.topic_id = :topicId AND l.topic_id = :topicId
