@@ -170,12 +170,13 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     const returnLink = await resolveNativeManageTopicsLink(page, press);
     await press(returnLink);
     await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
-    // Native sidebar navigation retains its invoker; it does not call the
-    // plugin view's optional focus() hook. Verify that contract, then traverse
-    // into the mounted page without a programmatic focus correction.
-    await requireExactFocus(page, returnLink, 'Native return must retain visible focus on its exact navigation link');
-    await tabTo(button('Refresh Topics'));
-    await requireExactFocus(page, button('Refresh Topics'), 'The mounted Topics page must remain keyboard reachable');
+    const refreshTopics = button('Refresh Topics');
+    await announced(nativePage, '1 Topics. Conversations open in native Chat.');
+    if (!await refreshTopics.evaluate(node => node.getRootNode().activeElement === node)) {
+      await requireExactFocus(page, returnLink, 'Native return may retain its visible navigation invoker');
+      await tabTo(refreshTopics);
+    }
+    await requireExactFocus(page, refreshTopics, 'The mounted Topics page must retain useful keyboard focus');
     await openNotes();
   };
   const readNote = async () => {
@@ -388,7 +389,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
       const descriptionId = await continueChat.getAttribute('aria-describedby');
       assert.ok(descriptionId, 'An unavailable Chat destination needs an accessible explanation');
       const navigationStatus = nativePage.locator(`[id=${JSON.stringify(descriptionId)}]`);
-      await navigationStatus.getByText('Chat is unavailable for this Topic.', { exact: true }).waitFor();
+      await navigationStatus.filter({ hasText: /^Chat is unavailable for this Topic\.$/u }).waitFor();
       announcements.push(await navigationStatus.textContent());
       assert.equal(await chatPane.count(), 0);
     } else {

@@ -337,6 +337,8 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     const repair = page.getByRole('button', { name: 'Open Fictional repair Topic in Chat', exact: true });
     assert.equal(await repair.isDisabled(), true);
     await page.getByText('Fictional unavailable Topic — Source Recovery required.', { exact: true }).waitFor();
+    const refreshTopics = page.getByRole('button', { name: 'Refresh Topics', exact: true });
+    assert.equal(await refreshTopics.evaluate(button => document.activeElement === button), true);
     const options = page.locator('summary[aria-label="More options for Fictional exact Topic"]');
     await options.click();
     const notes = page.getByRole('button', { name: 'View Notes for Fictional exact Topic', exact: true });

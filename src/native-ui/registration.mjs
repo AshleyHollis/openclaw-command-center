@@ -59,6 +59,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
   let groupSetups = [];
   let disposeDirectory;
   let focusTargets = new Map();
+  let focusOnEntry = presented;
   const expandedOptions = new Set();
   const activeElement = () => {
     let active = document.activeElement;
@@ -66,6 +67,13 @@ export function mountTopics(container, context, state = createNativeState(), mou
     return active;
   };
   const current = (value) => !signal.aborted && presented && host.connection.connected && host.connection.canRead && value === generation;
+  const restoreEntryFocus = () => {
+    if (!focusOnEntry) return;
+    focusOnEntry = false;
+    // Native navigation may unmount its invoker. Keep focus already held by
+    // the shell and give an otherwise unfocused page a keyboard entry point.
+    if (activeElement() === document.body && document.hasFocus() && refresh.isConnected) refresh.focus({ preventScroll: true });
+  };
   const report = (error) => { if (!signal.aborted && error?.name !== 'AbortError') status.textContent = host.redact(error?.message || 'Topics are unavailable.'); };
   function removeDirectory() {
     disposeDirectory?.(); disposeDirectory = undefined;
@@ -123,6 +131,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
     if (!host.connection.connected || !host.connection.canRead) {
       removeDirectory();
       status.textContent = 'Connect with read access to view Topics.';
+      restoreEntryFocus();
       return;
     }
     status.textContent = 'Loading Topics…';
@@ -191,7 +200,8 @@ export function mountTopics(container, context, state = createNativeState(), mou
       const summary = count ? `${count} Topics. Conversations open in native Chat.` : recoveryTopics.length ? `${recoveryTopics.length} Topics require Source Recovery.` : 'No active Topics.';
       status.textContent = mode === 'recovery-only' ? 'Recovery-only · diagnostics and safe reads only. Changes are unavailable until recovery is resolved.'
         : mode === 'degraded' ? `Degraded · some capabilities are unavailable. ${summary}` : summary;
-    } catch (error) { if (current(pending)) { removeDirectory(); report(error); } }
+      restoreEntryFocus();
+    } catch (error) { if (current(pending)) { removeDirectory(); report(error); restoreEntryFocus(); } }
   }
   refresh.addEventListener('click', () => void load(), { signal });
   const canRead = () => host.connection.connected && host.connection.canRead;
@@ -212,6 +222,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
       creation?.sync();
       generation += 1;
       navigation.cancel();
+      focusOnEntry = presented;
       if (presented) void load();
     },
     focus() { refresh.focus(); },
