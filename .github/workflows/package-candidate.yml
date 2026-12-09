@@ -38,6 +38,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$COMMAND_CENTER_SOURCE_COMMIT"
+          source_archive="$RUNNER_TEMP/command-center-source.tar"
+          git archive --format=tar --output="$source_archive" "$COMMAND_CENTER_SOURCE_COMMIT"
           docker pull "$TOOLCHAIN"
           sudo install -d -o 10001 -g 10001 -m 0700 "$RUNNER_TEMP/candidate-package"
           # The interruption fixture executes a temporary npm wrapper. Exec is
@@ -48,11 +50,11 @@ jobs:
             --cpus 2 --memory 8g --pids-limit 256 \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
             --mount "type=tmpfs,dst=/workspace,tmpfs-size=1073741824,tmpfs-mode=1777" \
-            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/candidate,readonly" \
+            --mount "type=bind,src=$source_archive,dst=/candidate.tar,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/candidate-dependencies/node_modules,dst=/dependencies,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/candidate-package,dst=/output" \
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
-              cp -R /candidate/. /workspace/
+              tar -xf /candidate.tar -C /workspace
               cd /workspace
               mkdir node_modules
               for dependency in /dependencies/*; do
