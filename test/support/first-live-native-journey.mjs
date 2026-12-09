@@ -873,7 +873,11 @@ export async function exerciseNativeKeyboardJourney({ descriptor, buildReceipt, 
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, keyboard: true });
 }
 
-export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, diagnosticBoundary }) {
+export async function exerciseNativeWorkspaceKeyboardJourney({ descriptor, buildReceipt, signal, onFinalization }) {
+  return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, keyboard: true, keyboardWorkspaceOnly: true });
+}
+
+export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, keyboardWorkspaceOnly = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, diagnosticBoundary }) {
   if (scaleDiagnostic) assert.equal(process.env.COMMAND_CENTER_CAPTURE_PERFORMANCE_BASELINE, undefined);
   const scaleNow = scaleDiagnostic ? () => 0 : () => performance.now();
   const progressStarted = performance.now();
@@ -1669,6 +1673,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         const nativeUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics',
           fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
         result = await exerciseNativeKeyboardStates({ page, world, host, fixture, native, signal, restartHost, browserGuard,
+          workspaceOnly: keyboardWorkspaceOnly,
           reopenPage: async previous => {
             const next = await createPage();
             await next.goto(nativeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });

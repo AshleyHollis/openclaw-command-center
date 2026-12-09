@@ -82,7 +82,7 @@ async function requireExactFocus(page, target, label) {
 
 // Called only after the shared native owner admits the pinned host, imports the
 // exact revisioned entry and mounts its real page. It owns no alternate runtime.
-export async function exerciseNativeKeyboardStates({ page, world, host: initialHost, fixture, native, signal, restartHost, reopenPage, browserGuard }) {
+export async function exerciseNativeKeyboardStates({ page, world, host: initialHost, fixture, native, signal, restartHost, reopenPage, browserGuard, workspaceOnly = false }) {
   page.setDefaultTimeout(30_000);
   const progress = phase => console.log(`native-keyboard-progress=${JSON.stringify({ phase })}`);
   let host = initialHost;
@@ -225,6 +225,13 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await ready(() => createButton().isEnabled());
   };
 
+  const keyboardEvidence = () => ({
+    schemaVersion: 2, viewport: page.viewportSize(), keyboardOnly: true,
+    forcedColors: audits.every(audit => audit.forcedColors), reducedMotion: audits.every(audit => audit.reducedMotion),
+    focusRestored, announcements: announcements.every(value => value.trim().length > 0),
+    colorIndependent: audits.every(audit => audit.colorIndependent), noPageOverflow: audits.every(audit => audit.noPageOverflow), states
+  });
+
   assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 });
   const topics = await gatewayRead('command-center.v1.topics.list');
   assert.equal(topics.activeGroups[fixture.paraCategory].find(row => row.topicId === fixture.topicId)?.usable, true);
@@ -253,6 +260,11 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await verifyChat(primary);
   await complete('native-chat-handoff', chatPane);
   await returnFromChat();
+  if (workspaceOnly) {
+    assert.deepEqual(states, ['topics-navigation', 'notes-list', 'note-reader', 'native-chat-handoff']);
+    assert.ok(announcements.length >= states.length);
+    return { ...keyboardEvidence(), nativeReturnFocusVerified: true };
+  }
   await openTopicDetails(nativePage, press);
 
   await ready(() => createButton().isEnabled());
@@ -435,10 +447,5 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   }
   assert.equal(states.length, 8); assert.equal(new Set(states).size, 8);
   assert.ok(announcements.length >= 8);
-  return {
-    schemaVersion: 2, viewport: page.viewportSize(), keyboardOnly: true,
-    forcedColors: audits.every(audit => audit.forcedColors), reducedMotion: audits.every(audit => audit.reducedMotion),
-    focusRestored, announcements: announcements.every(value => value.trim().length > 0),
-    colorIndependent: audits.every(audit => audit.colorIndependent), noPageOverflow: audits.every(audit => audit.noPageOverflow), states
-  };
+  return keyboardEvidence();
 }

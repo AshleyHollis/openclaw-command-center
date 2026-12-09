@@ -121,6 +121,7 @@ const focusedRealHostScenarios = Object.freeze({
   'native-control-ui-activation': Object.freeze(['native-control-ui-activation']),
   'topic-resume-citation': Object.freeze(['native-topic-notes-workspace']),
   'topic-notes-visual': Object.freeze(['native-topic-files-workspace']),
+  'installed-workspace-keyboard': Object.freeze(['installed-workspace-keyboard']),
   'installed-history-workspace': Object.freeze(['installed-history-workspace']),
   'topic-document-tools': Object.freeze(['topic-document-tools']),
   'topic-document-filing': Object.freeze(['topic-document-filing']),

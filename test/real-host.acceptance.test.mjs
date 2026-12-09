@@ -44,7 +44,7 @@ import { tabTo } from './support/keyboard-navigation.mjs';
 import { activate, enterText, chooseOption, auditDynamicAccessibilityState, assertNoFrameOverflow, assertResponsiveFrame, assertKeyboardAccessibility } from './support/keyboard-accessibility.mjs';
 import { closeOpenConversation } from './support/conversation-lifecycle.mjs';
 import { acceptanceSignalContext, EXTERNAL_OPERATION_TIMEOUT_MS, BRIDGE_UI_OPERATION_BUDGET_MS, createGatewayDeviceIdentity, withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, redactBrowserEvidence, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './support/real-host-runtime.mjs';
-import { exerciseNativeControlUiActivation, exerciseNativeKeyboardJourney, exerciseNativeScaleStartup, exerciseNativeTopicChatHandoffJourney, exerciseNativeTopicFilesWorkspaceJourney, exerciseNativeHistoryWorkspaceJourney, exerciseNativeTopicNotesVisualJourney, exerciseNativeTopicNotesWorkspaceJourney, exerciseNativeTopicToolsJourney, exerciseNativeConversationPlanJourney, exerciseNativeResultReviewJourney, seedNativeExistingTopic } from './support/first-live-native-journey.mjs';
+import { exerciseNativeControlUiActivation, exerciseNativeKeyboardJourney, exerciseNativeWorkspaceKeyboardJourney, exerciseNativeScaleStartup, exerciseNativeTopicChatHandoffJourney, exerciseNativeTopicFilesWorkspaceJourney, exerciseNativeHistoryWorkspaceJourney, exerciseNativeTopicNotesVisualJourney, exerciseNativeTopicNotesWorkspaceJourney, exerciseNativeTopicToolsJourney, exerciseNativeConversationPlanJourney, exerciseNativeResultReviewJourney, seedNativeExistingTopic } from './support/first-live-native-journey.mjs';
 import { exerciseNativeScaleJourney } from './support/first-live-native-scale.mjs';
 import { runNativeReleaseCapture, runNativeReleasePrerequisites } from './support/first-live-native-release.mjs';
 import { exerciseNativeDegradedSourceRow, exerciseNativeDegradedBridgeHostVariant } from './support/first-live-native-degraded.mjs';
@@ -2493,7 +2493,7 @@ async function exerciseLargeNoteFixture(frame, { gatewayUrl, credential, topicId
 test('mounts the built plugin through the isolated authenticated external tab', { timeout: 2_400_000, concurrency: true }, async (testContext) => {
   let descriptor, buildReceipt, baseline, baselineSeed, preparationError;
   const nativeDiagnostic = acceptancePlan.kind === 'focused' && acceptancePlan.scenarioIds?.length === 1
-    ? ['native-control-ui-activation', 'native-topic-chat-handoff', 'native-topic-notes-workspace', 'native-topic-files-workspace', 'installed-history-workspace', 'topic-notes-visual', 'topic-document-tools', 'conversation-plan-native-owner', 'conversation-plan-result-review', 'desktop-keyboard-journey', 'diagnostic-scale-startup', 'scale-performance', 'historical-backfill-owner'].find(id => acceptancePlan.scenarioIds[0] === id) : undefined;
+    ? ['native-control-ui-activation', 'native-topic-chat-handoff', 'native-topic-notes-workspace', 'native-topic-files-workspace', 'installed-history-workspace', 'topic-notes-visual', 'topic-document-tools', 'conversation-plan-native-owner', 'conversation-plan-result-review', 'desktop-keyboard-journey', 'installed-workspace-keyboard', 'diagnostic-scale-startup', 'scale-performance', 'historical-backfill-owner'].find(id => acceptancePlan.scenarioIds[0] === id) : undefined;
   await testContext.test('release preparation: candidate build and authenticated descriptor', async () => {
     try {
       reportProgress(testContext, 'build:started');
@@ -2515,18 +2515,19 @@ test('mounts the built plugin through the isolated authenticated external tab', 
   if (nativeDiagnostic) {
     assert.ok(descriptor && buildReceipt, 'Native diagnosis requires successful descriptor and sealed receipt admission');
     if (capturePerformanceBaseline) assertPerformanceHostIdentity(descriptor);
+    const workspaceKeyboard = nativeDiagnostic === 'installed-workspace-keyboard';
     const keyboard = nativeDiagnostic === 'desktop-keyboard-journey';
     const scale = nativeDiagnostic === 'scale-performance';
     // Keep every focused slice below controller inactivity. Scale capture gets
     // additional bounded headroom because its elapsed actions remain recorded.
-    const journey = nativeDiagnostic === 'historical-backfill-owner' ? exerciseNativeHistoricalBackfillJourney : nativeDiagnostic === 'diagnostic-scale-startup' ? exerciseNativeScaleStartup : nativeDiagnostic === 'native-topic-chat-handoff' ? exerciseNativeTopicChatHandoffJourney : nativeDiagnostic === 'native-topic-notes-workspace' ? exerciseNativeTopicNotesWorkspaceJourney : nativeDiagnostic === 'native-topic-files-workspace' ? exerciseNativeTopicFilesWorkspaceJourney : nativeDiagnostic === 'installed-history-workspace' ? exerciseNativeHistoryWorkspaceJourney : nativeDiagnostic === 'topic-notes-visual' ? exerciseNativeTopicNotesVisualJourney : nativeDiagnostic === 'topic-document-tools' ? exerciseNativeTopicToolsJourney : nativeDiagnostic === 'conversation-plan-native-owner' ? exerciseNativeConversationPlanJourney : nativeDiagnostic === 'conversation-plan-result-review' ? exerciseNativeResultReviewJourney : scale ? exerciseNativeScaleJourney : keyboard ? exerciseNativeKeyboardJourney : exerciseNativeControlUiActivation;
+    const journey = nativeDiagnostic === 'historical-backfill-owner' ? exerciseNativeHistoricalBackfillJourney : nativeDiagnostic === 'diagnostic-scale-startup' ? exerciseNativeScaleStartup : nativeDiagnostic === 'native-topic-chat-handoff' ? exerciseNativeTopicChatHandoffJourney : nativeDiagnostic === 'native-topic-notes-workspace' ? exerciseNativeTopicNotesWorkspaceJourney : nativeDiagnostic === 'native-topic-files-workspace' ? exerciseNativeTopicFilesWorkspaceJourney : nativeDiagnostic === 'installed-history-workspace' ? exerciseNativeHistoryWorkspaceJourney : nativeDiagnostic === 'topic-notes-visual' ? exerciseNativeTopicNotesVisualJourney : nativeDiagnostic === 'topic-document-tools' ? exerciseNativeTopicToolsJourney : nativeDiagnostic === 'conversation-plan-native-owner' ? exerciseNativeConversationPlanJourney : nativeDiagnostic === 'conversation-plan-result-review' ? exerciseNativeResultReviewJourney : scale ? exerciseNativeScaleJourney : workspaceKeyboard ? exerciseNativeWorkspaceKeyboardJourney : keyboard ? exerciseNativeKeyboardJourney : exerciseNativeControlUiActivation;
     let evidence;
     try {
       evidence = await runBoundedAcceptanceSlice(nativeDiagnostic, (signal) => journey({ descriptor, buildReceipt, signal,
         onDiagnostic: diagnostic => testContext.diagnostic(`acceptance-startup-diagnostic=${JSON.stringify(diagnostic)}`),
         onScaleProgress: progress => testContext.diagnostic(`acceptance-scale-progress=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...progress })}`),
         onFinalization: finalization => testContext.diagnostic(`acceptance-finalization=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...finalization })}`) }),
-      scale || keyboard || nativeDiagnostic === 'native-control-ui-activation' || nativeDiagnostic === 'historical-backfill-owner' || nativeDiagnostic === 'conversation-plan-result-review'
+      scale || keyboard || workspaceKeyboard || nativeDiagnostic === 'native-control-ui-activation' || nativeDiagnostic === 'historical-backfill-owner' || nativeDiagnostic === 'conversation-plan-result-review'
         ? { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 }
         : undefined);
     } catch (error) {
