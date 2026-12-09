@@ -22,6 +22,7 @@ import { producerSourceExternalId } from '../../src/open-loops/intake-retry.mjs'
 import { producerIntakePlanDigest } from '../../src/open-loops/producer-intake-plan.mjs';
 import { captureAttentionAdmissionFailure, persistAttentionAdmissionFailure } from './attention-admission-failure.mjs';
 import { assertFastHostAdmission, assertCandidatePluginPermissions } from './isolated-acceptance-preflight.mjs';
+import { exerciseInstalledIntakeResume } from './intake-resume-installed.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
 import { readAttentionStartupReadiness, readAttentionControlUiBuildId } from './attention-startup-readiness.mjs';
 import { createGatewayDeviceIdentity, createLoopbackNotificationReceiver, requestAuthenticatedGateway, withDeadline,
@@ -65,7 +66,7 @@ async function installedNotificationTarget({ descriptor, origin, payload, afterD
 }
 
 /** Installed public owner journey. Fixture setup never reads or writes native Workboard SQLite. */
-export async function exerciseAttentionCompiledJourney({ signal }) {
+export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnly = false }) {
   assert.equal(process.env.COMMAND_CENTER_ATTENTION_QUALIFICATION, '1');
   assert.equal(FIRST_LIVE_FEATURES.billActions, true, 'The measured successor must enable the build-owned bill policy.');
   assert.equal(FIRST_LIVE_FEATURES.notifications, false);
@@ -100,7 +101,7 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
   await mkdir(peerDependencies);
   await symlink(path.dirname(path.join(descriptor.runtimeRoot, descriptor.executable)), path.join(peerDependencies, 'openclaw'), 'dir');
   await assertCandidatePluginPermissions(candidateRoot);
-  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs'].map(async name => ({
+  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs', ...(intakeResumeOnly ? ['support/intake-resume-installed.mjs'] : [])].map(async name => ({
     path: `test/${name}`, sha256: createHash('sha256').update(await readFile(new URL(`../${name}`, import.meta.url))).digest('hex')
   })));
   const acceptedPlanDigests = [];
@@ -139,7 +140,22 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         { required: 1, deadlineMs: 120_000, delayMs: 250, signal });
       await rpc('workboard.cards.list', { boardId: 'default' });
     };
-    const cli = async plan => {
+    const complete = async () => {
+      assertNoFatalHostOutput(host.diagnostics);
+      await assertRecordedChildTraffic(world);
+      host.diagnostics.guard.assertClean();
+      await assertBuiltDigest(buildReceipt);
+      return { schemaVersion: 1, assertionsCompleted: true, hostCommit: descriptor.commit, hostPackageDigest: descriptor.integrity.packageDigest,
+        hostSourceDigest: descriptor.integrity.sourceDigest, hostRuntimeDigest: descriptor.integrity.runtimeDigest,
+        hostExecutableDigest: descriptor.integrity.executableDigest, hostContractDigest: descriptor.integrity.contractDigest,
+        ccSourceCommit: packageReceipt.sourceCommit, ccArchiveSha256: packageReceipt.archive.sha256,
+        ccBuildDigest: buildReceipt.digest,
+        fixtureDigest: createHash('sha256').update(JSON.stringify({ files: fixtureFiles, acceptedPlanDigests })).digest('hex'),
+        fixtureFiles, acceptedPlanDigests, milestones, browserRequested: process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0',
+        lostResponseRace: milestones.some(milestone => ['installed-accepted-Handle-reply-lost-and-exact-replay', 'lost-assignment-response-and-restart'].includes(milestone)) ? 'passed' : 'browser-disabled',
+        ...(intakeResumeOnly ? {} : { queuedAuthorityRace: 'native-owner-evidence-only' }), liveEmailRead: false };
+    };
+    const cli = async (plan, { status = 'healthy-processed' } = {}) => {
       acceptedPlanDigests.push(producerIntakePlanDigest(plan));
       const planPath = path.join(world.tempRoot, `accepted-${plan.runId}.json`);
       await writeFile(planPath, JSON.stringify(plan));
@@ -153,7 +169,7 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
             NODE_OPTIONS: `--import=${new URL('../../src/isolated-child-guard.mjs', import.meta.url).href}`,
             COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1' }
         }), 70_000, signal);
-      assert.match(output.stdout, /"status":"healthy-processed"/u);
+      assert.ok(output.stdout.includes('"status":' + JSON.stringify(status)), 'Expected installed producer status ' + status);
     };
     const inspectAccepted = (rawId, version, outcomeId) => {
       const metadata = openCommandCenterMetadataService({ stateDir: path.join(world.root, '.openclaw'), readOnly: true });
@@ -211,6 +227,17 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         processorVersion: 'fictional-attention-v1', nextExpectedAt: new Date(Date.now() + 86_400_000).toISOString(), enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false },
         records: [{ schemaVersion: 1, sourceExternalId: rawId, sourceVersion: version, checkpoint: rawId, retainedNoteRevision: revision, acceptedExtraction: { schemaVersion: 1,
           proposedTopic: topic.name, notePath, knowledgeMarkdown: '', obligations: [acceptedObligation] } }] });
+      if (intakeResumeOnly) {
+        milestones.push(...await exerciseInstalledIntakeResume({
+          world, topic, makePlan: plan, cli, rpc, openBrowserPage, attentionUrl, earlyExit: host.earlyExit,
+          restart: async () => {
+            host = await restartPinnedHost(host, { signal });
+            await ready();
+          },
+          signal
+        }));
+        return await complete();
+      }
       const initialPlan = plan('fictional-message-100', 'v1', 'Bills/BILL-100.md', noteRevision, obligation);
       await cli(initialPlan);
       const firstAccepted = inspectAccepted('fictional-message-100', 'v1', 'BILL-100');
@@ -515,19 +542,7 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
       const unavailable = await rpc('command-center.v1.bill-actions.list', { schemaVersion: 1 });
       assert.equal(unavailable.rows.length, 0); assert.equal(unavailable.coverage, 'partial');
       milestones.push('exact-Note-revocation-and-partial-coverage');
-      assertNoFatalHostOutput(host.diagnostics);
-      await assertRecordedChildTraffic(world);
-      host.diagnostics.guard.assertClean();
-      await assertBuiltDigest(buildReceipt);
-      return { schemaVersion: 1, assertionsCompleted: true, hostCommit: descriptor.commit, hostPackageDigest: descriptor.integrity.packageDigest,
-        hostSourceDigest: descriptor.integrity.sourceDigest, hostRuntimeDigest: descriptor.integrity.runtimeDigest,
-        hostExecutableDigest: descriptor.integrity.executableDigest, hostContractDigest: descriptor.integrity.contractDigest,
-        ccSourceCommit: packageReceipt.sourceCommit, ccArchiveSha256: packageReceipt.archive.sha256,
-        ccBuildDigest: buildReceipt.digest,
-        fixtureDigest: createHash('sha256').update(JSON.stringify({ files: fixtureFiles, acceptedPlanDigests })).digest('hex'),
-        fixtureFiles, acceptedPlanDigests, milestones, browserRequested: process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0',
-        lostResponseRace: milestones.includes('installed-accepted-Handle-reply-lost-and-exact-replay') ? 'passed' : 'browser-disabled',
-        queuedAuthorityRace: 'native-owner-evidence-only', liveEmailRead: false };
+      return await complete();
     } catch (error) {
       if (host && error.category === 'readiness-timeout') {
         console.error(`Attention startup fixture diagnostics: ${JSON.stringify({ stdout: host.diagnostics.stdout, stderr: host.diagnostics.stderr })}`);
