@@ -8,6 +8,7 @@ import { build, readBuiltReceipt } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, parseHostDescriptor, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
+import { readAttentionStartupReadiness } from './attention-startup-readiness.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from './real-host-runtime.mjs';
 
 for (const explicit of [false, true]) {
@@ -26,10 +27,7 @@ for (const explicit of [false, true]) {
       if (!explicit) delete pluginConfig.conversationModel;
       await writeFile(world.manifest.configPath, JSON.stringify(config));
 
-      let gatewayReady = false;
-      const host = await launchPinnedHost({ descriptor, world, buildReceipt, signal,
-        onOutput: (_stream, output) => { gatewayReady ||= /\[gateway\] ready\b/u.test(output); }
-      });
+      const host = await launchPinnedHost({ descriptor, world, buildReceipt, signal });
       const request = (method, params, scopes) => requestAuthenticatedGateway({
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, scopes, signal
       });
@@ -39,7 +37,8 @@ for (const explicit of [false, true]) {
         env: { OPENCLAW_STATE_DIR: path.join(world.root, '.openclaw') }
       });
       try {
-        await waitForConsecutiveReadiness(async () => gatewayReady, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
+        await waitForConsecutiveReadiness(probeSignal => readAttentionStartupReadiness({ world, signal: probeSignal }),
+          host.earlyExit, { required: 1, deadlineMs: 120_000, delayMs: 250, signal });
 
         const fixture = await seedNativeExistingTopic({ world, host, signal });
         const topic = await request('command-center.v1.topics.get', { schemaVersion: 1, topicId: fixture.topicId });
