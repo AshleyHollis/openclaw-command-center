@@ -22,7 +22,11 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   const source = { schemaVersion: 1, sourceKind: 'email', sourceExternalId: 'fictional-email', sourceVersion: 'fixture-v2' };
   const note = { topicId: 'fixture-company', referenceId: 'fixture-retained-note', path: 'Fictional.md', observedRevision: 'fixture-note-v1' };
   const instant = '2026-12-02T01:02:00.000Z';
+  const siblings = Array.from({ length: 12 }, (_, index) => ({
+    obligationId: 'earlier-outcome-' + index, title: 'Handle fictional request ' + index, provenance: 'explicit', classification: 'obligation'
+  }));
   const obligations = [
+    ...siblings,
     { obligationId: 'reply', title: 'Send fictional availability', provenance: 'explicit', classification: 'obligation', dueAt: '2027-01-01T00:00:00.000Z' },
     { obligationId: 'payment', title: 'Review fictional invoice', provenance: 'explicit', classification: 'obligation', obligationKind: 'payment' },
     { obligationId: 'historical', title: 'Fictional old commitment', provenance: 'explicit', classification: 'obligation' },
@@ -143,6 +147,7 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.equal((await preview({ ...selection, workId: loops.get('historical').loopId })).code, 'conflict');
   assert.equal((await preview({ ...selection, workId: paymentId })).code, 'conflict');
   const prepared = await preview(selection);
+  assert.equal(prepared.context?.commitments?.[0]?.loopId, replyId, JSON.stringify(prepared));
   const intent = { action: 'request-review', logicalOperationId: 'fixture-review-sender', selection, planDigest: prepared.plan.planDigest,
     expectedRequestId: null, expectedRequestRevision: null };
   const admittedReview = await write(intent);
@@ -179,6 +184,11 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.deepEqual(metadata.getOpenLoop(replyId), revised);
   assert.deepEqual((await inbox({})).items, []);
   assert.equal((await inbox(cardTarget)).state, 'approved');
+  for (const { obligationId } of siblings) {
+    const loop = loops.get(obligationId);
+    metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'resolve-' + obligationId,
+      expectedRevision: loop.revision, loop: { ...loop, state: 'resolved', revision: loop.revision + 1 } });
+  }
   const view = await read({ entityId, filter: { kind: 'receipt', since: '2026-12-07' } });
   assert.deepEqual(view.rows, []);
   assert.deepEqual(view.coverage.find(entry => entry.source === 'messenger'), { source: 'messenger', scope: 'unknown', reason: 'not-configured' });
@@ -187,7 +197,7 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
     source: 'email', scope: 'confirmed-links', visibleCount: 0, from: null, through: null
   });
   assert.deepEqual(view.currentCommitments.map(row => row.loopId), [replyId, paymentId]);
-  assert.equal(view.currentCommitments[0].dueAt, obligations[0].dueAt);
+  assert.equal(view.currentCommitments[0].dueAt, reply.dueAt);
   assert.deepEqual(view.currentCommitments[1].workboard,
     { availability: 'available', status: 'todo', cardId: 'fictional-card', tenantId: 'fictional-tenant', boardId: 'fictional-board' });
   assert.deepEqual((await read({ entityId, workId: paymentId })).work, view.currentCommitments[1]);

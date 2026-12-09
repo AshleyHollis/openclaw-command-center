@@ -55,7 +55,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
   const reviewPlans = createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, prepareCatalogReview,
     sources: {
       email: prepareReviewEmail,
-      emailIdentityWork: (email, note) => readEmailIdentityWork(metadata, email, note),
+      emailIdentityWork: (email, note, workId) => readEmailIdentityWork(metadata, email, note, workId),
       observation: (original, runtime, reserve) => prepareEntityObservation(original, { metadata, prepareOriginal, assertReviewTopic, runtime, reserve }),
       async messenger(historyId, items, runtime) {
         const group = await openMessengerGroup(historyId, items.map(item => item.messageId), runtime);

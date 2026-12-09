@@ -22,15 +22,15 @@ export function readAllocationEmailCommitments(metadata, item, note) {
   return readEmailWork(metadata, item, note).map(currentCommitmentRow);
 }
 
-export function readEmailIdentityWork(metadata, item, note) {
-  return readEmailWork(metadata, item, note, loop => ['confirmed', 'decision-needed'].includes(loop.state))
+export function readEmailIdentityWork(metadata, item, note, workId) {
+  return readEmailWork(metadata, item, note, { workId, eligible: loop => ['confirmed', 'decision-needed'].includes(loop.state) })
     .map(loop => ({ ...currentCommitmentRow(loop), revision: loop.revision }));
 }
 
-function readEmailWork(metadata, item, note, eligible = () => true) {
+function readEmailWork(metadata, item, note, { workId, eligible = () => true } = {}) {
   const rows = new Map();
   for (const { loopId, outcomeId } of listAcceptedEmailCommitmentOutcomes(metadata, item)) {
-    if (rows.has(loopId)) continue;
+    if ((workId && workId !== loopId) || rows.has(loopId)) continue;
     const loop = metadata.getOpenLoop(loopId);
     if (!currentLoop(loop, note) || loop.kind === 'payment' || !eligible(loop) || !metadata.hasExactEmailCommitmentEvidence(loopId, {
       sourceExternalId: item.sourceExternalId, sourceVersion: item.sourceVersion, outcomeId
