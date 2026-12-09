@@ -25,7 +25,6 @@ import {
 import {
   MIGRATION_DIGEST,
   MIGRATION_FROM_VERSION,
-  MIGRATION_ID,
   MIGRATION_TO_VERSION,
   V1_TO_V2_MIGRATION_DIGEST,
   V1_TO_V2_MIGRATION_ID,
@@ -41,18 +40,52 @@ import {
   V7_TO_V8_MIGRATION_ID,
   V8_TO_V9_MIGRATION_DIGEST,
   V8_TO_V9_MIGRATION_ID,
+  V9_TO_V10_MIGRATION_DIGEST,
+  V9_TO_V10_MIGRATION_ID,
   validateMigrationLedger
 } from './migration-ledger.mjs';
 import { inspectSchema } from './schema.mjs';
 
 export const RECOVERY_FORMAT_VERSION = 1;
 export const RECOVERY_SNAPSHOT_SCHEMA_VERSION = 1;
-const recoverySnapshotSchemaVersions = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+const recoverySnapshotSchemaVersions = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 // Exact previously deployed 2026.9.5 host whose committed schema-9 recovery
 // material is retained in production. Extending this set requires Class 3
 // qualification; a syntactically valid commit is not compatibility evidence.
 const compatibleHistoricalHostReleases = new Map([
   ['8e58ed3d14ac21b9046bf19c96c7eb86d858cdee', '=2026.9.5']
+]);
+
+// Frozen schema-9 release family retained across the 9.7 host upgrade.
+// Never derive its package/API/protocol facts from the new canonical release.
+const historicalSchemaNineRelease = Object.freeze({
+  package: Object.freeze({ name: 'openclaw-command-center', version: '0.4.0', build: '0.4.0' }),
+  host: Object.freeze({ range: '=2026.9.5', commit: '21f1ca697532a9bd9e9cc46322a598a31435de15' }),
+  pluginApi: Object.freeze({ package: 'openclaw', range: '=2026.9.5' }),
+  commandCenterSchema: Object.freeze({ readable: Object.freeze({ min: 1, max: 9 }), migratable: Object.freeze({ min: 1, max: 8 }), writable: Object.freeze({ min: 9, max: 9 }) }),
+  capabilityBridgeProtocol: Object.freeze({ min: 1, max: 1 })
+});
+const historicalSchemaNineHostCommits = Object.freeze([historicalSchemaNineRelease.host.commit, ...compatibleHistoricalHostReleases.keys()]);
+
+// Exact installed 9.7 family, frozen before moving the canonical host to 9.8.
+// Accept only coherent committed recovery material, never a prepared migration
+// or a tuple assembled from otherwise recognised releases.
+const installedSchemaNineRelease = Object.freeze({
+  ...historicalSchemaNineRelease,
+  host: Object.freeze({ range: '=2026.9.7', commit: '0d460e388a3b036d3914e18bb0f2cb47fcafb362' }),
+  pluginApi: Object.freeze({ package: 'openclaw', range: '=2026.9.7' })
+});
+// Exact deployed 9.8 family retained when the canonical host advances to 9.9.
+// Its recovery facts remain independent of the new canonical host identity.
+const deployedSchemaNineRelease = Object.freeze({
+  ...historicalSchemaNineRelease,
+  host: Object.freeze({ range: '=2026.9.8', commit: '26a9c0faa4124e53ae2eab34291d68a7245f630c' }),
+  pluginApi: Object.freeze({ package: 'openclaw', range: '=2026.9.8' })
+});
+const committedHistoricalFamilies = Object.freeze([
+  { release: historicalSchemaNineRelease, commits: historicalSchemaNineHostCommits },
+  { release: installedSchemaNineRelease, commits: [installedSchemaNineRelease.host.commit] },
+  { release: deployedSchemaNineRelease, commits: [deployedSchemaNineRelease.host.commit] }
 ]);
 
 const currentRelease = Object.freeze({
@@ -78,6 +111,10 @@ const schemaEightRelease = Object.freeze({
   ...currentRelease,
   commandCenterSchema: Object.freeze({ readable: Object.freeze({ min: 1, max: 8 }), migratable: Object.freeze({ min: 1, max: 7 }), writable: Object.freeze({ min: 8, max: 8 }) })
 });
+const schemaNineRelease = Object.freeze({
+  ...currentRelease,
+  commandCenterSchema: historicalSchemaNineRelease.commandCenterSchema
+});
 const schemaOneRelease = Object.freeze({
   package: Object.freeze({ name: canonical.package.name, version: '0.1.0', build: '0.1.0' }),
   host: Object.freeze({ range: '=2026.8.1-beta.2' }),
@@ -94,7 +131,9 @@ function recoveryContractForSchema(schemaVersion, { legacyTarget = false } = {})
   if (schemaVersion === 6) return { migration: { id: V6_TO_V7_MIGRATION_ID, digest: V6_TO_V7_MIGRATION_DIGEST, fromVersion: 6, toVersion: 7 }, sourceRelease: schemaSixRelease, targetRelease: currentRelease };
   if (schemaVersion === 7) return { migration: { id: V7_TO_V8_MIGRATION_ID, digest: V7_TO_V8_MIGRATION_DIGEST, fromVersion: 7, toVersion: 8 }, sourceRelease: schemaSevenRelease, targetRelease: currentRelease };
   if (schemaVersion === 8) return { migration: { id: V8_TO_V9_MIGRATION_ID, digest: V8_TO_V9_MIGRATION_DIGEST, fromVersion: 8, toVersion: 9 }, sourceRelease: schemaEightRelease, targetRelease: currentRelease };
-  return { migration: { id: MIGRATION_ID, digest: MIGRATION_DIGEST, fromVersion: MIGRATION_FROM_VERSION, toVersion: MIGRATION_TO_VERSION }, sourceRelease: schemaFiveRelease, targetRelease: currentRelease };
+  if (schemaVersion === 9) return { migration: { id: V9_TO_V10_MIGRATION_ID, digest: V9_TO_V10_MIGRATION_DIGEST, fromVersion: 9, toVersion: 10 }, sourceRelease: schemaNineRelease, targetRelease: currentRelease };
+  // Retain the migration identity already published in schema-5 snapshots.
+  return { migration: { id: V8_TO_V9_MIGRATION_ID, digest: MIGRATION_DIGEST, fromVersion: MIGRATION_FROM_VERSION, toVersion: 9 }, sourceRelease: schemaFiveRelease, targetRelease: currentRelease };
 }
 
 export class RecoveryMaterialError extends Error {
@@ -166,6 +205,23 @@ function releaseMatchesExceptHostCommit(actual, expected) {
   return canonicalJson({ ...actual, host: { ...actual.host, commit: expectedCommit } }) === canonicalJson(expected);
 }
 
+function committedHistoricalReleaseFamilyMatches(manifest, sourceRelease) {
+  if (manifest.state !== 'committed') return false;
+  const releaseForSchema = (release, schemaVersion, commit) => ({
+    ...release,
+    host: { ...release.host, commit },
+    commandCenterSchema: { readable: { min: 1, max: schemaVersion }, migratable: { min: 1, max: schemaVersion - 1 }, writable: { min: schemaVersion, max: schemaVersion } }
+  });
+  return committedHistoricalFamilies.some(({ release, commits }) => commits.some((commit) => {
+    const expectedSource = manifest.snapshot.schemaVersion >= 6
+      ? releaseForSchema(release, manifest.snapshot.schemaVersion, commit)
+      : sourceRelease;
+    if (canonicalJson(manifest.sourceRelease) !== canonicalJson(expectedSource)) return false;
+    return [6, 7, 8, 9].some((schemaVersion) => schemaVersion >= manifest.migration.toVersion
+      && canonicalJson(manifest.targetRelease) === canonicalJson(releaseForSchema(release, schemaVersion, commit)));
+  }));
+}
+
 function databaseFingerprint(database) {
   const candidates = ['topics', 'source_references', 'source_convention_state', 'presentation_preferences', 'attention_activity_links', 'proposal_states', 'policy_versions', 'projection_bookkeeping', 'operation_journal', 'session_state', 'activity_records'];
   const tables = candidates.filter((table) => database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table));
@@ -214,7 +270,8 @@ function validateManifestShape(manifest) {
   if (!manifest.migration || canonicalJson(manifest.migration) !== canonicalJson(currentContract.migration)) throw new RecoveryMaterialError('recovery-manifest-invalid', 'Recovery manifest migration contract differs.');
   if (manifest.snapshotId !== manifest.snapshot.sha256) throw new RecoveryMaterialError('recovery-manifest-invalid', 'Recovery snapshot identity does not match its content digest.');
   if (!['prepared', 'committed'].includes(manifest.state)) throw new RecoveryMaterialError('recovery-manifest-invalid', 'Recovery manifest state is invalid.');
-  const acceptedTargets = [currentContract.targetRelease, legacyContract.targetRelease, schemaFiveRelease, schemaFourRelease, schemaSixRelease, schemaSevenRelease, schemaEightRelease, ...(manifest.snapshot.schemaVersion === 1 ? [schemaTwoRelease] : [])];
+  const acceptedTargets = manifest.snapshot.schemaVersion === 9 ? [currentContract.targetRelease]
+    : [currentContract.targetRelease, legacyContract.targetRelease, schemaFiveRelease, schemaFourRelease, schemaSixRelease, schemaSevenRelease, schemaEightRelease, schemaNineRelease, ...(manifest.snapshot.schemaVersion === 1 ? [schemaTwoRelease] : [])];
   const exactReleaseMatches = canonicalJson(manifest.sourceRelease) === canonicalJson(currentContract.sourceRelease)
     && acceptedTargets.some((target) => canonicalJson(manifest.targetRelease) === canonicalJson(target));
   // A committed manifest records the exact host that performed the historical
@@ -231,7 +288,8 @@ function validateManifestShape(manifest) {
       return manifest.sourceRelease?.host?.commit === manifest.targetRelease?.host?.commit
         && releaseMatchesExceptHostCommit(manifest.sourceRelease, currentContract.sourceRelease);
     });
-  const releaseMatches = exactReleaseMatches || committedHistoricalHostMatches;
+  const releaseMatches = exactReleaseMatches || committedHistoricalHostMatches
+    || committedHistoricalReleaseFamilyMatches(manifest, currentContract.sourceRelease);
   if (!releaseMatches) throw new RecoveryMaterialError('recovery-manifest-invalid', 'Recovery manifest compatibility facts differ.');
   return manifest;
 }

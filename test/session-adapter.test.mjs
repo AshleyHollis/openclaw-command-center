@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { sanitizeBridgeResult } from '../src/bridge/contracts.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createSessionAdapter } from '../src/sources/sessions.mjs';
 import { createMutationCoordinator } from '../src/sources/mutation-coordinator.mjs';
@@ -100,6 +101,30 @@ test('Session navigation accepts the host transport request identity without exp
     sessionId: 'fictional-navigation-session',
     sourceReference: reference
   });
+});
+
+test('a native retention archive remains visible in the catalog and cannot open native Chat', async () => {
+  const metadata = metadataFixture();
+  const boundary = pluginSessionBoundary();
+  const adapter = createSessionAdapter({ topicId: 'topic-session', metadata, ...boundary });
+  const primary = (await adapter.create({ logicalOperationId: randomUUID(), isPrimary: true })).value.sourceReference;
+  const linked = (await adapter.create({ logicalOperationId: randomUUID() })).value.sourceReference;
+  const nativePrimary = boundary.entries.get(primary.externalSourceId);
+  nativePrimary.archivedAt = Date.now();
+
+  const catalog = await adapter.list();
+  const { conversations } = sanitizeBridgeResult('command-center.v1.sessions.browse', {
+    schemaVersion: catalog.schemaVersion, topicId: catalog.topicId, conversations: catalog.conversations
+  });
+  assert.equal(conversations.find(row => row.referenceId === primary.referenceId).availability, 'native-archived');
+  assert.equal(conversations.find(row => row.referenceId === linked.referenceId).availability, undefined);
+  await assert.rejects(adapter.navigate({ referenceId: primary.referenceId, nativeChat: true }), /archived/i);
+  assert.equal((await adapter.navigate({ referenceId: primary.referenceId })).sessionKey, primary.externalSourceId);
+  assert.equal((await adapter.navigate({ referenceId: linked.referenceId, nativeChat: true })).sessionKey, linked.externalSourceId);
+
+  delete nativePrimary.archivedAt;
+  assert.equal((await adapter.list()).conversations.find(row => row.isPrimary).availability, undefined);
+  assert.equal((await adapter.navigate({ referenceId: primary.referenceId, nativeChat: true })).sessionKey, primary.externalSourceId);
 });
 
 test('Session create/history/send use exact linked keys without transcript inheritance', async () => {

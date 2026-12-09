@@ -1,0 +1,260 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Proposed Command Center Entity review commands and receipts",
+  "oneOf": [
+    { "$ref": "#/definitions/preview" },
+    { "$ref": "#/definitions/plan" },
+    { "$ref": "#/definitions/requestReview" },
+    { "$ref": "#/definitions/requestReceipt" },
+    { "$ref": "#/definitions/reviewRequest" },
+    { "$ref": "#/definitions/answerReview" },
+    { "$ref": "#/definitions/reconcileReview" },
+    { "$ref": "#/definitions/reviewReceipt" },
+    { "$ref": "#/definitions/readAllocation" },
+    { "$ref": "#/definitions/allocationReview" },
+    { "$ref": "#/definitions/answerAllocation" },
+    { "$ref": "#/definitions/reconcileAllocation" },
+    { "$ref": "#/definitions/allocationReceipt" }
+  ],
+  "definitions": {
+    "version": { "const": 1 },
+    "id": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "instant": { "type": "string", "format": "date-time" },
+    "ids": { "type": "array", "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/definitions/id" } },
+    "member": {
+      "type": "object", "additionalProperties": false,
+      "required": ["entityId", "entityRevision", "topologyRevision"],
+      "properties": {
+        "entityId": { "$ref": "#/definitions/id" },
+        "entityRevision": { "$ref": "#/definitions/revision" },
+        "topologyRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+      }
+    },
+    "target": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "id", "role", "revision"],
+      "properties": {
+        "kind": { "enum": ["source-role", "affiliation", "contact-assignment", "claim"] },
+        "id": { "$ref": "#/definitions/id" },
+        "role": { "type": "string" },
+        "revision": { "$ref": "#/definitions/revision" }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "source-role" }, "role": { "enum": ["sender", "recipient", "referenced-subject", "document-issuer"] } } },
+        { "properties": { "kind": { "const": "affiliation" }, "role": { "enum": ["person", "company"] } } },
+        { "properties": { "kind": { "const": "contact-assignment" }, "role": { "enum": ["sender", "recipient", "referenced-subject"] } } },
+        { "properties": { "kind": { "const": "claim" }, "role": { "enum": ["assertion", "correction", "preference"] } } }
+      ]
+    },
+    "preview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "survivor", "absorbed"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "enum": ["preview-merge", "preview-separation"] },
+        "survivor": { "$ref": "#/definitions/member" },
+        "absorbed": { "$ref": "#/definitions/member" },
+        "mergeId": { "$ref": "#/definitions/id" },
+        "mergeRevision": { "$ref": "#/definitions/revision" }
+      },
+      "oneOf": [
+        { "properties": { "action": { "const": "preview-merge" }, "mergeId": false, "mergeRevision": false } },
+        { "properties": { "action": { "const": "preview-separation" } }, "required": ["mergeId", "mergeRevision"] }
+      ]
+    },
+    "effect": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "target", "witnessIds"],
+      "properties": {
+        "status": { "enum": ["resolve-to-survivor", "allocated", "unresolved"] },
+        "target": { "$ref": "#/definitions/target" },
+        "witnessIds": { "$ref": "#/definitions/ids" },
+        "entityId": { "$ref": "#/definitions/id" },
+        "assertedEntityId": { "$ref": "#/definitions/id" },
+        "reason": { "enum": ["ambiguous-identity-evidence", "missing-identity-evidence", "protected-identity"] },
+        "candidateEntityIds": { "type": "array", "maxItems": 2, "uniqueItems": true, "items": { "$ref": "#/definitions/id" } }
+      },
+      "oneOf": [
+        { "properties": { "status": { "const": "resolve-to-survivor" }, "reason": false, "candidateEntityIds": false }, "required": ["entityId", "assertedEntityId"] },
+        { "properties": { "status": { "const": "allocated" }, "assertedEntityId": false, "reason": false, "candidateEntityIds": false }, "required": ["entityId"] },
+        { "properties": { "status": { "const": "unresolved" }, "entityId": false, "assertedEntityId": false }, "required": ["reason", "candidateEntityIds"] }
+      ]
+    },
+    "plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "selection", "planDigest", "effects", "protectedDecisionIds"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "review-plan" },
+        "selection": { "$ref": "#/definitions/preview" },
+        "planDigest": { "$ref": "#/definitions/digest" },
+        "effects": { "type": "array", "maxItems": 100, "items": { "$ref": "#/definitions/effect" } },
+        "protectedDecisionIds": { "$ref": "#/definitions/ids" }
+      },
+      "if": { "properties": { "selection": { "type": "object", "properties": { "action": { "const": "preview-merge" } } } } },
+      "then": { "properties": { "effects": { "type": "array", "items": { "type": "object", "properties": { "status": { "const": "resolve-to-survivor" } } } } } },
+      "else": { "properties": { "effects": { "type": "array", "items": { "type": "object", "properties": { "status": { "enum": ["allocated", "unresolved"] } } } } } }
+    },
+    "requestReview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "logicalOperationId", "selection", "planDigest", "expectedRequestId", "expectedRequestRevision"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "request-review" },
+        "logicalOperationId": { "$ref": "#/definitions/id" },
+        "selection": { "$ref": "#/definitions/preview" },
+        "planDigest": { "$ref": "#/definitions/digest" },
+        "expectedRequestId": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/id" }] },
+        "expectedRequestRevision": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/revision" }] }
+      },
+      "oneOf": [
+        { "properties": { "expectedRequestId": { "type": "null" }, "expectedRequestRevision": { "type": "null" } } },
+        { "properties": { "expectedRequestId": { "$ref": "#/definitions/id" }, "expectedRequestRevision": { "$ref": "#/definitions/revision" } } }
+      ]
+    },
+    "reviewRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "requestId", "requestRevision", "publication", "plan"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "review-request" },
+        "requestId": { "$ref": "#/definitions/id" },
+        "requestRevision": { "$ref": "#/definitions/revision" },
+        "publication": { "enum": ["pending", "available"] },
+        "attentionEpisodeId": { "$ref": "#/definitions/id" },
+        "plan": { "$ref": "#/definitions/plan" }
+      },
+      "if": { "properties": { "publication": { "const": "available" } } },
+      "then": { "required": ["attentionEpisodeId"] },
+      "else": { "properties": { "attentionEpisodeId": false } }
+    },
+    "requestReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "logicalOperationId", "requestId", "requestRevision", "planDigest"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "review-request-receipt" },
+        "logicalOperationId": { "$ref": "#/definitions/id" },
+        "requestId": { "$ref": "#/definitions/id" },
+        "requestRevision": { "$ref": "#/definitions/revision" },
+        "planDigest": { "$ref": "#/definitions/digest" }
+      }
+    },
+    "answerReview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "logicalOperationId", "requestId", "expectedRevision", "planDigest", "decision"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "answer-review" },
+        "logicalOperationId": { "$ref": "#/definitions/id" },
+        "requestId": { "$ref": "#/definitions/id" },
+        "expectedRevision": { "$ref": "#/definitions/revision" },
+        "planDigest": { "$ref": "#/definitions/digest" },
+        "decision": { "enum": ["approve", "reject"] }
+      }
+    },
+    "reconcileReview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "originalIntent"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "reconcile-review" },
+        "originalIntent": { "oneOf": [{ "$ref": "#/definitions/requestReview" }, { "$ref": "#/definitions/answerReview" }] }
+      }
+    },
+    "reviewReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "logicalOperationId", "requestId", "requestRevision", "planDigest", "decision", "allocationIds"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "review-receipt" },
+        "logicalOperationId": { "$ref": "#/definitions/id" },
+        "requestId": { "$ref": "#/definitions/id" },
+        "requestRevision": { "$ref": "#/definitions/revision" },
+        "planDigest": { "$ref": "#/definitions/digest" },
+        "decision": { "enum": ["approve", "reject"] },
+        "allocationIds": { "$ref": "#/definitions/ids" },
+        "mergeId": { "$ref": "#/definitions/id" },
+        "mergeRevision": { "$ref": "#/definitions/revision" }
+      },
+      "oneOf": [
+        { "properties": { "decision": { "const": "approve" } }, "required": ["mergeId", "mergeRevision"] },
+        { "properties": { "decision": { "const": "reject" }, "mergeId": false, "mergeRevision": false, "allocationIds": { "type": "array", "maxItems": 0 } } }
+      ]
+    },
+    "readAllocation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "allocationId"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "read-allocation" },
+        "allocationId": { "$ref": "#/definitions/id" }
+      }
+    },
+    "allocationReview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "requestId", "requestRevision", "mergeId", "allocationId", "allocationRevision", "effect"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "allocation-review" },
+        "requestId": { "$ref": "#/definitions/id" },
+        "requestRevision": { "$ref": "#/definitions/revision" },
+        "mergeId": { "$ref": "#/definitions/id" },
+        "allocationId": { "$ref": "#/definitions/id" },
+        "allocationRevision": { "$ref": "#/definitions/revision" },
+        "effect": { "allOf": [{ "$ref": "#/definitions/effect" }, { "type": "object", "properties": { "status": { "const": "unresolved" } } }] }
+      }
+    },
+    "answerAllocation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "logicalOperationId", "requestId", "expectedRequestRevision", "allocationId", "expectedAllocationRevision", "target", "decision"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "answer-allocation" },
+        "logicalOperationId": { "$ref": "#/definitions/id" },
+        "requestId": { "$ref": "#/definitions/id" },
+        "expectedRequestRevision": { "$ref": "#/definitions/revision" },
+        "allocationId": { "$ref": "#/definitions/id" },
+        "expectedAllocationRevision": { "$ref": "#/definitions/revision" },
+        "target": { "$ref": "#/definitions/target" },
+        "decision": { "enum": ["allocate", "defer"] },
+        "entityId": { "$ref": "#/definitions/id" },
+        "reviewAt": { "$ref": "#/definitions/instant" }
+      },
+      "oneOf": [
+        { "properties": { "decision": { "const": "allocate" }, "reviewAt": false }, "required": ["entityId"] },
+        { "properties": { "decision": { "const": "defer" }, "entityId": false }, "required": ["reviewAt"] }
+      ]
+    },
+    "reconcileAllocation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "originalIntent"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "reconcile-allocation" },
+        "originalIntent": { "$ref": "#/definitions/answerAllocation" }
+      }
+    },
+    "allocationReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "action", "logicalOperationId", "allocationId", "allocationRevision", "target", "decision"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/definitions/version" },
+        "action": { "const": "allocation-receipt" },
+        "logicalOperationId": { "$ref": "#/definitions/id" },
+        "allocationId": { "$ref": "#/definitions/id" },
+        "allocationRevision": { "$ref": "#/definitions/revision" },
+        "target": { "$ref": "#/definitions/target" },
+        "decision": { "enum": ["allocate", "defer"] },
+        "entityId": { "$ref": "#/definitions/id" },
+        "reviewAt": { "$ref": "#/definitions/instant" }
+      },
+      "oneOf": [
+        { "properties": { "decision": { "const": "allocate" }, "reviewAt": false }, "required": ["entityId"] },
+        { "properties": { "decision": { "const": "defer" }, "entityId": false }, "required": ["reviewAt"] }
+      ]
+    }
+  }
+}

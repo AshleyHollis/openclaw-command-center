@@ -88,11 +88,11 @@ export async function checkMutationArchitecture(root) {
   const catalogue = JSON.parse(await readFile(path.join(directory, 'docs/architecture/mutation-owners.json'), 'utf8'));
   if (catalogue.schemaVersion !== 1 || !Array.isArray(catalogue.owners)) throw new Error('Invalid mutation owner catalogue.');
   const manifest = JSON.parse(await readFile(path.join(directory, 'openclaw.plugin.json'), 'utf8'));
-  const nativeWriteRoutes = (manifest.controlUi.httpRoutes ?? []).filter((route) => route.method !== 'GET').map((route) => route.path);
   const moduleAt = (relative) => import(pathToFileURL(path.join(directory, relative)).href);
-  const [topics, page, analysis, dashboard, search, releaseScope] = await Promise.all([
+  const [topics, page, analysis, dashboard, search, releaseScope, entity] = await Promise.all([
     moduleAt('src/topics/http.mjs'), moduleAt('src/topics/page-http.mjs'), moduleAt('src/topics/analysis-http.mjs'),
-    moduleAt('src/dashboard/http-route.mjs'), moduleAt('src/search/http-route.mjs'), moduleAt('src/release-scope.mjs')
+    moduleAt('src/dashboard/http-route.mjs'), moduleAt('src/search/http-route.mjs'), moduleAt('src/release-scope.mjs'),
+    moduleAt('src/bridge/entity-history.mjs')
   ]);
   // These are the validators' actual vocabularies, not a second handwritten list
   // of actions. $request names the whole-body Search command only in this audit.
@@ -103,15 +103,25 @@ export async function checkMutationArchitecture(root) {
     { route: '/plugins/command-center/api/dashboard/actions', module: 'src/dashboard/http-route.mjs', actions: dashboard.dashboardActions },
     { route: search.searchRebuildRoute, module: 'src/search/http-route.mjs', actions: ['$request'] }
   ];
-  // A first-delivery manifest intentionally exposes no mutable HTTP routes.
-  // Keep the deferred handler inventory in source, but audit only routes that
-  // the packaged manifest can actually admit.
+  const nativeWriteRoutes = [
+    '/plugins/command-center/api/topics/actions',
+    '/plugins/command-center/api/topic/actions'
+  ];
+  // The Gateway registers these handlers independently of its UI manifest.
+  // Keep auditing their existing mutation owners and fail if route auth drifts.
+  for (const route of nativeWriteRoutes) {
+    const registration = `path: '${route}',\n      auth: 'gateway',\n      match: 'exact',`;
+    if (!(files.get('src/plugin.mjs') ?? '').replaceAll('\r\n', '\n').includes(registration)) {
+      throw new Error(`Missing exact Gateway-authenticated mutation route: ${route}`);
+    }
+  }
   const httpSurfaces = knownHttpSurfaces.filter((surface) => nativeWriteRoutes.includes(surface.route));
   const httpCommands = catalogue.httpCommands.filter((command) => nativeWriteRoutes.includes(command.route));
   const deferredNativeTools = Object.entries(releaseScope.FIRST_LIVE_DEFERRED_NATIVE_TOOLS ?? {})
     .filter(([, feature]) => releaseScope.FIRST_LIVE_FEATURES?.[feature] === false)
     .map(([tool]) => tool);
-  const errors = auditMutationArchitecture({ files, writeMethods: WRITE_METHODS, owners: catalogue.owners, httpSurfaces, nativeWriteRoutes, httpCommands, nativeTools: manifest.contracts?.tools ?? [], deferredNativeTools });
+  const writeMethods = [...WRITE_METHODS, entity.ENTITY_IDENTITY_CONFIRM_METHOD];
+  const errors = auditMutationArchitecture({ files, writeMethods, owners: catalogue.owners, httpSurfaces, nativeWriteRoutes, httpCommands, nativeTools: manifest.contracts?.tools ?? [], deferredNativeTools });
   if (errors.length) throw new AggregateError(errors.map((error) => new Error(error)), errors.join('\n'));
-  return { commands: WRITE_METHODS.length, owners: catalogue.owners.length, httpRoutes: httpSurfaces.length, httpActions: httpSurfaces.reduce((count, surface) => count + surface.actions.length, 0) };
+  return { commands: writeMethods.length, owners: catalogue.owners.length, httpRoutes: httpSurfaces.length, httpActions: httpSurfaces.reduce((count, surface) => count + surface.actions.length, 0) };
 }

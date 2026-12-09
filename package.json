@@ -14,13 +14,13 @@
   "devDependencies": {
     "dompurify": "3.4.15",
     "markdown-it": "15.0.2",
-    "openclaw": "2026.9.5",
+    "openclaw": "file:./openclaw-current.tgz",
     "pdfjs-dist": "6.3.289",
     "playwright": "1.63.0",
     "playwright-core": "1.63.0"
   },
   "peerDependencies": {
-    "openclaw": "2026.9.5"
+    "openclaw": "2026.12.3"
   },
   "commandCenter": {
     "runtimeCapability": {
@@ -68,25 +68,25 @@
         }
       },
       "host": {
-        "range": "=2026.9.5",
-        "commit": "21f1ca697532a9bd9e9cc46322a598a31435de15"
+        "range": "=2026.12.3",
+        "commit": "b3ac2020746d5cc1b43e5e9701b08d743b75e273"
       },
       "pluginApi": {
         "package": "openclaw",
-        "range": "=2026.9.5"
+        "range": "=2026.12.3"
       },
       "commandCenterSchema": {
         "readable": {
           "min": 1,
-          "max": 9
+          "max": 10
         },
         "migratable": {
           "min": 1,
-          "max": 8
+          "max": 9
         },
         "writable": {
-          "min": 9,
-          "max": 9
+          "min": 10,
+          "max": 10
         }
       },
       "capabilityBridgeProtocol": {
@@ -100,7 +100,7 @@
       "./dist/plugin.mjs"
     ],
     "compat": {
-      "pluginApi": "=2026.9.5"
+      "pluginApi": "=2026.12.3"
     }
   }
 }

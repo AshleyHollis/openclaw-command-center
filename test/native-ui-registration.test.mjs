@@ -14,7 +14,7 @@ test('Command Center groups its destinations without moving the PARA session rep
     registrations.set(`${kind}:${value.id}`, value);
     return () => registrations.delete(`${kind}:${value.id}`);
   };
-  const dispose = plugin.activate({ signal: controller.signal, ui: {
+  const dispose = plugin.activate({ signal: controller.signal, sessions: {}, ui: {
     registerPage: register('page'), registerNavigation: register('navigation'),
     registerReplacement: register('replacement'),
     selectReplacement: (surface, id) => selections.set(surface, id)
@@ -25,7 +25,8 @@ test('Command Center groups its destinations without moving the PARA session rep
     ['Dashboard', 'attention', { id: 'workspace', label: 'Command Center' }],
     ['Planner', 'planner', { id: 'workspace', label: 'Command Center' }],
     ['Manage Topics', 'topics', { id: 'workspace', label: 'Command Center' }],
-    ['Imported History', 'histories', { id: 'workspace', label: 'Command Center' }]
+    ['Imported History', 'histories', { id: 'workspace', label: 'Command Center' }],
+    ['Entity history', 'entity-history', { id: 'workspace', label: 'Command Center' }]
   ]);
   assert.equal(registrations.get('replacement:topic-sidebar').surface, 'session-list');
   assert.equal(selections.get('session-list'), 'topic-sidebar');

@@ -40,7 +40,18 @@ export function createReminderServiceCronTransport({ getCron, assertCurrent }) {
         if (typeof params?.id !== 'string' || typeof params.expectedConfigRevision !== 'string') {
           throw sourceError('invalid-request', 'A conditional Reminder update requires its exact ID and revision.');
         }
-        const updated = await cron.updateWithRevision(params.id, params.patch, params.expectedConfigRevision);
+        let updated;
+        try {
+          updated = await cron.updateWithRevision(params.id, params.patch, params.expectedConfigRevision);
+        } catch (error) {
+          assertSameCron(cron);
+          if (error?.name === 'CronJobConfigRevisionConflictError' && typeof error.actualConfigRevision === 'string') {
+            throw sourceError('conflict', 'The scheduler configuration revision is stale.', {
+              currentRevision: error.actualConfigRevision, expectedRevision: params.expectedConfigRevision
+            });
+          }
+          throw error;
+        }
         assertSameCron(cron);
         return updated;
       }

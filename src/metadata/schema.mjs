@@ -6,7 +6,8 @@ export const PRIOR_COMMAND_CENTER_SCHEMA_VERSION = 5;
 export const SCHEMA_SIX_COMMAND_CENTER_VERSION = 6;
 export const SCHEMA_SEVEN_COMMAND_CENTER_VERSION = 7;
 export const SCHEMA_EIGHT_COMMAND_CENTER_VERSION = 8;
-export const COMMAND_CENTER_SCHEMA_VERSION = 9;
+export const SCHEMA_NINE_COMMAND_CENTER_VERSION = 9;
+export const COMMAND_CENTER_SCHEMA_VERSION = 10;
 
 export const metadataTableNames = Object.freeze([
   'topics', 'source_references', 'source_convention_state', 'presentation_preferences',
@@ -21,7 +22,11 @@ export const metadataTableNames = Object.freeze([
   , 'topic_analysis_settings', 'topic_analysis_runs', 'topic_analysis_watermarks',
   'topic_analysis_cursors', 'topic_analysis_evidence', 'topic_proposals', 'topic_reviews',
   'topic_application_plans', 'topic_application_steps',
-  'source_observations', 'open_loops', 'open_loop_evidence', 'open_loop_operations'
+  'source_observations', 'open_loops', 'open_loop_evidence', 'open_loop_operations',
+  'entities', 'entity_knowledge_links', 'entity_affiliation_revisions', 'entity_email_sender_revisions', 'entity_quote_issuer_revisions',
+  'entity_messenger_sender_revisions', 'entity_filed_document_revisions', 'entity_sms_correspondent_revisions',
+  'entity_contact_assignment_revisions', 'entity_sms_recipient_authorizations', 'entity_review_request_revisions', 'entity_merge_revisions', 'entity_separation_allocations',
+  'entity_separation_allocation_answers'
 ]);
 export const paraCategories = Object.freeze(['project', 'area', 'resource', 'archive']);
 export const topicLifecycles = Object.freeze(['provisioning', 'active', 'retired']);
@@ -616,9 +621,199 @@ CREATE TABLE open_loop_operations (
 ) STRICT;
 `;
 
-export const metadataSchemaSql = `${metadataSchemaV8Sql.replace('PRAGMA user_version = 8;', 'PRAGMA user_version = 9;')}${metadataSchemaV9OpenLoopTablesSql}\nPRAGMA user_version = 9;\n`;
+export const metadataSchemaV9Sql = `${metadataSchemaV8Sql.replace('PRAGMA user_version = 8;', 'PRAGMA user_version = 9;')}${metadataSchemaV9OpenLoopTablesSql}\nPRAGMA user_version = 9;\n`;
+
+const entityTablesSql = `
+CREATE TABLE entities (
+  entity_id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('person', 'company')),
+  revision INTEGER NOT NULL CHECK (revision >= 1)
+) STRICT;
+
+CREATE TABLE entity_knowledge_links (
+  entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  agent_id TEXT NOT NULL,
+  vault_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  record_revision INTEGER NOT NULL CHECK (record_revision >= 1),
+  record_hash TEXT NOT NULL,
+  active INTEGER CHECK (active IS NULL OR active = 1),
+  PRIMARY KEY (entity_id, revision),
+  UNIQUE (entity_id, active),
+  UNIQUE (agent_id, vault_id, record_id, active)
+) STRICT;
+
+CREATE TABLE entity_affiliation_revisions (
+  affiliation_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  person_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  company_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  relationship TEXT NOT NULL CHECK (relationship IN ('employment', 'represents')),
+  from_day TEXT,
+  until_day TEXT,
+  PRIMARY KEY (affiliation_id, revision),
+  CHECK (person_id <> company_id),
+  CHECK (from_day IS NULL OR until_day IS NULL OR from_day < until_day)
+) STRICT;
+
+CREATE TABLE entity_email_sender_revisions (
+  source_external_id TEXT NOT NULL,
+  source_version TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  outcome_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  PRIMARY KEY (source_external_id, source_version, revision)
+) STRICT;
+
+CREATE TABLE entity_quote_issuer_revisions (
+  quote_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  company_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  source_external_id TEXT NOT NULL,
+  source_version TEXT NOT NULL,
+  outcome_id TEXT NOT NULL,
+  mailbox_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  attachment_id TEXT NOT NULL,
+  attachment_hash TEXT NOT NULL,
+  attachment_name TEXT NOT NULL,
+  quote_day TEXT,
+  PRIMARY KEY (quote_id, revision),
+  UNIQUE (mailbox_id, message_id, attachment_id, revision)
+) STRICT;
+
+CREATE TABLE entity_messenger_sender_revisions (
+  history_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  message_revision TEXT NOT NULL,
+  message_day TEXT NOT NULL,
+  entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  PRIMARY KEY (history_id, message_id, revision)
+) STRICT;
+
+CREATE TABLE entity_review_request_revisions (
+  request_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  subject_key TEXT NOT NULL,
+  operator_id TEXT NOT NULL,
+  plan_digest TEXT NOT NULL,
+  plan_json TEXT NOT NULL CHECK (json_valid(plan_json)),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected')),
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (request_id, revision)
+) STRICT;
+
+CREATE TABLE entity_contact_assignment_revisions (
+  assignment_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  contact_key TEXT NOT NULL,
+  source_scope TEXT NOT NULL,
+  identifier_kind TEXT NOT NULL CHECK (identifier_kind IN ('email-address', 'phone-number')),
+  role TEXT NOT NULL CHECK (role IN ('sender', 'recipient')),
+  from_day TEXT NOT NULL,
+  until_day TEXT,
+  evidence_json TEXT NOT NULL CHECK (json_valid(evidence_json)),
+  evidence_revision TEXT NOT NULL,
+  operator_id TEXT NOT NULL,
+  withdrawn INTEGER NOT NULL CHECK (withdrawn IN (0, 1)),
+  PRIMARY KEY (assignment_id, revision)
+) STRICT;
+
+CREATE TABLE entity_sms_recipient_authorizations (
+  authorization_id TEXT NOT NULL PRIMARY KEY,
+  operator_id TEXT NOT NULL,
+  contact_key TEXT NOT NULL,
+  knowledge_json TEXT NOT NULL CHECK (json_valid(knowledge_json)),
+  proof_json TEXT NOT NULL CHECK (json_valid(proof_json)),
+  from_day TEXT NOT NULL,
+  until_day TEXT,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'withdrawn', 'established')),
+  entity_id TEXT REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  CHECK ((state = 'established') = (entity_id IS NOT NULL))
+) STRICT;
+
+CREATE TABLE entity_merge_revisions (
+  merge_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  survivor_entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  absorbed_entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  request_id TEXT NOT NULL UNIQUE,
+  request_revision INTEGER NOT NULL CHECK (request_revision >= 1),
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  CHECK (survivor_entity_id <> absorbed_entity_id),
+  PRIMARY KEY (merge_id, revision),
+  FOREIGN KEY (request_id, request_revision) REFERENCES entity_review_request_revisions(request_id, revision) ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE entity_separation_allocations (
+  allocation_id TEXT NOT NULL PRIMARY KEY,
+  merge_id TEXT NOT NULL,
+  merge_revision INTEGER NOT NULL CHECK (merge_revision >= 2),
+  target_kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  target_role TEXT NOT NULL,
+  target_revision INTEGER NOT NULL CHECK (target_revision >= 1),
+  UNIQUE (target_kind, target_id, target_role, target_revision),
+  FOREIGN KEY (merge_id, merge_revision) REFERENCES entity_merge_revisions(merge_id, revision) ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE entity_separation_allocation_answers (
+  allocation_id TEXT NOT NULL REFERENCES entity_separation_allocations(allocation_id) ON DELETE RESTRICT,
+  revision INTEGER NOT NULL CHECK (revision >= 2),
+  entity_id TEXT REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  catalog_source_entity_id TEXT REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  review_at TEXT,
+  recorded_at TEXT NOT NULL,
+  CHECK ((entity_id IS NULL) <> (review_at IS NULL)),
+  CHECK (catalog_source_entity_id IS NULL OR entity_id IS NOT NULL),
+  PRIMARY KEY (allocation_id, revision)
+) STRICT;
+
+CREATE TABLE entity_sms_correspondent_revisions (
+  source_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  message_revision TEXT NOT NULL,
+  entity_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  automatic_basis TEXT CHECK (json_valid(automatic_basis)),
+  PRIMARY KEY (source_id, message_id, revision)
+) STRICT;
+
+CREATE TABLE entity_filed_document_revisions (
+  reference_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  topic_id TEXT NOT NULL,
+  relative_path TEXT NOT NULL,
+  document_revision TEXT NOT NULL,
+  company_id TEXT NOT NULL REFERENCES entities(entity_id) ON DELETE RESTRICT,
+  document_kind TEXT NOT NULL CHECK (document_kind IN ('quote', 'invoice', 'receipt')),
+  document_day TEXT,
+  PRIMARY KEY (reference_id, revision)
+) STRICT;
+`;
+
+export const metadataSchemaV9ToV10Sql = `${entityTablesSql}\nPRAGMA user_version = 10;\n`;
+export const metadataSchemaSql = `${metadataSchemaV9Sql}${metadataSchemaV9ToV10Sql}`;
 
 const baseColumns = Object.freeze({
+  entities: [['entity_id', 'TEXT', 1, 1], ['kind', 'TEXT', 1, 0], ['revision', 'INTEGER', 1, 0]],
+  entity_knowledge_links: [['entity_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['agent_id', 'TEXT', 1, 0], ['vault_id', 'TEXT', 1, 0], ['record_id', 'TEXT', 1, 0], ['record_revision', 'INTEGER', 1, 0], ['record_hash', 'TEXT', 1, 0], ['active', 'INTEGER', 0, 0]],
+  entity_affiliation_revisions: [['affiliation_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['person_id', 'TEXT', 1, 0], ['company_id', 'TEXT', 1, 0], ['relationship', 'TEXT', 1, 0], ['from_day', 'TEXT', 0, 0], ['until_day', 'TEXT', 0, 0]],
+  entity_email_sender_revisions: [['source_external_id', 'TEXT', 1, 1], ['source_version', 'TEXT', 1, 2], ['revision', 'INTEGER', 1, 3], ['outcome_id', 'TEXT', 1, 0], ['entity_id', 'TEXT', 1, 0]],
+  entity_quote_issuer_revisions: [['quote_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['company_id', 'TEXT', 1, 0], ['source_external_id', 'TEXT', 1, 0], ['source_version', 'TEXT', 1, 0], ['outcome_id', 'TEXT', 1, 0], ['mailbox_id', 'TEXT', 1, 0], ['message_id', 'TEXT', 1, 0], ['attachment_id', 'TEXT', 1, 0], ['attachment_hash', 'TEXT', 1, 0], ['attachment_name', 'TEXT', 1, 0], ['quote_day', 'TEXT', 0, 0]],
+  entity_messenger_sender_revisions: [['history_id', 'TEXT', 1, 1], ['message_id', 'TEXT', 1, 2], ['revision', 'INTEGER', 1, 3], ['message_revision', 'TEXT', 1, 0], ['message_day', 'TEXT', 1, 0], ['entity_id', 'TEXT', 1, 0]],
+  entity_sms_correspondent_revisions: [['source_id', 'TEXT', 1, 1], ['message_id', 'TEXT', 1, 2], ['revision', 'INTEGER', 1, 3], ['message_revision', 'TEXT', 1, 0], ['entity_id', 'TEXT', 1, 0], ['automatic_basis', 'TEXT', 0, 0]],
+  entity_sms_recipient_authorizations: [['authorization_id', 'TEXT', 1, 1], ['operator_id', 'TEXT', 1, 0], ['contact_key', 'TEXT', 1, 0], ['knowledge_json', 'TEXT', 1, 0], ['proof_json', 'TEXT', 1, 0], ['from_day', 'TEXT', 1, 0], ['until_day', 'TEXT', 0, 0], ['state', 'TEXT', 1, 0], ['entity_id', 'TEXT', 0, 0]],
+  entity_contact_assignment_revisions: [['assignment_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['entity_id', 'TEXT', 1, 0], ['contact_key', 'TEXT', 1, 0], ['source_scope', 'TEXT', 1, 0], ['identifier_kind', 'TEXT', 1, 0], ['role', 'TEXT', 1, 0], ['from_day', 'TEXT', 1, 0], ['until_day', 'TEXT', 0, 0], ['evidence_json', 'TEXT', 1, 0], ['evidence_revision', 'TEXT', 1, 0], ['operator_id', 'TEXT', 1, 0], ['withdrawn', 'INTEGER', 1, 0]],
+  entity_review_request_revisions: [['request_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['subject_key', 'TEXT', 1, 0], ['operator_id', 'TEXT', 1, 0], ['plan_digest', 'TEXT', 1, 0], ['plan_json', 'TEXT', 1, 0], ['state', 'TEXT', 1, 0], ['recorded_at', 'TEXT', 1, 0]],
+  entity_merge_revisions: [['merge_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['survivor_entity_id', 'TEXT', 1, 0], ['absorbed_entity_id', 'TEXT', 1, 0], ['request_id', 'TEXT', 1, 0], ['request_revision', 'INTEGER', 1, 0], ['active', 'INTEGER', 1, 0]],
+  entity_separation_allocations: [['allocation_id', 'TEXT', 1, 1], ['merge_id', 'TEXT', 1, 0], ['merge_revision', 'INTEGER', 1, 0], ['target_kind', 'TEXT', 1, 0], ['target_id', 'TEXT', 1, 0], ['target_role', 'TEXT', 1, 0], ['target_revision', 'INTEGER', 1, 0]],
+  entity_separation_allocation_answers: [['allocation_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['entity_id', 'TEXT', 0, 0],
+    ['catalog_source_entity_id', 'TEXT', 0, 0], ['review_at', 'TEXT', 0, 0], ['recorded_at', 'TEXT', 1, 0]],
+  entity_filed_document_revisions: [['reference_id', 'TEXT', 1, 1], ['revision', 'INTEGER', 1, 2], ['topic_id', 'TEXT', 1, 0], ['relative_path', 'TEXT', 1, 0], ['document_revision', 'TEXT', 1, 0], ['company_id', 'TEXT', 1, 0], ['document_kind', 'TEXT', 1, 0], ['document_day', 'TEXT', 0, 0]],
   topics: [['topic_id', 'TEXT', 1, 1], ['para_category', 'TEXT', 1, 0], ['lifecycle', 'TEXT', 1, 0], ['created_at', 'TEXT', 1, 0], ['updated_at', 'TEXT', 1, 0], ['revision', 'INTEGER', 1, 0], ['name', 'TEXT', 1, 0], ['activated_at', 'TEXT', 0, 0]],
   source_references: [['reference_id', 'TEXT', 1, 1], ['topic_id', 'TEXT', 1, 0], ['source_system', 'TEXT', 1, 0], ['source_kind', 'TEXT', 1, 0], ['external_source_id', 'TEXT', 1, 0], ['created_at', 'TEXT', 1, 0], ['updated_at', 'TEXT', 1, 0], ['last_observed_revision', 'TEXT', 0, 0]],
   source_convention_state: [['reference_id', 'TEXT', 1, 1], ['aspect', 'TEXT', 1, 2], ['state', 'TEXT', 1, 0], ['updated_at', 'TEXT', 1, 0], ['expected_value', 'TEXT', 0, 0]],
@@ -663,6 +858,20 @@ const baseColumns = Object.freeze({
 });
 
 const baseForeignKeys = Object.freeze({
+  entity_knowledge_links: ['entities|entity_id|entity_id|RESTRICT'],
+  entity_affiliation_revisions: ['entities|person_id|entity_id|RESTRICT', 'entities|company_id|entity_id|RESTRICT'],
+  entity_email_sender_revisions: ['entities|entity_id|entity_id|RESTRICT'],
+  entity_quote_issuer_revisions: ['entities|company_id|entity_id|RESTRICT'],
+  entity_messenger_sender_revisions: ['entities|entity_id|entity_id|RESTRICT'],
+  entity_filed_document_revisions: ['entities|company_id|entity_id|RESTRICT'],
+  entity_sms_correspondent_revisions: ['entities|entity_id|entity_id|RESTRICT'],
+  entity_contact_assignment_revisions: ['entities|entity_id|entity_id|RESTRICT'],
+  entity_sms_recipient_authorizations: ['entities|entity_id|entity_id|RESTRICT'],
+  entity_merge_revisions: ['entities|survivor_entity_id|entity_id|RESTRICT', 'entities|absorbed_entity_id|entity_id|RESTRICT',
+    'entity_review_request_revisions|request_id|request_id|RESTRICT', 'entity_review_request_revisions|request_revision|revision|RESTRICT'],
+  entity_separation_allocations: ['entity_merge_revisions|merge_id|merge_id|RESTRICT', 'entity_merge_revisions|merge_revision|revision|RESTRICT'],
+  entity_separation_allocation_answers: ['entity_separation_allocations|allocation_id|allocation_id|RESTRICT',
+    'entities|entity_id|entity_id|RESTRICT', 'entities|catalog_source_entity_id|entity_id|RESTRICT'],
   source_references: ['topics|topic_id|topic_id|RESTRICT'],
   source_convention_state: ['source_references|reference_id|reference_id|CASCADE'],
   presentation_preferences: ['topics|topic_id|topic_id|CASCADE'],
@@ -698,6 +907,7 @@ function definitions(sql) {
   ));
 }
 const expectedTableDefinitions = definitions(metadataSchemaSql);
+const expectedTableDefinitionsV9 = definitions(metadataSchemaV9Sql);
 const expectedTableDefinitionsV8 = definitions(metadataSchemaV8Sql);
 const expectedTableDefinitionsV7 = definitions(metadataSchemaV7Sql);
 const expectedTableDefinitionsV6 = definitions(metadataSchemaV6Sql);
@@ -812,14 +1022,18 @@ const topicLifecycleTables = Object.freeze(['source_locators', 'topic_operations
 const notificationTables = Object.freeze(['notification_settings', 'notification_policy_epochs', 'notification_slots', 'notification_emissions', 'notification_clear_operations']);
 const topicAnalysisTables = Object.freeze(['topic_analysis_settings', 'topic_analysis_runs', 'topic_analysis_watermarks', 'topic_analysis_cursors', 'topic_analysis_evidence', 'topic_proposals', 'topic_reviews', 'topic_application_plans', 'topic_application_steps']);
 const openLoopTables = Object.freeze(['source_observations', 'open_loops', 'open_loop_evidence', 'open_loop_operations']);
-const v8Tables = Object.freeze(Object.keys(baseColumns).filter((table) => !openLoopTables.includes(table)));
+const v9Tables = Object.freeze(metadataTableNames.filter(table => !['entities', 'entity_knowledge_links', 'entity_affiliation_revisions',
+  'entity_email_sender_revisions', 'entity_quote_issuer_revisions', 'entity_messenger_sender_revisions', 'entity_filed_document_revisions',
+  'entity_sms_correspondent_revisions', 'entity_contact_assignment_revisions', 'entity_sms_recipient_authorizations', 'entity_review_request_revisions',
+  'entity_merge_revisions', 'entity_separation_allocations', 'entity_separation_allocation_answers'].includes(table)));
+const v8Tables = Object.freeze(v9Tables.filter((table) => !openLoopTables.includes(table)));
 const v7Tables = Object.freeze(v8Tables.filter((table) => !topicAnalysisTables.includes(table)));
-const v1Tables = Object.freeze(Object.keys(baseColumns).filter((table) => !['operation_journal', 'session_state', 'activity_records', ...migrationTables, ...attentionTables, ...topicLifecycleTables, ...notificationTables, ...topicAnalysisTables, ...openLoopTables].includes(table)));
-const v2Tables = Object.freeze(Object.keys(baseColumns).filter((table) => ![...migrationTables, ...attentionTables, ...topicLifecycleTables, ...notificationTables, ...topicAnalysisTables, ...openLoopTables].includes(table)));
-const v3Tables = Object.freeze(Object.keys(baseColumns).filter((table) => ![...attentionTables, ...topicLifecycleTables, ...notificationTables, ...topicAnalysisTables, ...openLoopTables].includes(table)));
+const v1Tables = Object.freeze(v9Tables.filter((table) => !['operation_journal', 'session_state', 'activity_records', ...migrationTables, ...attentionTables, ...topicLifecycleTables, ...notificationTables, ...topicAnalysisTables, ...openLoopTables].includes(table)));
+const v2Tables = Object.freeze(v9Tables.filter((table) => ![...migrationTables, ...attentionTables, ...topicLifecycleTables, ...notificationTables, ...topicAnalysisTables, ...openLoopTables].includes(table)));
+const v3Tables = Object.freeze(v9Tables.filter((table) => ![...attentionTables, ...topicLifecycleTables, ...notificationTables, ...topicAnalysisTables, ...openLoopTables].includes(table)));
 const columnsBeforeV5 = (table) => table === 'session_state' ? baseColumns[table].filter(([name]) => !['was_primary', 'display_name'].includes(name)) : baseColumns[table];
-const v5Tables = Object.freeze(Object.keys(baseColumns).filter((table) => !topicLifecycleTables.includes(table) && !notificationTables.includes(table) && !topicAnalysisTables.includes(table) && !openLoopTables.includes(table)));
-const v6Tables = Object.freeze(Object.keys(baseColumns).filter((table) => !notificationTables.includes(table) && !topicAnalysisTables.includes(table) && !openLoopTables.includes(table)));
+const v5Tables = Object.freeze(v9Tables.filter((table) => !topicLifecycleTables.includes(table) && !notificationTables.includes(table) && !topicAnalysisTables.includes(table) && !openLoopTables.includes(table)));
+const v6Tables = Object.freeze(v9Tables.filter((table) => !notificationTables.includes(table) && !topicAnalysisTables.includes(table) && !openLoopTables.includes(table)));
 const columnsForV5 = (table) => {
   if (table === 'topics') return baseColumns[table].filter(([name]) => !['revision', 'name', 'activated_at'].includes(name));
   if (table === 'source_convention_state') return baseColumns[table].filter(([name]) => name !== 'expected_value');
@@ -840,15 +1054,16 @@ function sameArray(left, right) { return left.length === right.length && left.ev
 export function inspectSchema(database, schemaVersion = COMMAND_CENTER_SCHEMA_VERSION) {
   const problems = [];
   const current = schemaVersion === COMMAND_CENTER_SCHEMA_VERSION;
+  const schemaNine = schemaVersion === SCHEMA_NINE_COMMAND_CENTER_VERSION;
   const schemaEight = schemaVersion === SCHEMA_EIGHT_COMMAND_CENTER_VERSION;
   const schemaSeven = schemaVersion === SCHEMA_SEVEN_COMMAND_CENTER_VERSION;
   const schemaSix = schemaVersion === SCHEMA_SIX_COMMAND_CENTER_VERSION;
   const prior = schemaVersion === PRIOR_COMMAND_CENTER_SCHEMA_VERSION;
   const schemaFour = schemaVersion === ATTENTION_METADATA_SCHEMA_VERSION;
-  const columnsForVersion = current ? baseColumns : schemaEight ? Object.fromEntries(v8Tables.map((table) => [table, baseColumns[table]])) : schemaSeven ? Object.fromEntries(Object.entries(baseColumns).filter(([table]) => v7Tables.includes(table))) : schemaSix ? v6Columns : prior ? v5Columns : schemaFour ? v4Columns : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? v3Columns : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? v2Columns : v1Columns;
-  const definitionsForVersion = current ? expectedTableDefinitions : schemaEight ? expectedTableDefinitionsV8 : schemaSeven ? expectedTableDefinitionsV7 : schemaSix ? expectedTableDefinitionsV6 : prior ? definitions(metadataSchemaV5Sql) : schemaFour ? expectedTableDefinitionsV4 : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? expectedTableDefinitionsV3 : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? expectedTableDefinitionsV2 : v1Definitions;
-  const foreignKeysForVersion = current ? baseForeignKeys : schemaEight ? Object.fromEntries(v8Tables.map((table) => [table, baseForeignKeys[table] ?? []])) : schemaSeven ? Object.fromEntries(v7Tables.map((table) => [table, baseForeignKeys[table] ?? []])) : schemaSix || prior || schemaFour ? Object.fromEntries(v6Tables.map((table) => [table, baseForeignKeys[table] ?? []])) : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? v3ForeignKeys : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? v2ForeignKeys : v1ForeignKeys;
-  const applicationTables = current ? metadataTableNames : schemaEight ? v8Tables : schemaSeven ? v7Tables : schemaSix ? v6Tables : prior || schemaFour ? v5Tables : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? v3Tables : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? v2Tables : v1Tables;
+  const columnsForVersion = current ? baseColumns : schemaNine ? Object.fromEntries(v9Tables.map(table => [table, baseColumns[table]])) : schemaEight ? Object.fromEntries(v8Tables.map((table) => [table, baseColumns[table]])) : schemaSeven ? Object.fromEntries(Object.entries(baseColumns).filter(([table]) => v7Tables.includes(table))) : schemaSix ? v6Columns : prior ? v5Columns : schemaFour ? v4Columns : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? v3Columns : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? v2Columns : v1Columns;
+  const definitionsForVersion = current ? expectedTableDefinitions : schemaNine ? expectedTableDefinitionsV9 : schemaEight ? expectedTableDefinitionsV8 : schemaSeven ? expectedTableDefinitionsV7 : schemaSix ? expectedTableDefinitionsV6 : prior ? definitions(metadataSchemaV5Sql) : schemaFour ? expectedTableDefinitionsV4 : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? expectedTableDefinitionsV3 : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? expectedTableDefinitionsV2 : v1Definitions;
+  const foreignKeysForVersion = current || schemaNine ? baseForeignKeys : schemaEight ? Object.fromEntries(v8Tables.map((table) => [table, baseForeignKeys[table] ?? []])) : schemaSeven ? Object.fromEntries(v7Tables.map((table) => [table, baseForeignKeys[table] ?? []])) : schemaSix || prior || schemaFour ? Object.fromEntries(v6Tables.map((table) => [table, baseForeignKeys[table] ?? []])) : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? v3ForeignKeys : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? v2ForeignKeys : v1ForeignKeys;
+  const applicationTables = current ? metadataTableNames : schemaNine ? v9Tables : schemaEight ? v8Tables : schemaSeven ? v7Tables : schemaSix ? v6Tables : prior || schemaFour ? v5Tables : schemaVersion === LEGACY_MIGRATION_SCHEMA_VERSION ? v3Tables : schemaVersion === LEGACY_METADATA_SCHEMA_VERSION ? v2Tables : v1Tables;
   const expectedTables = schemaVersion >= LEGACY_METADATA_SCHEMA_VERSION ? [...applicationTables, 'schema_migrations'] : [...applicationTables];
   const objects = database.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").all();
   const tables = objects.filter((row) => row.type === 'table').map((row) => row.name);
@@ -863,9 +1078,9 @@ export function inspectSchema(database, schemaVersion = COMMAND_CENTER_SCHEMA_VE
     const tableShape = database.prepare('SELECT strict FROM pragma_table_list WHERE name = ?').get(table);
     if (!tableShape || tableShape.strict !== 1) problems.push(`${table} is not STRICT`);
     const ddl = normalizedSql(database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.sql);
-    const alterCompatible = (current || schemaEight || schemaSeven || schemaSix) && (table === 'topics' || table === 'source_convention_state');
+    const alterCompatible = (current || schemaNine || schemaEight || schemaSeven || schemaSix) && (table === 'topics' || table === 'source_convention_state');
     if (!alterCompatible && ddl !== definitionsForVersion[table]) problems.push(`${table} definition differs`);
-    if (current && table === 'topics') {
+    if ((current || schemaNine) && table === 'topics') {
       for (const requiredConstraint of [
         "CHECK (para_category IN ('project', 'area', 'resource', 'archive'))",
         "CHECK (lifecycle IN ('provisioning', 'active', 'retired'))",
@@ -873,7 +1088,7 @@ export function inspectSchema(database, schemaVersion = COMMAND_CENTER_SCHEMA_VE
         'CHECK (length(name) <= 300)'
       ]) if (!ddl.includes(requiredConstraint)) problems.push(`topics definition omits ${requiredConstraint}`);
     }
-    if (current && table === 'source_convention_state') {
+    if ((current || schemaNine) && table === 'source_convention_state') {
       for (const requiredConstraint of [
         "CHECK (aspect IN ('name', 'location', 'display_label'))",
         "CHECK (state IN ('managed', 'customized'))"

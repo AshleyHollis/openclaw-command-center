@@ -1,0 +1,260 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "Same-name candidates require evidence",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[]},{"entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"identifiers":[]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    },
+    {
+      "name": "Exact confirmed sender selects the intended person",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [],
+        "confirmations": [{"original":{"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},"role":"sender","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessId":"fictional-confirmation-fictional-ada-office"}],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[]},{"entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"identifiers":[]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessIds":["fictional-confirmation-fictional-ada-office"]}
+    },
+    {
+      "name": "Sender confirmation does not identify a referenced subject",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "referenced-subject",
+        "occurredOn": "2026-12-02",
+        "identifiers": [],
+        "confirmations": [{"original":{"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},"role":"sender","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessId":"fictional-confirmation-fictional-ada-office"}],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    },
+    {
+      "name": "A copied observation cannot adopt the original confirmation",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fictional-forwarded-copy","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [],
+        "confirmations": [{"original":{"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},"role":"sender","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessId":"fictional-confirmation-fictional-ada-office"}],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    },
+    {
+      "name": "Exact quote issuer confirmation identifies the company",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"document","sourceScope":"fictional-filed-document-owner","id":"fictional-exact-quote","revision":"file-v1"},
+        "role": "document-issuer",
+        "occurredOn": "2026-12-02",
+        "identifiers": [],
+        "confirmations": [{"original":{"sourceKind":"document","sourceScope":"fictional-filed-document-owner","id":"fictional-exact-quote","revision":"file-v1"},"role":"document-issuer","entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"witnessId":"fictional-confirmation-fictional-cedar-company"}],
+        "candidates": [{"entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"identifiers":[]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"witnessIds":["fictional-confirmation-fictional-cedar-company"]}
+    },
+    {
+      "name": "An exact confirmation cannot cross a keep-separate decision",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [],
+        "confirmations": [{"original":{"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},"role":"sender","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessId":"fictional-confirmation-fictional-ada-office"}],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[]}],
+        "protections": [{"decisionId":"fictional-keep-separate","entityId":"fictional-ada-office","kind":"keep-separate"}]
+      },
+      "expected": {"status":"review-needed","reason":"protected-identity","entities":[{"entityId":"fictional-ada-office","kind":"person","revision":2}]}
+    },
+    {
+      "name": "Unverified Graph address is an assertion even if it is a known contact",
+      "status": "approved",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"unverified","witnessId":"fictional-message-from","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-ada-mail-assignment","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    },
+    {
+      "name": "Verified email assignment with matching issuer scope and role",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-mail-witness","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-ada-mail-assignment","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessIds":["fictional-ada-mail-assignment","fictional-mail-witness"]}
+    },
+    {
+      "name": "Verified email evidence cannot match a different connected account",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-other-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-mail-witness","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-ada-mail-assignment","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    },
+    {
+      "name": "Email local-part case remains significant without an issuer equivalence",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-mail-witness","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-ada-mail-assignment","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    },
+    {
+      "name": "Two established entities sharing verified sender assignments require review",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-mail-witness","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-ada-mail-assignment","from":"2026-01-01","until":null}]},{"entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"Ada@example.test","verification":"owner-verified-assignment","witnessId":"fictional-other-mail-assignment","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"review-needed","reason":"multiple-entities","entities":[{"entityId":"fictional-ada-office","kind":"person","revision":2},{"entityId":"fictional-ada-unrelated","kind":"person","revision":1}]}
+    },
+    {
+      "name": "A shared mailbox can identify its verified company without identifying a person",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "sender",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"office@example.test","verification":"owner-verified-assignment","witnessId":"fictional-mail-witness","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"office@example.test","verification":"unverified","witnessId":"fictional-shared-office-claim","from":"2026-01-01","until":null}]},{"entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"identifiers":[{"kind":"email-address","issuer":"fictional-mail-authority","accountScope":"fictional-mailbox","role":"sender","value":"office@example.test","verification":"owner-verified-assignment","witnessId":"fictional-company-assignment","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"witnessIds":["fictional-company-assignment","fictional-mail-witness"]}
+    },
+    {
+      "name": "Reassigned telephone number resolves to the new holder on the boundary day",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"sms","sourceScope":"fictional-line-account","id":"fictional-sms-row","revision":"sms-v1"},
+        "role": "sender",
+        "occurredOn": "2026-07-01",
+        "identifiers": [{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-sms-witness","from":"2026-07-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-old-number-assignment","from":"2026-01-01","until":"2026-07-01"}]},{"entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"identifiers":[{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-new-number-assignment","from":"2026-07-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"witnessIds":["fictional-new-number-assignment","fictional-sms-witness"]}
+    },
+    {
+      "name": "Historical SMS retains the former telephone assignment at its observed date",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"sms","sourceScope":"fictional-line-account","id":"fictional-sms-row","revision":"sms-v1"},
+        "role": "sender",
+        "occurredOn": "2026-06-30",
+        "identifiers": [{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-sms-witness","from":"2026-01-01","until":"2026-07-01"}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-old-number-assignment","from":"2026-01-01","until":"2026-07-01"}]},{"entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"identifiers":[{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-new-number-assignment","from":"2026-07-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"witnessIds":["fictional-old-number-assignment","fictional-sms-witness"]}
+    },
+    {
+      "name": "A verified reusable number with unknown occurrence date requires review",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"sms","sourceScope":"fictional-line-account","id":"fictional-sms-row","revision":"sms-v1"},
+        "role": "sender",
+        "occurredOn": null,
+        "identifiers": [{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-sms-witness","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-ada-office","kind":"person","revision":2},"identifiers":[{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-old-number-assignment","from":"2026-01-01","until":"2026-07-01"}]},{"entity":{"entityId":"fictional-ada-unrelated","kind":"person","revision":1},"identifiers":[{"kind":"phone-number","issuer":"fictional-phone-authority","accountScope":"fictional-line-account","role":"sender","value":"+12025550123","verification":"owner-verified-assignment","witnessId":"fictional-new-number-assignment","from":"2026-07-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"review-needed","reason":"unknown-applicability","entities":[{"entityId":"fictional-ada-office","kind":"person","revision":2},{"entityId":"fictional-ada-unrelated","kind":"person","revision":1}]}
+    },
+    {
+      "name": "Identical account references from different issuers remain distinct",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "referenced-subject",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"customer-account-reference","issuer":"fictional-provider-one","accountScope":"fictional-contract-scope","role":"referenced-subject","value":"0019","verification":"owner-verified-assignment","witnessId":"fictional-account-observation","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"identifiers":[{"kind":"customer-account-reference","issuer":"fictional-provider-one","accountScope":"fictional-contract-scope","role":"referenced-subject","value":"0019","verification":"owner-verified-assignment","witnessId":"fictional-provider-one-holder","from":"2026-01-01","until":null}]},{"entity":{"entityId":"fictional-fir-company","kind":"company","revision":2},"identifiers":[{"kind":"customer-account-reference","issuer":"fictional-provider-two","accountScope":"fictional-contract-scope","role":"referenced-subject","value":"0019","verification":"owner-verified-assignment","witnessId":"fictional-provider-two-holder","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"match","entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"witnessIds":["fictional-account-observation","fictional-provider-one-holder"]}
+    },
+    {
+      "name": "Account references preserve leading zeroes",
+      "status": "proposed",
+      "input": {
+        "instanceId": "fictional-instance",
+        "original": {"sourceKind":"email","sourceScope":"fictional-mailbox","id":"fixture-original-1","revision":"mail-v1"},
+        "role": "referenced-subject",
+        "occurredOn": "2026-12-02",
+        "identifiers": [{"kind":"customer-account-reference","issuer":"fictional-provider-one","accountScope":"fictional-contract-scope","role":"referenced-subject","value":"19","verification":"owner-verified-assignment","witnessId":"fictional-account-observation","from":"2026-01-01","until":null}],
+        "confirmations": [],
+        "candidates": [{"entity":{"entityId":"fictional-cedar-company","kind":"company","revision":3},"identifiers":[{"kind":"customer-account-reference","issuer":"fictional-provider-one","accountScope":"fictional-contract-scope","role":"referenced-subject","value":"0019","verification":"owner-verified-assignment","witnessId":"fictional-provider-one-holder","from":"2026-01-01","until":null}]}],
+        "protections": []
+      },
+      "expected": {"status":"unmatched"}
+    }
+  ]
+}

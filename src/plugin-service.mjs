@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { createTopicSearchService } from './search/service.mjs';
+import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
 import { extractSelectedDocumentText } from './open-loops/selected-document-text.mjs';
 import { createAttentionService } from './attention/service.mjs';
 import { createDashboardService } from './dashboard/service.mjs';
@@ -6,6 +8,7 @@ import { openCommandCenterMetadataService } from './metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from './migration/service.mjs';
 import { createPreservedHistoryReader } from './migration/preserved-history-read.mjs';
 import { createAuthoritativeSourceService } from './sources/service.mjs';
+import { prepareEntityHistoryOriginal } from './sources/entity-originals.mjs';
 import { createTopicService } from './topics/service.mjs';
 import { inspectTopicDiscoverability } from './topics/discoverability.mjs';
 import { SourceServiceError } from './sources/errors.mjs';
@@ -16,12 +19,21 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
+import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
 import { clarificationInterpretationOperationId, loadPendingClarificationContext } from './open-loops/clarification-context.mjs';
 import { createClarificationWorker } from './open-loops/clarification-worker.mjs';
 import { clarificationInterpretationStatus } from './open-loops/clarification-status.mjs';
 import { createCapacityReviewService } from './open-loops/capacity-review.mjs';
 import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
+import { createBillActionAdapter } from './open-loops/bill-actions.mjs';
+import { createConversationPlanOwner } from './conversation-plans/owner.mjs';
+import { createConversationPlanSource } from './conversation-plans/source.mjs';
+import { readPlanHumanRequests, verifyPlanHumanRequest } from './conversation-plans/human-requests.mjs';
+import { createPlanRequestEpisodeOwner } from './conversation-plans/request-episodes.mjs';
+import { createNativePlanTranscriptAdapter, nativePlanSourceSelection } from './conversation-plans/native-source.mjs';
+import { createNativePlanGatewayAdapter } from './conversation-plans/native-gateway.mjs';
+import { readBillActionEvidence } from './open-loops/bill-action-source.mjs';
 
 const activeTopicMaintenanceOwners = Symbol.for('openclaw.command-center.active-topic-maintenance-owners.v1');
 
@@ -142,6 +154,89 @@ export function createMetadataService(api) {
   };
   const refuseRecovery = () => { throw new SourceServiceError('recovery-only', 'Command Center is recovery-only; authoritative data and mutations remain unavailable.'); };
   const requireOperational = () => { if (recoveryOnly) refuseRecovery(); };
+  function billAdapter(runtime) {
+    requireOperational();
+    const metadata = metadataService;
+    const sources = sourceService;
+    const assertCurrent = () => {
+      requireOperational();
+      if (stopPromise || metadataService !== metadata || sourceService !== sources || typeof runtime?.assertCurrent !== 'function' || runtime.assertCurrent()?.then)
+        throw new SourceServiceError('unauthenticated', 'Current bill-action owner authority is required.');
+    };
+    assertCurrent();
+    const authorize = ({ loopId, write, observation }) => {
+      assertCurrent();
+      if (write && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Current Workboard write authority is required.');
+      const loop = metadata.getOpenLoop(loopId);
+      if (!loop) throw new SourceServiceError('unavailable', 'The exact accepted action is unavailable.');
+      sources.requireTopicService({ topicId: loop.topicId }, { write });
+      if (observation) {
+        const facts = observation.facts ?? {};
+        sources.assertExactNoteReference({ topicId: loop.topicId, referenceId: facts.sourceReferenceId,
+          path: facts.sourcePath, observedRevision: facts.sourceReferenceVersion }, { read: true });
+      }
+      return { principalId: runtime.principalId };
+    };
+    return createBillActionAdapter({ metadata, nativeRequest: runtime.nativeRequest, authorize, sendPrivateWebPush: runtime.sendPrivateWebPush, logger: api.logger,
+      readEvidence: ({ loop, observation }) => readBillActionEvidence({ metadata, sourceService: sources, loop, observation, assertCurrent }) });
+  }
+  const billInput = input => {
+    const { requestId: _requestId, authenticatedOperatorId: _operatorId, ...command } = input;
+    return command;
+  };
+  async function conversationPlans(runtime) {
+    requireOperational();
+    const metadata = metadataService, sources = sourceService;
+    const assertCurrent = () => {
+      requireOperational();
+      if (stopPromise || metadataService !== metadata || sourceService !== sources || typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) throw new SourceServiceError('unauthenticated', 'Current Conversation plan authority is required.');
+    };
+    assertCurrent();
+    const transcripts = await import('openclaw/plugin-sdk/session-transcript-runtime'); assertCurrent();
+    const gatewaySdk = await import('openclaw/plugin-sdk/gateway-runtime'); assertCurrent();
+    const { dispatchGatewayMethod } = await import('openclaw/plugin-sdk/gateway-method-runtime'); assertCurrent();
+    const nativeGateway = createNativePlanGatewayAdapter({ sdk: gatewaySdk, gateway: runtime.sourceBoundGateway, dispatchGatewayMethod, assertCurrent });
+    const nativeTranscript = createNativePlanTranscriptAdapter(transcripts);
+    const source = createConversationPlanSource({ metadata, sources, assertCurrent,
+      readEntries: nativeTranscript.readEntries, readRecentEntries: nativeTranscript.readRecentEntries,
+      assertCreateAdmissionAvailable(origin) {
+        nativePlanSourceSelection(origin);
+        nativeGateway.assertAvailable();
+      },
+      withTranscriptLock: transcripts.withSessionTranscriptWriteLock });
+    const requestEpisodes = attentionService ? createPlanRequestEpisodeOwner({ metadata, attention: attentionService,
+      verifyRequest: ({ card, request, known, requestLink, assertCurrent }) => verifyPlanHumanRequest({ card, request, known, requestLink, nativeRequest: runtime.nativeRequest, assertCurrent }) }) : null;
+    const owner = createConversationPlanOwner({ metadata, nativeRequest: (method, params, options) => method === 'workboard.cards.create' ? nativeGateway.create(params, options) : runtime.nativeRequest(method, params, options),
+      projectHumanRequests: requestEpisodes ? requestEpisodes.project : async () => ({ availability: 'unavailable', eligible: false, requests: [], unavailableCount: 0, resultReviewAvailability: 'unqualified' }),
+      readHumanRequests: (card, assertCurrent) => readPlanHumanRequests({ card, nativeRequest: runtime.nativeRequest, assertCurrent }),
+      // Native retains transcript identity under its writer lock. This closure
+      // checks CC ownership only and must never query the paused source worker.
+      readSource: source.readSource, assertSourceCurrent: origin => source.inspect(origin, false, { nativeIdentity: false }),
+      authorize: ({ source: origin, write }) => { assertCurrent(); if (write && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Workboard write access is required.'); source.inspect(origin, write, { nativeIdentity: false }); return { principalId: runtime.principalId }; } });
+    const command = input => { if (input.input?.logicalOperationId !== input.logicalOperationId) throw new SourceServiceError('intent-mismatch', 'The plan must retain its original logical operation ID.'); return input.input; };
+    return { messages: input => source.messages(input),
+      // Native dispatch validates the exact message while holding the source writer.
+      // Retaining the legacy writer around dispatch would block that admission.
+      track: input => owner.track(command(input)),
+      reconcile: input => source.withSource(command(input).source, () => owner.reconcile(command(input)), { write: false }),
+      async list(input) {
+        const rows = []; let unavailableCount = 0;
+        for (const binding of metadata.listConversationPlans()) {
+          if (binding.principalId !== runtime.principalId) continue;
+          if (input.topicId && input.topicId !== binding.input.source.topicId) continue;
+          try { rows.push(await owner.reconcile(binding.input)); } catch { unavailableCount++; }
+        }
+        assertCurrent();
+        const currentRows = rows.filter(row => { try { if (!row.input) { unavailableCount++; return false; } source.inspect(row.input.source); return true; } catch { unavailableCount++; return false; } });
+        return { rows: currentRows, coverage: unavailableCount ? 'partial' : 'tracked-plans-only', unavailableCount };
+      } };
+  }
+  const billRow = (row, runtime) => {
+    let canWrite = runtime.canWrite === true;
+    try { sourceService.requireTopicService({ topicId: row.topicId }, { write: true }); }
+    catch { canWrite = false; }
+    return Object.freeze({ ...row, canWrite });
+  };
   const refuseDeferred = feature => { requireOperational(); return unavailable(feature); };
   const requireOperator = (input, action) => {
     const operatorId = typeof input?.authenticatedOperatorId === 'string' ? input.authenticatedOperatorId.trim() : '';
@@ -209,6 +304,27 @@ export function createMetadataService(api) {
       }
       const target = saved.target.target;
       let prepared = saved.intent;
+      let filedLease;
+      const assertFiledCurrent = () => {
+        if (!metadataService.getOpenLoopSupportingNoteIntent(decisionOperationId)?.current) {
+          throw new SourceServiceError('conflict', 'The decision changed before the supporting Note write.');
+        }
+        filedLease?.assertCurrent();
+      };
+      const prepareFiledCitation = async () => {
+        if (!target.filedSource || filedLease) return;
+        filedLease = await prepareEntityHistoryOriginal(sourceService, {
+          ...target.filedSource, topicId: target.topicId, sourceKind: 'document'
+        }, { retainContent: false, supportingNoteEditPath: target.path });
+        if (filedLease.note?.verifiedBytes !== true || filedLease.note.revision !== target.filedSource.observedRevision) {
+          throw new SourceServiceError('conflict', 'The exact filed source for the Note citation changed.');
+        }
+        assertFiledCurrent();
+      };
+      const editNote = async noteEffect => {
+        await prepareFiledCitation();
+        return sourceService.notesEdit(noteEffect, target.filedSource ? { assertCurrent: assertFiledCurrent } : undefined);
+      };
       try {
         // A retained producer Note is also the exact evidence for sibling
         // outcomes in the accepted source plan. Keep its admitted revision
@@ -233,12 +349,13 @@ export function createMetadataService(api) {
           }
         }
         if (!prepared) {
+          await prepareFiledCitation();
           const current = await sourceService.notesRead({ schemaVersion: 1, topicId: target.topicId,
             referenceId: target.referenceId, path: target.path, sourceKind: 'note' });
           if (current.revision !== target.expectedRevision) throw new SourceServiceError('conflict', 'The supporting Note changed before the decision could be recorded there.');
           let annotation;
           try { annotation = prepareSupportingNoteAnnotation({ text: current.text,
-            loopId: saved.loopId, observation: saved.observation }); }
+            loopId: saved.loopId, observation: saved.observation, filedSource: target.filedSource }); }
           catch { throw new SourceServiceError('conflict', 'The managed supporting Note block needs review before it can be updated.'); }
           prepared = metadataService.prepareOpenLoopSupportingNoteIntent({ schemaVersion: 1,
             decisionOperationId, expectedLoopRevision: saved.loopRevision,
@@ -250,9 +367,9 @@ export function createMetadataService(api) {
           expectedRevision: target.expectedRevision, text: prepared.text };
         if (saved.intent) {
           const verified = await sourceService.notesEditReconcile(noteEffect);
-          if (verified.status === 'not-applied') await sourceService.notesEdit(noteEffect);
+          if (verified.status === 'not-applied') await editNote(noteEffect);
           else if (verified.status !== 'applied') throw new SourceServiceError('unknown', 'The supporting Note effect is not yet verified.');
-        } else await sourceService.notesEdit(noteEffect);
+        } else await editNote(noteEffect);
         const sourceOperation = metadataService.getOperation(prepared.logicalOperationId);
         if (sourceOperation?.state !== 'applied' || !sourceOperation.observedRevision) throw new SourceServiceError('unknown', 'The supporting Note effect lacks an applied operation receipt.');
         const outcome = metadataService.recordOpenLoopSupportingNoteOutcome({ schemaVersion: 1,
@@ -269,7 +386,7 @@ export function createMetadataService(api) {
           status, reason }); }
         catch { return Object.freeze({ status: 'superseded' }); }
         return Object.freeze({ status, reason });
-      }
+      } finally { filedLease?.close(); }
     });
   }
   function reconcileOpenLoopReminder(result, parentOperationId, runtime = {}) {
@@ -307,9 +424,9 @@ export function createMetadataService(api) {
         import('openclaw/plugin-sdk/file-access-runtime'), import('openclaw/plugin-sdk/sqlite-runtime')
       ]);
       const fixtureFileAccess = api.runtime?.fileAccess ?? {};
-      releaseDurableFolderStager = setHostDurableFolderStager(fixtureFileAccess.stageDurableFileInDirectory ?? fileAccess.stageDurableFileInDirectory);
+      releaseDurableFolderStager = setHostDurableFolderStager(fixtureFileAccess.stageDurableFileInDirectory);
       releaseFilesystemIdentityReader = setHostFilesystemIdentityReader(fixtureFileAccess.readDurableFilesystemIdentity ?? fileAccess.readDurableFilesystemIdentity);
-      releaseDirectoryPublisher = setHostDurableDirectoryPublisher(fixtureFileAccess.publishDurableDirectoryNoReplace ?? fileAccess.publishDurableDirectoryNoReplace);
+      releaseDirectoryPublisher = setHostDurableDirectoryPublisher(fixtureFileAccess.publishDurableDirectoryNoReplace);
       releaseNoteFilesystemCoordinator = setHostNoteFilesystemCoordinator(fixtureFileAccess.tryAcquireExclusiveSqliteCoordinator ?? sqlite.tryAcquireExclusiveSqliteCoordinator);
       const stateDir = api.runtime.state.resolveStateDir(process.env);
       const gatewayAvailable = typeof api.runtime?.gateway?.request === 'function';
@@ -371,6 +488,7 @@ export function createMetadataService(api) {
       }
       const historySource = structuredClone(api.pluginConfig?.preservedHistorySource);
       const nativeHistorySource = structuredClone(api.pluginConfig?.nativeHistorySource);
+      const messengerHistorySource = structuredClone(api.pluginConfig?.messengerHistorySource);
       let historyReaderPromise;
       const historyReader = async () => {
         const assertActive = () => {
@@ -378,9 +496,9 @@ export function createMetadataService(api) {
           if (stopPromise || metadataService !== activatedMetadata) throw new SourceServiceError('capability-unavailable', 'This history reader activation has ended.');
         };
         assertActive();
-        if (!historySource && !nativeHistorySource) throw new SourceServiceError('capability-unavailable', 'The preserved history source is not configured.');
+        if (!historySource && !nativeHistorySource && !messengerHistorySource) throw new SourceServiceError('capability-unavailable', 'The preserved history source is not configured.');
         historyReaderPromise ??= Promise.all([import('openclaw/plugin-sdk/session-store-runtime'), import('openclaw/plugin-sdk/session-transcript-runtime')])
-          .then(([sessionStore, transcripts]) => { assertActive(); return createPreservedHistoryReader({ metadata: activatedMetadata, sourceOptions: historySource, nativeSourceOptions: nativeHistorySource, sessionStore, transcripts, config: api.config }); })
+          .then(([sessionStore, transcripts]) => { assertActive(); return createPreservedHistoryReader({ metadata: activatedMetadata, sourceOptions: historySource, nativeSourceOptions: nativeHistorySource, messengerSourceOptions: messengerHistorySource, sessionStore, transcripts, config: api.config }); })
           .catch(error => { historyReaderPromise = undefined; throw error; });
         const reader = await historyReaderPromise;
         assertActive();
@@ -521,6 +639,21 @@ export function createMetadataService(api) {
     getTopicMaintenanceOwners() {
       return sourceService && metadataService ? { sourceService, metadata: metadataService } : readTopicMaintenanceOwners() ?? {};
     },
+    acceptedChatCaptureAccept(input, runtime) {
+      if (!FIRST_LIVE_FEATURES.acceptedChatCapture) unavailable('acceptedChatCapture');
+      requireOperational();
+      return createAcceptedChatReplayService({ metadata: metadataService, sourceService }).accept(input, runtime);
+    },
+    acceptedChatCaptureLoad(input, runtime) {
+      if (!FIRST_LIVE_FEATURES.acceptedChatCapture) unavailable('acceptedChatCapture');
+      requireOperational();
+      return createAcceptedChatReplayService({ metadata: metadataService, sourceService }).load(input, runtime);
+    },
+    acceptedChatCaptureReplay(input, runtime) {
+      if (!FIRST_LIVE_FEATURES.acceptedChatCapture) unavailable('acceptedChatCapture');
+      requireOperational();
+      return createAcceptedChatReplayService({ metadata: metadataService, sourceService }).replay(input, runtime);
+    },
     get capacityReview() { return capacityReview ?? readTopicMaintenanceOwners()?.capacityReview; },
     get dailyWorkspace() { return dailyWorkspace ?? readTopicMaintenanceOwners()?.dailyWorkspace; },
     async runClarificationWorkerOnce(input = {}) {
@@ -550,14 +683,38 @@ export function createMetadataService(api) {
     topicReviewSnooze() { return refuseDeferred('analysis'); },
     topicReviewCheckpoint() { return refuseDeferred('analysis'); },
     topicReviewApply() { return refuseDeferred('analysis'); },
-    async dashboardGet(input = {}) {
+    async dashboardGet(input = {}, runtime = {}) {
       requireOperational();
       if (!dashboardService) return unavailable('dashboard');
       try { await sourceService?.refreshReminderAttention?.(); } catch { /* unavailable scheduler rows are omitted */ }
       const request = { ...input };
       delete request.requestId;
-      return dashboardService.get(request);
+      const dashboard = await dashboardService.get(request);
+      if (!FIRST_LIVE_FEATURES.billActions) return dashboard;
+      const billActions = await service.billActionsList({ schemaVersion: 1 }, runtime);
+      runtime.assertCurrent();
+      return Object.freeze({ ...dashboard, billActions });
     },
+    async billActionsList(input = {}, runtime = {}) {
+      const rows = await billAdapter(runtime).list(billInput(input));
+      runtime.assertCurrent();
+      const userTimeZone = api.config?.agents?.defaults?.userTimezone;
+      return Object.freeze({ ...rows, rows: rows.rows.map(row => billRow(row, runtime)),
+        ...(typeof userTimeZone === 'string' && userTimeZone.trim() ? { userTimeZone } : {}) });
+    },
+    async billActionsRead(input = {}, runtime = {}) {
+      const row = await billAdapter(runtime).read(billInput(input));
+      runtime.assertCurrent();
+      return billRow(row, runtime);
+    },
+    billActionsAdmit(input = {}, runtime = {}) { return billAdapter(runtime).admit(billInput(input)); },
+    billActionsHandle(input = {}, runtime = {}) { return billAdapter(runtime).handle(billInput(input)); },
+    billActionsDefer(input = {}, runtime = {}) { return billAdapter(runtime).defer(billInput(input)); },
+    billActionsReconcile(input = {}, runtime = {}) { return billAdapter(runtime).reconcile(billInput(input)); },
+    async conversationPlansMessages(input, runtime) { return { messages: await (await conversationPlans(runtime)).messages(billInput(input)) }; },
+    async conversationPlansTrack(input, runtime) { return (await conversationPlans(runtime)).track(billInput(input)); },
+    async conversationPlansReconcile(input, runtime) { return (await conversationPlans(runtime)).reconcile(billInput(input)); },
+    async conversationPlansList(input, runtime) { return (await conversationPlans(runtime)).list(billInput(input)); },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
     openLoopsList(input = {}) {
@@ -870,6 +1027,20 @@ export function createMetadataService(api) {
     dashboardUpdateSettings() { return refuseDeferred('dashboard'); },
     notificationReconcile() { return refuseDeferred('notifications'); },
     notificationCaptureBinding() { return refuseDeferred('notifications'); },
+    async topicNoteRecallRetrieve(input) {
+      if (!FIRST_LIVE_FEATURES.topicNoteRecall) return refuseDeferred('topicNoteRecall');
+      const metadata = metadataService;
+      const sources = sourceService;
+      if (!metadata || !sources || recoveryOnly) return refuseDeferred('topicNoteRecall');
+      const assertActive = () => {
+        if (stopPromise || metadataService !== metadata || sourceService !== sources || !FIRST_LIVE_FEATURES.topicNoteRecall) unavailable('topicNoteRecall');
+      };
+      const search = createTopicSearchService({ stateDir: api.runtime.state.resolveStateDir(process.env), metadata, sourceService: sources });
+      try {
+        const publication = await createCurrentTopicNoteRecallPolicy({ metadata, searchService: search, assertActive }).retrieve(input);
+        return Object.freeze({ ...publication, close() { publication.close(); search.close(); } });
+      } catch (error) { search.close(); throw error; }
+    },
     topicContextRetrieve() { return refuseDeferred('search'); },
     async searchRebuild() { return refuseDeferred('search'); },
     async searchPrepareRebuild() { return refuseDeferred('search'); }

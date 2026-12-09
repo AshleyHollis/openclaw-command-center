@@ -1,9 +1,40 @@
+import { openTopicDetails } from './support/native-topic-workspace.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
+
+test('Entity history can continue a selected source at a narrow viewport', { timeout: 30000 }, () => fixture(async page => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.evaluate(async () => {
+    const { mountEntityHistory } = await import('/native-ui/entity-history-page.mjs');
+    window.sourceRequests = [];
+    const coverage = [{ source: 'messenger', scope: 'confirmed-links', visibleCount: 0, limited: true }];
+    const cursor = { snapshot: 'a'.repeat(64), offset: 0, sourceOffset: 0 };
+    mountEntityHistory(document.querySelector('#mount'), {
+      entities: [{ entityId: 'fictional-company', label: 'Fictional company' }],
+      read(input) {
+        window.sourceRequests.push(input);
+        if (!input.filter?.source) return { rows: [], cursor: null };
+        if (!input.cursor) return { rows: [], coverage, cursor };
+        return { rows: [{ id: 'fixture-older', kind: 'message', date: '2026-12-05', label: 'Original from the next window' }],
+          coverage: [{ source: 'messenger', scope: 'confirmed-links', visibleCount: 1 }], cursor: null };
+      }
+    });
+  });
+  await page.getByRole('combobox', { name: /^Source\b/u }).selectOption('messenger');
+  await page.getByRole('button', { name: 'Apply filters' }).press('Enter');
+  await page.getByText('No accessible originals in this window. Load more to continue.').waitFor();
+  await page.getByRole('button', { name: 'Load more' }).press('Enter');
+  await page.getByText(/Original from the next window/u).waitFor();
+  assert.equal(await page.locator('html').evaluate(element => element.scrollWidth), 390);
+  assert.deepEqual(await page.evaluate(() => window.sourceRequests.at(-1)), {
+    entityId: 'fictional-company', limit: 12, filter: { source: 'messenger' },
+    cursor: { snapshot: 'a'.repeat(64), offset: 0, sourceOffset: 0 }
+  });
+}));
 
 // The production plugin mounts in a real DOM. Only the external native host is
 // fictional; no internal UI owner is replaced and no live Gateway is contacted.
@@ -29,16 +60,24 @@ async function fixture(run, options = {}) {
       const topicId = '11111111-1111-4111-8111-111111111111';
       const topic = { topicId, name: 'Fictional project', revision: 4, usable: true, lifecycle: 'active', sourceReferences: [{ topicId, referenceId: 'folder:fictional', sourceSystem: 'obsidian', sourceKind: 'note_folder' }] };
       window.posts = []; window.requests = []; window.opened = []; window.mode = 'success';
+      let emailSender = null;
+      let emailQuote = null;
       window.recovery = options.recovery ?? { status: 'clear' };
       window.recoveryUnavailable = options.recoveryUnavailable ?? false;
       window.delayActions = options.delayActions ?? []; window.pendingHttp = [];
-      window.notes = Array.from({ length: options.paginated ? 51 : 1 }, (_, index) => ({ path: `note-${index}.md`, revision: 'r1', sourceReference: { topicId, referenceId: `note:${index}` } }));
+      window.notes = Array.from({ length: options.paginated ? 51 : 1 }, (_, index) => ({ path: index === 50 ? 'zz-note-50.md' : `note-${index}.md`, revision: 'r1', sourceReference: { topicId, referenceId: `note:${index}` } }));
       window.text = options.large ? 'Large authoritative Note.\n'.repeat(50000) : 'Authoritative Note';
+      if (options.filedReview) {
+        window.text = 'abc';
+        window.notes[0].path = 'Invoice.pdf';
+        window.notes[0].revision = 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+        window.notes[0].sourceReference.sourceKind = 'document';
+      }
       let view; let context; let scope;
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,
         subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); },
-        sessions: { open: value => window.opened.push(value), openChat: value => window.opened.push(value) },
+        sessions: { open: value => window.opened.push(value) },
         navigation: { openPage(target) {
           scope?.abort(); view?.dispose(); scope = new AbortController();
           context = { host: { ...host, signal: AbortSignal.any([lifetime.signal, scope.signal]) }, signal: scope.signal, props: target.params ?? {}, presented: true };
@@ -59,8 +98,11 @@ async function fixture(run, options = {}) {
             const offset = params.offset; const end = Math.min(offset + 10, 30);
             return { result: { schemaVersion: 1, historyId: params.historyId, title: 'Fictional preserved history', readOnly: true,
               totalMessages: 30, offset, nextOffset: end < 30 ? end : null, hasMore: end < 30,
-              messages: Array.from({ length: end - offset }, (_, index) => ({ messageId: `event-${offset + index}`, author: 'Fictional author',
-                bot: false, timestamp: '2026-01-01T00:00:00Z', text: `Preserved message ${offset + index + 1}`, detailsJson: '{}', attachments: [] })) } };
+              messages: Array.from({ length: end - offset }, (_, index) => ({ messageId: `event-${offset + index}`,
+                author: options.messengerBatch && index === 1 ? 'Another fictional author' : 'Fictional author',
+                bot: false, timestamp: '2026-01-01T00:00:00Z', text: `Preserved message ${offset + index + 1}`,
+                detailsJson: options.messengerLink ? JSON.stringify({ messageRevision: 'a'.repeat(64), senderAssociationRevision: null }) : '{}',
+                attachments: [] })) } };
           }
           if (method.endsWith('histories.attachment-read') && options.historyRace) {
             const held = Promise.withResolvers(); window.pendingAttachment = { params, release: held.resolve };
@@ -71,6 +113,61 @@ async function fixture(run, options = {}) {
               nextOffset: options.historyRace.bytes.length, complete: true, contentBase64: btoa(options.historyRace.bytes) } };
           }
           if (method.endsWith('histories.list')) return { result: { histories: [] } };
+          if (options.messengerLink && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
+            { entityId: 'fictional-person', entityRevision: 3, kind: 'person', label: 'Fictional sender' }
+          ] } };
+          if (options.messengerLink && method.endsWith('entity-identity.confirm')) {
+            if (params.action !== 'messenger-senders') return { result: { associationRevision: 1 } };
+            if (window.mode === 'success') { window.mode = 'retried'; throw new Error('Fictional lost receipt'); }
+            return { result: { entityId: params.entityId, historyId: params.historyId,
+              linked: params.messages.map(item => ({ messageId: item.messageId, associationRevision: 1 })) } };
+          }
+          if (options.filedReview && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
+            { entityId: 'fictional-company', entityRevision: 2, kind: 'company', label: 'Fictional issuer' }
+          ] } };
+          if (options.filedReview && method.endsWith('entity-history.document.review')) return {
+            result: { document: { ...params, sourceKind: 'document' }, association: null }
+          };
+          if (options.filedReview && method.endsWith('entity-identity.lookup')) {
+            const knowledge = { kind: 'company', agentId: 'main', vaultId: 'fictional-vault', recordId: 'fictional-supplier',
+              revision: 4, hash: 'a'.repeat(64) };
+            return { result: { candidates: [{ label: 'Fictional issuer', knowledge }] } };
+          }
+          if (options.filedReview && method.endsWith('entity-identity.confirm')) return {
+            result: { referenceId: params.referenceId, associationRevision: 1, entityId: 'fictional-new-company', entityRevision: 1 }
+          };
+          if (options.emailReview && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
+            { entityId: 'fictional-person', entityRevision: 1, kind: 'person', label: 'Fictional sender', reviewTopology: { revision: 0, merged: false } },
+            { entityId: 'fictional-company', entityRevision: 2, kind: 'company', label: 'Fictional issuer' }
+          ] } };
+          if (options.emailReview && method.endsWith('entity-history.email.review')) {
+            if (params.topicId !== topicId || params.referenceId !== 'note:0' || params.path !== 'note-0.md' || params.observedRevision !== 'r1') {
+              return { result: { evidence: null } };
+            }
+            const evidence = { sourceExternalId: 'fixture-email', sourceVersion: 'fixture-source-version', outcomeId: 'fixture-retained', noteRevision: 'r1' };
+            if (params.attachmentId === 'fixture-attachment') return { result: { evidence, quote: emailQuote, attachment: {
+              status: 'available', attachmentId: params.attachmentId, byteOffset: 0, nextOffset: 3, complete: true, totalBytes: 3,
+              name: 'Quote.pdf', contentBase64: 'YWJj',
+              revision: 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+            } } };
+            if (!params.includeOriginal) return { result: { evidence } };
+            return { result: { evidence, sender: emailSender,
+              ...(options.emailIdentityRequest ? { identityWork: [{ loopId: 'fictional-reply', revision: 5, title: 'Confirm fictional timing' }] } : {}),
+              original: { status: 'available', subject: 'Fictional quote email', sender: { address: 'sender@example.test' }, text: 'Fictional message' },
+              attachments: { files: [{ attachmentId: 'fixture-attachment', name: 'Quote.pdf', totalBytes: 3 }], complete: true } } };
+          }
+          if (options.emailIdentityRequest && method.endsWith('entity-identity.review.preview')) {
+            return { result: { plan: { planDigest: 'sha256:' + 'a'.repeat(64) } } };
+          }
+          if (options.emailReview && method.endsWith('entity-identity.confirm')) {
+            if (params.action === 'request-review') return { result: { requestId: 'fictional-sender-review' } };
+            if (params.action === 'email-sender') {
+              emailSender = { entityId: params.entityId, revision: 1 };
+              return { result: { associationRevision: 1 } };
+            }
+            emailQuote = { entityId: params.entityId, quoteId: 'fixture-quote', quoteDate: params.quoteDate, revision: 1 };
+            return { result: { quoteId: emailQuote.quoteId } };
+          }
           if (method.endsWith('sessions.create')) return { result: { key: 'agent:fictional:new', sessionId: 'new-id', revision: 'fictional-revision' } };
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [topic], area: [], resource: [] } } };
@@ -165,6 +262,43 @@ test('Imported History Previous returns to the actual prior byte-limited page', 
 }));
 
 const historyRaceBytes = 'Fictional receipt bytes.\n';
+
+test('Imported History confirms the selected Messenger original from the keyboard', { timeout: 30000 }, () => fixture(async page => {
+  const historyId = 'b'.repeat(64);
+  await page.evaluate(id => window.openHistory(id), historyId);
+  const message = page.locator('article').filter({ hasText: 'Preserved message 3' });
+  await message.getByRole('button', { name: 'Link Messenger sender', exact: true }).press('Enter');
+  await message.getByRole('combobox', { name: 'Sender Entity', exact: true }).selectOption('fictional-person');
+  await message.getByRole('button', { name: 'Confirm Messenger sender', exact: true }).press('Enter');
+  await message.getByText('Messenger sender confirmed.', { exact: true }).waitFor();
+  const [request] = await page.evaluate(() => window.requests.filter(item => item.method.endsWith('entity-identity.confirm')));
+  assert.deepEqual({ ...request.params, logicalOperationId: 'fictional-operation' }, {
+    schemaVersion: 1, action: 'messenger-sender', entityId: 'fictional-person', entityRevision: 3,
+    historyId, messageId: 'event-2', messageRevision: 'a'.repeat(64), expectedRevision: null, logicalOperationId: 'fictional-operation'
+  });
+}, { messengerLink: true }));
+
+test('Imported History confirms only the checked Messenger originals and retries the exact group', { timeout: 30000 }, () => fixture(async page => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  const historyId = 'b'.repeat(64);
+  await page.evaluate(id => window.openHistory(id), historyId);
+  const message = page.locator('article').filter({ has: page.getByText('Preserved message 3', { exact: true }) });
+  await message.getByRole('button', { name: 'Link Messenger sender', exact: true }).press('Enter');
+  await message.getByRole('combobox', { name: 'Sender Entity', exact: true }).selectOption('fictional-person');
+  assert.equal(await message.getByRole('checkbox', { name: /Preserved message 2$/u }).count(), 0);
+  const extra = message.getByRole('checkbox', { name: /Preserved message 4$/u });
+  assert.equal(await extra.isChecked(), false);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await extra.press('Space');
+  await message.getByRole('button', { name: 'Confirm sender for 2 messages', exact: true }).press('Enter');
+  await message.getByRole('button', { name: 'Retry the same confirmation', exact: true }).press('Enter');
+  await message.getByText('Messenger sender confirmed for 2 messages.', { exact: true }).waitFor();
+  const requests = await page.evaluate(() => window.requests.filter(item => item.method.endsWith('entity-identity.confirm')).map(row => row.params));
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], requests[0]);
+  assert.deepEqual(requests[0].messages.map(item => item.messageId), ['event-2', 'event-3']);
+  assert.equal(requests[0].historyId, historyId);
+}, { messengerLink: true, messengerBatch: true }));
 const historyRace = { bytes: historyRaceBytes, revision: createHash('sha256').update(historyRaceBytes).digest('hex') };
 
 test('equivalent retained History context preserves a held attachment and its byte-limited page', { timeout: 30000 }, () => fixture(async page => {
@@ -232,6 +366,7 @@ for (const name of ['Topic context', 'hidden view', 'read authority loss', 'disc
   }, { historyRace }));
 
 test('Conversation creation waits for a current server inspection before enabling a new ID', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
   await page.waitForFunction(() => window.pendingHttp.length === 1);
@@ -245,6 +380,8 @@ const recoveredCreation = (status) => ({ status, logicalOperationId: '22222222-2
   result: { expectedTopicRevision: 1, label: 'Original server-owned label', ...(status === 'applied' ? { referenceId: 'session:new' } : {}) } });
 
 test('native shadow form keeps exact keyboard focus through unknown creation, reconciliation and acknowledgement', { timeout: 30000 }, () => fixture(async page => {
+  assert.equal(await page.getByRole('region', { name: 'Topic Notes workspace' }).evaluate(node => getComputedStyle(node).display), 'grid');
+  await openTopicDetails(page);
   await page.evaluate(() => { window.mode = 'unknown'; });
   const submit = page.getByRole('button', { name: 'Create Conversation', exact: true });
   await submit.focus(); await page.keyboard.press('Enter');
@@ -262,6 +399,7 @@ test('native shadow form keeps exact keyboard focus through unknown creation, re
 }, { start: 'topic', shadow: true }));
 
 for (const mismatch of ['Action', 'Topic']) test(`a forged native creation ${mismatch.toLowerCase()} is retained as unknown without opening a Session`, { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.evaluate(mismatch => { window[`wrongCreation${mismatch}`] = true; }, mismatch);
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
@@ -274,6 +412,7 @@ for (const mismatch of ['Action', 'Topic']) test(`a forged native creation ${mis
 }, { start: 'topic' }));
 
 test('late recovery settlement does not steal newer keyboard focus in the native shadow root', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   const check = page.getByRole('button', { name: 'Check creation outcome', exact: true });
   await check.waitFor(); await check.focus(); await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.pendingHttp.length === 1);
@@ -285,6 +424,7 @@ test('late recovery settlement does not steal newer keyboard focus in the native
 }, { start: 'topic', shadow: true, recovery: recoveredCreation('unknown'), delayActions: ['conversations.creation.reconcile'] }));
 
 test('a fresh activation recovers original unknown intent and requires explicit reconcile, open and acknowledgement', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   assert.equal(await page.getByRole('textbox', { name: 'Conversation label' }).inputValue(), 'Original server-owned label');
   assert.deepEqual(await page.evaluate(() => window.posts.map(row => row.body.action)), ['conversations.creation.inspect']);
@@ -309,8 +449,10 @@ test('a fresh activation recovers original unknown intent and requires explicit 
 }, { start: 'topic', recovery: recoveredCreation('unknown') }));
 
 test('document reload recovers a server-owned applied receipt without any browser intent storage', { timeout: 30000 }, () => fixture(async (page, { reload }) => {
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Open created Conversation', exact: true }).waitFor();
   await reload();
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Open created Conversation', exact: true }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: 'Conversation label' }).inputValue(), 'Original server-owned label');
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
@@ -319,11 +461,13 @@ test('document reload recovers a server-owned applied receipt without any browse
 }, { start: 'topic', recovery: recoveredCreation('applied') }));
 
 test('normal creation keeps an applied receipt across reactivation until explicit acknowledgement', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Original new Conversation');
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
   await page.waitForFunction(() => window.opened.length === 1);
   const original = await page.evaluate(() => window.posts[1].body);
   await page.evaluate(() => window.reactivate());
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Open created Conversation', exact: true }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: 'Conversation label' }).inputValue(), original.label);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
@@ -332,6 +476,7 @@ test('normal creation keeps an applied receipt across reactivation until explici
 }, { start: 'topic' }));
 
 for (const unavailable of [false, true]) test(`server ${unavailable ? 'unavailability' : 'foreign ownership'} blocks new creation without automatic actions`, { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByText(unavailable ? /Creation status is unavailable/ : /blocked by another operator/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Check creation outcome', exact: true }).isVisible(), false);
@@ -344,11 +489,13 @@ for (const unavailable of [false, true]) test(`server ${unavailable ? 'unavailab
 }, { start: 'topic', recovery: { status: 'blocked' }, recoveryUnavailable: unavailable }));
 
 test('a clear inspection cannot release a local dispatch that may claim the server later', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.evaluate(() => { window.ignoreClaim = true; window.mode = 'ignore-abort'; });
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
   await page.waitForFunction(() => typeof window.finishPost === 'function');
   const original = await page.evaluate(() => window.posts[1].body);
   await page.evaluate(() => { window.navigate('topics'); window.navigate('topic'); });
+  await openTopicDetails(page);
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   await page.evaluate(() => window.finishPost());
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
@@ -359,6 +506,7 @@ test('a clear inspection cannot release a local dispatch that may claim the serv
 }, { start: 'topic' }));
 
 for (const action of ['inspect', 'reconcile', 'acknowledge']) test(`late ${action} cannot publish after write authority is revoked and restored`, { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   if (action !== 'inspect') {
     await page.getByRole('button', { name: action === 'reconcile' ? 'Check creation outcome' : 'Acknowledge created Conversation', exact: true }).click();
   }
@@ -376,8 +524,10 @@ for (const action of ['inspect', 'reconcile', 'acknowledge']) test(`late ${actio
 }, { start: 'topic', recovery: action === 'inspect' ? { status: 'clear' } : recoveredCreation(action === 'reconcile' ? 'unknown' : 'applied'), delayActions: [`conversations.creation.${action}`] }));
 
 test('a retired activation cannot publish its delayed own receipt into a new foreign-blocked activation', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.waitForFunction(() => window.pendingHttp.length === 1);
   await page.evaluate(() => { window.recovery = { status: 'blocked' }; window.delayActions = []; window.reactivate(); });
+  await openTopicDetails(page);
   await page.getByText(/blocked by another operator/).waitFor();
   await page.evaluate(() => window.pendingHttp.shift().resolve());
   await page.waitForTimeout(50);
@@ -388,12 +538,14 @@ test('a retired activation cannot publish its delayed own receipt into a new for
 }, { start: 'topic', recovery: recoveredCreation('applied'), delayActions: ['conversations.creation.inspect'] }));
 
 test('an omitted label retains its exact local input while inspecting the server-assigned display label', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.evaluate(() => { window.mode = 'unknown'; });
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   const original = await page.evaluate(() => window.posts[1].body);
   assert.equal(Object.hasOwn(original, 'label'), false);
   await page.evaluate(() => { window.navigate('topics'); window.navigate('topic'); });
+  await openTopicDetails(page);
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   await page.waitForFunction(() => document.querySelector('input').value.startsWith('Topic Conversation '));
   await page.evaluate(() => { window.reconcileStatus = 'unknown'; });
@@ -407,6 +559,7 @@ test('an omitted label retains its exact local input while inspecting the server
 }, { start: 'topic' }));
 
 for (const mismatch of ['Id', 'Reference']) test(`an acknowledgement with the wrong ${mismatch} cannot release creation`, { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Acknowledge created Conversation', exact: true }).waitFor();
   await page.evaluate(mismatch => { window[`wrongRecovery${mismatch}`] = true; }, mismatch);
   await page.getByRole('button', { name: 'Acknowledge created Conversation', exact: true }).click();
@@ -418,7 +571,7 @@ for (const mismatch of ['Id', 'Reference']) test(`an acknowledgement with the wr
 
 test('default native activation exposes existing Topics and quiet Attention without Topic provisioning', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View Notes for Fictional project' }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.registeredPages), ['topics', 'topic', 'histories', 'attention', 'planner']);
+  assert.deepEqual(await page.evaluate(() => window.registeredPages), ['topics', 'topic', 'histories', 'entity-history', 'attention', 'planner']);
   assert.equal(await page.locator('form').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Create Topic', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Refresh Topics' }).focus(); await page.keyboard.press('Enter');
@@ -426,10 +579,12 @@ test('default native activation exposes existing Topics and quiet Attention with
   assert.deepEqual(await page.evaluate(() => window.posts), []);
 }));
 
-test('Notes remain authoritative read-only content without any authoring controls', { timeout: 30000 }, () => fixture(async page => {
+test('Notes remain authoritative read-only content without direct authoring controls', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).focus(); await page.keyboard.press('Enter');
   await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Authoritative Note' }).waitFor();
-  assert.equal(await page.locator('textarea').count(), 0);
+  // Enabled suggestion review retains a hidden staging field; the reader
+  // must still expose no editable Note control until that explicit workflow.
+  assert.equal(await page.locator('textarea:visible').count(), 0);
   assert.equal(await page.getByRole('button', { name: /Save Note|Check save outcome|Create Note|Discard draft/ }).count(), 0);
   assert.equal(await page.getByRole('textbox', { name: 'New Note path (required)' }).count(), 0);
   await page.getByText('Read-only · Edit Notes in your external Note application.').waitFor();
@@ -439,6 +594,88 @@ test('Notes remain authoritative read-only content without any authoring control
   await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Externally updated Note' }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.posts.map(row => row.body.action)), ['conversations.creation.inspect', 'conversations.creation.inspect']);
 }, { start: 'topic' }));
+
+test('a selected retained email Note can confirm its sender and independently verified quote issuer', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
+  await page.getByText('From sender@example.test', { exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Email sender', exact: true }).selectOption('fictional-person');
+  await page.getByRole('button', { name: 'Review sender link', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Confirm sender', exact: true }).press('Enter');
+  await page.getByText('Email sender confirmed.', { exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Original attachment', exact: true }).selectOption('fixture-attachment');
+  await page.getByRole('button', { name: 'Verify attachment', exact: true }).press('Enter');
+  await page.getByRole('link', { name: 'Save verified Quote.pdf', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Quote issuer', exact: true }).selectOption('fictional-company');
+  await page.getByLabel('Quote date (if known)').fill('2026-12-02');
+  await page.getByRole('button', { name: 'Review quote issuer', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Confirm quote issuer', exact: true }).press('Enter');
+  await page.getByText('Quote issuer confirmed.', { exact: true }).waitFor();
+  const actions = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.deepEqual(actions.map(({ params }) => [params.action, params.entityId, params.entityRevision, params.noteRevision, params.outcomeId]), [
+    ['email-sender', 'fictional-person', 1, 'r1', 'fixture-retained'],
+    ['quote-issuer', 'fictional-company', 2, 'r1', 'fixture-retained']
+  ]);
+  assert.equal(actions[1].params.attachmentRevision, 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal(actions[1].params.quoteDate, '2026-12-02');
+  await page.evaluate(() => window.navigate('topics'));
+  assert.equal(await page.getByRole('region', { name: 'Review retained email' }).count(), 0);
+}, { start: 'topic', emailReview: true }));
+
+test('a retained email can send one exact commitment and sender candidate to Attention', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
+  await page.getByRole('combobox', { name: 'Email sender', exact: true }).selectOption('fictional-person');
+  await page.getByRole('combobox', { name: 'Commitment that needs the sender' }).selectOption('fictional-reply');
+  await page.getByRole('button', { name: 'Ask for sender review in Attention' }).press('Enter');
+  await page.getByText('Sender review sent to Attention.', { exact: true }).waitFor();
+  const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.deepEqual(writes.map(item => item.params.action), ['request-review']);
+  const { candidate, workId, workRevision, email } = writes[0].params.selection;
+  assert.deepEqual(candidate, { entityId: 'fictional-person', entityRevision: 1, topologyRevision: 0 });
+  assert.equal(workId, 'fictional-reply');
+  assert.equal(workRevision, 5);
+  assert.equal(email.noteRevision, 'r1');
+}, { start: 'topic', emailReview: true, emailIdentityRequest: true }));
+
+test('a selected filed document can confirm its exact issuer, type and date', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'View attachment information for Invoice.pdf', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Link filed document', exact: true }).press('Enter');
+  await page.getByRole('combobox', { name: 'Issuer company', exact: true }).selectOption('fictional-company');
+  await page.getByRole('combobox', { name: 'Document type', exact: true }).selectOption('invoice');
+  await page.getByLabel('Document date (if known)').fill('2026-12-02');
+  await page.getByRole('button', { name: 'Review document link', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Confirm filed document issuer', exact: true }).press('Enter');
+  await page.getByText('Filed document issuer confirmed.', { exact: true }).waitFor();
+  const [action] = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.equal(action.params.action, 'filed-document-issuer');
+  assert.equal(action.params.entityId, 'fictional-company');
+  assert.equal(action.params.entityRevision, 2);
+  assert.equal(action.params.referenceId, 'note:0');
+  assert.equal(action.params.documentKind, 'invoice');
+  assert.equal(action.params.documentDate, '2026-12-02');
+  assert.match(action.params.observedRevision, /^sha256:[a-f0-9]{64}$/u);
+}, { start: 'topic', filedReview: true }));
+
+test('a filed invoice can establish and link a reviewed Knowledge company in one confirmation', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'View attachment information for Invoice.pdf', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Link filed document', exact: true }).press('Enter');
+  await page.getByLabel('Company name in Knowledge').fill('Fictional issuer');
+  await page.getByRole('button', { name: 'Find company', exact: true }).press('Enter');
+  await page.getByRole('combobox', { name: 'Issuer company', exact: true }).selectOption('knowledge-0');
+  await page.getByRole('combobox', { name: 'Document type', exact: true }).selectOption('invoice');
+  await page.getByRole('button', { name: 'Review document link', exact: true }).press('Enter');
+  await page.getByText(/Create an Entity for Fictional issuer/u).waitFor();
+  await page.getByRole('button', { name: 'Confirm filed document issuer', exact: true }).press('Enter');
+  await page.getByText('Filed document issuer confirmed.', { exact: true }).waitFor();
+  const [action, ...others] = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.deepEqual(others, []);
+  assert.equal(action.params.knowledge.recordId, 'fictional-supplier');
+  assert.equal(action.params.knowledge.revision, 4);
+  assert.equal(action.params.expectedRevision, null);
+  assert.equal(action.params.referenceId, 'note:0');
+  assert.equal(action.params.entityId, undefined);
+}, { start: 'topic', filedReview: true }));
 
 test('deferred form constructors expose no controls or submission effects', { timeout: 30000 }, () => fixture(async page => {
   await page.evaluate(() => window.mountDeferredForms());
@@ -450,6 +687,7 @@ test('deferred form constructors expose no controls or submission effects', { ti
 
 test('keyboard native Chat and Conversation creation remain usable when Notes are unavailable', { timeout: 30000 }, () => fixture(async page => {
   await page.evaluate(() => { window.notesUnavailable = true; window.navigate('topic'); });
+  await openTopicDetails(page);
   await page.getByText('Notes are unavailable.').waitFor();
   await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).focus(); await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.opened.length === 1);
@@ -466,12 +704,14 @@ test('keyboard native Chat and Conversation creation remain usable when Notes ar
 }));
 
 test('unknown Conversation delivery retains its original submission across scoped remounts and never retries automatically', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Original uncertain Conversation');
   await page.evaluate(() => { window.mode = 'unknown'; });
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   const original = await page.evaluate(() => window.posts[1]);
   await page.evaluate(() => { window.navigate('topics'); window.navigate('topic'); window.mode = 'success'; });
+  await openTopicDetails(page);
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   assert.equal(await page.getByRole('textbox', { name: 'Conversation label' }).inputValue(), 'Original uncertain Conversation');
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
@@ -483,6 +723,7 @@ test('unknown Conversation delivery retains its original submission across scope
 }, { start: 'topic' }));
 
 for (const interruption of ['remount', 'permission']) test(`a late Conversation receipt cannot clear an interrupted submission after ${interruption}`, { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Original interrupted Conversation');
   await page.evaluate(() => { window.mode = 'ignore-abort'; });
   await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
@@ -492,6 +733,7 @@ for (const interruption of ['remount', 'permission']) test(`a late Conversation 
     if (interruption === 'remount') { window.navigate('topics'); window.navigate('topic'); }
     else { window.setConnection({ canWrite: false }); window.setConnection({ canWrite: true }); }
   }, interruption);
+  await openTopicDetails(page);
   await page.getByRole('heading', { name: 'Fictional project', exact: true }).waitFor();
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   await page.evaluate(() => window.finishPost());
@@ -506,22 +748,25 @@ for (const interruption of ['remount', 'permission']) test(`a late Conversation 
 }, { start: 'topic' }));
 
 test('large Notes page through one cursor-pinned catalog and retain exact revision reads', { timeout: 30000 }, () => fixture(async page => {
-  await page.getByText('Notes 1–50 of 51.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Next Notes', exact: true }).click();
-  await page.getByText('Notes 51–51 of 51.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Read note-50.md', exact: true }).click();
+  await page.getByText('Files 1–50 of 51.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Next files', exact: true }).click();
+  await page.getByText('Files 51–51 of 51.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Read zz-note-50.md', exact: true }).click();
   await page.getByText('Note opened · r1', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('region', { name: 'Note content' }).textContent(), 'Large authoritative Note.\n'.repeat(50000));
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  const sourceViewer = page.getByRole('region', { name: 'Note source', exact: true }).getByRole('textbox', { name: 'Large Note content', exact: true });
+  assert.equal(await sourceViewer.inputValue(), 'Large authoritative Note.\n'.repeat(50000));
+  assert.equal(await sourceViewer.evaluate(node => node.readOnly), true, 'the bounded source viewer preserves raw bytes without authoring');
   const requests = await page.evaluate(() => window.requests);
   assert.ok(requests.some(row => row.method.endsWith('notes.browse') && row.params.offset === 50 && row.params.cursor === 'fictional-cursor'));
   const reads = requests.filter(row => row.method.endsWith('notes.read'));
   assert.ok(reads.length > 2);
-  assert.ok(reads.every(row => row.params.referenceId === 'note:50' && row.params.path === 'note-50.md' && row.params.observedRevision === 'r1'));
-  await page.getByRole('button', { name: 'Previous Notes', exact: true }).click();
-  await page.getByText('Notes 1–50 of 51.', { exact: true }).waitFor();
+  assert.ok(reads.every(row => row.params.referenceId === 'note:50' && row.params.path === 'zz-note-50.md' && row.params.observedRevision === 'r1'));
+  await page.getByRole('button', { name: 'Previous files', exact: true }).click();
+  await page.getByText('Files 1–50 of 51.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: /Previous Notes|Next Notes/ }).count(), 2);
-  assert.equal(await page.locator('textarea').count(), 0);
+  assert.equal(await page.getByRole('button', { name: /Previous files|Next files/ }).count(), 2);
+  assert.equal(await page.locator('textarea:not([readonly]):visible').count(), 0);
 }, { start: 'topic', large: true, paginated: true }));
 
 test('wrong Note identity cannot publish content', { timeout: 30000 }, () => fixture(async page => {
@@ -554,8 +799,9 @@ test('wrong or read-only Topic cannot expose a writable Conversation or native C
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).isDisabled(), true);
   await page.evaluate(() => { window.wrongTopic = false; window.setPolicy({ lifecycle: 'archived', usable: false }); });
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.posts), []);
 }));

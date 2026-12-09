@@ -8,6 +8,10 @@ import { createTopicConversation, inspectTopicConversation, reconcileTopicConver
 import { previewTopicSessionGroup, groupTopicSession } from './topic-session-groups.mjs';
 import { assignTopicConversation } from './topic-conversation-assignment.mjs';
 
+function isNativeArchived(row) {
+  return row?.archived === true || typeof row?.archivedAt === 'number';
+}
+
 function responseKey(value) {
   return value?.key ?? value?.sessionKey ?? value?.session?.key ?? null;
 }
@@ -79,7 +83,7 @@ export class SessionAdapter {
 
   async request(method, params, options) {
     if (this.gateway?.request) return this.gateway.request(method, params, options);
-    const rows = this.sessionStore.listSessionEntries({ agentId: 'main', readOnly: true });
+    const rows = await this.sessionStore.listSessionEntries({ agentId: 'main', readOnly: true });
     if (method === 'sessions.list') return { sessions: rows.map((row) => ({ sessionKey: row.sessionKey, ...(row.entry ?? {}) })) };
     if (method === 'sessions.patch') {
       const row = rows.find((item) => item.sessionKey === params.key);
@@ -133,10 +137,12 @@ export class SessionAdapter {
       if (!expectedKey) return { matched: false };
       // A newly created Session need not appear in the first catalog page.
       // Resolve its exact returned key through the public latest-read owner.
-      const exactEntry = this.sessionStore?.getSessionEntry
-        ? await this.sessionStore.getSessionEntry({ agentId: 'main', sessionKey: expectedKey, readConsistency: 'latest' })
-        : undefined;
-      const rows = this.sessionStore?.getSessionEntry
+      const readParams = { agentId: 'main', sessionKey: expectedKey, readConsistency: 'latest' };
+      const exactReaderAvailable = typeof this.sessionStore?.getSessionEntryAsync === 'function' || typeof this.sessionStore?.getSessionEntry === 'function';
+      const exactEntry = typeof this.sessionStore?.getSessionEntryAsync === 'function'
+        ? await this.sessionStore.getSessionEntryAsync(readParams)
+        : this.sessionStore?.getSessionEntry ? await this.sessionStore.getSessionEntry(readParams) : undefined;
+      const rows = exactReaderAvailable
         ? (exactEntry ? [{ sessionKey: expectedKey, entry: exactEntry }] : [])
         : await catalogRows();
       const matches = rows.filter((row) => responseKey(row) === expectedKey);
@@ -266,13 +272,14 @@ export class SessionAdapter {
     const replacements = this.sessionStore?.listSessionEntries ? explicitSessionReplacements(this.metadata, this.topicId) : new Set();
     for (const reference of this.references()) {
       const unavailable = unavailableReplacedSession(this.metadata, reference, catalogRows, replacements);
-      const { state } = unavailable ? { state: this.metadata.getSessionState(reference.referenceId) } : await this.resolveStableState(reference.referenceId, { catalogRows });
+      const { state, exact } = unavailable ? { state: this.metadata.getSessionState(reference.referenceId) } : await this.resolveStableState(reference.referenceId, { catalogRows });
+      const availability = unavailable ? 'replaced-unavailable' : isNativeArchived(exact?.row) ? 'native-archived' : null;
       if (typeof state.updatedAt !== 'string' || state.updatedAt.trim() === '') throw sourceError('source-recovery', 'A linked Conversation has incomplete persisted presentation state.');
       if (status !== 'all' && state.status !== status) continue;
       conversations.push({
         referenceId: reference.referenceId,
         sessionId: state.sessionId,
-        ...(unavailable ? { availability: 'replaced-unavailable' } : {}),
+        ...(availability ? { availability } : {}),
         displayName: state.displayName || (state.isPrimary ? 'Primary Conversation' : 'Conversation'),
         status: state.status,
         isPrimary: state.isPrimary === true,
@@ -328,6 +335,7 @@ export class SessionAdapter {
     const reference = this.resolveReference(input);
     const { state, exact } = await this.resolveStableState(reference.referenceId);
     if (input.nativeChat === true && state.status !== 'open') throw sourceError('read-only', 'Closed Conversations are read-only. Reopen the Conversation before opening native Chat.');
+    if (input.nativeChat === true && isNativeArchived(exact.row)) throw sourceError('read-only', 'OpenClaw has archived this Conversation. Restore it in Sessions before opening Chat.');
     return Object.freeze({ schemaVersion: 1, status: 'applied', sessionKey: exact.sessionKey, sessionId: state.sessionId, sourceReference: reference });
   }
 
@@ -341,7 +349,7 @@ export class SessionAdapter {
 
   async authoritativeRows() {
     const listing = this.sessionStore?.listSessionEntries
-      ? this.sessionStore.listSessionEntries({ agentId: 'main', readOnly: true }).map((row) => ({ sessionKey: row.sessionKey, ...(row.entry ?? {}) }))
+      ? (await this.sessionStore.listSessionEntries({ agentId: 'main', readOnly: true })).map((row) => ({ sessionKey: row.sessionKey, ...(row.entry ?? {}) }))
       : await this.request('sessions.list', {});
     return Array.isArray(listing) ? listing : listing?.sessions ?? listing?.items ?? [];
   }

@@ -1,10 +1,27 @@
 import { isCanonicalUuid } from '../sources/operation-journal.mjs';
 import { historyResultSchema } from './history-contracts.mjs';
+import { billActionResultSchema } from './bill-action-contracts.mjs';
+import { acceptedChatResultSchema, CHAT_CAPTURE_METHODS } from './chat-capture-contracts.mjs';
+import { conversationPlanResultSchema } from './conversation-plan-contracts.mjs';
 import { sourceError } from '../sources/errors.mjs';
+import { validateFilesSyncStatus } from '../sources/files-sync-status.mjs';
 import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sources/scheduler-input.mjs';
 import { parseLexicalQuery } from '../search/query.mjs';
+import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
+
+export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
+  'command-center.v1.sessions.creation.inspect': 'sessionsCreationInspect',
+  'command-center.v1.sessions.creation.reconcile': 'sessionsCreationReconcile',
+  'command-center.v1.sessions.creation.acknowledge': 'sessionsCreationAcknowledge'
+});
 
 export const READ_METHODS = Object.freeze([
+  'command-center.v1.sessions.creation.inspect',
+  'command-center.v1.chat-capture.load',
+  'command-center.v1.conversation-plans.messages',
+  'command-center.v1.conversation-plans.list',
+  'command-center.v1.bill-actions.list',
+  'command-center.v1.bill-actions.read',
   'command-center.v1.histories.list',
   'command-center.v1.histories.read',
   'command-center.v1.histories.attachment-read',
@@ -43,6 +60,16 @@ export const READ_METHODS = Object.freeze([
 ]);
 
 export const WRITE_METHODS = Object.freeze([
+  'command-center.v1.documents.attachment.action',
+  'command-center.v1.chat-capture.accept',
+  'command-center.v1.chat-capture.replay',
+  ...NOTE_PROPOSAL_METHODS,
+  'command-center.v1.conversation-plans.track',
+  'command-center.v1.conversation-plans.reconcile',
+  'command-center.v1.bill-actions.reconcile',
+  'command-center.v1.bill-actions.admit',
+  'command-center.v1.bill-actions.handle',
+  'command-center.v1.bill-actions.defer',
   'command-center.v1.migration.resume',
   'command-center.v1.reminders.create',
   'command-center.v1.topics.create',
@@ -69,6 +96,8 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.notes.rename',
   'command-center.v1.notes.move',
   'command-center.v1.sessions.create',
+  'command-center.v1.sessions.creation.reconcile',
+  'command-center.v1.sessions.creation.acknowledge',
   'command-center.v1.sessions.group',
   'command-center.v1.sessions.assign-topic',
   'command-center.v1.sessions.send',
@@ -101,7 +130,9 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.open-loops.renovation-decision-conflict',
   'command-center.v1.open-loops.renovation-decision-revise',
   'command-center.v1.briefings.set-read',
-  'command-center.v1.routines.decide'
+  'command-center.v1.routines.decide',
+  'command-center.v1.pool-log.edit', 'command-center.v1.pool-log.edit.reconcile',
+  'command-center.v1.pool-log.restock'
 ]);
 
 // The pinned host protects Cron mutations with operator.admin. These bridge
@@ -135,6 +166,14 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
 
 function parameterSchema(field, method) {
+  if (field === 'selection' && method === 'command-center.v1.documents.attachment.action') return Object.freeze({ type: 'object' });
+  if (field === 'poolLogEntry') return Object.freeze({ type: 'object' });
+  if (field === 'contentRevision') return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
+  if (field === 'poolLogEntryId' || field === 'sourceUrl') return Object.freeze({ type: 'string', minLength: 1 });
+  if (field === 'planId') return Object.freeze({ type: 'string', minLength: 1 });
+  if (NOTE_PROPOSAL_METHODS.includes(method) && NOTE_PROPOSAL_PARAMS[field]) return NOTE_PROPOSAL_PARAMS[field];
+  if (field === 'expectedUpdatedAt' || field === 'offsetMinutes') return Object.freeze({ type: 'number' });
+  if (field === 'expectedEligibilityRevision') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedRevisions') return Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ source: { enum: ['topic', 'reference'] }, id: { type: 'string', minLength: 1 }, revision: { type: ['string', 'integer'] } }), required: ['source', 'id', 'revision'] }) });
   if (field === 'expectedTopicRevision') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedSessionId') return Object.freeze({ type: 'string', minLength: 1 });
@@ -168,6 +207,26 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method.startsWith('command-center.v1.pool-log.edit')) return Object.freeze({
+    type: 'object', additionalProperties: false,
+    properties: { status: { enum: ['applied', 'not-applied'] }, action: { type: 'string' }, topicId: { type: 'string' },
+      referenceId: { type: 'string' }, path: { type: 'string' }, revision: { type: 'string' } },
+    required: ['status', 'action', 'topicId', 'referenceId', 'path']
+  });
+  if (method === 'command-center.v1.pool-log.restock') return Object.freeze({ type: 'object', additionalProperties: false, properties: { cardId: { type: 'string' } }, required: ['cardId'] });
+  if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) return Object.freeze({
+    type: 'object', additionalProperties: false,
+    properties: {
+      status: { enum: ['clear', 'blocked', 'unknown', 'applied', 'acknowledged'] },
+      topicId: { type: 'string' }, logicalOperationId: { type: 'string' },
+      referenceId: { type: 'string' }, expectedTopicRevision: { type: 'integer' }, label: { type: 'string' }
+    },
+    required: ['status', 'topicId']
+  });
+  if (CHAT_CAPTURE_METHODS.includes(method)) return acceptedChatResultSchema;
+  if (NOTE_PROPOSAL_METHODS.includes(method)) return NOTE_PROPOSAL_RESULT;
+  if (conversationPlanResultSchema(method)) return conversationPlanResultSchema(method);
+  if (billActionResultSchema(method)) return billActionResultSchema(method);
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
   if (method.startsWith('command-center.v1.open-loops.')) {
@@ -237,6 +296,7 @@ function actionResultSchema(method) {
     });
   }
   const properties = {
+    billActions: billActionResultSchema('command-center.v1.bill-actions.list'),
     schemaVersion: Object.freeze({ const: 1 }),
     status: Object.freeze({ type: 'string' }),
     name: Object.freeze({ type: 'string' }),
@@ -288,7 +348,7 @@ function actionResultSchema(method) {
     completeSnapshot: Object.freeze({ type: 'boolean' }),
     defaults: Object.freeze({ type: 'object' }),
     sessionInfo: Object.freeze({ type: 'object' }),
-    conversations: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ referenceId: { type: 'string' }, sessionId: { type: 'string' }, displayName: { type: 'string' }, status: { enum: ['open', 'closed'] }, availability: { enum: ['replaced-unavailable'] }, isPrimary: { type: 'boolean' }, wasPrimary: { type: 'boolean' }, updatedAt: { type: 'string' } }), required: ['referenceId', 'sessionId', 'displayName', 'status', 'isPrimary', 'wasPrimary', 'updatedAt'] }) }),
+    conversations: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ referenceId: { type: 'string' }, sessionId: { type: 'string' }, displayName: { type: 'string' }, status: { enum: ['open', 'closed'] }, availability: { enum: ['replaced-unavailable', 'native-archived'] }, isPrimary: { type: 'boolean' }, wasPrimary: { type: 'boolean' }, updatedAt: { type: 'string' } }), required: ['referenceId', 'sessionId', 'displayName', 'status', 'isPrimary', 'wasPrimary', 'updatedAt'] }) }),
     thinkingLevel: Object.freeze({ type: ['string', 'null'] }),
     fastMode: Object.freeze({ type: ['boolean', 'null'] }),
     toolOverrides: Object.freeze({ type: ['object', 'null'] }),
@@ -390,7 +450,7 @@ function actionResultSchema(method) {
     : method.endsWith('activity.get')
     ? ['schemaVersion', 'record']
     : method.endsWith('dashboard.get')
-    ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings']
+    ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings', 'billActions']
     : method.endsWith('analysis.read')
     ? ['status', 'analysisId', 'observedRevision']
     : ['schemaVersion', 'status', 'requestId', 'logicalOperationId', 'value', 'note', 'sourceReference', 'job', 'results', 'activity', 'episode', 'attempt', 'navigation', 'approval'];
@@ -406,6 +466,19 @@ function actionResultSchema(method) {
   });
 }
 const required = Object.freeze({
+  'command-center.v1.chat-capture.accept': ['input'],
+  'command-center.v1.chat-capture.load': ['planId'],
+  'command-center.v1.chat-capture.replay': ['planId'],
+  'command-center.v1.conversation-plans.messages': ['topicId', 'referenceId'],
+  'command-center.v1.conversation-plans.list': [],
+  'command-center.v1.conversation-plans.track': ['input', 'logicalOperationId'],
+  'command-center.v1.conversation-plans.reconcile': ['input', 'logicalOperationId'],
+  'command-center.v1.bill-actions.list': [],
+  'command-center.v1.bill-actions.read': [],
+  'command-center.v1.bill-actions.reconcile': ['loopId', 'logicalOperationId'],
+  'command-center.v1.bill-actions.admit': ['loopId', 'tenantId', 'boardId'],
+  'command-center.v1.bill-actions.handle': ['loopId', 'expectedUpdatedAt'],
+  'command-center.v1.bill-actions.defer': ['loopId', 'expectedEligibilityRevision', 'reviewAt', 'timeZone', 'offsetMinutes'],
   'command-center.v1.histories.list': [],
   'command-center.v1.histories.read': ['historyId'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset'],
@@ -452,6 +525,10 @@ const required = Object.freeze({
   'command-center.v1.sessions.group': ['topicId', 'referenceId', 'expectedSessionId', 'expectedLifecycleRevision', 'expectedTopicRevision', 'name'],
   'command-center.v1.sessions.assign-topic': ['topicId', 'sessionKey', 'expectedSessionId', 'expectedSessionRevision', 'expectedMembership', 'expectedTopicRevision'],
   'command-center.v1.sessions.create': ['topicId'],
+  'command-center.v1.documents.attachment.action': ['action', 'topicId', 'sessionKey', 'sessionId', 'offset', 'selection', 'subfolder'],
+  'command-center.v1.sessions.creation.inspect': ['topicId'],
+  'command-center.v1.sessions.creation.reconcile': ['topicId'],
+  'command-center.v1.sessions.creation.acknowledge': ['topicId', 'referenceId'],
   'command-center.v1.sessions.send': ['topicId', 'referenceId', 'message'],
   'command-center.v1.sessions.close': ['topicId', 'referenceId'],
   'command-center.v1.sessions.reopen': ['topicId', 'referenceId'],
@@ -478,6 +555,9 @@ const required = Object.freeze({
   'command-center.v1.dashboard.get': ['activityOffset', 'activityLimit'],
   'command-center.v1.briefings.set-read': ['editionId', 'read'],
   'command-center.v1.routines.decide': ['routineId', 'occurrenceDate', 'expectedRevision', 'action'],
+  'command-center.v1.pool-log.edit': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
+  'command-center.v1.pool-log.edit.reconcile': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
+  'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
   'command-center.v1.open-loops.list': [],
   'command-center.v1.open-loops.get': ['loopId'],
   'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title', 'logicalOperationId'],
@@ -499,6 +579,19 @@ const required = Object.freeze({
   'command-center.v1.open-loops.renovation-decision-revise': ['loopId', 'expectedRevision', 'chosenOption', 'rationale', 'decidedAt']
 });
 const fields = Object.freeze({
+  'command-center.v1.chat-capture.accept': ['input'],
+  'command-center.v1.chat-capture.load': ['planId'],
+  'command-center.v1.chat-capture.replay': ['planId'],
+  'command-center.v1.conversation-plans.messages': ['topicId', 'referenceId'],
+  'command-center.v1.conversation-plans.list': ['topicId'],
+  'command-center.v1.conversation-plans.track': ['input', 'logicalOperationId'],
+  'command-center.v1.conversation-plans.reconcile': ['input', 'logicalOperationId'],
+  'command-center.v1.bill-actions.list': ['topicId', 'offset', 'limit'],
+  'command-center.v1.bill-actions.read': ['loopId', 'notificationRecord'],
+  'command-center.v1.bill-actions.reconcile': ['loopId', 'logicalOperationId'],
+  'command-center.v1.bill-actions.admit': ['loopId', 'tenantId', 'boardId', 'previewDigest'],
+  'command-center.v1.bill-actions.handle': ['loopId', 'expectedUpdatedAt'],
+  'command-center.v1.bill-actions.defer': ['loopId', 'expectedEligibilityRevision', 'reviewAt', 'timeZone', 'offsetMinutes'],
   'command-center.v1.histories.list': ['topicId'],
   'command-center.v1.histories.read': ['historyId', 'offset', 'limit'],
   'command-center.v1.histories.attachment-read': ['historyId', 'messageId', 'attachmentId', 'offset', 'observedRevision'],
@@ -547,6 +640,9 @@ const fields = Object.freeze({
   'command-center.v1.sessions.group': ['topicId', 'referenceId', 'expectedSessionId', 'expectedLifecycleRevision', 'expectedTopicRevision', 'name'],
   'command-center.v1.sessions.assign-topic': ['topicId', 'sessionKey', 'expectedSessionId', 'expectedSessionRevision', 'expectedMembership', 'expectedTopicRevision'],
   'command-center.v1.sessions.create': ['topicId', 'label', 'isPrimary', 'expectedRevision', 'logicalOperationId', 'authoritativeSession'],
+  'command-center.v1.sessions.creation.inspect': ['topicId'],
+  'command-center.v1.sessions.creation.reconcile': ['topicId'],
+  'command-center.v1.sessions.creation.acknowledge': ['topicId', 'referenceId'],
   'command-center.v1.sessions.send': ['topicId', 'referenceId', 'message', 'logicalOperationId'],
   'command-center.v1.sessions.close': ['topicId', 'referenceId', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
   'command-center.v1.sessions.reopen': ['topicId', 'referenceId', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
@@ -574,6 +670,9 @@ const fields = Object.freeze({
   'command-center.v1.dashboard.get': ['activityOffset', 'activityLimit'],
   'command-center.v1.briefings.set-read': ['editionId', 'read'],
   'command-center.v1.routines.decide': ['routineId', 'occurrenceDate', 'expectedRevision', 'action', 'until'],
+  'command-center.v1.pool-log.edit': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
+  'command-center.v1.pool-log.edit.reconcile': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
+  'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
   'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor'],
   'command-center.v1.open-loops.get': ['loopId'],
   'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title'],
@@ -596,14 +695,15 @@ const fields = Object.freeze({
 });
 
 export const BRIDGE_CONTRACTS = Object.freeze(Object.fromEntries([...READ_METHODS, ...WRITE_METHODS].map((method) => {
-  const contractFields = [...common, ...(fields[method] ?? []), ...(WRITE_METHODS.includes(method) ? ['logicalOperationId'] : [])];
+  const operationIdRequired = WRITE_METHODS.includes(method) && method !== 'command-center.v1.documents.attachment.action';
+  const contractFields = [...common, ...(NOTE_PROPOSAL_METHODS.includes(method) ? proposalFields(method) : fields[method] ?? []), ...(WRITE_METHODS.includes(method) ? ['logicalOperationId'] : [])];
   const properties = Object.freeze(Object.fromEntries(
     contractFields.map((key) => [key, parameterSchema(key, method)])
   ));
   return [method, Object.freeze({
     method,
     version: 1,
-    scope: READ_METHODS.includes(method) ? 'operator.read' : ADMIN_METHODS.includes(method) ? 'operator.admin' : 'operator.write',
+    scope: CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method) ? 'operator.write' : READ_METHODS.includes(method) ? 'operator.read' : ADMIN_METHODS.includes(method) ? 'operator.admin' : 'operator.write',
     closed: true,
     fields: Object.freeze(contractFields),
     paramsSchema: Object.freeze({
@@ -612,8 +712,8 @@ export const BRIDGE_CONTRACTS = Object.freeze(Object.fromEntries([...READ_METHOD
       properties,
       required: Object.freeze([
         'schemaVersion',
-        ...(required[method] ?? []),
-        ...(WRITE_METHODS.includes(method) ? ['logicalOperationId'] : [])
+        ...(NOTE_PROPOSAL_METHODS.includes(method) ? proposalFields(method).filter(key => key !== 'panel') : required[method] ?? []),
+        ...(operationIdRequired ? ['logicalOperationId'] : [])
       ])
     }),
     resultSchema: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: Object.freeze({ const: 1 }), status: Object.freeze({ type: 'string' }), requestId: Object.freeze({ type: ['string', 'null'] }), logicalOperationId: Object.freeze({ type: ['string', 'null'] }), result: actionResultSchema(method) }), required: Object.freeze(['schemaVersion', 'status', 'requestId', 'logicalOperationId', 'result']) })
@@ -626,6 +726,10 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw sourceError('invalid-request', 'Bridge request params must be an object.');
   for (const key of Object.keys(params)) if (!contract.fields.includes(key)) throw sourceError('invalid-request', `Unsupported bridge request field: ${key}`);
   if (params.schemaVersion !== 1) throw sourceError('unsupported-version', 'Bridge request schemaVersion must be 1.');
+  if (method === 'command-center.v1.bill-actions.read' &&
+      (params.loopId === undefined) === (params.notificationRecord === undefined)) {
+    throw sourceError('invalid-request', 'Bill read requires one exact loop or private alert record.');
+  }
   if (method === 'command-center.v1.search.query') parseLexicalQuery(params.query);
   for (const [key, schema] of Object.entries(contract.paramsSchema.properties)) {
     if (params[key] === undefined) continue;
@@ -663,12 +767,12 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     }
   }
   if (method === 'command-center.v1.sessions.create' && params.authoritativeSession === undefined && !Number.isInteger(params.expectedRevision)) throw sourceError('invalid-request', 'Native Conversation creation requires the original Topic revision.');
-  const requiresPath = method.startsWith('command-center.v1.notes.') && !method.endsWith('.browse');
+  const requiresPath = method.startsWith('command-center.v1.notes.') && !method.endsWith('.browse') && !NOTE_PROPOSAL_METHODS.includes(method);
   if (requiresPath && !(typeof params.path === 'string' || typeof params.notePath === 'string' || typeof params.sourcePath === 'string')) throw sourceError('invalid-request', 'Bridge Note request requires a path.');
   if (['notes.create', 'notes.edit'].some((suffix) => method.endsWith(suffix)) && !(typeof params.text === 'string' || typeof params.content === 'string')) throw sourceError('invalid-request', 'Bridge Note request requires Markdown text.');
   if (method.endsWith('notes.rename') && !(typeof params.newPath === 'string' || typeof params.destinationPath === 'string')) throw sourceError('invalid-request', 'Bridge rename requires a destination path.');
   if (method.endsWith('notes.move') && !(typeof params.newPath === 'string' || typeof params.destinationPath === 'string')) throw sourceError('invalid-request', 'Bridge move requires a destination path.');
-  if (method.includes('.sessions.') && !method.endsWith('.create') && !method.endsWith('.browse') && !method.endsWith('.topic-context') && !method.endsWith('.group-preview') && !method.endsWith('.assign-topic') && !(typeof params.referenceId === 'string' || typeof params.sessionReferenceId === 'string')) throw sourceError('invalid-request', 'Bridge Session request requires an exact Source Reference.');
+  if (method.includes('.sessions.') && !Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method) && !method.endsWith('.create') && !method.endsWith('.browse') && !method.endsWith('.topic-context') && !method.endsWith('.group-preview') && !method.endsWith('.assign-topic') && !(typeof params.referenceId === 'string' || typeof params.sessionReferenceId === 'string')) throw sourceError('invalid-request', 'Bridge Session request requires an exact Source Reference.');
   if (method.endsWith('.metadata.read') && params.referenceId !== undefined && typeof params.topicId !== 'string') throw sourceError('invalid-request', 'Bridge metadata Source Reference reads require topicId ownership.');
   if ((method.includes('.reminders.') && !method.endsWith('.list') && !method.endsWith('.create')) || (method.includes('.schedules.') && !method.endsWith('.list') && !method.endsWith('.create'))) {
     if (!(typeof params.referenceId === 'string' || typeof params.scheduleReferenceId === 'string')) throw sourceError('invalid-request', 'Bridge scheduler request requires an exact Source Reference.');
@@ -713,7 +817,7 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     if ((params.action === 'set-priority') !== (params.importance !== undefined)) throw sourceError('invalid-request', 'Only set-priority requires importance.');
   }
   if (method.endsWith('.routines.decide') && (params.action === 'defer') !== (params.until !== undefined)) throw sourceError('invalid-request', 'Only a deferred routine occurrence requires until.');
-  if (mutation && !isCanonicalUuid(params.logicalOperationId)) throw sourceError('invalid-request', 'Mutations require a canonical logicalOperationId.');
+  if (mutation && method !== 'command-center.v1.documents.attachment.action' && !isCanonicalUuid(params.logicalOperationId)) throw sourceError('invalid-request', 'Mutations require a canonical logicalOperationId.');
   return contract;
 }
 
@@ -795,11 +899,15 @@ function sanitizeRecovery(value) {
   return result;
 }
 
-function sanitizeTopic(value) {
+function sanitizeTopic(value, includeSyncStatus = false) {
   const result = copyClosed(value, ['topicId', 'name', 'revision', 'paraCategory', 'lifecycle', 'health', 'usable', 'noteFolderReferenceId', 'provisioningOperationId', 'recovery', 'sourceReferences', 'locators', 'activatedAt', 'createdAt', 'updatedAt'], 'Topic');
   if (Array.isArray(result.recovery)) result.recovery = result.recovery.map(sanitizeRecovery);
   if (Array.isArray(result.sourceReferences)) result.sourceReferences = result.sourceReferences.map(sanitizeTopicSourceReference);
   if (Array.isArray(result.locators)) result.locators = result.locators.map(sanitizeTopicLocator);
+  if (includeSyncStatus) {
+    const syncStatus = validateFilesSyncStatus(value.filesSyncStatus, { allowUnknown: true });
+    if (syncStatus) result.filesSyncStatus = syncStatus;
+  }
   return result;
 }
 
@@ -869,7 +977,7 @@ export function sanitizeBridgeResult(method, result) {
   const contract = BRIDGE_CONTRACTS[method];
   if (!contract) throw sourceError('invalid-request', 'Unsupported Command Center bridge method.');
   const sanitized = sanitize(result, contract.resultSchema.properties.result, 'Bridge result');
-  if (sanitized?.topic !== undefined) sanitized.topic = sanitizeTopic(sanitized.topic);
+  if (sanitized?.topic !== undefined) sanitized.topic = sanitizeTopic(sanitized.topic, method === 'command-center.v1.topics.get');
   if (sanitized?.activeGroups !== undefined) sanitized.activeGroups = sanitizeGroups(sanitized.activeGroups);
   for (const key of ['provisioning', 'archived', 'retired']) if (Array.isArray(sanitized?.[key])) sanitized[key] = sanitized[key].map(sanitizeTopic);
   if (Array.isArray(sanitized?.recovery)) sanitized.recovery = sanitized.recovery.map(sanitizeTopic);

@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { registerEntityHistoryBridge } from '../src/bridge/entity-history.mjs';
+import { createEntityHistoryOwner } from '../src/sources/entity-history-owner.mjs';
+import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { createAttentionService } from '../src/attention/service.mjs';
+import { createEntityReviewRequests } from '../src/sources/entity-review-requests.mjs';
+import { planCommitmentCapture } from '../src/open-loops/commitment-capture.mjs';
+import { recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
+
+const digest = content => createHash('sha256').update(content).digest('hex');
+
+test('reviewed merges and separations preserve separate claims and their protected lineage from one original', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-fictional-claim-review-'));
+  const metadata = openCommandCenterMetadataService({ stateDir: join(root, 'state'), capabilities: { notes: true } });
+  const attention = createAttentionService({ metadata });
+  t.after(async () => { attention.close(); metadata.close(); await rm(root, { recursive: true, force: true }); });
+  const original = 'Fictional first office\nFictional second office\nFictional corrected number\nFictional contact preference\nFictional other number\nFictional later preference';
+  const scope = { kind: 'person', agentId: 'main', vaultId: 'fictional-vault' };
+  const people = ['fictional-cedar-one', 'fictional-cedar-two'].map(recordId => ({ ...scope, recordId }));
+  const evidence = { topicId: 'fictional-office', sourceKind: 'note', referenceId: 'fictional-paper', path: 'contacts.md',
+    kind: 'note', recordId: 'fictional-contact-record', recordHash: digest('fictional-contact-record'), evidenceSha256: digest(original) };
+  const claim = { kind: 'assertion', lineageId: 'office', field: 'phone', slot: 'office', purpose: null, from: '2026-01-01', until: null };
+  function bind(id, line, fields) {
+    return { ...evidence, id, date: '2026-01-01', label: id, startLine: line, endLine: line, claim: { ...claim, ...fields } };
+  }
+  const contacts = [
+    bind('first office', 1, { value: '555-0101' }),
+    bind('second office', 2, { value: '555-0102' }),
+    bind('scoped correction', 3, { kind: 'correction', targetLineageId: 'office', lineageId: 'corrected', purpose: 'billing', value: '555-0103' }),
+    bind('scoped preference', 4, { kind: 'preference', targetLineageId: 'corrected', lineageId: 'preferred', purpose: 'billing' }),
+    { ...bind('later contact', 5, { lineageId: 'later', slot: 'service', value: '555-0105' }), aliases: ['Fictional original alias'] },
+    bind('later preference', 6, { kind: 'preference', targetLineageId: 'later', lineageId: 'later-preferred',
+      slot: 'service', purpose: 'billing' })
+  ];
+  const catalogue = extra => JSON.stringify({ schemaVersion: 1, entries: people.map((entity, index) => ({
+    entity, label: 'Fictional Cedar', claimPurpose: 'billing',
+    bindings: index === 0 ? [contacts[0], ...contacts.slice(2, extra ? undefined : 4)] : [contacts[1]],
+    relatedWork: []
+  })) });
+  await writeFile(join(root, 'entity-history.json'), catalogue(false));
+  let sourceCurrent = true;
+  let topicCurrent = true;
+  let emailNoteCurrent = true;
+  let onKnowledgeCurrent;
+  const runtime = {
+    principalId: 'fixture-operator', assertCurrent() {}, async assertKnowledgeCurrent() { onKnowledgeCurrent?.(); },
+    async readKnowledge({ agentId, vaultId, recordId }) {
+      return { agentId, vaultId, record: recordId === evidence.recordId
+        ? { id: recordId, hash: evidence.recordHash, about: people.map(person => person.recordId) }
+        : { id: recordId, type: 'person', revision: 1, hash: digest(recordId), title: 'Fictional Cedar' },
+      evidence: contacts.map(item => ({ sha256: item.evidenceSha256, start_line: item.startLine, end_line: item.endLine })) };
+    }
+  };
+  const makeOwner = extra => createEntityHistoryOwner({ metadata, config: { root, expectedSha256: digest(catalogue(extra)) },
+    assertReviewTopic(topicId) {
+      assert.equal(topicId, 'fictional-retained-topic');
+      if (!topicCurrent) throw Object.assign(new Error('Fictional revoked Topic'), { code: 'source-recovery' });
+    },
+    async prepareOriginal(item) {
+      return { note: { text: original, revision: item.observedRevision }, close() {}, assertCurrent() {
+        if (!sourceCurrent || item.referenceId === 'fictional-retained-email' && !emailNoteCurrent) {
+          throw Object.assign(new Error('Fictional revoked proof'), { code: 'source-recovery' });
+        }
+      } };
+    }
+  });
+  let owner = makeOwner(false);
+  const makeReview = () => createEntityReviewRequests({ metadata, attention,
+    prepareReview: owner.prepareReviewPlan, prepareAllocation: owner.prepareReviewAllocation });
+  let review = makeReview();
+  const [first, second] = await Promise.all(people.map(({ recordId, ...entity }) => owner.confirmIdentity({
+    schemaVersion: 1, action: 'establish', logicalOperationId: 'establish-' + recordId,
+    knowledge: { ...entity, recordId, revision: 1, hash: digest(recordId) }
+  }, runtime)));
+  const member = ({ entityId, entityRevision }, topologyRevision) => ({ entityId, entityRevision, topologyRevision });
+  const merge = { schemaVersion: 1, action: 'preview-merge', survivor: member(second, 0), absorbed: member(first, 0) };
+  async function preview(selection) {
+    const proof = await owner.prepareReviewPlan(selection, runtime);
+    try { return proof.plan; } finally { proof.close(); }
+  }
+  async function request(plan, logicalOperationId) {
+    return review.request({ schemaVersion: 1, action: 'request-review', logicalOperationId,
+      selection: plan.selection, planDigest: plan.planDigest, expectedRequestId: null, expectedRequestRevision: null }, runtime);
+  }
+  const approval = (receipt, logicalOperationId) => ({ schemaVersion: 1, action: 'answer-review', logicalOperationId, decision: 'approve',
+    requestId: receipt.requestId, expectedRevision: receipt.requestRevision, planDigest: receipt.planDigest });
+  const at = '2026-01-01T00:00:00Z';
+  const subject = { kind: 'person', id: first.entityId };
+  const source = { schemaVersion: 1, sourceKind: 'email', sourceExternalId: 'fictional-mail', sourceVersion: 'mail-v1' };
+  const note = { topicId: 'fictional-retained-topic', sourceReferenceId: 'fictional-retained-email',
+    sourcePath: 'Fictional.md', sourceReferenceVersion: 'note-v1' };
+  const obligation = { obligationId: 'fictional-reply', title: 'Send fictional confirmation', provenance: 'explicit' };
+  metadata.createTopic({ topicId: note.topicId, name: 'Fictional evidence', paraCategory: 'area', lifecycle: 'active' });
+  metadata.createSourceReference({ version: 1, referenceId: 'fictional-retained-folder', topicId: note.topicId,
+    sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/fictional' });
+  metadata.createSourceReference({ version: 1, referenceId: note.sourceReferenceId, topicId: note.topicId,
+    sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Fictional.md', observedRevision: note.sourceReferenceVersion });
+  recordIntakeSourcePlan(metadata, { ...source, processorVersion: 'fixture-v1', checkpoint: 'fixture-page',
+    observedAt: at, retainedNoteRevision: note.sourceReferenceVersion,
+    acceptedExtraction: { schemaVersion: 1, proposedTopic: 'Fictional evidence', notePath: note.sourcePath,
+      knowledgeMarkdown: 'Fictional retained email', obligations: [{ ...obligation, classification: 'obligation' }] },
+    outcomes: [{ outcomeId: 'retained', kind: 'information' }, { outcomeId: obligation.obligationId, kind: 'obligation' }] });
+  recordIntakeOutcome(metadata, { ...source, ...note, outcomeId: 'retained', kind: 'information', status: 'quiet',
+    summary: 'Fictional note', recordedAt: at });
+  const captureId = '00000000-0000-4000-8000-000000006431';
+  const capture = planCommitmentCapture({ ...source, ...note, ...obligation, logicalOperationId: captureId, occurredAt: at, observedAt: at });
+  const { loop } = metadata.applyOpenLoopChange({ schemaVersion: 1, logicalOperationId: captureId, operationKind: 'commitment.capture.v1',
+    intent: capture.value, expectedRevision: 0, observation: capture.observation, loop: capture.loop,
+    evidenceRoles: { [capture.observation.observationId]: 'origin' }, updatedAt: at });
+  recordIntakeOutcome(metadata, { ...source, outcomeId: obligation.obligationId, kind: 'obligation', status: 'applied',
+    summary: obligation.title, loopId: loop.loopId, recordedAt: at });
+  const decisionInput = { schemaVersion: 1, logicalOperationId: 'fictional-local-decision', expectedRevision: 0,
+    decision: { schemaVersion: 1, decisionId: 'fictional-local-decision', status: 'confirmed', decidedAt: at,
+      actorId: 'fixture-operator', subject, chosenOption: 'Fictional selection',
+      topicId: note.topicId, sourceObservationIds: [capture.observation.observationId] } };
+  const remembered = metadata.recordDecisionMemory(decisionInput);
+  const targetObservationId = remembered.observation.observationId;
+  const correctionInput = { schemaVersion: 1, logicalOperationId: 'fictional-local-entity-correction',
+    correction: { schemaVersion: 1, correctionId: 'fictional-local-entity-correction', targetObservationId,
+      targetEntity: subject, action: 'replace', replacementEntity: { kind: 'person', id: second.entityId },
+      actorId: 'fixture-operator', rationale: 'The other fictional person made the decision.', correctedAt: at } };
+  const correction = metadata.recordEntityCorrection(correctionInput);
+  topicCurrent = false;
+  await assert.rejects(preview(merge), { code: 'source-recovery' });
+  topicCurrent = true;
+  const mergePlan = await preview(merge);
+  assert.deepEqual(mergePlan.effects.map(effect => effect.target.role).sort(), ['assertion', 'assertion', 'correction', 'preference']);
+  assert.equal(mergePlan.protectedDecisionIds.length, 3);
+  assert.equal(new Set(mergePlan.effects.map(effect => effect.target.id)).size, 4);
+  const requestMerge = await request(mergePlan, 'request-merge');
+  const approveMerge = approval(requestMerge, 'approve-merge');
+  onKnowledgeCurrent = () => { emailNoteCurrent = false; };
+  await assert.rejects(review.answer(approveMerge, runtime), { code: 'source-recovery' });
+  onKnowledgeCurrent = undefined;
+  assert.equal(review.reconcile(approveMerge, runtime), null);
+  emailNoteCurrent = true;
+  const merged = await review.answer(approveMerge, runtime);
+  const email = { schemaVersion: 1, sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion, outcomeId: 'retained', noteRevision: note.sourceReferenceVersion };
+  const sender = await owner.confirmIdentity({ ...email, action: 'email-sender', logicalOperationId: 'fixture-late-email',
+    entityId: first.entityId, entityRevision: 1, expectedRevision: null }, runtime);
+  assert.equal(sender.associationRevision, 1);
+  const mergedHistory = await owner.read({ entityId: second.entityId }, runtime);
+  assert.deepEqual(mergedHistory.claims.current.map(item => [item.value, item.preferred]).sort(), [['555-0102', false], ['555-0103', true]]);
+  assert.deepEqual((await owner.read({ entityId: first.entityId }, runtime)).claims, mergedHistory.claims);
+  assert.equal((await owner.read({ entityId: second.entityId, originalId: 'first office' }, runtime)).text, 'Fictional first office');
+  await writeFile(join(root, 'entity-history.json'), catalogue(true));
+  owner = makeOwner(true);
+  review = makeReview();
+  const separation = { ...merge, action: 'preview-separation', survivor: member(second, 1), absorbed: member(first, 1),
+    mergeId: merged.mergeId, mergeRevision: merged.mergeRevision };
+  const previousSeparation = await preview(separation);
+  const laterCorrection = metadata.recordEntityCorrection({ ...correctionInput, logicalOperationId: 'fictional-later-rejection',
+    correction: { ...correctionInput.correction, correctionId: 'fictional-later-rejection', action: 'reject',
+      replacementEntity: undefined, correctedAt: '2026-01-02T00:00:00Z' } });
+  await assert.rejects(request(previousSeparation, 'request-stale-separation'), { code: 'conflict' });
+  const separationPlan = await preview(separation);
+  assert.equal(separationPlan.protectedDecisionIds.length, previousSeparation.protectedDecisionIds.length + 1);
+  assert.equal(separationPlan.effects.filter(effect => effect.status === 'allocated').length, 4);
+  assert.equal(separationPlan.effects.filter(effect => effect.status === 'unresolved').length, 3);
+  assert(mergePlan.protectedDecisionIds.every(id => separationPlan.protectedDecisionIds.includes(id)));
+  const separated = await review.answer(approval(await request(separationPlan, 'request-separation'), 'approve-separation'), runtime);
+  assert.deepEqual((await owner.read({ entityId: first.entityId }, runtime)).claims.current.map(item => item.value), ['555-0103']);
+  assert.deepEqual((await owner.read({ entityId: second.entityId }, runtime)).claims.current.map(item => item.value), ['555-0102']);
+  assert.deepEqual(metadata.getOpenLoopObservation(targetObservationId), remembered.observation);
+  assert.deepEqual(metadata.getDecisionMemory('fictional-local-decision').currentRecord, remembered.observation);
+  assert.deepEqual(metadata.resolveEntityRefs(targetObservationId), laterCorrection.resolution);
+  const replay = metadata.recordEntityCorrection(correctionInput);
+  assert.equal(replay.disposition, 'duplicate');
+  assert.deepEqual(replay.observation, correction.observation);
+  assert.deepEqual(replay.resolution, laterCorrection.resolution);
+  emailNoteCurrent = false;
+  await assert.rejects(review.readAllocation(separated.allocationIds[0], runtime), { code: 'source-recovery' });
+  emailNoteCurrent = true;
+  assert.deepEqual(metadata.getOpenLoop(loop.loopId), loop);
+  const allocations = await Promise.all(separated.allocationIds.map(id => review.readAllocation(id, runtime)));
+  const laterClaim = allocations.find(item => item.effect.target.role === 'assertion');
+  const preference = allocations.find(item => item.effect.target.role === 'preference');
+  const senderPlacement = allocations.find(item => item.effect.target.role === 'sender');
+  const currentCard = await review.readAllocation(senderPlacement.allocationId, runtime, true);
+  assert.deepEqual(currentCard.context.commitments, [{ loopId: loop.loopId, title: loop.title, state: loop.state }]);
+  const resolvedEvidence = { ...loop, revision: 2, state: 'resolved' };
+  metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'resolve-fixture-reply', expectedRevision: 1, loop: resolvedEvidence });
+  assert.equal((await review.readAllocation(senderPlacement.allocationId, runtime, true)).context.commitments, undefined);
+  const allocate = (item, destination, logicalOperationId) => ({ schemaVersion: 1, action: 'answer-allocation', logicalOperationId,
+    requestId: item.requestId, expectedRequestRevision: item.requestRevision, target: item.effect.target,
+    allocationId: item.allocationId, expectedAllocationRevision: item.allocationRevision, decision: 'allocate', entityId: destination });
+  const senderIntent = allocate(senderPlacement, second.entityId, 'place-late-email');
+  const savedSender = await review.answerAllocation(senderIntent, runtime);
+  assert.equal(savedSender.entityId, second.entityId);
+  assert.deepEqual(await review.answerAllocation(senderIntent, runtime), savedSender);
+  assert.deepEqual(metadata.getOpenLoop(loop.loopId), resolvedEvidence);
+  const preferenceIntent = allocate(preference, second.entityId, 'place-later-preference');
+  await assert.rejects(review.answerAllocation(preferenceIntent, runtime), { code: 'conflict' });
+  const claimIntent = allocate(laterClaim, second.entityId, 'place-later-contact');
+  const placed = await review.answerAllocation(claimIntent, runtime);
+  assert.equal(review.reconcileAllocation(claimIntent, runtime).entityId, second.entityId);
+  await assert.rejects(review.answerAllocation(allocate(preference, first.entityId, 'place-preference-apart'), runtime), { code: 'conflict' });
+  await review.answerAllocation(preferenceIntent, runtime);
+  assert.deepEqual(await review.answerAllocation(claimIntent, runtime), placed);
+  const updated = await owner.read({ entityId: second.entityId }, runtime);
+  assert.deepEqual(updated.claims.current.map(item => [item.value, item.preferred]).sort(), [['555-0102', false], ['555-0105', true]]);
+  assert.deepEqual(updated.identityDetails.aliases, []);
+  assert.equal((await owner.read({ entityId: second.entityId, originalId: 'later contact' }, runtime)).text, 'Fictional other number');
+  assert.deepEqual((await owner.read({ entityId: first.entityId }, runtime)).claims.current.map(item => item.value), ['555-0103']);
+  assert(!((await owner.read({ entityId: first.entityId }, runtime)).rows.some(row => row.id === 'later contact')));
+  sourceCurrent = false;
+  await assert.rejects(owner.read({ entityId: second.entityId, originalId: 'later contact' }, runtime), { code: 'not-found' });
+  assert.deepEqual(review.reconcileAllocation(claimIntent, runtime), placed);
+});
+
+test('configured catalog and gateway reader recheck exact evidence and independent work', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-entity-bridge-'));
+  const topicId = 'fictional-topic';
+  const text = 'Fictional proof';
+  const entity = { kind: 'company', agentId: 'main', vaultId: 'vault', recordId: 'company' };
+  const binding = { id: 'binding', topicId, referenceId: 'note-ref', path: 'proof.md', kind: 'quote',
+    date: '2026-01-01', label: 'Fictional quote', recordId: 'claim', recordHash: digest('claim'),
+    evidenceSha256: digest(text), startLine: 1, endLine: 1 };
+  const bytes = JSON.stringify({ schemaVersion: 1, entries: [{ entity, label: 'Fictional company', bindings: [binding],
+    relatedWork: [{ bindingId: 'binding', loopId: 'work-a', stableSubjectId: 'exact-a' },
+      { bindingId: 'binding', loopId: 'work-b', stableSubjectId: 'exact-b' }] }] });
+  const file = join(root, 'entity-history.json');
+  const refs = new Map([
+    ['work-a', { loopId: 'work-a', stableSubjectId: 'exact-a', title: 'Waiting for quote', state: 'waiting', topicId }],
+    ['work-b', { loopId: 'work-b', stableSubjectId: 'exact-b', title: 'Foreign Topic work', state: 'waiting', topicId: 'other' }]
+  ]);
+  await writeFile(file, bytes);
+  const owner = createEntityHistoryOwner({
+    config: { root, expectedSha256: digest(bytes) }, getOpenLoop: id => refs.get(id),
+    prepareOriginal: async source => {
+      assert.deepEqual(source, { topicId, referenceId: 'note-ref', path: 'proof.md', observedRevision: 'sha256:' + digest(text) });
+      return { note: { text }, assertCurrent() {}, close() {} };
+    }
+  });
+  const methods = new Map();
+  const client = { connId: 'fixture', connect: { role: 'operator', scopes: ['operator.read'] } };
+  let authority = true;
+  let revokeOnRecord = false;
+  let changeSnapshotOnRecord = false;
+  let version = 'version-1';
+  let lifecycle = 'active';
+  let relatedToEntity = true;
+  const nativeCalls = [];
+  registerEntityHistoryBridge({ registerGatewayMethod(method, handler, options) {
+    assert.deepEqual(options, { scope: 'operator.read', gatewayMethodDispatchMethods: method.endsWith('entity-history.read')
+      ? ['plugins.sessionAction', 'workboard.cards.list'] : ['plugins.sessionAction'] });
+    methods.set(method, handler);
+  } }, { entityHistoryList: owner.list, entityHistoryRead: owner.read }, async (method, params) => {
+    assert.equal(method, 'plugins.sessionAction');
+    assert.equal(params.agentId, 'main');
+    nativeCalls.push(params.actionId);
+    if (params.actionId === 'status') return { ok: true, result: { vault: 'vault', agent: 'main', scope: 'private', store: 'ready', snapshot: version } };
+    if (params.actionId === 'evidence_read') return { ok: true, result: { text, range: { startLine: 1, endLine: 1 } } };
+    assert.equal(params.actionId, 'record');
+    if (params.payload.id === entity.recordId) return { ok: true, result: { record: { id: entity.recordId, type: 'company', lifecycle } } };
+    if (revokeOnRecord) authority = false;
+    if (changeSnapshotOnRecord) version = 'version-2';
+    return { ok: true, result: { record: { id: 'claim', hash: binding.recordHash, about: [{ id: relatedToEntity ? entity.recordId : 'different-company' }] }, evidence: [{ path: 'retained/fixture', sha256: digest(text), start_line: 1, end_line: 1 }] } };
+  });
+  const call = async (method, params) => {
+    let reply;
+    await methods.get('command-center.v1.entity-history.' + method)({ client, context: {}, req: { id: 'fixture' },
+      params: { schemaVersion: 1, ...params }, hasCurrentClientAuthority: () => authority,
+      respond: (ok, result, error) => { reply = ok ? result : error; } });
+    return reply;
+  };
+  try {
+    assert.deepEqual((await call('list')).result.entities, [{ entity, label: 'Fictional company' }]);
+    const page = (await call('read', { entity })).result;
+    assert.deepEqual(page.rows.map(row => row.id), ['binding']);
+    assert.deepEqual(page.relatedWork.map(({ loopId, state }) => [loopId, state]), [['work-a', 'waiting']]);
+    refs.get('work-a').state = 'resolved';
+    assert.equal((await call('read', { entity })).result.relatedWork[0].state, 'resolved');
+    assert.equal((await call('read', { entity, originalId: 'binding' })).result.text, text);
+    assert.equal((await call('read', { entity, workId: 'work-a' })).result.work.state, 'resolved');
+    assert.equal((await call('read', { entity, workId: 'work-b' })).code, 'not-found');
+    assert.deepEqual(nativeCalls.slice(0, 4), ['status', 'record', 'record', 'status']);
+    assert.equal((await call('read', { entity, topicId })).code, 'invalid-request');
+    assert.equal((await call('read', { entity, filter: { kind: 'quote', since: '2026-01-01', until: '2026-01-01' } })).result.rows.length, 1);
+    assert.equal((await call('read', { entity, filter: { kind: 'invoice' } })).result.rows.length, 0);
+    assert.equal((await call('read', { entity, filter: { since: '2026-02-31' } })).code, 'invalid-request');
+    for (const state of ['superseded', 'withdrawn', 'merged']) {
+      lifecycle = state;
+      assert.deepEqual((await call('list')).result.entities, []);
+      assert.equal((await call('read', { entity, originalId: 'binding' })).code, 'not-found');
+    }
+    lifecycle = undefined;
+    assert.equal((await call('list')).result.entities.length, 1);
+    relatedToEntity = false;
+    assert.deepEqual((await call('list')).result.entities, []);
+    relatedToEntity = true;
+    changeSnapshotOnRecord = true;
+    assert.equal((await call('list')).code, 'conflict');
+    version = 'version-1';
+    assert.equal((await call('read', { entity })).code, 'conflict');
+    changeSnapshotOnRecord = false;
+    revokeOnRecord = true;
+    assert.equal((await call('read', { entity })).code, 'unauthenticated');
+    assert.equal((await call('list')).code, 'unauthenticated');
+    authority = true;
+    await writeFile(file, bytes + ' ');
+    assert.equal((await call('list')).code, 'capability-unavailable');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('native retained original never falls back to a different path or Topic', async () => {
+  const { readBoundEntityHistory } = await import('../src/sources/entity-history.mjs');
+  const entity = { kind: 'company', agentId: 'main', vaultId: 'vault', recordId: 'fixture-company' };
+  const binding = { entity, id: 'approved', label: 'Fictional retained note', kind: 'note', date: null,
+    recordId: 'fixture-claim', recordHash: digest('approved'), sourceKind: 'knowledge',
+    evidencePath: 'retained/fixture', evidenceSha256: digest('full original'), startLine: 9, endLine: 9 };
+  let path = binding.evidencePath;
+  let checked = 0;
+  const read = () => readBoundEntityHistory({
+    input: { entity, originalId: binding.id }, assertCurrent() {}, loadBindings: () => [binding],
+    readKnowledge: () => ({ agentId: entity.agentId, vaultId: entity.vaultId, record: { id: binding.recordId, hash: binding.recordHash },
+      evidence: [{ path, sha256: binding.evidenceSha256, start_line: 9, end_line: 9 }] }),
+    readRetainedEvidence: evidence => {
+      assert.equal(evidence.path, binding.evidencePath);
+      assert.equal(evidence.sha256, binding.evidenceSha256);
+      return { text: 'Selected line', range: { startLine: 9, endLine: 9 } };
+    },
+    async assertKnowledgeCurrent() { checked++; },
+    prepareOriginal() { assert.fail('Retained evidence does not grant Topic access'); }
+  });
+  assert.deepEqual(await read(), { schemaVersion: 1, text: 'Selected line', startLine: 9, endLine: 9 });
+  assert.equal(checked, 1);
+  path = 'retained/other';
+  await assert.rejects(read, { code: 'not-found' });
+});

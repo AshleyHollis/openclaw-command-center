@@ -6,12 +6,56 @@
   "activation": {
     "onStartup": true
   },
+  "backupResources": [
+    { "disposition": "include", "scope": "state", "relativePath": "plugins/command-center/metadata.sqlite" },
+    { "disposition": "include", "scope": "state", "relativePath": "plugins/command-center/recovery/migrations" }
+  ],
   "cliCommands": [
     { "name": "command-center", "description": "Command Center existing-data reconciliation", "hasSubcommands": true }
   ],
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookGraphReader": {
+        "type": "object",
+        "description": "Read original retained mail from one mailbox with the mail owner's rotating Mail.Read access token.",
+        "additionalProperties": false,
+        "required": ["mailboxId", "accessTokenFile"],
+        "properties": {
+          "mailboxId": { "type": "string", "pattern": "^[A-Za-z0-9_+=/-]{1,1000}$" },
+          "accessTokenFile": { "type": "string", "minLength": 1 }
+        }
+      },
+      "entityHistorySource": {
+        "type": "object",
+        "description": "Read-only administrator-approved Entity history bindings. The exact catalog is digest-pinned and cannot be supplied by UI callers.",
+        "additionalProperties": false,
+        "required": ["root", "expectedSha256"],
+        "properties": {
+          "root": { "type": "string", "minLength": 1 },
+          "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      },
+      "smsHistorySource": {
+        "type": "object",
+        "description": "Read-only administrator-approved Android SMS search snapshot. Never queries a handset.",
+        "additionalProperties": false,
+        "required": ["root", "expectedSha256"],
+        "properties": {
+          "root": { "type": "string", "minLength": 1 },
+          "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      },
+      "messengerHistorySource": {
+        "type": "object",
+        "description": "Digest-pinned retained Messenger thread or archive catalog for read-only Imported History.",
+        "additionalProperties": false,
+        "required": ["root", "expectedManifestSha256"],
+        "properties": {
+          "root": { "type": "string", "minLength": 1 },
+          "expectedManifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      },
       "nativeHistorySource": {
         "type": "object",
         "description": "Independently pinned preserved native JSONL inventory for read-only history. Never restores or imports Sessions during startup.",
@@ -111,7 +155,7 @@
         "minLength": 3,
         "maxLength": 200,
         "pattern": "^[^/\\s]+/[^/\\s]+$",
-        "description": "OpenClaw provider/model used for new Topic Conversations. Existing Conversations retain their authoritative model."
+        "description": "OpenClaw provider/model to pin for new Topic Conversations. When omitted, new Topic Conversations follow the target agent's model default."
       },
       "capacityReview": {
         "type": "object",
@@ -173,7 +217,7 @@
     "additionalProperties": false
   },
   "contracts": {
-    "tools": ["command_center_capture_commitment", "command_center_open_capacity_review", "command_center_resolve_source_topic", "command_center_save_source_note", "command_center_capture_source_commitment", "command_center_plan_intake_source", "command_center_get_intake_source_account", "command_center_get_pending_clarification", "command_center_interpret_clarification", "command_center_record_intake_outcome", "command_center_record_intake_receipt", "command_center_publish_briefing"],
+    "tools": ["command_center_recall_topic_notes", "command_center_capture_commitment", "command_center_open_capacity_review", "command_center_resolve_source_topic", "command_center_save_source_note", "command_center_capture_source_commitment", "command_center_plan_intake_source", "command_center_get_intake_source_account", "command_center_get_pending_clarification", "command_center_interpret_clarification", "command_center_record_intake_outcome", "command_center_record_intake_receipt", "command_center_publish_briefing"],
     "gatewayMethodDispatch": ["authenticated-request"],
     "workspaceSessionTurnScheduling": []
   },

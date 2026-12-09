@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { validateBridgeRequest } from '../src/bridge/contracts.mjs';
+import { validateEntityHistoryReadParams } from '../src/bridge/entity-history.mjs';
+import { normalizeEntityAllocationIntent, normalizeEntityReviewIntent } from '../src/sources/entity-review-contract.mjs';
 
 async function fixture(run) {
   const server = createServer(async (req, res) => {
@@ -29,7 +31,7 @@ async function fixture(run) {
       const plugin = (await import('/entry.mjs')).default;
       const { mountAttentionPage } = await import('/attention-page.mjs');
       const operations = new Map();
-      const lifetime = new AbortController(); const pages = new Map(); const subscribers = new Set();
+      const lifetime = new AbortController(); const pages = new Map(); const panels = new Map(); const actions = new Map(); const subscribers = new Set();
       window.requests = []; window.opened = []; window.actionMode = 'success'; window.openLoopActionMode = 'success'; window.quickCaptureMode = 'success'; window.dailyMode = 'success'; window.activity = []; window.allOpenLoops = []; window.intakeResult = null; window.intakeCoverage = []; window.briefings = []; window.briefingHistory = []; window.routineOccurrences = [];
       window.openLoops = { total: 0, attentionTotal: 0, highlighted: [], comingUpTotal: 0, comingUp: [], waitingTotal: 0, suggestedTotal: 0, deferredTotal: 0, reconciliationTotal: 0 };
       const action = { actionId: 'reminder.complete', label: 'Reminder Complete', kind: 'mutation', target: { topicId: 'fictional-topic', sourceReferenceId: 'fictional-source' }, parameterSchema: { type: 'object', properties: { expectedConfigRevision: { type: 'string' } }, required: ['expectedConfigRevision'], additionalProperties: false }, sideEffects: ['Disables the exact reminder.'], approvalMode: 'preauthorized', idempotency: { idempotent: true, transientRetryable: true } };
@@ -38,11 +40,72 @@ async function fixture(run) {
       const host = { signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: (value) => value,
         agents: {}, components: {},
         subscribe: (fn) => { subscribers.add(fn); return () => subscribers.delete(fn); },
-        navigation: { openPage: (target) => window.opened.push(target) }, sessions: { openChat: (target) => window.opened.push({ session: target }), open() { throw new Error('Attention must not open arbitrary Sessions'); } },
-        ui: { registerPanel: () => () => {}, registerPage: (page) => { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation: () => () => {} },
+        navigation: { openPage: (target) => window.opened.push(target) }, sessions: { open: (target) => window.opened.push({ session: target }) },
+        ui: {
+          registerPanel: panel => { panels.set(panel.id, panel); return () => panels.delete(panel.id); },
+          registerAction: action => { actions.set(action.id, action); return () => actions.delete(action.id); },
+          openPanel(id, props) {
+            window.opened.push({ panel: id, props });
+            const panel = panels.get(id);
+            if (!panel || id !== 'entity-reviews') return;
+            context = { host, props, signal: scope.signal, presented: true };
+            const dock = document.createElement('aside');
+            dock.setAttribute('aria-label', 'Chat panel');
+            dock.style.cssText = 'display:flex;width:365px;max-width:100%';
+            document.querySelector('#mount').append(dock);
+            panel.mount(dock, context);
+          },
+          registerPage: page => { pages.set(page.id, page); return () => pages.delete(page.id); },
+          registerNavigation: () => () => {}
+        },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
-          if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) } } };
+          if (method.endsWith('entity-history.list')) return { result: { configured: true, entities: structuredClone(window.entityCatalogue) } };
+          if (method.endsWith('entity-history.read')) return { result: { rows: [], ...(window.resolution ? { resolution: window.resolution } : {}) } };
+          if (method.endsWith('entity-identity.review.preview')) {
+            const digest = 'sha256:' + 'a'.repeat(64);
+            const members = window.entityCatalogue.filter(entity => [params.survivor.entityId, params.absorbed.entityId].includes(entity.entityId));
+            const plan = { selection: structuredClone(params), planDigest: digest, protectedDecisionIds: [], effects: [] };
+            const context = { members, effects: [] };
+            window.latestEntityPreview = { plan, members, context, pending: window.previousRequest ?? null };
+            return { result: structuredClone(window.latestEntityPreview) };
+          }
+          if (method.endsWith('entity-identity.review.inbox')) {
+            return { result: structuredClone(params.requestId ? window.entityReviewCards[params.requestId]
+              : { items: window.pendingEntityReviews ?? [] }) };
+          }
+          if (method.endsWith('entity-identity.confirm') && window.pendingEntityReviews) {
+            if (params.action === 'request-review') {
+              const receipt = { logicalOperationId: params.logicalOperationId, requestId: 'fictional-request',
+                requestRevision: (params.expectedRequestRevision ?? 0) + 1, planDigest: params.planDigest };
+              const { plan, context } = window.latestEntityPreview;
+              window.entityReviewCards = { [receipt.requestId]: { ...receipt, plan, context, action: 'review-request' } };
+              window.entityAnswer = receipt;
+              if (window.loseEntityResponse) throw new Error('Fictional lost response.');
+              return { result: receipt };
+            }
+            window.entityAnswer = { logicalOperationId: params.logicalOperationId, decision: params.decision,
+              ...(params.allocationId ? { allocationId: params.allocationId } : { requestId: params.requestId }) };
+            window.pendingEntityReviews = window.pendingEntityReviews.filter(row => row.requestId !== params.requestId);
+            if (window.loseEntityResponse) throw new Error('Fictional lost response.');
+            if (window.waitForMissingEntityResponse) return await new Promise(() => {});
+            return { result: { ...window.entityAnswer } };
+          }
+          if (method.endsWith('entity-identity.review.reconcile')) return { result: { receipt: window.entityAnswer } };
+          if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) }, ...(window.billActions ? { billActions: structuredClone(window.billActions) } : {}) } };
+          if (method.includes('.bill-actions.')) {
+            const loopId = params.notificationRecord ? window.billAlertRecords?.[params.notificationRecord] : params.loopId;
+            const row = window.billActions.rows.find(item => item.loopId === loopId);
+            if (method.endsWith('bill-actions.read')) return { result: structuredClone(row) };
+            if (window.billMode === 'lost-before-acceptance' && method.endsWith('bill-actions.handle')) { window.billMode = 'retry-original'; throw new Error('Fictional timeout before acceptance.'); }
+            if (window.billMode === 'unknown') throw new Error('Fictional lost response.');
+            if (window.billMode === 'retry-original' && method.endsWith('bill-actions.reconcile')) return { result: { logicalOperationId: params.logicalOperationId, state: 'unknown', outcome: 'unknown' } };
+            if (method.endsWith('bill-actions.reconcile')) return { result: { logicalOperationId: params.logicalOperationId, state: 'applied', outcome: 'handled-observed' } };
+            if (window.billMode === 'conflict') return { result: { logicalOperationId: params.logicalOperationId, state: 'conflict', outcome: 'conflict' } };
+            if (method.endsWith('bill-actions.handle')) { row.native.status = 'done'; row.native.updatedAt += 1; row.outcome = 'handled-observed'; }
+            if (method.endsWith('bill-actions.defer')) { Object.assign(row.eligibility, { revision: row.eligibility.revision + 1, reviewAt: params.reviewAt, timeZone: params.timeZone, offsetMinutes: params.offsetMinutes, eligible: false }); }
+            return { result: { logicalOperationId: params.logicalOperationId, state: 'applied', outcome: method.endsWith('bill-actions.handle') ? 'handled-observed' : 'applied' } };
+          }
           if (method.endsWith('briefings.set-read')) { const item = window.briefingHistory.find(row => row.editionId === params.editionId); item.read = params.read; window.briefings = window.briefingHistory.filter(row => !row.read); if (window.dailyMode === 'unknown-once') { window.dailyMode = 'success'; throw new Error('The transport outcome is unknown.'); } return { result: structuredClone(item) }; }
           if (method.endsWith('routines.decide')) { window.routineOccurrences = window.routineOccurrences.filter(row => !(row.routineId === params.routineId && row.occurrenceDate === params.occurrenceDate)); return { result: { schemaVersion: 1, ...params, revision: params.expectedRevision + 1 } }; }
           if (method.endsWith('topics.list')) return { result: { schemaVersion: 1, activeGroups: { project: [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation' }], area: [], resource: [] } } };
@@ -180,12 +243,40 @@ async function fixture(run) {
         mount((root, next) => mountAttentionPage(root, next, operations));
       };
       window.mountInbox = () => window.mountRecord(null);
+      window.mountChat = () => {
+        scope?.abort(); view?.dispose(); scope = new AbortController();
+        const root = document.querySelector('#mount');
+        const props = { sessionKey: 'agent:main:fictional-chat', agentId: 'main' };
+        const composer = document.createElement('textarea');
+        composer.setAttribute('aria-label', 'Chat draft');
+        composer.value = 'Fictional unsent draft';
+        const action = actions.get('entity-reviews');
+        if (action.placement !== 'composer') throw new Error('Entity reviews must be available from Chat.');
+        const open = document.createElement('button');
+        open.textContent = action.label;
+        open.hidden = action.resolve(props).hidden;
+        open.onclick = () => void action.run({ ...props, host, signal: scope.signal,
+          composer: { setDraft() { throw new Error('Review changed the Chat draft'); }, send() { throw new Error('Review sent a Chat message'); } } });
+        root.replaceChildren(composer, open);
+        view = { dispose() { root.replaceChildren(); } };
+      };
+      window.mountEntityHistory = () => {
+        scope?.abort(); view?.dispose(); scope = new AbortController();
+        context = { host, props: {}, signal: scope.signal, presented: true };
+        mount(pages.get('entity-history').mount);
+      };
+      window.selectEntityReview = ({ entityReview, entityReviewKind }) => {
+        context = { ...context, props: { entityReview, entityReviewKind } };
+        view.update(context);
+      };
+      window.clearUiOperations = () => operations.clear();
       window.mountPlanner = (topicId) => {
         scope?.abort(); view?.dispose(); scope = new AbortController();
         context = { host, props: topicId ? { topicId } : {}, signal: scope.signal, presented: true };
         mount(pages.get('planner').mount);
       };
       window.selectRecord = (record) => { context = { ...context, props: { notificationRecord: record } }; view.update(context); };
+      window.selectBillAction = (billAction) => { context = { ...context, props: { billAction } }; view.update(context); };
       window.setPresented = (presented) => { context = { ...context, presented }; view.update(context); };
       window.setAccess = (value) => { host.connection = { ...host.connection, ...value }; for (const fn of subscribers) fn(); };
       window.blockDashboard = () => {
@@ -197,15 +288,509 @@ async function fixture(run) {
         };
       };
       window.abortView = () => scope.abort();
-      window.shutdown = () => { scope.abort(); view.dispose(); lifetime.abort(); deactivate(); return { pages: pages.size, subscribers: subscribers.size }; };
+      window.shutdown = () => { scope.abort(); view.dispose(); lifetime.abort(); deactivate();
+        return { pages: pages.size, panels: panels.size, actions: actions.size, subscribers: subscribers.size }; };
       window.mountRecord();
     }, { packagedHost: Boolean(packagedHost) });
     await page.getByRole('heading', { name: 'Fictional one' }).waitFor();
     await run(page);
-    for (const request of await page.evaluate(() => window.requests)) if (!request.method.endsWith('sessions.resolve-native')) validateBridgeRequest(request.method, request.params);
-    assert.deepEqual(await page.evaluate(() => window.shutdown()), { pages: 0, subscribers: 0 });
+    for (const { method, params } of await page.evaluate(() => window.requests)) {
+      if (method.endsWith('entity-identity.confirm')) {
+        (params.action === 'answer-allocation' ? normalizeEntityAllocationIntent : normalizeEntityReviewIntent)(params);
+      } else if (method.includes('entity-identity.') || method.includes('entity-history.')) {
+        validateEntityHistoryReadParams(params, method);
+      } else if (!method.endsWith('sessions.resolve-native')) validateBridgeRequest(method, params);
+    }
+    assert.deepEqual(await page.evaluate(() => window.shutdown()), { pages: 0, panels: 0, actions: 0, subscribers: 0 });
   } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
 }
+
+test('Chat and Attention open the same Entity review without sending a Chat message', () => fixture(async page => {
+  await page.evaluate(() => {
+    const memberA = { entityId: 'fixture-entity-a', label: 'Fictional Cedar', kind: 'person' };
+    const memberB = { entityId: 'fixture-entity-b', label: 'Fictional Rowan', kind: 'person' };
+    window.pendingEntityReviews = [{ requestId: 'fictional-shared-review', kind: 'preview-merge' }];
+    window.entityReviewCards = { 'fictional-shared-review': {
+      action: 'review-request', requestId: 'fictional-shared-review', requestRevision: 7,
+      context: { members: [memberA, memberB], effects: [] },
+      plan: { planDigest: 'sha256:' + 'a'.repeat(64), effects: [], protectedDecisionIds: [],
+        selection: { action: 'preview-merge', survivor: { entityId: memberA.entityId }, absorbed: { entityId: memberB.entityId } } }
+    } };
+    window.mountInbox();
+  });
+  await page.getByText('Entity reviews', { exact: true }).click();
+  await page.getByRole('button', { name: 'Merge review 1' }).click();
+  await page.getByRole('button', { name: 'Reject review' }).waitFor();
+  await page.evaluate(() => window.mountChat());
+  await page.getByRole('button', { name: 'Entity reviews', exact: true }).click();
+  const dock = page.getByRole('complementary', { name: 'Chat panel' });
+  const sidePanel = dock.locator('.cc-command-center-page');
+  assert.equal(await sidePanel.evaluate(node => node.clientWidth === node.parentElement.clientWidth), true);
+  await dock.getByRole('button', { name: 'Merge review 1' }).click();
+  await dock.getByRole('button', { name: 'Reject review' }).waitFor();
+  await page.evaluate(() => window.setAccess({ canRead: false, canWrite: false }));
+  assert.equal(await dock.getByRole('button', { name: 'Reject review' }).count(), 0);
+  await page.evaluate(() => window.setAccess({ canRead: true, canWrite: true }));
+  await dock.getByRole('button', { name: 'Merge review 1' }).click();
+  await dock.getByRole('button', { name: 'Reject review' }).click();
+  await dock.getByText('Review answer saved.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: 'Chat draft' }).inputValue(), 'Fictional unsent draft');
+  const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.equal(writes.length, 1);
+  assert.deepEqual({ ...writes[0].params, logicalOperationId: null }, { schemaVersion: 1, action: 'answer-review',
+    requestId: 'fictional-shared-review', expectedRevision: 7, planDigest: 'sha256:' + 'a'.repeat(64),
+    decision: 'reject', logicalOperationId: null });
+  await page.evaluate(() => window.mountInbox());
+  await page.getByText('Entity reviews', { exact: true }).click();
+  await page.getByText('No Entity reviews need a decision.', { exact: true }).waitFor();
+}));
+
+test('Entity History previews a selected merge, reconciles its request, and opens that exact Attention card', () => fixture(async page => {
+  await page.setViewportSize({ width: 400, height: 780 });
+  await page.evaluate(() => {
+    window.pendingEntityReviews = [];
+    window.loseEntityResponse = true;
+    window.entityCatalogue = [
+      { entityId: 'first-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2, reviewTopology: { revision: 0, merged: false } },
+      { entityId: 'second-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3, reviewTopology: { revision: 2, merged: false } },
+      { entityId: 'company-fictional', label: 'Fictional Company', kind: 'company', entityRevision: 1, reviewTopology: { revision: 0, merged: false } }
+    ];
+    window.mountEntityHistory();
+  });
+  await page.getByText('Review a merge', { exact: true }).click();
+  const chooser = page.getByRole('combobox', { name: 'Entity to combine with Fictional Cedar' });
+  assert.deepEqual(await chooser.locator('option').allTextContents(), ['Choose an Entity', 'Fictional Rowan']);
+  await chooser.selectOption('second-fictional');
+  await page.getByRole('button', { name: 'Preview merge', exact: true }).click();
+  await page.getByText('Keep Fictional Cedar as the surviving Entity.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);
+  await page.getByRole('button', { name: 'Send to Attention', exact: true }).click();
+  await page.getByRole('button', { name: 'Check request outcome' }).click();
+  await page.getByText('Review sent to Attention.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Open review in Attention' }).click();
+  const route = await page.evaluate(() => window.opened.at(-1));
+  assert.deepEqual(route, { id: 'attention', params: { entityReview: 'fictional-request', entityReviewKind: 'preview-merge' } });
+  await page.evaluate(() => window.mountInbox());
+  await page.getByRole('heading', { name: 'What needs you now' }).waitFor();
+  await page.evaluate(params => window.selectEntityReview(params), route.params);
+  await page.getByRole('button', { name: 'Approve merge' }).waitFor();
+  const sends = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].params.selection, { schemaVersion: 1, action: 'preview-merge',
+    survivor: { entityId: 'first-fictional', entityRevision: 2, topologyRevision: 0 },
+    absorbed: { entityId: 'second-fictional', entityRevision: 3, topologyRevision: 2 } });
+}));
+
+test('Entity History previews separation of the exact active merge and updates its pending review', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.pendingEntityReviews = [];
+    window.entityCatalogue = [
+      { entityId: 'absorbed-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3, reviewTopology: { revision: 3, merged: true } },
+      { entityId: 'surviving-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2, reviewTopology: { revision: 1, merged: true } }
+    ];
+    window.resolution = { mergeId: 'fictional-active-merge', mergeRevision: 1, survivorEntityId: 'surviving-fictional', absorbedEntityId: 'absorbed-fictional' };
+    window.previousRequest = { requestId: 'fictional-pending-separation', requestRevision: 5, planDigest: 'sha256:' + 'b'.repeat(64) };
+    window.mountEntityHistory();
+  });
+  await page.getByText('Review separation', { exact: true }).click();
+  await page.getByRole('button', { name: 'Preview separation', exact: true }).click();
+  await page.getByText('Restore separate histories for Fictional Cedar and Fictional Rowan.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Update review in Attention' }).click();
+  await page.getByText('Review sent to Attention.', { exact: true }).waitFor();
+  const send = await page.evaluate(() => window.requests.find(row => row.method.endsWith('entity-identity.confirm')).params);
+  assert.equal(send.expectedRequestId, 'fictional-pending-separation');
+  assert.equal(send.expectedRequestRevision, 5);
+  assert.deepEqual(send.selection, { schemaVersion: 1, action: 'preview-separation', mergeId: 'fictional-active-merge', mergeRevision: 1,
+    survivor: { entityId: 'surviving-fictional', entityRevision: 2, topologyRevision: 1 },
+    absorbed: { entityId: 'absorbed-fictional', entityRevision: 3, topologyRevision: 3 } });
+}));
+
+test('Entity review cards display the verified plan, recover a lost answer, and submit the exact allocation', () => fixture(async page => {
+  await page.setViewportSize({ width: 400, height: 780 });
+  await page.clock.install();
+  await page.evaluate(() => {
+    const members = [{ entityId: 'fictional-person-a', label: 'Fictional Cedar', kind: 'person' },
+      { entityId: 'fictional-person-b', label: 'Fictional Rowan', kind: 'person' }];
+    const target = { id: 'fictional-slot', role: 'recipient', kind: 'source-role', revision: 4 };
+    const context = { members, effects: [{ target, type: 'SMS', date: '2026-12-03' }] };
+    const emailTarget = { ...target, role: 'sender' };
+    window.pendingEntityReviews = [{ requestId: 'merge-one', kind: 'preview-merge' }, { requestId: 'allocation-one', kind: 'allocation' }];
+    window.entityReviewCards = {
+      'merge-one': { action: 'review-request', requestId: 'merge-one', requestRevision: 2, context,
+        plan: { planDigest: 'sha256:' + 'a'.repeat(64), selection: { action: 'preview-merge',
+          survivor: { entityId: members[0].entityId }, absorbed: { entityId: members[1].entityId } },
+          protectedDecisionIds: [], effects: [{ status: 'resolve-to-survivor', target, entityId: members[0].entityId }] } },
+      'allocation-one': { action: 'allocation-review', requestId: 'allocation-one', requestRevision: 3,
+        allocationId: 'allocation-one', allocationRevision: 3, context: {
+          members, effects: [{ target: emailTarget, type: 'Email' }], commitments: [{ loopId: 'fictional-reply', title: 'Confirm fictional appointment', state: 'confirmed', dueDate: '2026-12-15' }]
+        },
+        effect: { target: emailTarget, status: 'unresolved', reason: 'missing-identity-evidence', candidateEntityIds: members.map(item => item.entityId) } }
+    };
+    window.waitForMissingEntityResponse = true;
+    window.mountInbox();
+  });
+  const panel = page.locator('[data-entity-review-cards]');
+  await panel.getByText('Entity reviews', { exact: true }).click();
+  await panel.getByRole('button', { name: 'Merge review 1' }).focus();
+  await page.keyboard.press('Enter');
+  await panel.getByText('Keep Fictional Cedar as the surviving Entity', { exact: false }).waitFor();
+  await panel.getByText('SMS · 2026-12-03 · recipient · Goes to Fictional Cedar', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Approve merge' }).click();
+  await panel.getByText('Submitting the reviewed answer', { exact: false }).waitFor();
+  await page.clock.fastForward(30_000);
+  await panel.getByRole('button', { name: 'Check answer outcome' }).click();
+  await panel.getByText('Review answer saved.', { exact: true }).waitFor();
+  let requests = await page.evaluate(() => window.requests.filter(row => row.method.includes('entity-identity.')));
+  const writes = requests.filter(row => row.method.endsWith('.confirm'));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(requests.find(row => row.method.endsWith('.reconcile')).params.originalIntent, writes[0].params);
+  assert.equal(writes[0].params.expectedRevision, 2);
+  await page.evaluate(() => { window.waitForMissingEntityResponse = false; });
+  await panel.getByRole('button', { name: 'Placement review 1' }).click();
+  await panel.getByText('The evidence does not establish which Entity this link belongs to.', { exact: true }).waitFor();
+  await panel.getByRole('heading', { name: 'Current commitments from this email' }).waitFor();
+  await panel.getByText('Confirm fictional appointment · 2026-12-15', { exact: true }).waitFor();
+  await panel.getByRole('combobox', { name: 'Choose an Entity' }).selectOption('fictional-person-b');
+  await panel.getByRole('button', { name: 'Confirm placement' }).click();
+  await panel.getByText('Review answer saved.', { exact: true }).waitFor();
+  requests = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.deepEqual({ ...requests[1].params, logicalOperationId: null }, { schemaVersion: 1, action: 'answer-allocation',
+    requestId: 'allocation-one', expectedRequestRevision: 3, allocationId: 'allocation-one', expectedAllocationRevision: 3,
+    target: { id: 'fictional-slot', role: 'sender', kind: 'source-role', revision: 4 },
+    decision: 'allocate', entityId: 'fictional-person-b', logicalOperationId: null });
+  assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+}));
+
+async function installBillFixture(page) {
+  await page.evaluate(() => {
+    window.billMode = 'success';
+    window.billActions = { schemaVersion: 1, total: 1, offset: 0, limit: 50, coverage: 'bound-actions-only', unavailableCount: 0, observedAt: '2026-10-05T00:00:00.000Z', userTimeZone: 'Australia/Brisbane', rows: [{ schemaVersion: 1, loopId: 'fictional-bill-101', actionId: 'fictional-bill-101', title: 'BILL-101: review the fictional payment request', topicId: 'topic-fictional-renovation', availability: 'available', outcome: 'pending', reason: 'Accepted explicit email payment request', deadline: { known: false }, canWrite: true, source: { kind: 'outlook', url: 'https://outlook.office.com/mail/inbox/id/fictional-bill-101' }, sourceIdentity: { externalId: 'fictional-email-101', version: 'fictional-email-v1', outcomeId: 'fictional-payment-intent', observationId: 'fictional-observation' }, binding: { tenantId: 'fictional-tenant', boardId: 'fictional-board', cardId: 'fictional-card', idempotencyKey: 'fictional-action-key' }, native: { status: 'todo', updatedAt: 101 }, eligibility: { revision: 0, reviewAt: null, timeZone: null, offsetMinutes: null, eligible: true } }] };
+    window.mountInbox();
+  });
+  await page.getByRole('heading', { name: 'Bill actions', exact: true }).waitFor();
+}
+
+async function installBillPredecessorFixture(page) {
+  await installBillFixture(page);
+  await page.evaluate(() => {
+    const current = window.billActions.rows[0];
+    current.title = 'New explicit fictional installment request'; current.reason = 'A new installment was explicitly requested in the accepted source';
+    current.predecessor = { loopId: 'fictional-bill-prior', observationId: 'fictional-prior-original-observation', title: 'Earlier fictional installment request', explanation: 'This source explicitly requests a new installment. The earlier request remains a separate action.', source: { kind: 'outlook', url: 'https://outlook.office.com/mail/inbox/id/fictional-prior-original' }, native: { availability: 'available', status: 'done', updatedAt: 91 } };
+    const prior = structuredClone(current); delete prior.predecessor; Object.assign(prior, { loopId: 'fictional-bill-prior', actionId: 'fictional-bill-prior', title: 'Latest reminder for the earlier fictional request', outcome: 'handled-observed' });
+    prior.native = { status: 'done', updatedAt: 91 }; prior.binding.cardId = 'fictional-prior-card'; prior.source = { kind: 'outlook', url: 'https://outlook.office.com/mail/inbox/id/fictional-prior-latest-reminder' };
+    window.billActions.rows.push(prior); window.billActions.total = 2;
+  });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await page.locator('[data-bill-predecessor]').waitFor();
+}
+
+test('a bound bill appears once in Focus and moves to Recent handled without returning as open work', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => {
+    const bill = { loopId: 'fictional-bill-101', kind: 'payment', title: 'Fictional unpaid reminder', state: 'confirmed', paymentState: 'unpaid', revision: 1, evidenceCount: 1 };
+    const other = { loopId: 'fictional-other-bill', kind: 'payment', title: 'Fictional unbound bill', state: 'confirmed', revision: 1, evidenceCount: 1 };
+    Object.assign(window.openLoops, {
+      total: 2, attentionTotal: 1, highlighted: [bill],
+      workspace: { today: { mandatory: [bill, other], planned: [], groups: { dueToday: [bill, other] } }, capacity: [], board: { ready: [bill, other] } }
+    });
+  });
+  await page.getByRole('button', { name: 'Refresh Dashboard' }).click();
+  const focus = page.getByRole('region', { name: 'Focus', exact: true });
+  await focus.getByRole('heading', { name: 'Fictional unbound bill' }).waitFor();
+  const bill = focus.locator('article[data-open-loop-id="fictional-bill-101"], article[data-workspace-loop-id="fictional-bill-101"]');
+  assert.equal(await bill.count(), 1);
+  await bill.getByRole('button', { name: 'Handled', exact: true }).click();
+  await focus.locator('details[data-bill-handled]').getByText('BILL-101: review the fictional payment request', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await bill.count(), 1);
+  assert.equal(await bill.isVisible(), false);
+  assert.equal(await focus.getByRole('heading', { name: 'Fictional unbound bill' }).isVisible(), true);
+}));
+
+test('focused bill action reads one exact card and a handled item stays closed', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    window.requests.length = 0;
+    window.selectBillAction('fictional-bill-101');
+  });
+  await page.getByRole('heading', { name: 'Bill action', exact: true }).waitFor();
+  assert.equal(await page.locator('article[data-bill-action-id]').count(), 1);
+  assert.equal(await page.getByRole('heading', { name: 'BILL-101: review the fictional payment request' }).isVisible(), true);
+  assert.deepEqual((await page.evaluate(() => window.requests)).map(({ method, params }) => [method, params.loopId]), [
+    ['command-center.v1.bill-actions.read', 'fictional-bill-101']
+  ]);
+  await page.getByRole('button', { name: 'Review source', exact: true }).click();
+  assert.equal(await page.getByRole('link', { name: 'Open exact email in Outlook' }).getAttribute('href'), 'https://outlook.office.com/mail/inbox/id/fictional-bill-101');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
+  if (process.env.BILL_ACTION_SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-action-focused-phone.png'), fullPage: true });
+  }
+  await page.getByRole('button', { name: 'Handled', exact: true }).click();
+  await page.getByText('This bill action has already been handled. Open Dashboard to see current items.').waitFor();
+  assert.equal(await page.locator('article[data-bill-action-id]').count(), 0);
+  await page.evaluate(() => window.selectBillAction('fictional-bill-missing'));
+  await page.getByText('This bill action is unavailable. Open Dashboard to see current items.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Handled', exact: true }).count(), 0);
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => request.method.endsWith('bill-actions.handle')).length, 1);
+}));
+
+test('private alert opens its owner-resolved card and retires expired targets', () => fixture(async page => {
+  await installBillFixture(page);
+  const notificationRecord = 'b33dad95-b733-437e-9db2-aa087bf83dcb';
+  await page.evaluate(record => {
+    window.billAlertRecords = { [record]: 'fictional-bill-101' };
+    window.requests.length = 0;
+    window.selectRecord(record);
+  }, notificationRecord);
+  await page.getByRole('heading', { name: 'Bill action', exact: true }).waitFor();
+  assert.equal(await page.locator('article[data-bill-action-id="fictional-bill-101"]').count(), 1);
+  assert.deepEqual(await page.evaluate(() => window.requests[0]), {
+    method: 'command-center.v1.bill-actions.read',
+    params: { schemaVersion: 1, notificationRecord }
+  });
+  await page.evaluate(() => { window.billAlertRecords = {}; });
+  await page.getByRole('button', { name: 'Refresh bill action' }).click();
+  await page.getByText('This bill action is unavailable. Open Dashboard to see current items.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Handled', exact: true }).count(), 0);
+}));
+
+test('bill new request preserves prior Done and fresh-reads its original predecessor observation', () => fixture(async page => {
+  await installBillPredecessorFixture(page);
+  const current = page.locator('[data-bill-action-id="fictional-bill-101"]'); const relation = current.locator('[data-bill-predecessor]');
+  assert.match(await relation.innerText(), /explicitly requests a new installment/);
+  assert.match(await relation.innerText(), /current native status: Done \(manual action status\)/);
+  assert.equal(await current.getByRole('button', { name: 'Handled', exact: true }).isEnabled(), true);
+  assert.equal(await page.locator('[data-bill-handled] [data-bill-action-id="fictional-bill-prior"]').count(), 1);
+  if (process.env.BILL_ACTION_SCREENSHOT_DIR) {
+    await page.setViewportSize({ width: 1440, height: 1400 }); await page.evaluate(() => { document.querySelector('#fictional-pane').scrollTop = 0; window.scrollTo(0, 0); }); await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-actions-predecessor-desktop.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 }); await current.evaluate(node => node.scrollIntoView({ block: 'start' })); await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-actions-predecessor-phone.png'), fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true); await page.setViewportSize({ width: 1440, height: 1400 });
+  }
+  await relation.getByRole('button', { name: 'Review prior request source', exact: true }).click();
+  assert.equal(await relation.getByRole('link', { name: 'Open exact prior request email in Outlook' }).getAttribute('href'), 'https://outlook.office.com/mail/inbox/id/fictional-prior-original');
+  const reads = await page.evaluate(() => window.requests.filter(request => request.method.endsWith('bill-actions.read')));
+  assert.deepEqual(reads.map(request => request.params.loopId), ['fictional-bill-101']);
+  await page.evaluate(() => { const relation = window.billActions.rows[0].predecessor; relation.source = { kind: 'note', topicId: 'topic-fictional-archive', referenceId: 'fictional-prior-note', path: 'Inbox/fictional-prior-original.md', observedRevision: 'fictional-prior-note-v1', revision: 'fictional-prior-note-v1' }; relation.native = { availability: 'unavailable' }; });
+  await relation.getByRole('button', { name: 'Review prior request source', exact: true }).click();
+  assert.match(await relation.innerText(), /native status unavailable/);
+  assert.deepEqual((await page.evaluate(() => window.opened)).at(-1), { id: 'topic', params: { topicId: 'topic-fictional-archive', sourceReferenceId: 'fictional-prior-note', sourcePath: 'Inbox/fictional-prior-original.md', evidenceSourceVersion: 'fictional-prior-note-v1' } });
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => /bill-actions\.(?:handle|defer)$/.test(request.method)).length, 0);
+}));
+
+test('bill omitted or changed predecessor relation retires source links while the new request remains usable', () => fixture(async page => {
+  await page.context().route('https://outlook.office.com/**', route => route.abort());
+  await installBillPredecessorFixture(page);
+  const current = page.locator('[data-bill-action-id="fictional-bill-101"]'); const relation = current.locator('[data-bill-predecessor]');
+  await relation.getByRole('button', { name: 'Review prior request source', exact: true }).click();
+  await page.evaluate(() => { window.retiredPriorSource = document.querySelector('[data-bill-predecessor-source-link]'); delete window.billActions.rows[0].predecessor; });
+  await relation.getByRole('button', { name: 'Review prior request source', exact: true }).click();
+  assert.match(await relation.innerText(), /Prior request evidence is unavailable/);
+  assert.equal(await relation.getByRole('link').count(), 0);
+  assert.equal(await page.evaluate(() => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); window.retiredPriorSource.dispatchEvent(event); return event.defaultPrevented; }), true);
+  assert.equal(await current.getByRole('button', { name: 'Handled', exact: true }).isEnabled(), true);
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  assert.equal(await current.locator('[data-bill-predecessor]').count(), 0);
+  assert.equal(await current.getByRole('button', { name: 'Later', exact: true }).isEnabled(), true);
+  await page.evaluate(() => { window.billActions.rows[0].predecessor = { loopId: 'fictional-bill-prior', observationId: 'fictional-prior-original-observation', title: 'Earlier fictional installment request', explanation: 'A distinct installment request', source: { kind: 'outlook', url: 'https://outlook.office.com/mail/inbox/id/fictional-prior-original' }, native: { availability: 'unavailable' } }; });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await page.evaluate(() => { window.billActions.rows[0].predecessor.observationId = 'fictional-prior-newer-observation'; });
+  await relation.getByRole('button', { name: 'Review prior request source', exact: true }).click();
+  assert.equal(await relation.getByRole('link').count(), 0);
+  assert.match(await relation.innerText(), /Prior request evidence is unavailable/);
+}));
+
+for (const retiredBy of ['read access loss', 'scope abort', 'generation replacement']) test(`bill prior request source link refuses navigation after ${retiredBy}`, () => fixture(async page => {
+  await page.context().route('https://outlook.office.com/**', route => route.abort());
+  await installBillPredecessorFixture(page);
+  await page.locator('[data-bill-predecessor]').getByRole('button', { name: 'Review prior request source', exact: true }).click();
+  await page.evaluate(reason => { window.retiredPriorSource = document.querySelector('[data-bill-predecessor-source-link]'); if (reason === 'read access loss') window.setAccess({ canRead: false }); else if (reason === 'scope abort') window.abortView(); else document.querySelector('.cc-toolbar > button:last-of-type').click(); }, retiredBy);
+  assert.equal(await page.evaluate(() => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); window.retiredPriorSource.dispatchEvent(event); return event.defaultPrevented; }), true);
+}));
+
+test('qualified bill journey reviews source, cancels Later, saves exact eligibility and handles early', () => fixture(async page => {
+  if (process.env.BILL_ACTION_SCREENSHOT_DIR) {
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await page.evaluate(() => window.mountInbox());
+    await page.getByRole('heading', { name: 'Command Center', exact: true }).waitFor();
+    await page.evaluate(() => { document.querySelector('#fictional-pane').scrollTop = 0; window.scrollTo(0, 0); });
+    await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-actions-before.png'), fullPage: true });
+  }
+  await installBillFixture(page);
+  const card = page.locator('[data-bill-action-id="fictional-bill-101"]');
+  assert.match(await card.innerText(), /Deadline unknown/);
+  await card.getByRole('button', { name: 'Review source', exact: true }).click();
+  assert.equal(await card.getByRole('link', { name: 'Open exact email in Outlook' }).getAttribute('href'), 'https://outlook.office.com/mail/inbox/id/fictional-bill-101');
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => /bill-actions\.(?:handle|defer)$/.test(request.method)).length, 0);
+  await card.getByRole('button', { name: 'Later', exact: true }).click();
+  await card.getByRole('button', { name: 'Tomorrow morning', exact: true }).click();
+  assert.match(await card.locator('[data-bill-later-form]').innerText(), /6 October 2026.*09:00.*Australia\/Brisbane/);
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  assert.equal(await card.getByLabel('Custom local date and time').inputValue(), '2026-10-06T09:00');
+  assert.equal(await card.getByLabel('Timezone (IANA)').inputValue(), 'Australia/Brisbane');
+  await card.getByRole('button', { name: 'Tomorrow morning', exact: true }).click();
+  if (process.env.BILL_ACTION_SCREENSHOT_DIR) { await page.evaluate(() => { document.querySelector('#fictional-pane').scrollTop = 0; window.scrollTo(0, 0); }); await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-actions-after.png'), fullPage: true }); }
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
+  assert.equal(await card.evaluate(node => [...node.querySelectorAll('input,select,button')].every(control => control.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1)), true);
+  if (process.env.BILL_ACTION_SCREENSHOT_DIR) {
+    await page.evaluate(() => { document.querySelector('#fictional-pane').scrollTop = 0; window.scrollTo(0, 0); }); await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-actions-phone.png'), fullPage: true });
+    await card.locator('[data-bill-later-form]').evaluate(node => node.scrollIntoView({ block: 'start' })); await page.screenshot({ path: path.join(process.env.BILL_ACTION_SCREENSHOT_DIR, 'bill-actions-phone-later.png'), fullPage: true });
+  }
+  await page.setViewportSize({ width: 1440, height: 1400 });
+  await card.getByRole('button', { name: 'Cancel Later' }).click();
+  assert.equal(await card.getByRole('button', { name: 'Later', exact: true }).evaluate(node => node === document.activeElement), true);
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => request.method.endsWith('bill-actions.defer')).length, 0);
+  await card.getByRole('button', { name: 'Later', exact: true }).click();
+  await card.getByRole('button', { name: 'Tomorrow morning', exact: true }).click();
+  await card.getByRole('button', { name: 'Save Later', exact: true }).click();
+  await page.locator('[data-bill-deferred]').getByText('BILL-101: review the fictional payment request', { exact: true }).waitFor({ state: 'attached' });
+  const save = await page.evaluate(() => window.requests.find(request => request.method.endsWith('bill-actions.defer')));
+  assert.equal(save.params.reviewAt, '2026-10-05T23:00:00Z'); assert.equal(save.params.timeZone, 'Australia/Brisbane'); assert.equal(save.params.offsetMinutes, 600);
+  await page.locator('[data-bill-deferred] > summary').click();
+  await card.getByRole('button', { name: 'Handled', exact: true }).click();
+  await page.locator('[data-bill-handled]').getByText('BILL-101: review the fictional payment request', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Bill actions');
+  await page.locator('[data-bill-handled] > summary').click();
+  assert.match(await card.innerText(), /Handled status confirmed/);
+  await page.evaluate(() => { const native = window.billActions.rows[0].native; native.completedAt = Date.parse('2026-10-05T01:00:00Z'); native.events = [{ id: 'fictional-history', kind: 'status_changed', at: native.completedAt, fromStatus: 'todo', toStatus: 'done' }]; });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await card.getByRole('button', { name: 'Handled', exact: true }).waitFor({ state: 'detached' });
+  assert.match(await card.innerText(), /Native completion time: 2026-10-05T01:00:00.000Z/);
+  await card.locator('summary', { hasText: 'Native history' }).click();
+  assert.match(await card.innerText(), /todo to done/);
+  assert.equal(await card.getByRole('button', { name: 'Handled', exact: true }).count(), 0);
+  const handled = await page.evaluate(() => window.requests.find(request => request.method.endsWith('bill-actions.handle'))); assert.equal(handled.params.expectedUpdatedAt, 101);
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  assert.equal(await page.locator('[data-bill-action-id="fictional-bill-101"]').count(), 1);
+  await page.evaluate(() => {
+    const next = structuredClone(window.billActions.rows[0]);
+    Object.assign(next, { loopId: 'fictional-bill-new-intent', actionId: 'fictional-bill-new-intent', title: 'New explicit fictional installment request', outcome: 'pending', reason: 'New installment requested in the accepted source' });
+    next.native = { status: 'todo', updatedAt: 201 }; next.eligibility = { revision: 0, reviewAt: null, timeZone: null, offsetMinutes: null, eligible: true };
+    next.binding.cardId = 'fictional-card-new-intent'; next.sourceIdentity.outcomeId = 'fictional-new-installment';
+    window.billActions.rows.push(next); window.billActions.total = 2;
+  });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await page.locator('[data-bill-action-group="active"]').getByText('New explicit fictional installment request', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-bill-handled] [data-bill-action-id="fictional-bill-101"]').count(), 1);
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => request.method.endsWith('bill-actions.handle')).length, 1);
+}));
+
+test('bill unknown and conflict retain original intent, external Done wins and permission loss clears private rows', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => { window.billMode = 'unknown'; });
+  let card = page.locator('[data-bill-action-id="fictional-bill-101"]');
+  await card.getByRole('button', { name: 'Handled', exact: true }).click();
+  await card.getByRole('button', { name: 'Reconcile original operation' }).waitFor();
+  assert.match(await card.innerText(), /Could not confirm whether this was handled/);
+  assert.equal(await card.getByRole('button', { name: 'Later', exact: true }).count(), 0);
+  const first = await page.evaluate(() => window.requests.find(request => request.method.endsWith('bill-actions.handle')));
+  await page.evaluate(original => {
+    const row = window.billActions.rows[0]; row.pendingOperation = { logicalOperationId: original.params.logicalOperationId, kind: 'handle', intent: original.params }; row.outcome = 'unknown'; row.eligibility.eligible = false;
+    window.clearUiOperations(); window.mountInbox();
+  }, first);
+  await card.getByRole('button', { name: 'Reconcile original operation' }).waitFor();
+  assert.equal(await page.locator('[data-bill-action-group="active"] [data-bill-action-id="fictional-bill-101"]').count(), 1);
+  await card.getByRole('button', { name: 'Reconcile original operation' }).click();
+  const recovery = await page.evaluate(() => window.requests.find(request => request.method.endsWith('bill-actions.reconcile')));
+  assert.equal(recovery.params.logicalOperationId, first.params.logicalOperationId);
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => request.method.endsWith('bill-actions.handle')).length, 1);
+  await page.evaluate(() => { window.billActions.rows[0].native.status = 'done'; window.billActions.rows[0].outcome = 'handled-observed'; });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await page.locator('[data-bill-handled] > summary').click();
+  assert.match(await card.innerText(), /Handled status confirmed/);
+  await page.evaluate(() => window.setAccess({ canRead: false }));
+  await page.getByText('BILL-101: review the fictional payment request', { exact: true }).waitFor({ state: 'detached' });
+}));
+
+test('bill source fallback and partial coverage fail honestly without writes', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => { window.billActions.coverage = 'partial'; window.billActions.unavailableCount = 1; window.billActions.rows[0].source = { kind: 'note', topicId: 'topic-fictional-renovation', referenceId: 'fictional-note', path: 'Inbox/fictional-bill.md', revision: 'fictional-note-v1', observedRevision: 'fictional-note-v1' }; window.billActions.rows[0].canWrite = false; });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  const card = page.locator('[data-bill-action-id="fictional-bill-101"]');
+  assert.equal(await card.getByRole('button', { name: 'Handled', exact: true }).isDisabled(), true);
+  await card.getByRole('button', { name: 'Review source', exact: true }).click();
+  assert.deepEqual((await page.evaluate(() => window.opened)).at(-1), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'fictional-note', sourcePath: 'Inbox/fictional-bill.md', evidenceSourceVersion: 'fictional-note-v1' } });
+  await page.evaluate(() => { window.billActions.rows = []; window.billActions.total = 0; });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  assert.equal(await page.getByRole('heading', { name: 'No actionable items remain' }).count(), 0);
+  assert.match(await page.locator('[data-bill-actions]').innerText(), /current status is unknown/);
+}));
+
+test('bill timeout before acceptance reconciles unknown and retries the immutable original operation', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => { window.billMode = 'lost-before-acceptance'; });
+  const card = page.locator('[data-bill-action-id="fictional-bill-101"]');
+  await card.getByRole('button', { name: 'Handled', exact: true }).click();
+  await card.getByRole('button', { name: 'Retry original operation', exact: true }).waitFor();
+  const original = await page.evaluate(() => window.requests.find(request => request.method.endsWith('bill-actions.handle')));
+  await card.getByRole('button', { name: 'Reconcile original operation', exact: true }).click();
+  await card.getByRole('button', { name: 'Retry original operation', exact: true }).waitFor();
+  assert.match(await card.innerText(), /Could not confirm whether this was handled/);
+  assert.equal(await card.getByRole('button', { name: 'Handled', exact: true }).count(), 0);
+  assert.equal(await card.getByRole('button', { name: 'Later', exact: true }).count(), 0);
+  await page.evaluate(first => {
+    const row = window.billActions.rows[0]; row.pendingOperation = { logicalOperationId: first.params.logicalOperationId, kind: 'handle', intent: first.params }; row.outcome = 'unknown'; row.eligibility.eligible = false;
+    window.clearUiOperations(); window.mountInbox();
+  }, original);
+  await card.getByRole('button', { name: 'Retry original operation', exact: true }).waitFor();
+  await page.evaluate(() => window.setAccess({ canWrite: false }));
+  assert.equal(await card.getByRole('button', { name: 'Retry original operation', exact: true }).isDisabled(), true);
+  await page.evaluate(() => window.setAccess({ canWrite: true }));
+  await card.getByRole('button', { name: 'Retry original operation', exact: true }).click();
+  await page.locator('[data-bill-handled] [data-bill-action-id="fictional-bill-101"]').waitFor({ state: 'attached' });
+  const submissions = await page.evaluate(() => window.requests.filter(request => request.method.endsWith('bill-actions.handle')));
+  assert.equal(submissions.length, 2); assert.deepEqual(submissions[1], original);
+  assert.equal(await card.getByRole('button', { name: 'Retry original operation', exact: true }).count(), 0);
+}));
+
+test('bill conflict requires review; explicit timezone and custom fold preview never silently choose', () => fixture(async page => {
+  await installBillFixture(page);
+  const card = page.locator('[data-bill-action-id="fictional-bill-101"]');
+  await page.evaluate(() => { window.billActions.userTimeZone = undefined; });
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await card.getByRole('button', { name: 'Later', exact: true }).click();
+  await card.getByRole('button', { name: 'Tomorrow morning', exact: true }).click();
+  assert.match(await card.locator('[data-bill-later-form]').innerText(), /Choose your timezone/);
+  await card.getByLabel('Timezone (IANA)').fill('America/New_York');
+  await card.getByLabel('Custom local date and time').fill('2026-11-01T01:30');
+  await card.getByRole('button', { name: 'Preview review time' }).click();
+  assert.match(await card.locator('[data-bill-later-form]').innerText(), /occurs twice/);
+  await card.getByLabel('Occurrence / UTC offset').selectOption('-05:00');
+  await card.getByRole('button', { name: 'Preview review time' }).click();
+  assert.match(await card.locator('[data-bill-later-form]').innerText(), /1 November 2026.*01:30.*UTC-05:00/);
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  assert.equal(await card.getByLabel('Custom local date and time').inputValue(), '2026-11-01T01:30');
+  assert.equal(await card.getByLabel('Timezone (IANA)').inputValue(), 'America/New_York');
+  assert.equal(await card.getByLabel('Occurrence / UTC offset').inputValue(), '-05:00');
+  assert.equal(await card.getByLabel('Occurrence / UTC offset').locator('option[value="-04:00"]').count(), 1);
+  assert.equal(await card.getByLabel('Occurrence / UTC offset').locator('option[value="-05:00"]').count(), 1);
+  assert.match(await card.locator('[data-bill-later-form]').innerText(), /Preview the exact date/);
+  await card.getByRole('button', { name: 'Save Later', exact: true }).click();
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => request.method.endsWith('bill-actions.defer')).length, 0);
+  await card.getByRole('button', { name: 'Preview review time' }).click();
+  assert.match(await card.locator('[data-bill-later-form]').innerText(), /1 November 2026.*01:30.*UTC-05:00/);
+  await card.getByRole('button', { name: 'Cancel Later' }).click();
+  await page.evaluate(() => { window.billMode = 'conflict'; });
+  await card.getByRole('button', { name: 'Handled', exact: true }).click();
+  await card.getByText('This item changed. Review it before trying again.', { exact: true }).waitFor();
+  assert.equal(await card.getByRole('button', { name: 'Handled', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  assert.equal(await card.getByRole('button', { name: 'Handled', exact: true }).count(), 0);
+  assert.equal((await page.evaluate(() => window.requests)).filter(request => request.method.endsWith('bill-actions.handle')).length, 1);
+}));
+
+for (const retiredBy of ['read access loss', 'scope abort', 'generation replacement']) test(`bill source link refuses default navigation after ${retiredBy}`, () => fixture(async page => {
+  await page.context().route('https://outlook.office.com/**', route => route.abort());
+  await installBillFixture(page);
+  await page.locator('[data-bill-action-id="fictional-bill-101"]').getByRole('button', { name: 'Review source', exact: true }).click();
+  await page.getByRole('link', { name: 'Open exact email in Outlook' }).waitFor();
+  await page.evaluate(reason => { window.retiredBillSourceLink = document.querySelector('[data-bill-source-link]'); if (reason === 'read access loss') window.setAccess({ canRead: false }); else if (reason === 'scope abort') window.abortView(); else document.querySelector('.cc-toolbar > button:last-of-type').click(); }, retiredBy);
+  assert.deepEqual(await page.evaluate(() => {
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    const allowed = window.retiredBillSourceLink.dispatchEvent(click);
+    return { allowed, prevented: click.defaultPrevented, attached: window.retiredBillSourceLink.isConnected };
+  }), { allowed: false, prevented: true, attached: false });
+}));
 
 test('native Attention resolves the exact server-issued record and renders evidence as text', () => fixture(async (page) => {
   assert.deepEqual(await page.evaluate(() => window.requests.map(({ method, params }) => [method, params.episodeId ?? null])), [['command-center.v1.dashboard.get', null], ['command-center.v1.attention.get', 'episode-one']]);
@@ -603,7 +1188,7 @@ test('Dashboard reads a saved briefing and completes only the current routine oc
   await page.getByRole('heading', { name: 'Morning briefing' }).waitFor();
   await page.getByRole('heading', { name: 'Take the bins out' }).waitFor();
   await page.getByRole('button', { name: 'Open source' }).click();
-  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'routine-bins' } });
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', routineSourceReferenceId: 'routine-bins' } });
   await page.getByRole('button', { name: 'Done' }).click();
   assert.equal(await page.getByRole('heading', { name: 'Take the bins out' }).count(), 0);
   const decision = (await page.evaluate(() => window.requests)).findLast(row => row.method.endsWith('routines.decide'));

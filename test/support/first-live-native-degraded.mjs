@@ -12,7 +12,7 @@ import { TrafficGuard } from '../../src/isolation.mjs';
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { assertNativeFormattedNote } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote } from './native-topic-workspace.mjs';
 import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
@@ -168,6 +168,7 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       assert.equal(refused.status, 'error');
       assert.equal(refused.code, 'capability-unavailable');
       if (writeGrantDenied) assert.equal(refused.message, 'Control UI grant is unavailable.');
+      await openTopicDetails(nativePage);
       const creation = nativePage.locator('form').filter({ has: page.getByRole('heading', { name: 'New Conversation', exact: true }) });
       await creation.getByRole('status').filter({ hasText: /unavailable|recovery|unknown|write access|refused/iu }).waitFor();
       assert.equal(await creation.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);

@@ -25,14 +25,14 @@ jobs:
         run: |
           set -euo pipefail
           dependencies="$RUNNER_TEMP/candidate-dependencies"
-          mkdir -p "$dependencies"
-          cp package.json package-lock.json "$dependencies/"
-          npm ci --prefix "$dependencies" --ignore-scripts --no-audit --no-fund
-      # Fixed packaging toolchain only; this is not the deployed host identity.
+          node scripts/prepare-ci-build-dependencies.mjs "$dependencies"
+          npm ci --prefix "$dependencies" --include=dev --ignore-scripts --no-audit --no-fund
+      # Public OpenClaw 2026.12.3 Linux amd64 image supplies the packaging SDK.
+      # Installed Gateway qualification uses the separate compatibility pin.
       # No credentials, live mounts or network are passed to candidate commands.
       - name: Build and verify candidate archive
         env:
-          TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
+          TOOLCHAIN: ghcr.io/openclaw/openclaw@sha256:f79e1cd58f4360e5d31ea6a884a3dec1116df93fe5ee05cf941ad90f000e6153
           COMMAND_CENTER_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
@@ -47,11 +47,16 @@ jobs:
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
             --mount "type=tmpfs,dst=/workspace,tmpfs-size=1073741824,tmpfs-mode=1777" \
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/candidate,readonly" \
-            --mount "type=bind,src=$RUNNER_TEMP/candidate-dependencies/node_modules,dst=/workspace/node_modules,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/candidate-dependencies/node_modules,dst=/dependencies,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/candidate-package,dst=/output" \
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
               cp -R /candidate/. /workspace/
               cd /workspace
+              mkdir node_modules
+              for dependency in /dependencies/*; do
+                ln -s "$dependency" node_modules/
+              done
+              ln -s /app node_modules/openclaw
               node --test test/plugin-artifact.test.mjs test/note-folder-identity-migration.test.mjs \
                 test/historical-backfill-operator.test.mjs test/historical-backfill.test.mjs \
                 test/historical-backfill-store.test.mjs test/reconcile-cli.test.mjs

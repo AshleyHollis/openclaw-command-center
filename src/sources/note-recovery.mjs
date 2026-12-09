@@ -1,10 +1,11 @@
-import { constants } from 'node:fs';
+import { constants, lstatSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { ownsNoteFilesystem, withNoteFilesystemOwner } from './note-filesystem-owner.mjs';
 import { revisionForBytes } from './reference.mjs';
 import { sourceError } from './errors.mjs';
+import { withVerifiedNoteFolderIdentity } from './note-folder-identity.mjs';
 import { persistentFilesystemIdentity as identity, samePersistentFilesystemIdentity as sameIdentity } from './filesystem-object-identity.mjs';
 
 const KIND = 'notes.filesystem-effect';
@@ -37,13 +38,15 @@ export class NoteRecovery {
   // effect while automatic Note recovery is disabled. Check the saved intent
   // before touching the interrupted effect; unrelated pending Notes remain
   // blocked and this path never dispatches a fresh write.
-  async runExactReconciliation(input, operation, action) {
+  async runExactReconciliation(input, operation, action, { assertCurrent } = {}) {
     const reconcileExact = async () => {
       const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
       if (record && ['pending', 'unknown'].includes(record.state)) {
         const verified = await this.reconcile(input, operation);
         if (verified?.outcome !== 'unknown') throw sourceError('conflict', 'The interrupted Note effect no longer matches this recovery request.');
-        await this.recoverRecord(record, await this.adapter.resolveRoot());
+        const root = await this.adapter.resolveRoot();
+        assertCurrent?.();
+        await this.recoverRecord(record, root, assertCurrent);
       }
       return action();
     };
@@ -70,7 +73,7 @@ export class NoteRecovery {
     const { intent, result } = record;
     const sourcePath = input.path ?? input.sourcePath ?? input.notePath;
     const destinationPath = ['create', 'edit'].includes(operation) ? sourcePath : input.destinationPath ?? input.newPath;
-    const desiredRevision = ['create', 'edit'].includes(operation) ? revisionForBytes(Buffer.from(input.text ?? input.content)) : input.expectedRevision;
+    const desiredRevision = ['create', 'edit'].includes(operation) ? input.contentRevision ?? revisionForBytes(Buffer.from(input.text ?? input.content)) : input.expectedRevision;
     if (record.topicId !== this.adapter.topicId || intent.operation !== operation || intent.sourcePath !== sourcePath || intent.destinationPath !== destinationPath || (intent.sourceKind ?? 'note') !== (input.sourceKind ?? 'note') || intent.expectedRevision !== input.expectedRevision || intent.desiredRevision !== desiredRevision) throw sourceError('intent-mismatch', 'Note filesystem operation ID was reused with a different intent.');
     await this.adapter.resolveRoot();
     if (!this.matchesBinding(result)) return { outcome: 'conflict' };
@@ -100,6 +103,47 @@ export class NoteRecovery {
       await this.adapter.assertChainStable(parent.chain);
       return { outcome: 'applied', value: { schemaVersion: 1, status: 'reconciled', note, logicalOperationId: input.logicalOperationId, ...(['create', 'edit'].includes(operation) ? {} : { previousPath: intent.sourcePath }) } };
     } finally { await parent.handle.close(); }
+  }
+
+  async captureCreateCompletionFence(input, detachedWitness) {
+    if (!this.owned) throw sourceError('conflict', 'Note completion requires retained filesystem exclusion.');
+    const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
+    if (record?.state !== 'applied' || record.intent.operation !== 'create' || record.intent.destinationPath !== input.path || record.intent.desiredRevision !== input.contentRevision) throw sourceError('conflict', 'The original create proof is unavailable.');
+    const witness = detachedWitness ?? record.result;
+    if (detachedWitness && await this.adapter.resolveRoot() !== witness.root) throw sourceError("conflict", "The verified restored document is outside its current Note Folder.");
+    const parent = await this.adapter.openParent(witness.root, input.path, { operation: 'recovery', sourceKind: input.sourceKind });
+    let active = true;
+    return { assertCurrent: () => {
+      if (!active || !this.owned || !this.matchesBinding(witness)) throw sourceError('conflict', 'The original create completion scope changed.');
+      this.adapter.assertCurrentRoot(witness.root);
+      const savedChain = witness.chains[1];
+      if (savedChain.length !== parent.chain.length || parent.chain.some((part, index) => !sameIdentity(identity(lstatSync(part.namedPath)), savedChain[index].identity))) throw sourceError('conflict', 'The original document directory changed.');
+      const before = lstatSync(parent.target);
+      if (!before.isFile() || before.isSymbolicLink() || before.size > 100 * 1024 * 1024 || !sameIdentity(identity(before), witness.publishedIdentity)) throw sourceError('conflict', 'The original document inode changed.');
+      const fd = openSync(parent.target, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        if (!sameIdentity(identity(fstatSync(fd)), witness.publishedIdentity)) throw sourceError('conflict', 'The original document descriptor changed.');
+        const hash = createHash('sha256'); const buffer = Buffer.alloc(65536); let total = 0; let count;
+        while ((count = readSync(fd, buffer, 0, Math.min(buffer.length, 100 * 1024 * 1024 + 1 - total), null)) > 0) {
+          total += count;
+          if (total > 100 * 1024 * 1024) throw sourceError('response-too-large', 'The original document exceeds its completion bound.');
+          hash.update(buffer.subarray(0, count));
+        }
+        const after = fstatSync(fd); const named = lstatSync(parent.target);
+        if (!sameIdentity(identity(named), witness.publishedIdentity) || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || `sha256:${hash.digest('hex')}` !== record.intent.desiredRevision) throw sourceError('conflict', 'The original document bytes changed.');
+      } finally { closeSync(fd); }
+    }, async close() { active = false; await parent.handle.close(); } };
+  }
+
+  async withCreateCompletionFence(input, action, detachedWitness) {
+    const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
+    const witness = detachedWitness ?? record?.result;
+    if (!witness?.folderBinding?.observedRevision) throw sourceError('conflict', 'The retained original Folder witness is unavailable.');
+    return withVerifiedNoteFolderIdentity(witness.root, witness.folderBinding.observedRevision, async folder => {
+      const file = await this.captureCreateCompletionFence(input, witness);
+      try { return await action(() => { folder.assertCurrent(); file.assertCurrent(); }); }
+      finally { await file.close(); }
+    });
   }
 
   async prepareCreate({ input, root, parent, bytes, sourceReference }) {
@@ -222,7 +266,7 @@ export class NoteRecovery {
     return paths;
   }
 
-  async recoverRecord(record, root) {
+  async recoverRecord(record, root, assertCurrent) {
     const { intent, result } = record;
     let sourceParent; let destinationParent;
     try {
@@ -249,8 +293,12 @@ export class NoteRecovery {
         await this.adapter.assertChainStable(sourceParent.chain); await this.adapter.assertChainStable(destinationParent.chain);
         if (quarantined && !sameIdentity(quarantined.identity, result.rollback.identity)) throw sourceError('conflict', 'The quarantined Note was replaced externally.');
         if (quarantined && !sameIdentity(quarantined.identity, result.publishedIdentity)) {
+          assertCurrent?.();
           await this.adapter.restoreClaim(quarantinePath, destinationParent.target);
-          if (intent.operation !== 'edit' && !source && original(claim)) await this.adapter.restoreClaim(claimPath, sourceParent.target);
+          if (intent.operation !== 'edit' && !source && original(claim)) {
+            assertCurrent?.();
+            await this.adapter.restoreClaim(claimPath, sourceParent.target);
+          }
           throw sourceError('conflict', 'A foreign Note replacement was preserved during rollback recovery.');
         }
         if (!quarantined && destination) throw sourceError('conflict', 'The interrupted rollback has not safely quarantined its target.');
@@ -260,23 +308,30 @@ export class NoteRecovery {
         await this.adapter.assertChainStable(sourceParent.chain); await this.adapter.assertChainStable(destinationParent.chain);
         const reference = intent.operation === 'edit' ? { ...result.sourceReference, observedRevision: intent.desiredRevision }
           : this.adapter.noteReference(root, intent.destinationPath, intent.desiredRevision, null, intent.sourceKind ?? 'note');
+        assertCurrent?.();
         await this.adapter.observe(reference);
+        assertCurrent?.();
         return this.record(record, 'applied', 'metadata-applied');
       }
-      if (original(source) && (!destination || intent.operation === 'edit')) return this.record(record, 'not-applied', 'restored');
+      if (original(source) && (!destination || intent.operation === 'edit')) {
+        assertCurrent?.();
+        return this.record(record, 'not-applied', 'restored');
+      }
       if (!source && !destination && original(claim)) {
+        assertCurrent?.();
         if (!await this.adapter.restoreClaim(claimPath, sourceParent.target)) throw sourceError('conflict', 'A foreign Note appeared during recovery.');
         await this.adapter.assertChainStable(sourceParent.chain);
         // The claim pathname can be replaced after inspect closes its handle.
         // Never authorize a retry from a link to an unproven replacement inode.
         if (!original(await this.inspect(sourceParent.target))) throw sourceError('conflict', 'The restored Note no longer matches its recorded claim.');
+        assertCurrent?.();
         return this.record(record, 'not-applied', 'restored');
       }
       throw sourceError('conflict', 'The interrupted Note has an unproven or externally replaced candidate.');
     } catch (error) {
       // Recovery status is not filesystem provenance. A later metadata failure
       // must not erase the completed phase needed to reconcile on the next run.
-      this.record(record, 'unknown', record.currentStep);
+      if (error?.code !== 'unauthenticated') this.record(record, 'unknown', record.currentStep);
       throw error;
     } finally { await sourceParent?.handle.close(); await destinationParent?.handle.close(); }
   }

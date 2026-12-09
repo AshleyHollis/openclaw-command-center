@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { normalizeLoop, normalizeObservation } from '../open-loops/contracts.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopReminder } from '../open-loops/reminder-coordinator.mjs';
 import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target.mjs';
@@ -235,6 +236,10 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       return { ...base, action: 'conflict', reason: 'reminder-binding-conflict' };
     }
   }
+  const ownedCommitmentEvidence = `SELECT 1 FROM open_loop_operations AS op
+    WHERE op.operation_kind = 'open-loop.reconcile.v1' AND op.state = 'applied'
+      AND json_extract(op.result_json, '$.observation.observationId') = o.observation_id
+      AND json_extract(op.result_json, '$.observation.digest') = o.observation_digest`;
   function supportingNoteTarget(db, operationKind, loop) {
     if (!loop || !(operationKind.startsWith('decision-') || operationKind === 'payment-status')) return undefined;
     const selected = selectSupportingNoteTarget({ loop,
@@ -244,10 +249,15 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
         return row && { referenceId: row.reference_id, topicId: row.topic_id, sourceSystem: row.source_system,
           sourceKind: row.source_kind, observedRevision: row.last_observed_revision };
       } });
+    if (selected.target?.filedSource && !db.prepare(`SELECT 1 FROM source_observations AS o
+      WHERE o.observation_id = ? AND EXISTS (${ownedCommitmentEvidence}
+        AND json_extract(op.result_json, '$.loop.loopId') = ?)`).get(selected.target.captureObservationId, loop.loopId)) {
+      return freeze({ schemaVersion: 1, status: 'conflict', reason: 'filed-source-reference-unavailable' });
+    }
     return selected.status === 'none' ? undefined : selected;
   }
 
-  service.applyOpenLoopChange = input => {
+  service.applyOpenLoopChange = (input, assertDocumentCurrent) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);
     if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0) fail('open-loop-intent-invalid');
     const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId');
@@ -262,7 +272,16 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     const updatedAt = now(value.updatedAt ?? observation.observedAt);
     return mutate(null, db => {
       const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (value.intent?.sourceKind === 'chat' || observation.source.system === 'command-center-capture' && observation.source.kind === 'chat') {
+        if (operationKind !== 'commitment.capture.v1') fail('open-loop-intent-invalid');
+        assertAcceptedChatEffect(service, value.intent, 'capture');
+      }
       if (replay) return replay;
+      const filedCapture = value.intent?.sourceKind === 'document'
+        || observation.source.system === 'command-center-capture' && observation.source.kind === 'document';
+      if (filedCapture && (operationKind !== 'commitment.capture.v1' || value.intent?.sourceKind !== 'document'
+        || observation.source.system !== 'command-center-capture' || observation.source.kind !== 'document'
+        || typeof assertDocumentCurrent !== 'function' || assertDocumentCurrent()?.then)) fail('open-loop-intent-invalid');
       if (value.interpretationFence) enforceInterpretationFence(db, value.interpretationFence, loop.loopId, value.expectedRevision, observation);
       const stored = storeObservation(db, observation);
       const changed = loop ? storeLoop(db, loop, value.expectedRevision, roles, updatedAt,
@@ -291,6 +310,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       }
       const pendingFollowUp = followUpIntent(db, logicalOperationId, operationKind, changed?.loop);
       const noteTarget = supportingNoteTarget(db, operationKind, changed?.loop);
+      if (filedCapture && assertDocumentCurrent()?.then) fail('open-loop-intent-invalid');
       return receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
         ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}) }, updatedAt);
     });
@@ -350,6 +370,17 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
 
   service.getOpenLoopObservation = observationId => inspect(db => mapObservation(db.prepare('SELECT * FROM source_observations WHERE observation_id = ?').get(text(observationId, 'observationId'))));
   service.listOpenLoopObservations = () => inspect(db => db.prepare('SELECT * FROM source_observations ORDER BY observed_at, observation_id').all().map(mapObservation));
+  service.getDecisionObservation = observationId => inspect(db => mapObservation(db.prepare(`
+    SELECT observation.* FROM source_observations AS observation
+    JOIN open_loop_evidence AS evidence USING (observation_id)
+    JOIN open_loops AS loop USING (loop_id)
+    WHERE observation.observation_id = ? AND observation.source_system = 'command-center'
+      AND observation.source_kind = 'explicit-decision' AND observation.source_version = observation.observation_id
+      AND observation.historical_baseline = 0
+      AND evidence.evidence_role = 'resolution' AND loop.loop_kind = 'decision'
+      AND loop.stable_subject_id = 'decision:' || observation.external_source_id
+    LIMIT 1
+  `).get(text(observationId, 'observationId'))));
   service.listEntityCorrections = targetObservationId => inspect(db => {
     const rows = db.prepare("SELECT * FROM source_observations WHERE source_system = 'command-center' AND source_kind = 'entity-correction' AND json_extract(facts_json, '$.targetObservationId') = ? ORDER BY occurred_at, observation_id LIMIT 101").all(text(targetObservationId, 'targetObservationId'));
     if (rows.length > 100) fail('entity-correction-limit', 'The correction history exceeds the bounded review limit.');
@@ -538,6 +569,32 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       ORDER BY l.loop_id LIMIT 3`).all(text(topicId, 'topicId'), text(obligationId, 'obligationId'));
     return rows.map(row => mapLoop(db, row));
   });
+  service.hasExactEmailCommitmentEvidence = (loopId, { sourceExternalId, sourceVersion, outcomeId }, note) => inspect(db =>
+    Boolean(db.prepare(`SELECT 1 FROM open_loop_evidence AS e JOIN source_observations AS o ON o.observation_id = e.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center-capture' AND o.source_kind = 'email'
+        AND o.external_source_id = ? AND o.topic_id = ? AND o.historical_baseline = 0
+        AND json_extract(o.facts_json, '$.sourceVersion') = ? AND json_extract(o.facts_json, '$.obligationId') = ?
+        AND json_extract(o.facts_json, '$.sourceReferenceId') = ? AND json_extract(o.facts_json, '$.sourcePath') = ?
+        AND json_extract(o.facts_json, '$.sourceReferenceVersion') = ? AND json_extract(o.facts_json, '$.provenance') = 'explicit'
+      LIMIT 1`).get(loopId, sourceExternalId, note.topicId, sourceVersion, outcomeId, note.referenceId, note.path, note.observedRevision)));
+  service.listExactFiledCommitmentIds = (document, { workId = null, limit = 13 } = {}) => inspect(db =>
+    db.prepare(`SELECT DISTINCT l.loop_id AS loopId, COALESCE(l.due_at, '9999') AS deadline
+      FROM source_observations AS o JOIN open_loop_evidence AS e USING (observation_id) JOIN open_loops AS l USING (loop_id)
+      WHERE o.source_system = 'command-center-capture' AND o.source_kind = 'document'
+        AND o.external_source_id = :referenceId AND o.topic_id = :topicId AND l.topic_id = :topicId
+        AND o.historical_baseline = 0 AND json_extract(o.facts_json, '$.provenance') = 'explicit'
+        AND json_extract(o.facts_json, '$.sourceVersion') = :revision
+        AND json_extract(o.facts_json, '$.sourceReferenceId') = :referenceId
+        AND json_extract(o.facts_json, '$.sourceReferenceVersion') = :revision
+        AND json_extract(o.facts_json, '$.sourcePath') = :path
+        AND EXISTS (${ownedCommitmentEvidence} AND json_extract(op.result_json, '$.loop.loopId') = l.loop_id)
+        AND l.state IN ('confirmed', 'waiting', 'monitoring', 'decision-needed', 'action-running')
+        AND (l.payment_state IS NULL OR l.payment_state NOT IN ('paid', 'cancelled'))
+        AND (:workId IS NULL OR l.loop_id = :workId)
+      ORDER BY deadline, loopId LIMIT :limit`).all({
+      referenceId: document.referenceId, topicId: document.topicId, revision: document.observedRevision,
+      path: document.path, workId, limit
+    }).map(row => row.loopId));
   service.findOpenLoopsBySource = (system, kind, externalId, limit = 2) => {
     const boundedLimit = Number(limit);
     if (!Number.isSafeInteger(boundedLimit) || boundedLimit < 1 || boundedLimit > 10) fail('open-loop-intent-invalid');

@@ -6,7 +6,9 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 // intent and checkpoint sequencing belong to that owner, not to UI/transport.
 export async function withPreservedHistoryDestination(options, run) {
   const { reservation, sessionStore, transcripts, assertCurrent, config, storePath, env } = options;
-  if (typeof transcripts.redactSessionTranscriptMessage !== 'function') fail('history-redaction-unavailable');
+  const redactMessage = options.redactMessage ?? (typeof transcripts.redactSessionTranscriptMessage === 'function'
+    ? message => transcripts.redactSessionTranscriptMessage(message, config) : undefined);
+  if (typeof redactMessage !== 'function') fail('history-redaction-unavailable');
   const target = reservation.target;
   const scope = { ...target, ...(storePath ? { storePath } : {}), ...(env ? { env } : {}) };
   const assertAuthority = () => {
@@ -37,7 +39,7 @@ export async function withPreservedHistoryDestination(options, run) {
       assertOwner();
       // Preserve the original source/intent. Compare stored bytes to one native
       // redacted projection; redacting both sides would hide unrelated changes.
-      if (!projections.has(entry)) projections.set(entry, structuredClone(transcripts.redactSessionTranscriptMessage(entry.message, config)));
+      if (!projections.has(entry)) projections.set(entry, structuredClone(redactMessage(entry.message)));
       return projections.get(entry);
     }
     const matchesMessage = (actual, entry) => isDeepStrictEqual(actual, expectedMessage(entry));
@@ -85,7 +87,9 @@ export async function withPreservedHistoryDestination(options, run) {
           if (replayOnly) fail('history-replay-missing');
           assertOwner();
           if (!isDeepStrictEqual(message, entry.message)) fail('history-message-conflict');
-          return message;
+          // The current host normalizes storage but leaves source text intact.
+          // Persist the pinned historical projection only for a fresh import.
+          return expectedMessage(entry);
         }
       });
       assertOwner();

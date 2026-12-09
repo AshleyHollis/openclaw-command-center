@@ -11,8 +11,13 @@ test('registers the complete closed versioned bridge inventory with least-privil
   const service = Object.fromEntries([...READ_METHODS, ...WRITE_METHODS].map((method) => [method, async () => ({ status: 'applied' })]));
   const registered = registerBridgeMethods(api, service);
   assert.deepEqual(registered, [...READ_METHODS, ...WRITE_METHODS]);
+  // Recovery inspection and saved Chat plans require current write authority.
+  const writeAuthorizedReads = new Set([
+    'command-center.v1.sessions.creation.inspect',
+    'command-center.v1.chat-capture.load'
+  ]);
   assert.deepEqual(registrations.map(([method, , options]) => [method, options.scope]), [
-    ...READ_METHODS.map((method) => [method, 'operator.read']),
+    ...READ_METHODS.map((method) => [method, writeAuthorizedReads.has(method) ? 'operator.write' : 'operator.read']),
     ...WRITE_METHODS.map((method) => [method, ADMIN_METHODS.includes(method) ? 'operator.admin' : 'operator.write'])
   ]);
   for (const [, , options] of registrations) assert.equal(options.gatewayMethodDispatchMethods, undefined);

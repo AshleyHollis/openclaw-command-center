@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isCanonicalUuid } from '../sources/operation-journal.mjs';
 import { readDiscordPreservationInventory } from './preservation-inventory.mjs';
 import { preparePreservedHistoryMessages } from './preserved-history-transcript.mjs';
 import { runPreservedHistoryImport } from './preserved-history-import.mjs';
+import { openMessengerHistoryCollection } from './messenger-history-collection.mjs';
 import { readNativeHistoryInventory } from './native-history-source.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -92,6 +94,65 @@ export async function importNativePreservation(options) {
     accounting: { sourceFiles: admitted.counts.files, sourceHeaders: admitted.counts.headers,
       sourceMessages: admitted.counts.messages, sourceOtherRecords: admitted.counts.otherRecords, sourceEntries: admitted.counts.entries,
       verifiedHistories: histories.length, verifiedEntries: histories.reduce((total, history) => total + history.verifiedCount, 0) } });
+}
+
+export async function importMessengerPreservation(options) {
+  const { mode, logicalOperationId, agentId, assertCurrent } = options;
+  if (!['preflight', 'execute', 'resume', 'verify'].includes(mode)) fail('history-mode-invalid');
+  if (!isCanonicalUuid(logicalOperationId) || typeof agentId !== 'string' || !/^[a-z0-9_-]{1,64}$/u.test(agentId)) fail('history-mapping-invalid');
+  function check() {
+    if (typeof assertCurrent !== 'function' || assertCurrent()?.then) fail('history-authority-unavailable');
+  }
+  check();
+  const collection = await openMessengerHistoryCollection(options.sourceOptions);
+  if (collection.archive) {
+    const assertArchive = () => { check(); collection.assertCurrent(); };
+    const archiveIntent = { logicalOperationId, agentId, manifestSha256: options.sourceOptions.expectedManifestSha256,
+      scopeSha256: createHash('sha256').update(JSON.stringify(options.sourceOptions.root)).digest('hex') };
+    if (mode === 'execute') options.metadata.admitMessengerArchive(archiveIntent, assertArchive);
+    else if (!options.metadata.inspectMessengerArchive(archiveIntent, assertArchive) && mode !== 'preflight') fail('history-reservation-missing');
+  }
+  const archiveReport = { totalThreads: collection.manifests.length, verifiedThreads: 0, expectedCount: 0, verifiedCount: 0 };
+  const prior = new Map(options.metadata.listImportedHistories().map(receipt => [receipt.logicalOperationId, receipt.phase]));
+  for (const sha256 of collection.manifests) {
+    const { source, assertCurrent: assertSource } = await collection.open(sha256);
+    const assertAdmitted = () => { check(); collection.assertCurrent(); assertSource(); };
+    assertAdmitted();
+    const { sourceKind, sourceManifestSha256, sourceSnapshotSha256, sourceThreadId, sourceDigest, expectedCount, sourceMessageCount } = source;
+    const intent = { schemaVersion: collection.archive ? 4 : 3, sourceKind, sourceManifestSha256, sourceSnapshotSha256,
+      sourceThreadId, sourceDigest, expectedCount, agentId, topicId: null, expectedTopicRevision: null,
+      ...(collection.archive ? { sourceMessageCount } : {}) };
+    const operationId = collection.archive ? messengerThreadOperation(logicalOperationId, sha256) : logicalOperationId;
+    archiveReport.expectedCount += sourceMessageCount ?? expectedCount;
+    if (mode === 'preflight') {
+      const status = options.metadata.inspectImportedHistory({ logicalOperationId: operationId, intent }, assertAdmitted);
+      if (!collection.archive) return { expectedCount, phase: status.receipt?.phase ?? 'unreserved' };
+      if (status.receipt?.phase === 'verified') {
+        archiveReport.verifiedThreads++;
+        archiveReport.verifiedCount += sourceMessageCount;
+      }
+      continue;
+    }
+    const selection = { mapping: { logicalOperationId: operationId }, intent, prepared: source };
+    // Archive resume also visits untouched children of the same explicit pinned
+    // plan. A child's dispatched-but-unproven creation still fails closed.
+    const childMode = collection.archive && mode === 'resume' && !prior.has(operationId) ? 'execute' : mode;
+    const [receipt] = await importPreparedHistories({ ...options, mode: childMode, assertCurrent: assertAdmitted }, { selected: [selection] });
+    if (!collection.archive) return { historyId: receipt.historyId, expectedCount, verifiedCount: receipt.verifiedCount, phase: receipt.phase };
+    archiveReport.verifiedThreads++;
+    archiveReport.verifiedCount += sourceMessageCount;
+  }
+  check();
+  collection.assertCurrent();
+  return { ...archiveReport, phase: mode === 'preflight' ? 'preflight' : 'verified' };
+}
+
+function messengerThreadOperation(parentId, manifestSha256) {
+  const bytes = createHash('sha256').update(JSON.stringify(['messenger-archive-thread', parentId, manifestSha256])).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 15) | 80;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = bytes.toString('hex');
+  return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
 }
 
 async function importPreparedHistories(options, admitted) {
