@@ -728,8 +728,8 @@ test('bill source fallback and partial coverage fail honestly without writes', (
   assert.deepEqual((await page.evaluate(() => window.opened)).at(-1), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'fictional-note', sourcePath: 'Inbox/fictional-bill.md', evidenceSourceVersion: 'fictional-note-v1' } });
   await page.evaluate(() => { window.billActions.rows = []; window.billActions.total = 0; });
   await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
-  assert.equal(await page.locator('[data-attention-empty]').count(), 0);
-  assert.match(await page.locator('[data-bill-actions]').innerText(), /current status is unknown/);
+  await page.locator('[data-bill-actions]').getByText(/current status is unknown/).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'No actionable items remain' }).count(), 0);
 }));
 
 test('bill timeout before acceptance reconciles unknown and retries the immutable original operation', () => fixture(async page => {
