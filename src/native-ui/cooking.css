@@ -1,0 +1,22 @@
+.cc-cooking {
+  padding: clamp(.75rem, 2vw, 1.5rem);
+  overflow-wrap: anywhere;
+}
+
+.cc-cooking label {
+  display: inline-grid;
+  gap: .3rem;
+  grid-template-columns: minmax(0, 1fr);
+  margin: .25rem .65rem .25rem 0;
+  max-inline-size: calc(100% - .65rem);
+}
+
+.cc-cooking button {
+  min-block-size: 2.75rem;
+  margin: .25rem .5rem .25rem 0;
+}
+
+.cc-cooking input, .cc-cooking select { min-inline-size: 0; max-inline-size: 100%; }
+.cc-cooking :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.cc-cooking ul { padding-inline-start: 1.5rem; }
+.cc-cooking li { margin-block: .45rem; }

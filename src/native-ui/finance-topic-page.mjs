@@ -1,57 +1,11 @@
 import { projectFinanceSpending, readFinanceKnowledgeSource } from './finance-knowledge-source.mjs';
 import { mountFinanceDashboard } from './finance-dashboard.mjs';
 import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
+import { mountLinkedTopicView } from './linked-topic-view.mjs';
+import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 
-/** Resolve the linked Topic under the current caller before offering its private analysis view. */
 export function mountLinkedFinanceTopicPage(container, context) {
-  const status = container.ownerDocument.createElement('p');
-  status.setAttribute('role', 'status');
-  let activation;
-  let view;
-  const retire = () => { activation?.abort(); view?.dispose(); view = undefined; };
-  async function open(next) {
-    retire();
-    const host = next.host;
-    const topicId = next.props?.topicId;
-    activation = new AbortController();
-    const signal = AbortSignal.any([next.signal, activation.signal]);
-    if (next.presented === false) { container.replaceChildren(); return; }
-    status.textContent = 'Opening Finances…';
-    container.replaceChildren(status);
-    try {
-      if (typeof topicId !== 'string' || !topicId || !host.connection.connected || !host.connection.canRead) throw new Error('Open Finances from an accessible Topic.');
-      const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId });
-      signal.throwIfAborted();
-      const topic = (response?.result ?? response)?.topic;
-      if (topic?.topicId !== topicId || topic.lifecycle !== 'active') throw new Error('The linked Topic is unavailable.');
-      view = mountFinanceTopicPage(container, { ...next, signal }, { topicName: topic.name,
-        returnToTopic: () => host.navigation.openPage({ id: 'topic', params: { topicId } }) });
-    } catch (error) {
-      if (!signal.aborted) status.textContent = host.redact(error.message);
-    }
-  }
-  void open(context);
-  return {
-    update(next) {
-      const changed = next.props?.topicId !== context.props?.topicId || next.presented !== context.presented || next.signal !== context.signal;
-      context = next;
-      if (changed) void open(next);
-    },
-    dispose() { retire(); status.remove(); }
-  };
-}
-
-function recordSelection(value, pageUrl) {
-  const text = value.trim();
-  if (/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(text)) return { id: text };
-  const url = new URL(text, pageUrl);
-  const current = new URL(pageUrl);
-  const id = url.searchParams.get('p.record');
-  if (url.origin !== current.origin || url.pathname !== current.pathname || url.searchParams.get('plugin') !== 'knowledge' ||
-      url.searchParams.get('id') !== 'overview' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(id ?? '')) {
-    throw new Error('Paste a Knowledge record ID or a record link from this OpenClaw instance.');
-  }
-  return { id, agent: url.searchParams.get('p.agent'), vault: url.searchParams.get('p.vault') };
+  return mountLinkedTopicView(container, context, { label: 'Finances', mount: mountFinanceTopicPage });
 }
 
 /** Mount the source selection and session-local Finances dashboard for the current Topic. */
@@ -100,20 +54,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     });
     return button;
   };
-  const query = async (actionId, payload) => {
-    signal.throwIfAborted();
-    if (!host.connection.connected || !host.connection.canRead) throw new Error('Connect with read access to open the selected Knowledge source.');
-    const response = await host.request('plugins.sessionAction', { pluginId: 'knowledge', actionId, payload });
-    signal.throwIfAborted();
-    if (response?.ok !== true) throw new Error(response?.error ?? 'Knowledge is unavailable.');
-    return response.result;
-  };
-  const scope = async () => {
-    const state = await query('status', {});
-    if (state?.store !== 'ready' || !state.agent || !state.vault) throw new Error('The current Knowledge store is unavailable.');
-    return { agent: state.agent, vault: state.vault };
-  };
-  const sameScope = (left, right) => left.agent === right.agent && left.vault === right.vault;
+  const knowledge = createTopicKnowledgeReader(host, signal);
   const status = element('p');
   status.setAttribute('role', 'status');
   status.dataset.financeSourceStatus = '';
@@ -238,7 +179,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     }));
   }
   async function requireCurrentStore() {
-    if (sameScope(knowledgeScope, await scope())) return;
+    if (sameKnowledgeScope(knowledgeScope, await knowledge.scope())) return;
     candidates = [];
     attachments.replaceChildren();
     discardSources();
@@ -267,10 +208,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
         cashPanel.render();
       },
       openSource(reference) {
-        const url = new URL(pageUrl);
-        url.search = new URLSearchParams({ plugin: 'knowledge', id: 'overview', 'p.agent': knowledgeScope.agent, 'p.vault': knowledgeScope.vault, 'p.record': reference.export.id }).toString();
-        url.hash = '';
-        sourceLink.href = url.href;
+        sourceLink.href = knowledgeRecordUrl(pageUrl, knowledgeScope, reference.export.id);
         sourceLink.textContent = `Open Knowledge source record for CSV row ${reference.record}`;
         sourceLink.hidden = false;
         sourceLink.focus();
@@ -283,19 +221,14 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     attachments.replaceChildren();
     statement = undefined;
     coverages.hidden = true;
-    const selection = recordSelection(record.input.value, pageUrl);
-    const selectedScope = await scope();
-    if ((selection.agent && selection.agent !== selectedScope.agent) || (selection.vault && selection.vault !== selectedScope.vault)) {
-      throw new Error('That record link belongs to a different Knowledge store.');
-    }
-    if (knowledgeScope && !sameScope(knowledgeScope, selectedScope)) discardSources();
+    const selection = parseKnowledgeSelection(record.input.value, pageUrl);
+    const selectedScope = await knowledge.scope();
+    requireSelectionScope(selection, selectedScope);
+    if (knowledgeScope && !sameKnowledgeScope(knowledgeScope, selectedScope)) discardSources();
     knowledgeScope = selectedScope;
-    const detail = await query('record_detail', { id: selection.id, view: 'summary', metadataView: 'none', includeEvidence: true, maxEvidenceChars: 0 });
+    const found = await knowledge.attachments(selection.id, '.csv');
     if (version !== selectionVersion) return;
-    if (detail.record?.id !== selection.id) throw new Error('The selected Knowledge record is unavailable.');
-    candidates = (detail.sourceFiles ?? []).map(entry => entry.evidence)
-      .filter(entry => entry.verified && /\.csv$/iu.test(entry.filename ?? '') && /^[a-f0-9]{64}$/u.test(entry.sha256))
-      .map(entry => ({ id: selection.id, path: entry.path, sha256: entry.sha256, name: entry.filename }));
+    candidates = found;
     for (const [index, candidate] of candidates.entries()) {
       const option = element('option', candidate.name);
       option.value = String(index);
@@ -309,7 +242,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     coverages.hidden = true;
     const locator = candidates[Number(attachments.value)];
     await requireCurrentStore();
-    const records = await readFinanceKnowledgeSource({ locator, signal, readAttachment: input => query('attachment', input) });
+    const records = await readFinanceKnowledgeSource({ locator, signal, readAttachment: knowledge.attachment });
     await requireCurrentStore();
     if (version !== selectionVersion) return;
     if (!records.length) throw new Error('The export contains no transactions.');

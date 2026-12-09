@@ -40,12 +40,15 @@ export default { id: 'fictional-finances', register(api) {
 `);
 await Promise.all([
   'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-csv.mjs',
-  'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-projection.mjs'
+  'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-projection.mjs',
+  'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-plan.mjs', 'cooking.css'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
 import { mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
+import { mountLinkedCookingTopicPage } from './cooking-topic-page.mjs';
 export default { id: 'fictional-finances', activate(host) {
   const removeFinances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: mountLinkedFinanceTopicPage });
+  const removeCooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry', mount: mountLinkedCookingTopicPage });
   const removeTopic = host.ui.registerPage({ id: 'topic', label: 'Fictional Topic', mount(container, context) {
     const doc = container.ownerDocument;
     const title = doc.createElement('h1');
@@ -53,6 +56,9 @@ export default { id: 'fictional-finances', activate(host) {
     const open = doc.createElement('button');
     open.textContent = 'Open Finances';
     open.onclick = () => context.host.navigation.openPage({ id: 'finances', params: { topicId: 'fictional-topic' } });
+    const cook = doc.createElement('button');
+    cook.textContent = 'Open Cooking and Pantry';
+    cook.onclick = () => context.host.navigation.openPage({ id: 'cooking', params: { topicId: 'fictional-topic' } });
     const read = async (actionId, payload) => {
       context.signal.throwIfAborted();
       const response = await context.host.request('plugins.sessionAction', { pluginId: 'knowledge', actionId, payload });
@@ -61,11 +67,13 @@ export default { id: 'fictional-finances', activate(host) {
       return response.result;
     };
     // The test creates its own fictional original with Knowledge's authenticated commands.
-    window.financeFixtureSeed = async (parts) => {
+    window.financeFixtureSeed = async ({ parts, filename, mediaType, title, provision }) => {
       // Only authorized agent tools provision a new Knowledge store. Operators
       // read the established store, just as they do for an existing export.
-      const session = await context.host.request('sessions.create', { label: 'Fictional finance setup', agentId: 'main' });
-      await context.host.request('chat.send', { sessionKey: session.key, message: 'Prepare the fictional finance workspace.', idempotencyKey: crypto.randomUUID() });
+      if (provision) {
+        const session = await context.host.request('sessions.create', { label: 'Fictional finance setup', agentId: 'main' });
+        await context.host.request('chat.send', { sessionKey: session.key, message: 'Prepare the fictional finance workspace.', idempotencyKey: crypto.randomUUID() });
+      }
       let ready = false;
       for (let attempt = 0; attempt < 90 && !ready; attempt++) {
         const state = await read('status', {});
@@ -76,16 +84,16 @@ export default { id: 'fictional-finances', activate(host) {
       const requestId = crypto.randomUUID();
       let attachment;
       for (const [index, part] of parts.entries()) {
-        attachment = await read('attach', { requestId, filename: 'fictional-transactions.csv', mediaType: 'text/csv', attribution: 'Fictional acceptance test', offset: part.offset, data: part.bytes, final: index === parts.length - 1 });
+        attachment = await read('attach', { requestId, filename, mediaType, attribution: 'Fictional acceptance test', offset: part.offset, data: part.bytes, final: index === parts.length - 1 });
       }
-      const saved = await read('save_page', { requestId: crypto.randomUUID(), title: 'Fictional transaction export', type: 'concept', body: 'Statement coverage from July through October.', attachments: [attachment.evidence] });
+      const saved = await read('save_page', { requestId: crypto.randomUUID(), title, type: 'concept', body: 'Isolated acceptance fixture.', attachments: [attachment.evidence] });
       if (saved.state !== 'published') throw new Error('Knowledge did not publish the fictional record');
       return { id: saved.id, path: attachment.evidence.path, sha256: attachment.evidence.sha256 };
     };
-    container.replaceChildren(title, open);
+    container.replaceChildren(title, open, cook);
     return { dispose() { delete window.financeFixtureSeed; } };
   } });
-  return () => { removeTopic(); removeFinances(); };
+  return () => { removeTopic(); removeCooking(); removeFinances(); };
 } };
 `);
 const socket = createServer();
@@ -180,7 +188,9 @@ try {
   for (let offset = 0; offset < exportBytes.length; offset += 32_768) {
     parts.push({ offset, bytes: exportBytes.subarray(offset, offset + 32_768).toString('base64') });
   }
-  const selection = await page.evaluate(chunks => window.financeFixtureSeed(chunks), parts);
+  const selection = await page.evaluate(config => window.financeFixtureSeed(config), {
+    parts, filename: 'fictional-transactions.csv', mediaType: 'text/csv', title: 'Fictional transaction export', provision: true
+  });
   if (seedModelCalls !== 1) throw new Error('Expected one fixture model call to provision Knowledge');
   await page.getByRole('button', { name: 'Open Finances' }).click();
   try { await page.getByRole('heading', { name: 'Finances · Fictional Topic', exact: true }).waitFor({ timeout: 15_000 }); }
@@ -277,7 +287,68 @@ try {
   });
   await page.getByRole('button', { name: 'Back to Topic' }).click();
   await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
-  console.log('Stock OpenClaw Control UI verified import, spending, subscription what-if, purchase scenarios, and Knowledge source handoff.');
+  const kitchen = {
+    schemaVersion: 1,
+    recipes: [
+      { name: 'Example rice bowl', ingredients: [{ ingredient: 'Rice', quantity: 0.7, unit: 'kg' }, { ingredient: 'Beans', quantity: 2, unit: 'each' }] },
+      { name: 'Example pasta', ingredients: [{ ingredient: 'Pasta', quantity: 500, unit: 'g' }, { ingredient: 'Tomatoes', quantity: 2, unit: 'each' }, { ingredient: 'Oil', quantity: 25, unit: 'ml' }] }
+    ],
+    pantry: [
+      { ingredient: 'Rice', quantity: 200, unit: 'g' }, { ingredient: 'Beans', quantity: 0, unit: 'each' },
+      { ingredient: 'Pasta', quantity: 100, unit: 'g' }, { ingredient: 'Tomatoes', quantity: 0, unit: 'each' },
+      { ingredient: 'Oil', quantity: 80, unit: 'ml' }, { ingredient: 'Oil', quantity: 10, unit: 'ml' }
+    ],
+    prices: [
+      { ingredient: 'Rice', quantity: 0.5, unit: 'kg', cents: 320, checkedOn: '2026-10-18', validThrough: '2026-10-21', available: true },
+      { ingredient: 'Beans', quantity: 1, unit: 'each', cents: 125, checkedOn: '2026-10-18', validThrough: '2026-10-21', available: true },
+      { ingredient: 'Pasta', quantity: 0.5, unit: 'kg', cents: 160, checkedOn: '2026-10-18', validThrough: '2026-10-19', available: true },
+      { ingredient: 'Tomatoes', quantity: 2, unit: 'each', cents: 200, checkedOn: '2026-10-18', validThrough: '2026-10-21', available: false }
+    ]
+  };
+  const seedKitchen = (data, filename, title) => page.evaluate(config => window.financeFixtureSeed(config), {
+    parts: [{ offset: 0, bytes: Buffer.from(JSON.stringify({ schemaVersion: 1, ...data })).toString('base64') }],
+    filename, mediaType: 'application/json', title
+  });
+  const kitchenRecord = await seedKitchen({ recipes: kitchen.recipes }, 'fictional-recipes.json', 'Fictional recipe records');
+  const pantryRecord = await seedKitchen({ pantry: kitchen.pantry, prices: kitchen.prices }, 'fictional-pantry.json', 'Fictional pantry records');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Open Cooking and Pantry' }).click();
+  await page.getByRole('heading', { name: 'Cooking and Pantry · Fictional Topic', exact: true }).waitFor();
+  const wrongScope = new URL('/plugin', origin);
+  wrongScope.search = new URLSearchParams({ plugin: 'knowledge', id: 'overview', 'p.record': kitchenRecord.id, 'p.agent': 'fictional-unrelated' }).toString();
+  await page.getByLabel('Knowledge record ID or link').fill(wrongScope.href);
+  await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
+  await page.getByText('That record link belongs to a different Knowledge store.', { exact: true }).waitFor();
+  for (const [record, name] of [[kitchenRecord, 'fictional-recipes.json'], [pantryRecord, 'fictional-pantry.json']]) {
+    await page.getByLabel('Knowledge record ID or link').fill(record.id);
+    await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
+    await page.getByText('Select a verified kitchen attachment.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Load selected attachment' }).press('Enter');
+    await page.getByText(`Loaded ${name}.`, { exact: true }).waitFor();
+  }
+  await page.getByLabel('Shopping date').fill('2026-10-20');
+  await page.getByRole('button', { name: 'Add meal', exact: true }).press('Enter');
+  await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor();
+  const price = page.getByRole('link', { name: 'Price checked 2026-10-18' }).first();
+  if (new URL(await price.getAttribute('href')).searchParams.get('p.record') !== pantryRecord.id) throw new Error('Grocery quote lost its exact Knowledge source');
+  if (process.env.COMMAND_CENTER_COOKING_DESKTOP_SCREENSHOT) {
+    await page.getByRole('heading', { name: 'Grocery list', exact: true }).evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: process.env.COMMAND_CENTER_COOKING_DESKTOP_SCREENSHOT, animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Meal 1').press('ArrowDown');
+  await page.getByText('Priced groceries $0.00 · 3 items need checking', { exact: true }).waitFor();
+  await page.getByText(/Price check is out of date/).waitFor();
+  await page.getByText(/Unavailable at checked sources/).waitFor();
+  await page.getByText(/Conflicting quantities or units/).waitFor();
+  if (await page.evaluate(() => document.documentElement.scrollWidth) > 390) throw new Error('Cooking and Pantry overflows the phone layout');
+  if (process.env.COMMAND_CENTER_COOKING_PHONE_SCREENSHOT) {
+    await page.getByRole('heading', { name: 'Grocery list', exact: true }).evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: process.env.COMMAND_CENTER_COOKING_PHONE_SCREENSHOT, animations: 'disabled' });
+  }
+  await page.getByRole('button', { name: 'Back to Topic' }).press('Enter');
+  await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
+  console.log('Stock OpenClaw Control UI verified Finances and a sourced Cooking and Pantry meal swap.');
 } catch (error) {
   console.error(String(error.message).replaceAll(credential, '[redacted]'));
   console.error(JSON.stringify({ modelRequests, advertisedKnowledgeTool, seedModelCalls }));
