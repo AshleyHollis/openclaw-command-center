@@ -1,0 +1,153 @@
+import { createHash } from 'node:crypto';
+import { SourceServiceError } from '../sources/errors.mjs';
+import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
+import { createScopedMailboxIntake } from './scoped-mailbox-intake.mjs';
+
+const fail = (code, message) => { throw new SourceServiceError(code, message); };
+const invalid = () => fail('invalid-request', 'Review an exact Outlook message and its outcome.');
+const object = (value, fields) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== fields.length ||
+      fields.some(field => !Object.hasOwn(value, field))) invalid();
+  return value;
+};
+const selected = input => {
+  const { externalId, version } = object(input, ['externalId', 'version']);
+  if (typeof externalId !== 'string' || typeof version !== 'string') invalid();
+  return { externalId, version };
+};
+const idText = value => {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 300 || /[\x00-\x1f\x7f]/u.test(value)) invalid();
+  return value.trim();
+};
+const toInstant = value => {
+  if (typeof value !== 'string' || value.length > 64 || !Number.isFinite(Date.parse(value))) invalid();
+  return new Date(value).toISOString();
+};
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function decision(input, topicId) {
+  switch (input?.kind) {
+    case 'activity':
+      object(input, ['kind']);
+      return undefined;
+    case 'support-waiting':
+      object(input, ['kind', 'caseId']);
+      return { kind: input.kind, topicId, caseId: idText(input.caseId) };
+    case 'quote': {
+      object(input, ['kind', 'caseId', 'amount', 'deadlineAt']);
+      const details = {};
+      if (input.amount !== null) {
+        if (!Number.isSafeInteger(input.amount) || input.amount < 0 || input.amount > 900_000_000_000) invalid();
+        Object.assign(details, { amount: input.amount, currency: 'AUD' });
+      }
+      if (input.deadlineAt !== null) details.deadlineAt = toInstant(input.deadlineAt);
+      return { kind: input.kind, topicId, caseId: idText(input.caseId), requiresDecision: true, ...details };
+    }
+    default: return invalid();
+  }
+}
+
+const publicMessage = value => ({
+  externalId: value.externalId, version: value.version, subject: value.summary, receivedAt: value.occurredAt, sender: value.sender,
+  ...(value.webLink ? { webLink: value.webLink } : {})
+});
+
+function previewDigest(principalId, topicId, scope, record) {
+  return digest([principalId, topicId, scope.accountBinding, scope.folders, scope.sinceUtc, scope.beforeUtc,
+    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt]);
+}
+
+/** The Topic grant and the reviewed Outlook message both have to survive the awaited provider read. */
+export function createTopicMailbox({ reader, getBindings, metadata, topicId, principalId, current, signal }) {
+  function grants() {
+    current();
+    const configured = getBindings() ?? [];
+    return configured.filter(binding => binding.principalId === principalId && binding.topicIds.includes(topicId));
+  }
+  function activeTopic() {
+    current();
+    const topic = metadata.getTopic(topicId);
+    if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') fail('not-found', 'The active mailbox Topic is unavailable.');
+    return topic;
+  }
+  function authorize(scope, topicRevision) {
+    const binding = grants().find(grant => grant.id === scope.accountBinding);
+    if (!binding || !scope.folders.every(id => binding.folders.some(folder => folder.id === id))) {
+      return fail('unauthenticated', 'The selected Outlook folder is outside the Topic grant.');
+    }
+    const fingerprint = digest(binding);
+    const assertGrant = () => {
+      signal?.throwIfAborted();
+      if (!grants().some(candidate => candidate.id === binding.id && digest(candidate) === fingerprint)) {
+        fail('unauthenticated', 'The selected Outlook mailbox grant changed.');
+      }
+    };
+    const assertCurrent = () => {
+      assertGrant();
+      if (activeTopic().revision !== topicRevision) fail('conflict', 'The Topic changed. Open Mailbox again.');
+    };
+    assertCurrent();
+    return { binding, assertCurrent, assertGrant };
+  }
+  return {
+    bindings() {
+      activeTopic();
+      return { bindings: grants().map(binding => ({ id: binding.id, name: binding.name, folders: binding.folders })) };
+    },
+    async list(input) {
+      const scope = parseGraphMailboxSelection(object(input, ['scope']).scope);
+      const { binding, assertCurrent } = authorize(scope, activeTopic().revision);
+      const listed = await reader.list(binding, scope, { current: assertCurrent, signal });
+      assertCurrent();
+      return { messages: listed.messages.map(publicMessage), hasMore: listed.hasMore };
+    },
+    async review(input) {
+      const { scope: rawScope, message } = object(input, ['scope', 'message']);
+      const scope = parseGraphMailboxSelection(rawScope);
+      const topic = activeTopic();
+      const { binding, assertCurrent } = authorize(scope, topic.revision);
+      const record = await reader.readExact(binding, scope, selected(message), { current: assertCurrent, signal });
+      assertCurrent();
+      if (!record) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
+      return { ...publicMessage(record), excerpt: record.excerpt, reviewDigest: previewDigest(principalId, topicId, scope, record),
+        topicRevision: topic.revision };
+    },
+    async record(input) {
+      const { scope: rawScope, message, reviewDigest, topicRevision, outcome } =
+        object(input, ['scope', 'message', 'reviewDigest', 'topicRevision', 'outcome']);
+      if (typeof reviewDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(reviewDigest) ||
+          !Number.isSafeInteger(topicRevision) || topicRevision < 0) invalid();
+      const scope = parseGraphMailboxSelection(rawScope);
+      const accepted = decision(outcome, topicId);
+      const { binding, assertCurrent, assertGrant } = authorize(scope, topicRevision);
+      const fence = { topicId, revision: topicRevision, assertCurrent: assertGrant };
+      const intake = createScopedMailboxIntake({
+        metadata,
+        mailbox: {
+          async readExact(reviewedScope, identity) {
+            const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
+            assertCurrent();
+            if (!record) return null;
+            if (previewDigest(principalId, topicId, scope, record) !== reviewDigest) fail('conflict', 'The selected Outlook message changed. Review it again.');
+            fence.reader = { mailboxId: binding.mailboxId, folderId: record.folder, webLink: record.webLink };
+            return { ...record, evidenceSelectors: ['message'], accepted };
+          },
+          isCurrent() { assertCurrent(); return true; }
+        }
+      });
+      let result;
+      try { result = await intake.intake({ scope, topicId, message: selected(message), signal,
+        intakeFence: fence }); }
+      catch (error) {
+        if (error.code === 'mailbox-message-unavailable') fail('not-found', 'The selected Outlook message is unavailable in this scope.');
+        if (['mailbox-message-replaced', 'mailbox-admission-stale', 'open-loop-intent-mismatch'].includes(error.code)) {
+          fail('conflict', 'This reviewed Outlook message changed or was already recorded with a different outcome.');
+        }
+        throw error;
+      }
+      assertCurrent();
+      return { disposition: result.disposition, association: result.association, observationId: result.observation.observationId,
+        ...(result.loop ? { loopId: result.loop.loopId, state: result.loop.state } : {}) };
+    }
+  };
+}

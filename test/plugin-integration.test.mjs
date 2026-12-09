@@ -17,6 +17,7 @@ import { createHostFileAccessFixture, installHostFileAccessFixture } from './sup
 import { withNoteFilesystemOwner } from '../src/sources/note-filesystem-owner.mjs';
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
 import { createScopedMailboxIntake } from '../src/open-loops/scoped-mailbox-intake.mjs';
+import { createGraphMailboxReader } from '../src/open-loops/graph-mailbox-reader.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
 import { build, distRoot } from '../src/build.mjs';
 import { seedFinanceBill } from './support/finance-bill-fixture.mjs';
@@ -44,10 +45,21 @@ const removePersistedSourceReference = (stateDir, referenceId) => {
   } finally { database.close(); }
 };
 
-test('Supplier Requests reviews exact details and reconciles a lost result after page reload', { timeout: 60000 }, async () => {
+test('Supplier Requests reviews exact details and reconciles a lost result after page reload', { timeout: 120000 }, async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-supplier-panel-'));
   const topicId = 'fictional-supplier-panel-topic';
-  const host = fakePublishedApi(stateDir);
+  const outlookGrant = { id: 'fictional-outlook', name: 'Example Outlook', principalId: 'fictional-operator', topicIds: [topicId],
+    mailboxId: 'fictional-outlook-mailbox', accessTokenFile: 'fixture-secret-source', folders: [{ id: 'ExampleFolder', name: 'Example inbox' }] };
+  const host = fakePublishedApi(stateDir, { pluginConfig: { outlookMailboxes: [outlookGrant] } });
+  const outlookMessage = { id: 'ExampleMessage', changeKey: 'ExampleVersion', parentFolderId: 'ExampleFolder',
+    receivedDateTime: '2026-10-05T01:00:00Z', lastModifiedDateTime: '2026-10-05T01:00:00Z', subject: 'Fictional support update',
+    body: { contentType: 'text', content: 'Case EX-1 is awaiting a replacement part.' },
+    webLink: 'https://outlook.office.com/mail/inbox/id/ExampleMessage', from: { emailAddress: { address: 'shop@example.test' } } };
+  const mailboxReader = createGraphMailboxReader({ loadAccessToken: async () => 'demo-seven', async fetchGraph(url) {
+    if (url.pathname === '/v1.0/me') return Response.json({ id: outlookGrant.mailboxId });
+    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage] });
+    return Response.json(outlookMessage);
+  } });
   const receipts = new Map();
   const sent = [];
   const later = new Date(Date.now() + 3 * 86_400_000);
@@ -82,7 +94,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     },
     reconcile: intent => receipts.get(intent.operationId)
   };
-  const service = createMetadataService(host.api, { supplierProvider });
+  const service = createMetadataService(host.api, { supplierProvider, mailboxReader });
   const planSaves = [];
   const reviewSaves = [];
   const watchSaves = [];
@@ -125,7 +137,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   ] }));
   statements.set('fictional-kitchen-record', { bytes: kitchenBytes, sha256: createHash('sha256').update(kitchenBytes).digest('hex'),
     filename: 'fictional-kitchen.json' });
-  const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
+  const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
@@ -226,8 +238,33 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(12000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor();
+    await page.getByText('Incoming email', { exact: true }).press('Enter');
+    await page.getByLabel('Mailbox', { exact: true }).selectOption(outlookGrant.id, { timeout: 5000 }).catch(async error => {
+      throw new Error(`Mailbox scope did not load. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
+    });
+    await page.getByLabel('Folder', { exact: true }).selectOption('ExampleFolder');
+    await page.getByLabel('From date (UTC)', { exact: true }).fill('2026-10-01');
+    await page.getByLabel('Through date (UTC)', { exact: true }).fill('2026-10-10');
+    await page.getByRole('button', { name: 'Find messages', exact: true }).press('Enter');
+    await page.getByLabel('Message', { exact: true }).selectOption({ label: 'Fictional support update · shop@example.test · 2026-10-05' });
+    await page.getByRole('button', { name: 'Review selected message', exact: true }).press('Enter');
+    await page.getByText('Case EX-1 is awaiting a replacement part.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Open reviewed message in Outlook' }).getAttribute('href'), outlookMessage.webLink);
+    await page.getByLabel('Outcome for this email').selectOption('support-waiting');
+    await page.getByLabel('Supplier case reference from the message').fill('EX-1');
+    await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
+    await page.getByText('Support update recorded in Waiting.', { exact: true }).waitFor();
+    const mailboxState = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get',
+      { schemaVersion: 1, activityOffset: 0, activityLimit: 10 })).result;
+    const mailboxLoop = mailboxState.openLoops.workspace.waiting.find(item => item.title === outlookMessage.subject);
+    assert.ok(mailboxLoop);
+    const exactMailboxEvidence = (await host.authenticatedGatewayRequest('command-center.v1.open-loops.get',
+      { schemaVersion: 1, loopId: mailboxLoop.loopId })).result.evidence;
+    assert.equal(exactMailboxEvidence[0].originalEmailUrl, outlookMessage.webLink);
+    await page.getByText('Incoming email', { exact: true }).press('Enter');
     await page.getByLabel('Request type').selectOption('support-request');
     await page.getByLabel('Provider', { exact: true }).fill('fictional-provider');
     await page.getByLabel('Provider account', { exact: true }).fill('fictional-account');

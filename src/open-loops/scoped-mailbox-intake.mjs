@@ -12,7 +12,7 @@ export function createScopedMailboxIntake({ mailbox, metadata }) {
     throw new TypeError('Mailbox intake requires a scoped reader and the message-intake owner.');
   }
   return Object.freeze({
-    async intake({ scope: requestedScope, topicId, message, signal }) {
+    async intake({ scope: requestedScope, topicId, message, signal, intakeFence }) {
       const scope = normalizeProducerIntakeScope(requestedScope, 1);
       if (!text(topicId) || !text(message?.externalId) || !text(message.version)) throw new TypeError('Select an exact Topic and message version.');
       signal?.throwIfAborted();
@@ -56,7 +56,7 @@ export function createScopedMailboxIntake({ mailbox, metadata }) {
       // The adapter must check the same scope, selected version and active Topic grant synchronously before the local commit.
       if (mailbox.isCurrent(scope, selection, { topicId }) !== true) fail('mailbox-admission-stale', 'Mailbox access or source evidence changed before intake.');
       signal?.throwIfAborted();
-      const recorded = metadata.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId, message: input });
+      const recorded = metadata.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId, message: input }, intakeFence);
       return Object.freeze({ ...recorded, association: matched ? 'matched' : 'unmatched' });
     }
   });

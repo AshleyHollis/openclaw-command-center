@@ -1,5 +1,6 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
+import { mountTopicMailboxPanel } from './topic-mailbox-panel.mjs';
 
 const methods = { inspect: 'command-center.v1.supplier-outbound.inspect', review: 'command-center.v1.supplier-outbound.review', act: 'command-center.v1.supplier-outbound.act' };
 
@@ -263,7 +264,8 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const stylesheet = node('link');
   stylesheet.rel = 'stylesheet';
   stylesheet.href = new URL('./cooking.css', import.meta.url).href;
-  page.append(stylesheet, button('Back to Topic', returnToTopic), node('h1', `Supplier Requests · ${topicName}`), status, planner, form, preview);
+  page.append(stylesheet, button('Back to Topic', returnToTopic), node('h1', `Supplier Requests · ${topicName}`),
+    mountTopicMailboxPanel(doc, { host, signal: lifetime, topicId: props.topicId }), status, planner, form, preview);
   container.replaceChildren(page);
   sync();
   const unsubscribe = host.subscribe(() => {

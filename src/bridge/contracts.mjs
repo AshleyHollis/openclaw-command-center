@@ -37,6 +37,9 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.list',
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
+  'command-center.v1.mailbox.bindings',
+  'command-center.v1.mailbox.list',
+  'command-center.v1.mailbox.review',
   'command-center.v1.supplier-outbound.inspect',
   'command-center.v1.finance-plan.get',
   'command-center.v1.finance-plan.bills',
@@ -92,6 +95,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.act',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
+  'command-center.v1.mailbox.record',
   'command-center.v1.supplier-outbound.act',
   'command-center.v1.finance-plan.save',
   'command-center.v1.finance-plan.shopping-plan-save',
@@ -184,6 +188,20 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method.startsWith('command-center.v1.mailbox.')) {
+    const string = { type: 'string' };
+    const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
+    const entry = { externalId: string, version: string, subject: string, receivedAt: string, sender: string };
+    const message = object({ ...entry, webLink: string }, Object.keys(entry));
+    if (method.endsWith('.bindings')) return object({ bindings: { type: 'array', items: object({
+      id: string, name: string, folders: { type: 'array', items: object({ id: string, name: string }) }
+    }) } });
+    if (method.endsWith('.list')) return object({ messages: { type: 'array', items: message }, hasMore: { type: 'boolean' } });
+    if (method.endsWith('.review')) return object({ ...entry, webLink: string, excerpt: string, reviewDigest: string,
+      topicRevision: { type: 'integer', minimum: 0 } }, [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
+    return object({ disposition: string, association: string, observationId: string, loopId: string, state: string },
+      ['disposition', 'association', 'observationId']);
+  }
   if (method.startsWith('command-center.v1.finance-plan.')) {
     const revision = { type: 'integer', minimum: 1 };
     const string = { type: 'string' };
@@ -531,6 +549,10 @@ const required = Object.freeze({
   'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.mailbox.bindings': ['topicId'],
+  'command-center.v1.mailbox.list': ['topicId', 'input'],
+  'command-center.v1.mailbox.review': ['topicId', 'input'],
+  'command-center.v1.mailbox.record': ['topicId', 'input'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
   'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
@@ -638,6 +660,10 @@ const fields = Object.freeze({
   'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.mailbox.bindings': ['topicId'],
+  'command-center.v1.mailbox.list': ['topicId', 'input'],
+  'command-center.v1.mailbox.review': ['topicId', 'input'],
+  'command-center.v1.mailbox.record': ['topicId', 'input'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
   'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],

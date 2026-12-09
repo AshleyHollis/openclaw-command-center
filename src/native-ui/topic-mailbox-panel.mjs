@@ -1,0 +1,228 @@
+import { validatedOutlookWebLink } from './outlook-web-link.mjs';
+
+const method = action => `command-center.v1.mailbox.${action}`;
+const result = response => response.result ?? response;
+const utcDay = time => new Date(time).toISOString().slice(0, 10);
+
+export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
+  const node = (tag, text) => {
+    const element = doc.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+  const option = (value, text) => {
+    const element = node('option', text);
+    element.value = value;
+    return element;
+  };
+  const field = (label, input) => {
+    const element = node('label', label);
+    input.setAttribute('aria-label', label);
+    element.append(input);
+    return element;
+  };
+  const input = (type, required = false) => {
+    const element = node('input');
+    element.type = type;
+    element.required = required;
+    return element;
+  };
+  const listen = (control, event, handler) => control.addEventListener(event, handler, { signal });
+  const button = (name, handler) => {
+    const element = node('button', name);
+    element.type = 'button';
+    listen(element, 'click', handler);
+    return element;
+  };
+  const root = node('details');
+  const status = node('p');
+  status.setAttribute('role', 'status');
+  const mailbox = node('select');
+  const folder = node('select');
+  const from = input('date', true);
+  const through = input('date', true);
+  from.value = utcDay(Date.now() - 6 * 86_400_000);
+  through.value = utcDay(Date.now());
+  const messages = node('select');
+  const preview = node('div');
+  const excerpt = node('pre');
+  const original = node('a', 'Open reviewed message in Outlook');
+  original.target = '_blank';
+  original.rel = 'noopener noreferrer';
+  const heading = node('h3');
+  heading.tabIndex = -1;
+  const details = node('p');
+  const outcome = node('select');
+  outcome.append(option('activity', 'Record as reference'), option('support-waiting', 'Track in Waiting'), option('quote', 'Review a quote'));
+  const caseId = input('text', true);
+  caseId.maxLength = 300;
+  const caseField = field('Supplier case reference from the message', caseId);
+  const amount = input('number');
+  amount.min = '0';
+  amount.step = '0.01';
+  const quoteFields = node('div');
+  const deadline = input('datetime-local');
+  quoteFields.append(field('Quoted amount (AUD, optional)', amount), field('Decision deadline (optional)', deadline));
+
+  const searchFields = node('fieldset');
+  let bindingRows = [];
+  let messageRows = [];
+  let searchScope;
+  let reviewed;
+  let pending;
+  let busy = false;
+  let generation = 0;
+  let initialized = false;
+  const readable = () => !signal.aborted && host.connection.connected && host.connection.canRead;
+  const writable = () => readable() && host.connection.canWrite;
+  const current = value => readable() && value === generation;
+
+  const search = button('Find messages', () => {
+    if (!from.reportValidity() || !through.reportValidity() || from.value > through.value) {
+      status.textContent = 'Enter a valid mailbox date range.';
+      return;
+    }
+    const scope = { accountBinding: mailbox.value, folders: [folder.value], sinceUtc: `${from.value}T00:00:00.000Z`,
+      beforeUtc: new Date(Date.parse(`${through.value}T00:00:00Z`) + 86_400_000).toISOString(), maxMessages: 25, batchKind: 'bounded' };
+    clearSelection();
+    void run('list', { scope }, listed => {
+      searchScope = scope;
+      messageRows = listed.messages;
+      messages.replaceChildren(option('', 'Choose a message'), ...listed.messages.map((row, index) =>
+        option(String(index), `${row.subject} · ${row.sender || 'Sender unavailable'} · ${row.receivedAt.slice(0, 10)}`)));
+      status.textContent = listed.messages.length ? (listed.hasMore ? 'More messages match. Narrow the dates to see a specific message.' : 'Choose a message to review.')
+        : 'No messages were found in this scope.';
+    });
+  });
+  const review = button('Review selected message', () => {
+    const row = messages.value === '' ? null : messageRows[Number(messages.value)];
+    if (!row || !searchScope) return;
+    clearPreview();
+    const message = { externalId: row.externalId, version: row.version };
+    void run('review', { scope: searchScope, message }, value => {
+      reviewed = { message, reviewDigest: value.reviewDigest, topicRevision: value.topicRevision };
+      heading.textContent = value.subject;
+      details.textContent = [value.sender, value.receivedAt].filter(Boolean).join(' · ');
+      excerpt.textContent = value.excerpt || 'No text preview is available. Open Outlook to read the original.';
+      original.removeAttribute('href');
+      try { original.href = validatedOutlookWebLink(value.webLink); } catch { /* No usable Outlook link. */ }
+      original.hidden = !original.hasAttribute('href');
+      queueMicrotask(() => { if (readable() && reviewed) heading.focus(); });
+    });
+  });
+  const record = button('Record reviewed outcome', () => {
+    if (record.disabled) return;
+    if (!pending) {
+      const kind = outcome.value;
+      if (kind !== 'activity' && !caseId.reportValidity() || kind === 'quote' && !amount.reportValidity()) return;
+      const decision = { kind, ...(kind !== 'activity' ? { caseId: caseId.value } : {}) };
+      if (kind === 'quote') Object.assign(decision, {
+        amount: amount.value ? Math.round(amount.valueAsNumber * 100) : null,
+        deadlineAt: deadline.value ? new Date(deadline.value).toISOString() : null
+      });
+      pending = { scope: searchScope, ...reviewed, outcome: decision, logicalOperationId: crypto.randomUUID() };
+    }
+    const { logicalOperationId, ...payload } = pending;
+    void run('record', payload, saved => {
+      pending = undefined;
+      status.textContent = saved.disposition === 'duplicate' ? 'This exact message outcome was already recorded.'
+        : saved.state === 'waiting' ? 'Support update recorded in Waiting.'
+          : saved.state === 'decision-needed' ? 'Quote recorded for review in Attention.' : 'Message recorded as evidence.';
+      clearPreview();
+      queueMicrotask(() => { if (readable()) review.focus(); });
+    }, logicalOperationId);
+  });
+  const reload = button('Reload mailbox grants', () => load());
+
+  function clearPreview() {
+    reviewed = undefined;
+    heading.textContent = details.textContent = excerpt.textContent = '';
+    original.removeAttribute('href');
+    outcome.value = 'activity';
+    caseId.value = amount.value = deadline.value = '';
+    sync();
+  }
+  function clearSelection() {
+    searchScope = undefined;
+    messageRows = [];
+    messages.replaceChildren(option('', 'Choose a message'));
+    clearPreview();
+  }
+  function showFolders() {
+    const target = bindingRows.find(row => row.id === mailbox.value);
+    folder.replaceChildren(option('', 'Choose an Outlook folder'),
+      ...(target?.folders ?? []).map(row => option(row.id, row.name)));
+    clearSelection();
+  }
+  function sync() {
+    searchFields.disabled = busy || Boolean(pending) || !readable();
+    searchFields.hidden = !bindingRows.length;
+    search.disabled = !mailbox.value || !folder.value;
+    review.disabled = !messages.value || !searchScope;
+    preview.hidden = !reviewed && !pending;
+    for (const control of [outcome, caseId, amount, deadline]) control.disabled = busy || Boolean(pending) || !writable();
+    caseField.hidden = outcome.value === 'activity';
+    quoteFields.hidden = outcome.value !== 'quote';
+    record.disabled = busy || (!reviewed && !pending) || !writable();
+    record.textContent = pending ? 'Retry recording outcome' : 'Record reviewed outcome';
+    reload.disabled = !readable() || busy || Boolean(pending);
+  }
+  async function run(action, payload, apply, logicalOperationId) {
+    if (!readable() || busy) return;
+    const request = ++generation;
+    busy = true;
+    status.textContent = action === 'record' ? 'Recording reviewed email…' : 'Reading Outlook…';
+    sync();
+    try {
+      const data = result(await host.request(method(action), { schemaVersion: 1, topicId,
+        ...(payload ? { input: payload } : {}), ...(logicalOperationId ? { logicalOperationId } : {}) }));
+      if (current(request)) { status.textContent = ''; apply(data); }
+    } catch (error) {
+      if (!current(request)) return;
+      if (action === 'bindings') initialized = false;
+      if (action === 'record' && ['conflict', 'invalid-request', 'unauthenticated', 'not-found', 'not-applied'].includes(error.code)) {
+        pending = undefined;
+        clearPreview();
+      }
+      status.textContent = host.redact(error.message || 'Mailbox request is unavailable.');
+    } finally {
+      if (current(request)) { busy = false; sync(); }
+    }
+  }
+  function load() {
+    initialized = true;
+    clearSelection();
+    void run('bindings', null, saved => {
+      bindingRows = saved.bindings;
+      mailbox.replaceChildren(option('', 'Choose an Outlook mailbox'), ...bindingRows.map(row => option(row.id, row.name)));
+      showFolders();
+      if (!bindingRows.length) status.textContent = 'No Outlook mailbox is authorized for this Topic.';
+    });
+  }
+
+  searchFields.append(node('legend', 'Outlook scope'), field('Mailbox', mailbox), field('Folder', folder),
+    field('From date (UTC)', from), field('Through date (UTC)', through), search, field('Message', messages), review);
+  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), caseField, quoteFields, record);
+  root.append(node('summary', 'Incoming email'), status, reload, searchFields, preview);
+  listen(root, 'toggle', () => { if (root.open && !initialized && readable()) load(); });
+  listen(mailbox, 'change', showFolders);
+  for (const field of [folder, from, through]) listen(field, 'change', clearSelection);
+  listen(messages, 'change', clearPreview);
+  listen(outcome, 'change', sync);
+  const unsubscribe = host.subscribe(() => {
+    if (!readable()) {
+      generation += 1;
+      busy = initialized = false;
+      bindingRows = [];
+      pending = undefined;
+      mailbox.replaceChildren();
+      folder.replaceChildren();
+      clearSelection();
+      status.textContent = 'Connect with read access to open Outlook.';
+    } else if (root.open && !initialized && !busy) load();
+    sync();
+  });
+  signal.addEventListener('abort', unsubscribe, { once: true });
+  sync();
+  return root;
+}

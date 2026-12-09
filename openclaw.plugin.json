@@ -12,6 +12,31 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookMailboxes": {
+        "type": "array",
+        "description": "Operator-enabled delegated Outlook read grants for exact Topics and folders.",
+        "maxItems": 12,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name", "principalId", "topicIds", "mailboxId", "accessTokenFile", "folders"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,100}$" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "principalId": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "topicIds": { "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 300 } },
+            "mailboxId": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "accessTokenFile": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "folders": { "type": "array", "minItems": 1, "maxItems": 10, "items": {
+              "type": "object", "additionalProperties": false, "required": ["id", "name"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^[a-zA-Z0-9_+=/-]{1,200}$" },
+                "name": { "type": "string", "minLength": 1, "maxLength": 120 }
+              }
+            } }
+          }
+        }
+      },
       "nativeHistorySource": {
         "type": "object",
         "description": "Independently pinned preserved native JSONL inventory for read-only history. Never restores or imports Sessions during startup.",

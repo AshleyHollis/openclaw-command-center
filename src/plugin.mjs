@@ -120,6 +120,10 @@ export default definePluginEntry({
         if (property === 'dashboard') return { get: (input, runtime) => service.dashboardGet(input, runtime) };
         if (property === 'dashboardGet') return (input, runtime) => service.dashboardGet(input, runtime);
         if (property === 'supplierOutboundInspect') return (input, runtime) => service.supplierOutboundInspect(input, runtime);
+        if (property === 'mailboxBindings') return (input, runtime) => service.mailboxBindings(input, runtime);
+        if (property === 'mailboxList') return (input, runtime) => service.mailboxList(input, runtime);
+        if (property === 'mailboxReview') return (input, runtime) => service.mailboxReview(input, runtime);
+        if (property === 'mailboxRecord') return (input, runtime) => service.mailboxRecord(input, runtime);
         if (property === 'financePlanGet') return (input, runtime) => service.financePlanGet(input, runtime);
         if (property === 'financePlanBills') return (input, runtime) => service.financePlanBills(input, runtime);
         if (property === 'financePlanSave') return (input, runtime) => service.financePlanSave(input, runtime);

@@ -23,6 +23,9 @@ import { clarificationInterpretationStatus } from './open-loops/clarification-st
 import { createCapacityReviewService } from './open-loops/capacity-review.mjs';
 import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
 import { createSupplierOutbound, reviewSupplierOutbound } from './open-loops/supplier-outbound.mjs';
+import { createGraphMailboxReader } from './open-loops/graph-mailbox-reader.mjs';
+import { createTopicMailbox } from './open-loops/topic-mailbox.mjs';
+import { scopedMailboxReaderIdentity } from './open-loops/email-reader-locator.mjs';
 
 const activeTopicMaintenanceOwners = Symbol.for('openclaw.command-center.active-topic-maintenance-owners.v1');
 
@@ -47,10 +50,16 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
   ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, canonical(item)]))
   : value;
 const operationDigest = value => `sha256:${createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')}`;
-function publicOpenLoopEvidence(observation, metadata) {
-  const emailReader = observation.source.kind === 'email' && observation.source.system === 'command-center-capture'
+function publicOpenLoopEvidence(observation, metadata, mailboxGrants = []) {
+  let emailReader = observation.source.kind === 'email' && observation.source.system === 'command-center-capture'
     ? metadata.getEmailReaderLocator?.(observation.source.externalId, observation.facts.sourceVersion)
     : null;
+  if (observation.source.kind === 'email' && observation.facts.mailboxSystem === 'microsoft-graph') {
+    const matching = mailboxGrants.filter(grant => grant.id === observation.facts.mailboxBinding && grant.topicIds.includes(observation.topicId));
+    emailReader = matching.flatMap(grant => grant.folders.map(folder => metadata.getEmailReaderLocator(
+      scopedMailboxReaderIdentity(grant.mailboxId, folder.id, observation.source), observation.source.version
+    ))).filter(Boolean).sort((left, right) => right.observedAt.localeCompare(left.observedAt))[0];
+  }
   return Object.freeze({
     observationId: observation.observationId,
     type: observation.type,
@@ -88,7 +97,7 @@ async function readVisibleTranscript(input) {
   return readVisibleSessionTranscriptMessageEntries(input);
 }
 
-export function createMetadataService(api, { supplierProvider } = {}) {
+export function createMetadataService(api, { supplierProvider, mailboxReader = createGraphMailboxReader() } = {}) {
   let metadataService;
   let sourceService;
   let attentionService;
@@ -169,6 +178,20 @@ export function createMetadataService(api, { supplierProvider } = {}) {
       }
       throw error;
     }
+  }
+  function topicMailbox(topicId, runtime) {
+    requireOperational();
+    const metadata = metadataService;
+    const authority = runtime?.mailboxAuthority;
+    if (!metadata) throw new SourceServiceError('unavailable', 'Mailbox storage is unavailable.');
+    if (!authority?.principalId || typeof authority.assertCurrent !== 'function') {
+      throw new SourceServiceError('unauthenticated', 'An authenticated mailbox request is required.');
+    }
+    return createTopicMailbox({ reader: mailboxReader, getBindings: () => api.pluginConfig?.outlookMailboxes,
+      metadata, topicId, principalId: authority.principalId, signal: runtime.signal, current() {
+        authority.assertCurrent();
+        if (metadata !== metadataService) throw new SourceServiceError('unavailable', 'The mailbox activation changed.');
+      } });
   }
   function supplierContext(runtime, topicId) {
     requireOperational();
@@ -596,6 +619,10 @@ export function createMetadataService(api, { supplierProvider } = {}) {
       delete request.requestId;
       return dashboardService.get(request);
     },
+    mailboxBindings({ topicId }, runtime) { return topicMailbox(topicId, runtime).bindings(); },
+    mailboxList({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).list(input); },
+    mailboxReview({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).review(input); },
+    mailboxRecord({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).record(input); },
     financePlanGet({ topicId }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => ({
         saved: metadata.getFinancePlan({ topicId, principalId }, assertCurrent)
@@ -715,7 +742,9 @@ export function createMetadataService(api, { supplierProvider } = {}) {
         }
       }
       const interpretationStatus = clarificationInterpretationStatus(metadataService, loop);
-      return Object.freeze({ schemaVersion: 1, loop, evidence: Object.freeze(loop.evidenceObservationIds.map(id => publicOpenLoopEvidence(metadataService.getOpenLoopObservation(id), metadataService))),
+      const mailboxGrants = (api.pluginConfig?.outlookMailboxes ?? []).filter(grant => grant.principalId === input.authenticatedOperatorId);
+      return Object.freeze({ schemaVersion: 1, loop, evidence: Object.freeze(loop.evidenceObservationIds.map(id =>
+        publicOpenLoopEvidence(metadataService.getOpenLoopObservation(id), metadataService, mailboxGrants))),
         ...(interpretationStatus ? { interpretation: { status: interpretationStatus } } : {}),
         ...(followUp ? { followUp } : {}), ...(supportingNote ? { supportingNote } : {}) });
     },

@@ -5,6 +5,8 @@ import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target
 import { supportingNoteOperationId } from '../open-loops/supporting-note-annotation.mjs';
 import { projectQuietInbox } from '../open-loops/quiet-attention.mjs';
 import { installSupplierOutbound } from './supplier-outbound.mjs';
+import { emailReaderLocatorOperationId, scopedMailboxReaderIdentity } from '../open-loops/email-reader-locator.mjs';
+import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
 
 const OBSERVE_OPERATION = 'open-loop.observe.v1';
 const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
@@ -258,7 +260,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
 
   installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop });
 
-  service.applyOpenLoopChange = input => {
+  service.applyOpenLoopChange = (input, intakeFence) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);
     if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0) fail('open-loop-intent-invalid');
     const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId');
@@ -272,6 +274,13 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     const intentDigest = digest(intent);
     const updatedAt = now(value.updatedAt ?? observation.observedAt);
     return mutate(null, db => {
+      if (intakeFence) {
+        intakeFence.assertCurrent();
+        const topic = db.prepare("SELECT revision FROM topics WHERE topic_id = ? AND lifecycle = 'active' AND para_category <> 'archive'")
+          .get(intakeFence.topicId);
+        if (operationKind !== 'message-intake' || topic?.revision !== intakeFence.revision ||
+            observation.topicId && observation.topicId !== intakeFence.topicId) fail('conflict', 'The mailbox Topic changed before recording.');
+      }
       const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
       if (replay) return replay;
       if (value.interpretationFence) enforceInterpretationFence(db, value.interpretationFence, loop.loopId, value.expectedRevision, observation);
@@ -302,8 +311,22 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       }
       const pendingFollowUp = followUpIntent(db, logicalOperationId, operationKind, changed?.loop);
       const noteTarget = supportingNoteTarget(db, operationKind, changed?.loop);
-      return receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
+      const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
         ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}) }, updatedAt);
+      if (intakeFence?.reader && observation.topicId && observation.source.kind === 'email') {
+        const { mailboxId, folderId, webLink } = intakeFence.reader;
+        const locator = { schemaVersion: 1, sourceExternalId: scopedMailboxReaderIdentity(mailboxId, folderId, observation.source),
+          sourceVersion: observation.source.version, messageId: observation.source.externalId, observedAt: observation.observedAt,
+          status: webLink ? 'available' : 'unavailable', ...(webLink ? { webLink: validatedOutlookWebLink(webLink) } : {}) };
+        const locatorId = emailReaderLocatorOperationId(locator);
+        db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind,
+          state, result_status, result_identity, observed_revision, created_at, updated_at)
+          VALUES (?, ?, ?, 'email-reader.locator.v1', 'applied', ?, ?, ?, ?, ?)`)
+          .run(locatorId, logicalOperationId, `sha256:${digest(locator)}`, webLink ? 'unverified' : 'unavailable',
+            JSON.stringify(locator), locator.messageId, locator.observedAt, locator.observedAt);
+      }
+      intakeFence?.assertCurrent();
+      return result;
     });
   };
   service.replayOpenLoopChange = input => {

@@ -223,6 +223,10 @@ const handlerMap = Object.freeze({
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
   'command-center.v1.activity.get': (service, params) => service.activityGet(params),
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
+  'command-center.v1.mailbox.bindings': (service, params, runtime) => service.mailboxBindings(params, runtime),
+  'command-center.v1.mailbox.list': (service, params, runtime) => service.mailboxList(params, runtime),
+  'command-center.v1.mailbox.review': (service, params, runtime) => service.mailboxReview(params, runtime),
+  'command-center.v1.mailbox.record': (service, params, runtime) => service.mailboxRecord(params, runtime),
   'command-center.v1.supplier-outbound.inspect': (service, params, runtime) => service.supplierOutboundInspect(params, runtime),
   'command-center.v1.finance-plan.get': (service, params, runtime) => service.financePlanGet(params, runtime),
   'command-center.v1.finance-plan.bills': (service, params, runtime) => service.financePlanBills(params, runtime),
@@ -307,6 +311,17 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
           }
           runtime = { financePlanAuthority: authority };
+        }
+        if (method.startsWith('command-center.v1.mailbox.')) {
+          const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
+          if (!client?.connect?.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
+            throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this mailbox.');
+          }
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId !== authenticatedOperatorId) {
+            throw new SourceServiceError('unauthenticated', 'The authenticated mailbox operator is unavailable.');
+          }
+          runtime = { mailboxAuthority: authority, signal };
         }
         if (method.startsWith('command-center.v1.supplier-outbound.')) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });

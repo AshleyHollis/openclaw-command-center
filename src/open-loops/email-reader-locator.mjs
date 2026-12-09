@@ -17,3 +17,7 @@ export function emailReaderLocatorOperationPrefix(sourceExternalId, sourceVersio
 export function emailReaderLocatorOperationId(locator) {
   return `${emailReaderLocatorOperationPrefix(locator.sourceExternalId, locator.sourceVersion)}${createHash('sha256').update(JSON.stringify(locator)).digest('hex')}`;
 }
+
+export function scopedMailboxReaderIdentity(mailboxId, folderId, source) {
+  return `outlook:${createHash('sha256').update(JSON.stringify([mailboxId, folderId, source.system, source.externalId])).digest('hex')}`;
+}

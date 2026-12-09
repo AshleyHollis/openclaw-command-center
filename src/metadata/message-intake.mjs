@@ -59,16 +59,17 @@ export function installMessageIntake(service, { ErrorType }) {
     };
   };
 
-  service.ingestIncomingMessage = input => {
+  service.ingestIncomingMessage = (input, fence) => {
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['schemaVersion', 'logicalOperationId', 'message'].includes(key)) || input.schemaVersion !== 1 || typeof input.logicalOperationId !== 'string' || input.logicalOperationId.trim() === '' || input.logicalOperationId.length > 300) fail('message-intake-invalid');
     const rootId = input.logicalOperationId.trim();
     const plan = planMessageIntake(input.message);
     const { digest: _observationDigest, ...observation } = plan.observation;
     const operationKind = 'message-intake';
+    fence?.assertCurrent();
     const replay = service.replayOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent: input.message });
     if (replay) return Object.freeze({ ...replay, disposition: 'duplicate' });
     if (!plan.loop) {
-      const changed = service.applyOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent: input.message, expectedRevision: 0, observation, loop: null, updatedAt: plan.observation.observedAt });
+      const changed = service.applyOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent: input.message, expectedRevision: 0, observation, loop: null, updatedAt: plan.observation.observedAt }, fence);
       return Object.freeze({ schemaVersion: 1, disposition: 'informational', observation: changed.observation, loop: null });
     }
     const existing = service.findOpenLoopBySubject(plan.loop.kind, plan.loop.stableSubjectId);
@@ -85,7 +86,7 @@ export function installMessageIntake(service, { ErrorType }) {
       loop,
       evidenceRoles: { [newObservationId]: conflict ? 'conflict' : existing ? 'update' : 'origin' },
       updatedAt: plan.observation.observedAt
-    });
+    }, fence);
     return Object.freeze({ schemaVersion: 1, disposition: result.disposition, observation: result.observation, loop: result.loop });
   };
 }
