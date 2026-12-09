@@ -969,8 +969,10 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
       const messageText = 'Fictional native Conversation message for exact Session readback.';
       const attachmentMessageText = 'File this fictional native attachment into the exact Topic Documents folder.';
+      const phoneTopic = notesWorkspaceOnly && process.env.COMMAND_CENTER_TOPIC_CITATION_VIEWPORT === 'phone';
       const createPage = async () => {
-        const nextPage = await managedBrowser.browser.newPage({ viewport: { width: 1440, height: 900 } });
+        const viewport = phoneTopic ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+        const nextPage = await managedBrowser.browser.newPage({ viewport });
         if (keyboard) await nextPage.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
         evidencePages.push(await configureEvidencePage(nextPage, browserGuard, evidence));
         if (scaleDiagnostic) nextPage.setDefaultTimeout(10_000);
@@ -1538,25 +1540,52 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await assertNativeFormattedNote(noteContent, { noteText: planned.text });
       // The isolated fixture contains only fictional text. Retain one
       // representative pre-Chat view for inspected visual acceptance.
-      await retainTopicNotesScreenshot(page, 'topic-notes-reader-1440');
+      await retainTopicNotesScreenshot(page, phoneTopic ? 'topic-notes-reader-390' : 'topic-notes-reader-1440');
       await retainNativeJourneyStage('open-native-chat');
       await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
-      await retainNativeJourneyStage('promote-and-swap-pane');
-      await chatPane.locator('.sidebar-region__panels-toggle').getByRole('button', { name: 'Panels', exact: true }).click({ timeout: 30_000 });
-      await page.locator('.side-panel-launcher:visible').getByRole('button').filter({
-        has: page.getByText('Topic Files', { exact: true }).and(page.locator('.side-panel-type-option__label'))
-      }).click({ timeout: 30_000 });
-      await verifyNativeTopicNotesPane({ page, fixture, docked: true,
-        onStage: stage => retainNativeJourneyStage(`pane:${stage}`),
-        onPromoted: async () => await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440')
-      });
+      const citationEvidence = { existingTopicVerified: true, treeBrowsing: true, filenameFiltering: true,
+        authoritativeFormattedRead: true, sourceToggle: true, keyboardFileSelection: true,
+        nativeChatDraftRetained: true, exactNativeChatHandoff: true, exactNoteCitationCopied: true,
+        exactCitationOpened: true, citationBrowserBack: true };
+      if (phoneTopic) {
+        await retainNativeJourneyStage('phone-chat-draft');
+        const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
+        const draft = 'Fictional unsent phone Conversation draft.';
+        const documentOwner = await page.evaluate(() => performance.timeOrigin);
+        await composer.fill(draft, { timeout: 15_000 });
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 });
+        const phoneTopicHeading = nativePage.getByRole('heading', { name: fixture.name, exact: true });
+        await phoneTopicHeading.waitFor({ timeout: 15_000 });
+        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter', { timeout: 15_000 });
+        await composer.waitFor({ state: 'visible', timeout: 15_000 });
+        assert.equal(await chatPane.evaluate(pane => pane.sessionKey), fixture.sessionKey);
+        assert.equal(await composer.inputValue(), draft);
+        assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner);
+        await composer.focus({ timeout: 10_000 });
+        assert.equal(await composer.evaluate(element => element.getRootNode().activeElement === element), true);
+        await retainNativeJourneyStage('phone-changed-original');
+        await writeFile(path.join(fixture.folder, fixture.notePath), '# Fictional revised source\n');
+        await page.goto(citationUrl.href, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        await nativePage.getByText(/current original is .*It was not opened as the earlier evidence/u).waitFor({ timeout: 20_000 });
+        assert.equal(await nativePage.getByText('Fictional revised source', { exact: true }).count(), 0);
+        assert.equal(await nativePage.getByRole('button', { name: 'Copy citation', exact: true }).isVisible(), false);
+        result = { ...citationEvidence, viewport: 'phone', changedOriginalRejected: true, nativeComposerFocusUsable: true };
+      } else {
+        await retainNativeJourneyStage('promote-and-swap-pane');
+        await chatPane.locator('.sidebar-region__panels-toggle').getByRole('button', { name: 'Panels', exact: true }).click({ timeout: 30_000 });
+        await page.locator('.side-panel-launcher:visible').getByRole('button').filter({
+          has: page.getByText('Topic Files', { exact: true }).and(page.locator('.side-panel-type-option__label'))
+        }).click({ timeout: 30_000 });
+        await verifyNativeTopicNotesPane({ page, fixture, docked: true,
+          onStage: stage => retainNativeJourneyStage(`pane:${stage}`),
+          onPromoted: async () => await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440')
+        });
+        result = { ...citationEvidence, viewport: 'desktop', centrePanePromotion: true, paneSwap: true };
+      }
       await retainNativeJourneyStage('complete');
-      result = { existingTopicVerified: true, treeBrowsing: true, filenameFiltering: true, authoritativeFormattedRead: true,
-        sourceToggle: true, keyboardFileSelection: true, centrePanePromotion: true, paneSwap: true,
-        nativeChatDraftRetained: true, exactNativeChatHandoff: true, exactNoteCitationCopied: true, exactCitationOpened: true, citationBrowserBack: true };
       } else if (chatHandoffOnly) {
       await waitForConsecutiveReadiness(async () => !!browserTopics?.activeGroups, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
       const fixtureTopic = browserTopics.activeGroups[fixture.paraCategory].find((topic) => topic.topicId === fixture.topicId);
