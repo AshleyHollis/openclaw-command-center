@@ -22,6 +22,7 @@ import { controlUiPluginUrl, isCommandCenterMetadataReady, isCommandCenterMigrat
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, redactBrowserEvidence, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory, isGatewayStartupPending } from './real-host-runtime.mjs';
 import { exerciseNativeKeyboardStates } from './first-live-native-keyboard.mjs';
+import { captureInstalledNoteCitation, exerciseCitationFromNativeChat, prepareInstalledCitationNote } from './installed-note-citation.mjs';
 import { tabTo } from './keyboard-navigation.mjs';
 import { prepareNativeLegacyBootstrap, readNativeLegacyBootstrap } from './first-live-native-bootstrap.mjs';
 import { prepareNativeScaleConversations, exerciseNativeScaleStates, openNativeSessionRoster, rememberNativeScaleNotePage } from './first-live-native-scale.mjs';
@@ -370,7 +371,7 @@ export async function readNativeControlUiReadiness({ world, signal }) {
   }
 }
 
-async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations }) {
+async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, bootstrapPath = runtimeCapability.bootstrap.path }) {
   const startedAt = Date.now();
   const record = value => {
     if (!observations) return;
@@ -394,7 +395,7 @@ async function waitForNativeControlUiReadiness({ world, host, signal, scale, obs
   }
   let attempt = 0;
   await waitForConsecutiveReadiness(async (probeSignal) => {
-    const observation = { stage: 'http', attempt: ++attempt, url: `${world.gateway.url}${runtimeCapability.bootstrap.path}`, status: null, error: null, bodyKeys: [] };
+    const observation = { stage: 'http', attempt: ++attempt, url: `${world.gateway.url}${bootstrapPath}`, status: null, error: null, bodyKeys: [] };
     try {
       const { response, body, parseError } = await fetchJsonWithDeadline(observation.url, { headers: { authorization: `Bearer ${world.gatewayCredential}` }, signal: probeSignal }, { label: 'native Control UI readiness', timeoutMs: 10_000 });
       observation.status = response.status;
@@ -887,6 +888,13 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
   try {
     return await withIsolatedWorld(async (world) => {
     const directTopicSetup = keyboard || nativeFilesWorkspace || historyWorkspace;
+    const citationBasePath = notesWorkspaceOnly && process.env.COMMAND_CENTER_TOPIC_CITATION_BASE_PATH === '1' ? '/fictional-workspace' : '';
+    const bootstrapPath = citationBasePath ? citationBasePath + '/control-ui-config.json' : runtimeCapability.bootstrap.path;
+    if (citationBasePath) {
+      const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+      config.gateway.controlUi.basePath = citationBasePath;
+      await writeFile(world.manifest.configPath, JSON.stringify(config));
+    }
     const exercisesCreatedConversation = !directTopicSetup && !scale && !chatHandoffOnly && !notesWorkspaceOnly;
     if (exercisesCreatedConversation) {
       fictionalModel = await startFictionalOpenAiModel({ firstTurnFinal: true });
@@ -898,6 +906,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await writeFile(world.manifest.configPath, `${JSON.stringify(configured)}\n`);
     }
     const bootstrap = directTopicSetup ? null : await prepareNativeLegacyBootstrap({ world, signal, scale, catalog: catalogJourney });
+    const citationNote = notesWorkspaceOnly ? await prepareInstalledCitationNote(bootstrap.folder) : null;
     const historySource = nativeFilesWorkspace || historyWorkspace ? await prepareNativeHistorySource({ world, paged: historyWorkspace }) : null;
     let host = await withDeadline('native pinned host launch', (launchSignal) => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 120_000, signal);
     let removeAbortCleanup = stopHostOnAbort(signal, host);
@@ -927,7 +936,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let pluginCatalog;
       progress('initial-readiness');
       // Startup-only diagnosis and measured scale use this exact owner.
-      await waitForNativeControlUiReadiness({ world, host, signal, scale });
+      await waitForNativeControlUiReadiness({ world, host, signal, scale, bootstrapPath });
       await waitForConsecutiveReadiness(async () => {
         try {
           pluginCatalog = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'plugins.controlUi.list', signal });
@@ -944,10 +953,11 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(entryUrl.pathname, `${grantPrefix}${native.revision}/entry.mjs`);
       assert.equal(entryUrl.search, '');
       assert.equal(entryUrl.hash, '');
-      const { response, body, parseError } = await fetchJsonWithDeadline(`${world.gateway.url}${runtimeCapability.bootstrap.path}`, { headers: { authorization: `Bearer ${world.gatewayCredential}` }, signal }, { label: 'native authenticated bootstrap', timeoutMs: 10_000 });
+      const { response, body, parseError } = await fetchJsonWithDeadline(`${world.gateway.url}${bootstrapPath}`, { headers: { authorization: `Bearer ${world.gatewayCredential}` }, signal }, { label: 'native authenticated bootstrap', timeoutMs: 10_000 });
       assert.equal(response.ok, true);
       assert.equal(parseError, undefined);
       assert.equal(body?.pluginAssetsRequireAuth, true);
+      if (citationBasePath) assert.equal(body?.basePath, citationBasePath);
       assert.equal(body?.pluginFrameGrants?.some((grant) => grant.pluginId === 'command-center' && grant.match === 'prefix' && grant.path === grantPrefix), true);
       assert.equal(JSON.stringify(body).includes(world.gatewayCredential), false);
 
@@ -1045,7 +1055,10 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       // the revisioned entry and reports activation on its own live connection.
       progress('native-page-load');
       const topicsStarted = scaleNow();
-      await page.goto(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }), { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      const topicsUrl = new URL(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics',
+        fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }));
+      topicsUrl.pathname = citationBasePath + topicsUrl.pathname;
+      await page.goto(topicsUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       const loadedEntry = await entryResponse;
       assert.equal(hasSuccessfulBrowserResponse(loadedEntry), true, `The actual native loader must fetch its granted revisioned asset: ${JSON.stringify({ expectedEntryPath: entryUrl.pathname, observed: loadedEntry.observed, responses: evidence.responses, errors: evidence.errors })}`);
       assert.deepEqual(await loadedEntry.value.body(), await readFile(path.join(process.cwd(), 'dist/native-ui/entry.mjs')), 'Native entry bytes must belong to the sealed candidate');
@@ -1547,40 +1560,23 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await workspace.getByRole('button', { name: overviewName, exact: true }).press('Enter');
       const noteContent = nativePage.getByRole('region', { name: 'Note content', exact: true });
       await assertNativeFormattedNote(noteContent, fixture);
-      await retainNativeJourneyStage('copy-exact-note-citation');
-      const origin = new URL(page.url()).origin;
-      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-      const copy = nativePage.getByRole('button', { name: 'Copy citation', exact: true });
-      await copy.press('Enter');
-      await nativePage.getByText('Note citation copied.', { exact: true }).waitFor({ timeout: 10_000 });
-      assert.equal(await copy.evaluate(button => button.getRootNode().activeElement === button), true, 'Copy must retain keyboard focus');
-      const citation = await page.evaluate(() => navigator.clipboard.readText());
-      const citationLines = citation.split('\n');
-      assert.equal(citationLines.length, 2, 'Citation must contain only a Note name and link');
-      assert.equal(citationLines[0], fixture.notePath.split('/').at(-1));
-      const citationUrl = new URL(citationLines[1]);
-      assert.ok(citationUrl.origin === origin && !citationUrl.hash && !citationUrl.password && !citationUrl.username, 'The copied destination must be a clean local route');
-      assert.equal(citationUrl.searchParams.get('p.topicId'), fixture.topicId);
-      assert.equal(citationUrl.searchParams.get('p.sourceReferenceId'), browserNote?.value.sourceReference?.referenceId);
-      assert.equal(citationUrl.searchParams.get('p.sourcePath'), fixture.notePath);
-      assert.equal(citationUrl.searchParams.get('p.evidenceSourceVersion'), browserNote?.value.revision);
-      assert.ok([...citationUrl.searchParams.keys()].every(key => ['plugin', 'id', 'p.topicId', 'p.sourceReferenceId', 'p.sourcePath', 'p.evidenceSourceVersion'].includes(key)), 'The citation must exclude ambient query parameters');
-      await retainNativeJourneyStage('open-exact-copied-citation');
-      const citationPage = await createPage();
-      try {
-        const topicsUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
-        await citationPage.goto(topicsUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-        await citationPage.getByRole('button', { name: 'View Notes for ' + fixture.name, exact: true }).waitFor({ timeout: 30_000 });
-        await citationPage.goto(citationUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-        await assertNativeFormattedNote(citationPage.getByRole('region', { name: 'Note content', exact: true }), fixture);
-        await citationPage.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
-        await citationPage.getByRole('button', { name: 'View Notes for ' + fixture.name, exact: true }).waitFor({ timeout: 30_000 });
-      } finally { await citationPage.close(); }
       await retainNativeJourneyStage('source-toggle');
       await assertNativeNoteSource(nativePage, fixture);
       assert.equal(browserNote?.input.topicId, fixture.topicId);
       assert.equal(browserNote?.input.path, fixture.notePath);
       assert.equal(browserNote?.value.sourceReference?.topicId, fixture.topicId);
+      await retainNativeJourneyStage('copy-exact-note-citation');
+      const showCitationFiles = nativePage.getByRole('button', { name: 'Show Files', exact: true });
+      if (phoneTopic && await showCitationFiles.isVisible()) await showCitationFiles.press('Enter', { timeout: 10_000 });
+      await filter.fill(citationNote.notePath);
+      const citationButton = workspace.getByRole('button', {
+        name: usesNativeExplorer ? citationNote.notePath.split('/').at(-1) : 'Read ' + citationNote.notePath, exact: true
+      });
+      await tabTo(citationButton);
+      await citationButton.press('Enter');
+      await assertNativeFormattedNote(noteContent, citationNote);
+      const citation = await captureInstalledNoteCitation({ page, nativePage, fixture, note: citationNote,
+        noteReceipt: browserNote?.value, expectedPath: topicsUrl.pathname });
       await retainNativeJourneyStage('filename-filter');
       const showFiles = nativePage.getByRole('button', { name: 'Show Files', exact: true });
       if (phoneTopic && await showFiles.isVisible()) await showFiles.press('Enter', { timeout: 10_000 });
@@ -1599,8 +1595,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
       const citationEvidence = { existingTopicVerified: true, treeBrowsing: true, filenameFiltering: true,
         authoritativeFormattedRead: true, sourceToggle: true, keyboardFileSelection: true,
-        nativeChatDraftRetained: true, exactNativeChatHandoff: true, exactNoteCitationCopied: true,
-        exactCitationOpened: true, citationBrowserBack: true };
+        nativeChatDraftRetained: true, exactNativeChatHandoff: true, exactNoteCitationCopied: true };
+      const exerciseChatCitation = (composer, revealComposer) => exerciseCitationFromNativeChat({ page, nativePage, chatPane, composer, revealComposer,
+        fixture, note: citationNote, citation, world, signal, onStage: retainNativeJourneyStage });
       if (phoneTopic) {
         await retainNativeJourneyStage('phone-chat-draft');
         const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
@@ -1627,14 +1624,11 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner);
         await composer.focus({ timeout: 10_000 });
         assert.equal(await composer.evaluate(element => element.getRootNode().activeElement === element), true);
-        await retainNativeJourneyStage('phone-changed-original');
-        await writeFile(path.join(fixture.folder, fixture.notePath), '# Fictional revised source\n');
-        await page.goto(citationUrl.href, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-        await nativePage.getByText(/current original is .*It was not opened as the earlier evidence/u).waitFor({ timeout: 20_000 });
-        assert.equal(await nativePage.getByText('Fictional revised source', { exact: true }).count(), 0);
-        assert.equal(await nativePage.getByRole('button', { name: 'Copy citation', exact: true }).isVisible(), false);
-        result = { ...citationEvidence, viewport: 'phone', changedOriginalRejected: true, nativeComposerFocusUsable: true };
+        const chatCitation = await exerciseChatCitation(composer, revealComposer);
+        result = { ...citationEvidence, ...chatCitation, viewport: 'phone', nativeComposerFocusUsable: true };
       } else {
+        const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
+        const chatCitation = await exerciseChatCitation(composer);
         await retainNativeJourneyStage('promote-and-swap-pane');
         await chatPane.locator('.sidebar-region__panels-toggle').getByRole('button', { name: 'Panels', exact: true }).click({ timeout: 30_000 });
         await page.locator('.side-panel-launcher:visible').getByRole('button').filter({
@@ -1644,7 +1638,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           onStage: stage => retainNativeJourneyStage(`pane:${stage}`),
           onPromoted: async () => await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440')
         });
-        result = { ...citationEvidence, viewport: 'desktop', centrePanePromotion: true, paneSwap: true };
+        result = { ...citationEvidence, ...chatCitation, viewport: 'desktop', centrePanePromotion: true, paneSwap: true };
       }
       await retainNativeJourneyStage('complete');
       } else if (chatHandoffOnly) {
