@@ -190,7 +190,12 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   const actionResponse = action => observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === actionPath && response.request().postDataJSON()?.action === action, { timeout: 30_000 }));
   const appliedReceipt = async (observed, action, original) => {
-    assert.equal(hasSuccessfulBrowserResponse(observed), true, `Actual native HTTP ${action} must succeed`);
+    if (!hasSuccessfulBrowserResponse(observed)) {
+      const response = observed.value;
+      const data = await response?.json().catch(() => null);
+      const code = typeof data?.code === 'string' && /^[a-z0-9-]{1,80}$/u.test(data.code) ? data.code : null;
+      throw new Error(`Native HTTP ${action} did not settle successfully: ${JSON.stringify({ observed: observed.observed, status: response?.status() ?? null, code })}`);
+    }
     const requestHeaders = observed.value.request().headers();
     assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
     assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
