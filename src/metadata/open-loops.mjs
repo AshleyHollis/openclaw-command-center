@@ -6,6 +6,7 @@ import { supportingNoteOperationId } from '../open-loops/supporting-note-annotat
 import { projectQuietInbox } from '../open-loops/quiet-attention.mjs';
 import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
 import { installSupplierOutbound } from './supplier-outbound.mjs';
+import { installResearchEquipment } from './research-equipment.mjs';
 import { emailReaderLocatorOperationId, scopedMailboxReaderIdentity } from '../open-loops/email-reader-locator.mjs';
 import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
 
@@ -273,6 +274,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
   }
 
   installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
+  installResearchEquipment(service, { mutate, inspect, fail });
 
   service.applyOpenLoopChange = (input, intakeFence) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);

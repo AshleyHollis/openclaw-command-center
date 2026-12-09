@@ -111,6 +111,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const reviewSaves = [];
   const watchSaves = [];
   const shoppingSaves = [];
+  const equipmentSaves = [];
   const statement = rows => {
     const bytes = Buffer.from(['transaction_id,date,account,amount,description,direction,category,kind', ...rows].join('\n'));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -149,7 +150,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     schemaVersion: 1, options: [{ id: 'example-pump', name: 'Fictional replacement pump', compatibility: 'uncertain', finding: 'Check the fictional pump connections.' }],
     equipment: [{ name: 'Fictional replacement pump', acceptedQuote: { purchaseId: acceptanceId, quoteRevision: 'QuoteVersion1' },
       delivered: { date: '2026-10-08', evidence: deliveryEvidence }, manual: 'fictional-manual-record', warranty: warrantyEvidence },
-    { name: 'Wrong quote revision', acceptedQuote: { purchaseId: acceptanceId, quoteRevision: 'QuoteVersion2' } }]
+    { name: 'Wrong quote revision', acceptedQuote: { purchaseId: acceptanceId, quoteRevision: 'QuoteVersion2' } },
+    { name: 'Equipment to link' }]
   }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
@@ -250,6 +252,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'command-center.v1.finance-plan.shopping-plan-save' && shoppingSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the shopping plan receipt.' }));
+          return;
+        }
+        if (method === 'command-center.v1.research.equipment-link-save' && equipmentSaves.push(params) === 1) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the equipment link receipt.' }));
           return;
         }
         response.setHeader('content-type', 'application/json');
@@ -743,6 +750,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await loadEquipment();
     await page.getByText(/Quote confirmed 2026-10-05 · \$360\.00 planned/).waitFor();
     await page.getByText('The linked quote confirmation is unavailable.', { exact: true }).waitFor();
+    const equipmentForm = page.locator('details').filter({ has: page.getByLabel('Confirmed quote for Equipment to link', { exact: true }) });
+    await equipmentForm.getByText('Link a confirmed quote', { exact: true }).press('Enter');
+    await equipmentForm.getByLabel('Confirmed quote for Equipment to link', { exact: true }).selectOption(acceptanceId);
+    await equipmentForm.getByRole('button', { name: 'Save quote link', exact: true }).press('Enter');
+    await equipmentForm.getByText('Fixture lost the equipment link receipt.', { exact: true }).waitFor().catch(async error => {
+      throw new Error(`Equipment save did not reach the recovery path. ${(await equipmentForm.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
+    });
+    await equipmentForm.getByRole('button', { name: 'Retry quote link save', exact: true }).press('Enter');
+    await equipmentForm.getByText('Quote linked to equipment.', { exact: true }).waitFor();
+    assert.deepEqual(equipmentSaves[0], equipmentSaves[1]);
     assert.equal(await page.getByText(/^Installed /).count(), 0);
     assert.equal(await page.getByText(/^Purchased /).count(), 0);
     await page.getByText('Delivered 2026-10-08', { exact: true }).press('Enter');
@@ -756,7 +773,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     equipmentEvidence(warrantyEvidence.id, warrantyEvidence.path, 'Different warranty attachment revision.');
     await page.reload();
     await loadEquipment();
-    await page.getByText(/Quote confirmed 2026-10-05 · \$360\.00 planned/).waitFor();
+    await page.getByText(/Quote confirmed 2026-10-05 · \$360\.00 planned/).nth(1).waitFor();
+    await equipmentForm.getByText('Change linked quote', { exact: true }).press('Enter');
+    await equipmentForm.getByLabel('Confirmed quote for Equipment to link', { exact: true }).selectOption('');
+    await equipmentForm.getByRole('button', { name: 'Save quote link', exact: true }).press('Enter');
+    await equipmentForm.getByText('Quote link removed.', { exact: true }).waitFor();
     await page.getByText('Warranty', { exact: true }).press('Enter');
     await page.getByText('The recorded evidence version is unavailable.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Open planned payment in Finances', exact: true }).click();

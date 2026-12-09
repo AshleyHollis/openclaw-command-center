@@ -261,6 +261,16 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     if (topic?.lifecycle !== 'active') throw new SourceServiceError('not-found', 'The exact supplier Topic is unavailable.');
     return { metadata, topic, principalId: authority.principalId, current };
   }
+  function withResearchEquipment(input, runtime, operation) {
+    const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
+    try { return operation(metadata, { ...input, principalId }, current); }
+    catch (error) {
+      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'not-applied', 'conflict'].includes(error.code)) {
+        throw new SourceServiceError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
   const publicApproval = approval => approval && ({ operationId: approval.operationId, intentDigest: approval.intentDigest, draft: approval.draft });
   const reminderSummary = (status, plan) => Object.freeze({ status, action: plan.action, referenceId: plan.referenceId, ...(plan.reason ? { reason: plan.reason } : {}) });
   function commitDecisionWithNoteFence(input, commit) {
@@ -757,6 +767,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     supplierOutboundPurchases(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
       return { purchases: metadata.listConfirmedSupplierPurchases(input.topicId, current, input.view === 'source' ? principalId : null) };
+    },
+    researchEquipmentLinks(input, runtime) {
+      return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.listResearchEquipmentLinks(request, current));
+    },
+    researchEquipmentLinkSave(input, runtime) {
+      return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.saveResearchEquipmentLink(request, current));
     },
     async supplierOutboundReview(input, runtime) {
       const { metadata, principalId, topic, current } = supplierContext(runtime, input.input?.topicId);

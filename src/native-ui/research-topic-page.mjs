@@ -11,7 +11,7 @@ export function mountLinkedResearchTopicPage(container, context, purchases) {
 
 const compatibilityLabel = { verified: 'Verified compatibility', uncertain: 'Compatibility needs checking', incompatible: 'Incompatible' };
 
-function mountResearchTopicPage(container, context, { topicName, returnToTopic }, purchases) {
+function mountResearchTopicPage(container, context, { topicName, topicRevision, returnToTopic }, purchases) {
   const doc = container.ownerDocument;
   const pageUrl = doc.defaultView.location.href;
   const lifetime = new AbortController();
@@ -86,27 +86,104 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
     return row;
   }
 
-  async function showAcceptedQuotes(loaded, links) {
+  async function showAcceptedQuotes(loaded, entries) {
     const active = () => selected === loaded && !signal.aborted && host.connection.connected && host.connection.canRead;
+    const topicId = context.props.topicId;
+    const attachment = { ...loaded.scope, id: loaded.locator.id, path: loaded.locator.path, sha256: loaded.locator.sha256 };
     try {
-      const response = await host.request('command-center.v1.supplier-outbound.purchases', {
-        schemaVersion: 1, topicId: context.props.topicId, view: 'source'
-      });
+      const [response, annotations] = await Promise.all([
+        host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId, view: 'source' }),
+        host.request('command-center.v1.research.equipment-links', { schemaVersion: 1, topicId, attachment })
+      ]);
       if (!active()) return;
       const quotes = new Map((response.result ?? response).purchases.map(quote => [quote.id, quote]));
-      for (const [asset, line] of links) {
-        const quote = quotes.get(asset.acceptedQuote.purchaseId);
-        if (quote?.quoteRevision !== asset.acceptedQuote.quoteRevision || !quote?.confirmedAt || !quote.financeTopicId) {
-          line.textContent = 'The linked quote confirmation is unavailable.';
+      const saved = new Map((annotations.result ?? annotations).links.map(link => [link.assetIndex, link]));
+      for (const [assetIndex, asset, line] of entries) {
+        let link = saved.get(assetIndex);
+        const currentQuote = () => link ? link : asset.acceptedQuote;
+        const matchedQuote = () => {
+          const target = currentQuote();
+          const quote = quotes.get(target?.purchaseId);
+          return quote?.quoteRevision === target?.quoteRevision && quote?.confirmedAt && quote.financeTopicId ? quote : null;
+        };
+        const summary = node('div');
+        const renderQuote = () => {
+          const quote = matchedQuote();
+          summary.replaceChildren();
+          if (quote) {
+            summary.append(`Quote confirmed ${quote.confirmedAt.slice(0, 10)} · ${money(quote.cents)} planned for ${quote.paymentOn} · `,
+              button('Open planned payment in Finances', () => {
+                if (active()) host.navigation.openPage({ id: 'finances', params: { topicId: quote.financeTopicId } });
+              }));
+          } else if (currentQuote()?.purchaseId) summary.textContent = 'The linked quote confirmation is unavailable.';
+        };
+        line.replaceChildren(summary);
+        renderQuote();
+        if (!host.connection.canWrite || (!quotes.size && !currentQuote()?.purchaseId) || assetIndex >= 500 || !Number.isSafeInteger(topicRevision)) {
+          line.hidden = !summary.textContent;
           continue;
         }
-        line.replaceChildren(`Quote confirmed ${quote.confirmedAt.slice(0, 10)} · ${money(quote.cents)} planned for ${quote.paymentOn} · `,
-          button('Open planned payment in Finances', () => {
-            if (active()) host.navigation.openPage({ id: 'finances', params: { topicId: quote.financeTopicId } });
-          }));
+        const pick = node('select');
+        const none = node('option', 'No linked quote');
+        none.value = '';
+        pick.append(none);
+        for (const quote of quotes.values()) {
+          const option = node('option', `${quote.title} · ${money(quote.cents)}`);
+          option.value = quote.id;
+          pick.append(option);
+        }
+        pick.value = matchedQuote()?.id ?? '';
+        const status = node('p');
+        status.setAttribute('role', 'status');
+        let attempt;
+        let busy = false;
+        let changed = false;
+        const sync = () => {
+          save.disabled = busy || !active() || !host.connection.canWrite || changed || (!attempt && pick.value === (currentQuote()?.purchaseId ?? ''));
+          pick.disabled = busy || Boolean(attempt) || changed;
+          save.textContent = attempt ? 'Retry quote link save' : 'Save quote link';
+        };
+        const save = button('Save quote link', async () => {
+          if (save.disabled) return;
+          if (!attempt) {
+            const quote = quotes.get(pick.value);
+            attempt = { schemaVersion: 1, topicId, attachment, assetIndex, expectedRevision: link?.revision ?? 0,
+              expectedTopicRevision: topicRevision, purchaseId: quote?.id ?? null, quoteRevision: quote?.quoteRevision ?? null,
+              logicalOperationId: crypto.randomUUID() };
+          }
+          busy = true;
+          status.textContent = 'Checking the equipment attachment…';
+          sync();
+          try {
+            await verifyEquipmentEvidence(reader, loaded.scope, loaded.locator);
+            if (!active() || !host.connection.canWrite) return;
+            const response = await host.request('command-center.v1.research.equipment-link-save', attempt);
+            if (!active()) return;
+            link = response.result ?? response;
+            status.textContent = link.purchaseId ? 'Quote linked to equipment.' : 'Quote link removed.';
+            attempt = undefined;
+            renderQuote();
+          } catch (error) {
+            if (!active()) return;
+            if (['conflict', 'not-applied', 'not-found', 'invalid-request', 'unauthenticated'].includes(error.code)) {
+              changed = true;
+              attempt = undefined;
+            }
+            status.textContent = host.redact(error.message);
+          } finally { busy = false; if (active()) sync(); }
+        });
+        pick.addEventListener('change', sync, { signal });
+        const controls = node('details');
+        controls.append(node('summary', link?.purchaseId || asset.acceptedQuote ? 'Change linked quote' : 'Link a confirmed quote'),
+          field(`Confirmed quote for ${asset.name}`, pick), save, status);
+        line.append(controls);
+        sync();
       }
     } catch {
-      if (active()) for (const [, line] of links) line.textContent = 'The linked quote confirmation is unavailable.';
+      if (active()) for (const [, asset, line] of entries) {
+        if (asset.acceptedQuote) line.textContent = 'The linked quote confirmation is unavailable.';
+        else line.hidden = true;
+      }
     }
   }
 
@@ -159,7 +236,7 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
       }
       if (selected.data.equipment.length) equipment.append(node('h2', 'Equipment history'));
       const quoteLinks = [];
-      for (const asset of selected.data.equipment) {
+      for (const [assetIndex, asset] of selected.data.equipment.entries()) {
         equipment.append(node('h3', asset.name));
         const list = node('ul');
         for (const { type, date, evidence } of asset.history) {
@@ -169,12 +246,9 @@ function mountResearchTopicPage(container, context, { topicName, returnToTopic }
           if (!id) continue;
           list.append(evidenceRow(id, label));
         }
-        if (asset.acceptedQuote) {
-          const line = node('li', 'Checking the linked quote confirmation…');
-          line.setAttribute('aria-live', 'polite');
-          list.append(line);
-          quoteLinks.push([asset, line]);
-        }
+        const line = node('li', asset.acceptedQuote ? 'Checking the linked quote confirmation…' : undefined);
+        list.append(line);
+        quoteLinks.push([assetIndex, asset, line]);
         equipment.append(list);
       }
       if (quoteLinks.length) void showAcceptedQuotes(selected, quoteLinks);

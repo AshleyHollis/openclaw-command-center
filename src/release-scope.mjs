@@ -40,6 +40,7 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.open-loops.list', 'command-center.v1.open-loops.get', 'command-center.v1.open-loops.capture',
     'command-center.v1.mailbox.bindings', 'command-center.v1.mailbox.list', 'command-center.v1.mailbox.review', 'command-center.v1.mailbox.record',
     'command-center.v1.supplier-outbound.inspect', 'command-center.v1.supplier-outbound.review', 'command-center.v1.supplier-outbound.act', 'command-center.v1.supplier-outbound.purchases',
+    'command-center.v1.research.equipment-links', 'command-center.v1.research.equipment-link-save',
     'command-center.v1.finance-plan.get', 'command-center.v1.finance-plan.bills', 'command-center.v1.finance-plan.save',
     'command-center.v1.finance-plan.shopping-plans', 'command-center.v1.finance-plan.shopping-plan-save',
     'command-center.v1.finance-plan.savings-watch', 'command-center.v1.finance-plan.savings-watch-save',

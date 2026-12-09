@@ -241,6 +241,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.finance-plan.subscription-save': (service, params, runtime) => service.financeSubscriptionSave(params, runtime),
   'command-center.v1.finance-plan.subscription-observe': (service, params, runtime) => service.financeSubscriptionObserve(params, runtime),
   'command-center.v1.supplier-outbound.purchases': (service, params, runtime) => service.supplierOutboundPurchases(params, runtime),
+  'command-center.v1.research.equipment-links': (service, params, runtime) => service.researchEquipmentLinks(params, runtime),
+  'command-center.v1.research.equipment-link-save': (service, params, runtime) => service.researchEquipmentLinkSave(params, runtime),
   'command-center.v1.supplier-outbound.review': (service, params, runtime) => service.supplierOutboundReview(params, runtime),
   'command-center.v1.supplier-outbound.act': (service, params, runtime) => service.supplierOutboundAct(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
@@ -332,7 +334,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           }
           runtime = { mailboxAuthority: authority, signal };
         }
-        if (method.startsWith('command-center.v1.supplier-outbound.')) {
+        if (method.startsWith('command-center.v1.supplier-outbound.') || method.startsWith('command-center.v1.research.')) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           if (WRITE_METHODS.includes(method) && !client.connect.scopes?.some(scope => scope === 'operator.write' || scope === 'operator.admin')) {
             throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot act on supplier requests.');

@@ -48,6 +48,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.finance-plan.savings-reminder',
   'command-center.v1.finance-plan.subscription-reviews',
   'command-center.v1.supplier-outbound.purchases',
+  'command-center.v1.research.equipment-links',
   'command-center.v1.supplier-outbound.review',
   'command-center.v1.open-loops.list',
   'command-center.v1.open-loops.get',
@@ -98,6 +99,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.mailbox.record',
   'command-center.v1.supplier-outbound.act',
+  'command-center.v1.research.equipment-link-save',
   'command-center.v1.finance-plan.save',
   'command-center.v1.finance-plan.shopping-plan-save',
   'command-center.v1.finance-plan.savings-watch-save',
@@ -155,6 +157,12 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (method.startsWith('command-center.v1.research.')) {
+    if (field === 'attachment') return Object.freeze({ type: 'object' });
+    if (field === 'assetIndex') return Object.freeze({ type: 'integer', minimum: 0, maximum: 499 });
+    if (field === 'expectedRevision') return Object.freeze({ type: 'integer', minimum: 0 });
+    if (field === 'purchaseId' || field === 'quoteRevision') return Object.freeze({ type: ['string', 'null'] });
+  }
   if (method === 'command-center.v1.supplier-outbound.purchases' && field === 'view') {
     return Object.freeze({ type: 'string', enum: ['source'] });
   }
@@ -193,6 +201,13 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method.startsWith('command-center.v1.research.')) {
+    const fields = { assetIndex: { type: 'integer' }, revision: { type: 'integer' },
+      purchaseId: { type: ['string', 'null'] }, quoteRevision: { type: ['string', 'null'] } };
+    const link = { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    return method.endsWith('.equipment-link-save') ? link : { type: 'object', additionalProperties: false,
+      properties: { links: { type: 'array', items: link } }, required: ['links'] };
+  }
   if (method.startsWith('command-center.v1.mailbox.')) {
     const string = { type: 'string' };
     const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
@@ -565,6 +580,8 @@ function actionResultSchema(method) {
   });
 }
 const required = Object.freeze({
+  'command-center.v1.research.equipment-links': ['topicId', 'attachment'],
+  'command-center.v1.research.equipment-link-save': ['topicId', 'attachment', 'assetIndex', 'expectedRevision', 'expectedTopicRevision', 'purchaseId', 'quoteRevision'],
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
@@ -678,6 +695,8 @@ const required = Object.freeze({
   'command-center.v1.open-loops.renovation-decision-revise': ['loopId', 'expectedRevision', 'chosenOption', 'rationale', 'decidedAt']
 });
 const fields = Object.freeze({
+  'command-center.v1.research.equipment-links': ['topicId', 'attachment'],
+  'command-center.v1.research.equipment-link-save': ['topicId', 'attachment', 'assetIndex', 'expectedRevision', 'expectedTopicRevision', 'purchaseId', 'quoteRevision'],
   'command-center.v1.supplier-outbound.purchases': ['topicId', 'view'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
