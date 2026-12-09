@@ -66,8 +66,10 @@ the survivor can still show its own history.
 The first guided separation uses the approved merge as its evidence baseline.
 An unchanged, verified role returns to its asserted Entity. A confirmed later
 revision of a reviewed source role or affiliation endpoint follows its current
-assertion. A new role without an independently proven placement remains
-unresolved. The separation transaction closes the exact merge and records each
+assertion. A sent SMS matched after the merge stays with its asserted member
+when the exact recipient assignment was reviewed before the merge and still
+uniquely identifies that member on the message date. A new role without an
+independently proven placement remains unresolved. The separation transaction closes the exact merge and records each
 unresolved slot with its exact revision. Entity attribution withholds those
 slots while the original owners retain their sources. A subsequent explicit
 source correction applies to the next association revision.

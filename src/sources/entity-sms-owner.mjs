@@ -58,8 +58,34 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
     return { messages, assertCurrent: snapshot.assertCurrent, close() {} };
   }
 
+  function prepareRecipientAttribution(binding, message, entityId) {
+    if (!binding.automaticBasis || message.direction !== 'sent' || !matched(binding, message)) return null;
+    const contact = smsContact(message);
+    const basis = JSON.parse(binding.automaticBasis);
+    if (contact?.evidenceRevision !== basis.evidenceRevision) return null;
+    const candidates = metadata.listApplicableEntityContactAssignments(contact);
+    const authorizations = metadata.listSmsRecipientAuthorizations(contact);
+    if (authorizations.length || candidates.length > 100) return null;
+    const result = matchRecipients(contact, candidates);
+    if (result.status !== 'match' || result.entity.entityId !== entityId
+      || !result.witnessIds.includes(basis.assignmentId)) return null;
+    const assignment = candidates.find(item => item.assignmentId === basis.assignmentId
+      && item.assignmentRevision === basis.assignmentRevision && item.entityId === entityId);
+    if (!assignment) return null;
+    return {
+      basis,
+      assertCurrent() {
+        if (!isDeepStrictEqual(metadata.listApplicableEntityContactAssignments(contact), candidates)
+          || metadata.listSmsRecipientAuthorizations(contact).length) {
+          throw sourceError('conflict', 'The verified SMS recipient assignment changed.');
+        }
+      }
+    };
+  }
+
   return {
     prepareExactGroup,
+    prepareRecipientAttribution,
     async prepareContact(evidence) {
       const original = await prepareExactGroup([evidence]);
       return { ...original, observation: smsContact(original.messages.get(evidence.messageId)) };

@@ -217,8 +217,7 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
     } catch (error) { close(); throw error; }
   }
 
-  function separate(selection, baseline, effects) {
-    const previous = new Map(baseline.effects.map(effect => [key(effect), effect]));
+  function separate(selection, previous, effects, smsAttributions) {
     const current = new Map(effects.map(effect => [key(effect), effect]));
     const protectedDecisions = new Set(effects.filter(isProtectedClaim).flatMap(effect => effect.witnessIds));
     const items = effects.map(effect => {
@@ -232,6 +231,17 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
         // an explicit confirmation. Automatic SMS matching only creates a slot.
         witnesses.push({ kind: 'protected-correction', entityId, witnessId });
         protectedDecisions.add(witnessId);
+      } else if (!prior && smsAttributions.has(key(effect))) {
+        const basis = smsAttributions.get(key(effect));
+        const assignmentKey = entityReviewSlotKey(slots.contact({ assignmentId: basis.assignmentId, role: 'recipient' }));
+        const before = previous.get(assignmentKey);
+        const after = current.get(assignmentKey);
+        // Only an assignment independently established for this member before
+        // the merge can establish the recipient of a newly matched SMS.
+        if (before?.assertedEntityId === entityId && after?.assertedEntityId === entityId
+          && after.target.revision === basis.assignmentRevision && isDeepStrictEqual(before, after)) {
+          witnesses.push({ kind: 'verified-attribution', entityId, witnessId: digest([witnessId, after.witnessIds[0]]) });
+        }
       }
       return { target, witnesses };
     });
@@ -284,6 +294,8 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
       const observedProtections = observationProtections(links);
       const baseline = selection.action === 'preview-separation' ? metadata.getApprovedEntityMergePlan(selection.mergeId) : null;
       if (selection.action === 'preview-separation' && !baseline) throw conflict();
+      const previous = baseline && new Map(baseline.effects.map(effect => [key(effect), effect]));
+      const smsAttributions = new Map();
       const leased = [];
       const close = () => { for (const proof of leased) proof.close?.(); };
       const retain = proof => {
@@ -330,7 +342,12 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
             const sms = retain(await sources.sms(rows.sms, runtime));
             for (const item of rows.sms) {
               const original = sms.messages.get(item.messageId);
-              add(entityId, slots.sms(item, original.direction), item, 'sms', original);
+              const target = slots.sms(item, original.direction);
+              add(entityId, target, item, 'sms', original);
+              if (previous && !previous.has(entityReviewSlotKey(target))) {
+                const attribution = sources.smsRecipientAttribution(item, original, entityId);
+                if (attribution) smsAttributions.set(entityReviewSlotKey(target), retain(attribution).basis);
+              }
             }
           }
           for (const item of rows.document) {
@@ -362,7 +379,7 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
           for (const proof of leased) proof.assertCurrent();
         };
         assertCurrent();
-        const planned = baseline ? separate(selection, baseline, effects)
+        const planned = previous ? separate(selection, previous, effects, smsAttributions)
           : { effects: effects.sort((a, b) => order(key(a), key(b))),
             protectedDecisionIds: effects.filter(isProtectedClaim).flatMap(effect => effect.witnessIds).sort(order) };
         const protectedDecisionIds = [...new Set([...planned.protectedDecisionIds, ...observedProtections.map(({ witnessId }) => witnessId)])].sort(order);

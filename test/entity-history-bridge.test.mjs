@@ -9,6 +9,7 @@ import { createEntityHistoryOwner } from '../src/sources/entity-history-owner.mj
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAttentionService } from '../src/attention/service.mjs';
 import { createEntityReviewRequests } from '../src/sources/entity-review-requests.mjs';
+import { entityReviewSlots as slots } from '../src/sources/entity-review-slots.mjs';
 import { planCommitmentCapture } from '../src/open-loops/commitment-capture.mjs';
 import { recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
 
@@ -334,4 +335,96 @@ test('native retained original never falls back to a different path or Topic', a
   assert.equal(checked, 1);
   path = 'retained/other';
   await assert.rejects(read, { code: 'not-found' });
+});
+test('separation retains a later SMS only with current recipient evidence for a pre-merge member', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-fictional-sms-separation-'));
+  const stateDir = join(root, 'state');
+  let metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+  let attention = createAttentionService({ metadata });
+  t.after(async () => { attention.close(); metadata.close(); await rm(root, { recursive: true, force: true }); });
+  const date = Date.parse('2026-12-06T00:00:00Z');
+  const messages = [
+    { id: 1, address: '+12025550101', body: 'Fictional recipient evidence' },
+    { id: 2, address: '+12025550101', body: 'Fictional automatic follow-up' },
+    { id: 3, address: '+12025550102', body: 'Fictional manual follow-up' }
+  ].map(row => ({ ...row, date: date + row.id, dateSent: 0, threadId: 1, type: 2 }));
+  const snapshot = JSON.stringify({ schemaVersion: 1, accountScope: 'fictional-separation-handset',
+    query: { startTime: date, endTime: date + 3, limit: 10, offset: 0 },
+    payload: { ok: true, count: messages.length, messages } });
+  await writeFile(join(root, 'sms-history.json'), snapshot);
+  const makeOwner = () => createEntityHistoryOwner({ metadata, smsConfig: { root, expectedSha256: digest(snapshot) } });
+  let owner = makeOwner();
+  const makeReview = () => createEntityReviewRequests({ metadata, attention,
+    prepareReview: owner.prepareReviewPlan, prepareAllocation: owner.prepareReviewAllocation });
+  let review = makeReview();
+  const runtime = {
+    principalId: 'fixture-operator', assertCurrent() {}, async assertKnowledgeCurrent() {},
+    async readKnowledge({ agentId, vaultId, recordId }) {
+      return { agentId, vaultId, record: { id: recordId, type: 'person', revision: 1, hash: digest(recordId) } };
+    }
+  };
+  const command = (action, fields) => ({ schemaVersion: 1, action, ...fields });
+  const [survivor, absorbed, third] = await Promise.all(['fictional-first', 'fictional-second', 'fictional-third'].map(recordId =>
+    owner.confirmIdentity(command('establish', { logicalOperationId: recordId,
+      knowledge: { kind: 'person', agentId: 'main', vaultId: 'fictional-vault', recordId, revision: 1, hash: digest(recordId) }
+    }), runtime)));
+  const page = await owner.sms.list({ offset: 0 }, runtime);
+  const [manual, automatic, anchor] = page.items;
+  const sms = ({ sourceId, messageId, messageRevision }) => ({ sourceId, messageId, messageRevision });
+  const confirm = ({ entityId, entityRevision }, item) => owner.confirmIdentity(command('sms-correspondent', {
+    entityId, entityRevision, ...sms(item), expectedRevision: null, logicalOperationId: 'confirm-' + item.messageId
+  }), runtime);
+  const assign = async ({ entityId, entityRevision }) => {
+    const evidence = { sourceKind: 'sms', ...sms(anchor) };
+    const { contact } = await owner.reviewContactAssignment({ entityId, evidence }, runtime);
+    return owner.confirmIdentity(command('contact-assignment', { entityId, entityRevision, evidence,
+      evidenceRevision: contact.evidenceRevision, assignmentId: null, expectedRevision: null,
+      from: '2026-12-06', until: null, logicalOperationId: 'assignment-' + entityId }), runtime);
+  };
+  await assign(absorbed);
+  await confirm(absorbed, anchor);
+  const preview = async selection => {
+    const prepared = await owner.prepareReviewPlan(selection, runtime);
+    try { return prepared.plan; } finally { prepared.close(); }
+  };
+  const request = (plan, logicalOperationId) => review.request(command('request-review', { logicalOperationId,
+    selection: plan.selection, planDigest: plan.planDigest, expectedRequestId: null, expectedRequestRevision: null }), runtime);
+  const approval = (receipt, logicalOperationId) => command('answer-review', { logicalOperationId, decision: 'approve',
+    requestId: receipt.requestId, expectedRevision: receipt.requestRevision, planDigest: receipt.planDigest });
+  const member = ({ entityId, entityRevision }, topologyRevision) => ({ entityId, entityRevision, topologyRevision });
+  const merge = command('preview-merge', { survivor: member(survivor, 0), absorbed: member(absorbed, 0) });
+  const merged = await review.answer(approval(await request(await preview(merge), 'request-merge'), 'approve-merge'), runtime);
+  const matched = await owner.confirmIdentity(command('sms-match-recipients', { sourceId: page.sourceId,
+    snapshotRevision: page.snapshotRevision, logicalOperationId: 'match-later-sms' }), runtime);
+  assert.equal(matched.linked, 1);
+  await confirm(survivor, manual);
+  const separation = command('preview-separation', { survivor: member(survivor, 1), absorbed: member(absorbed, 1),
+    mergeId: merged.mergeId, mergeRevision: merged.mergeRevision });
+  const plan = await preview(separation);
+  const placement = (plan, message) => plan.effects.find(({ target }) => target.id === slots.sms({ ...message, revision: 1 }, 'sent').id);
+  assert.equal(placement(plan, automatic).entityId, absorbed.entityId);
+  assert.equal(placement(plan, automatic).status, 'allocated');
+  assert.equal(placement(plan, manual).status, 'unresolved');
+  const approve = approval(await request(plan, 'request-separation'), 'approve-separation');
+  const competing = await assign(third);
+  await assert.rejects(review.answer(approve, runtime), { code: 'conflict' });
+  assert.equal(placement(await preview(separation), automatic).status, 'unresolved');
+  await owner.confirmIdentity(command('contact-assignment-withdraw', {
+    entityId: third.entityId, entityRevision: third.entityRevision, assignmentId: competing.assignmentId,
+    expectedRevision: competing.assignmentRevision, logicalOperationId: 'withdraw-competing-assignment'
+  }), runtime);
+  const separated = await review.answer(approve, runtime);
+  assert.equal(separated.allocationIds.length, 1);
+  assert.equal((await review.readAllocation(separated.allocationIds[0], runtime)).effect.target.id,
+    placement(plan, manual).target.id);
+  attention.close();
+  metadata.close();
+  metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+  attention = createAttentionService({ metadata });
+  owner = makeOwner();
+  review = makeReview();
+  assert.deepEqual(await review.answer(approve, runtime), separated);
+  assert.equal((await owner.sms.read({ ...sms(automatic), entityId: absorbed.entityId, associationRevision: 1 }, runtime)).original.text,
+    'Fictional automatic follow-up');
+  await assert.rejects(owner.sms.read({ ...sms(manual), entityId: survivor.entityId, associationRevision: 1 }, runtime), { code: 'not-found' });
 });

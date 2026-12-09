@@ -64,6 +64,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         return group;
       },
       sms: rows => sms.prepareExactGroup(rows),
+      smsRecipientAttribution: sms.prepareRecipientAttribution,
       document: filedDocuments.prepare,
       async contact(item, runtime) {
         const evidence = normalizeContactEvidence(JSON.parse(item.evidenceJson));
