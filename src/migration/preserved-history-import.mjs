@@ -16,10 +16,11 @@ function freeze(value) {
 function assertPrepared(intent, prepared) {
   if (!prepared || !Array.isArray(prepared.entries) || intent.sourceDigest !== prepared.sourceDigest
       || intent.expectedCount !== prepared.expectedCount || prepared.entries.length !== prepared.expectedCount) fail('history-source-conflict');
-  if (intent.schemaVersion === 3) {
+  if (intent.schemaVersion === 3 || intent.schemaVersion === 4) {
     if (prepared.sourceKind !== MESSENGER_HISTORY_KIND || intent.sourceKind !== prepared.sourceKind
         || intent.sourceThreadId !== prepared.sourceThreadId || intent.sourceManifestSha256 !== prepared.sourceManifestSha256
         || intent.sourceSnapshotSha256 !== prepared.sourceSnapshotSha256
+        || intent.sourceMessageCount !== prepared.sourceMessageCount
         || intent.sourceDigest !== createHash('sha256').update(JSON.stringify(prepared.entries)).digest('hex')) fail('history-source-conflict');
   } else if (intent.schemaVersion === 2) {
     const source = prepared.source;

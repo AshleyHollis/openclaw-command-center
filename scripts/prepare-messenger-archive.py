@@ -239,7 +239,7 @@ def prepare_source(source, output):
         title = "title" if accounts else "threadName"
         if (not isinstance(part, dict) or not isinstance(part.get("participants"), list)
                 or not isinstance(part.get("messages"), list) or not isinstance(part.get(title), str)
-                or not part[title].strip() or not all(isinstance(row, dict) for row in part["messages"])):
+                or not all(isinstance(row, dict) for row in part["messages"])):
             reject("invalid-message-part")
         if accounts and part.get("thread_path") != match[1]:
             reject("thread-locator-mismatch")

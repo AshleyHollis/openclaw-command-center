@@ -28,7 +28,7 @@
       },
       "messengerHistorySource": {
         "type": "object",
-        "description": "Digest-pinned selection of one retained Messenger export thread for read-only Imported History.",
+        "description": "Digest-pinned retained Messenger thread or archive catalog for read-only Imported History.",
         "additionalProperties": false,
         "required": ["root", "expectedManifestSha256"],
         "properties": {

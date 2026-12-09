@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { readMessengerHistorySource } from '../src/migration/messenger-history-source.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { openMessengerHistoryCollection } from '../src/migration/messenger-history-collection.mjs';
 import { importMessengerPreservation } from '../src/migration/preserved-history-batch.mjs';
 import { attachmentBytes, hash, mediaPath, missingPath, writeMessengerFixture } from './fixtures/messenger-history-fixture.mjs';
 
@@ -70,5 +71,58 @@ test('Messenger preflight uses the real receipt owner without reserving or creat
     assert.deepEqual(metadata.listImportedHistories(), []);
     await assert.rejects(importMessengerPreservation({ ...options, mode: 'resume' }), { code: 'history-reservation-missing' });
     await assert.rejects(importMessengerPreservation({ ...options, assertCurrent() { throw new Error('revoked'); } }), /revoked/u);
+  } finally { metadata.close(); }
+});
+
+test('archive admission retains oversized originals behind one thread anchor and reads exact encrypted media ranges', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fictional-messenger-archive-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const exportRoot = path.join(root, 'encrypted');
+  const member = 'fictional-thread.json';
+  const manifestPath = 'manifests/' + hash('fictional thread') + '.json';
+  await mkdir(path.join(exportRoot, 'manifests'), { recursive: true });
+  await mkdir(path.join(exportRoot, 'media'));
+  const attachment = Buffer.alloc(43 * 1024 * 1024, 42);
+  await writeFile(path.join(exportRoot, mediaPath), attachment);
+  const messages = Array.from({ length: 14_000 }, (_, ordinal) => ({
+    senderName: ordinal === 1 ? '' : 'Fictional Builder',
+    timestamp: 1767225600000 + ordinal,
+    text: 'Fictional message ' + ordinal,
+    ...(ordinal === 0 ? { media: [{ uri: './media/./fictional-receipt.txt' }, { uri: 'media/../fictional-receipt.txt' }] } : {})
+  }));
+  const part = JSON.stringify({ threadName: 'Fictional Builder', participants: ['Fictional Builder'], messages });
+  assert.ok(Buffer.byteLength(part) > 1024 * 1024);
+  await writeFile(path.join(exportRoot, member), part);
+  const manifest = JSON.stringify({ schemaVersion: 1, format: 'encrypted', snapshotSha256: hash('archive fixture'),
+    threadKey: member, parts: [{ path: member, sha256: hash(part) }],
+    media: [{ path: mediaPath, sha256: hash(attachment), bytes: attachment.length }] });
+  await writeFile(path.join(exportRoot, manifestPath), manifest);
+  const catalog = JSON.stringify({ schemaVersion: 2, threads: [{ root: 'encrypted', path: manifestPath, sha256: hash(manifest) }] });
+  await writeFile(path.join(root, 'messenger-history.json'), catalog);
+  const sourceOptions = { root, expectedManifestSha256: hash(catalog) };
+  const archive = await openMessengerHistoryCollection(sourceOptions);
+  const owner = await archive.open(hash(manifest));
+  assert.equal(owner.source.entries.length, 1);
+  assert.equal(owner.source.entries[0].message.content, 'Preserved history reference');
+  assert.equal(owner.source.sourceMessageCount, messages.length);
+  const [first, second] = owner.originalIds(0, 2);
+  assert.equal(owner.original(second).__openclaw.senderName, 'Sender unavailable');
+  assert.deepEqual(owner.original(first).__openclaw.importedMessengerHistoryV1.original, messages[0]);
+  assert.deepEqual(owner.original(owner.originalIds(13999, 1)[0]).__openclaw.importedMessengerHistoryV1.original, messages.at(-1));
+  const uri = './media/./fictional-receipt.txt';
+  await owner.prepareMedia([uri]);
+  assert.equal(owner.describeMedia(uri).sha256, hash(attachment));
+  assert.equal(await owner.readMedia('media/../fictional-receipt.txt'), null);
+  const tail = await owner.readMedia(uri, attachment.length - 18, 262_144);
+  assert.deepEqual(tail.bytes, attachment.subarray(-18));
+  await rename(path.join(exportRoot, mediaPath), path.join(exportRoot, mediaPath + '.removed'));
+  assert.throws(tail.assertCurrent, { code: 'messenger-history-source-unavailable' });
+  const metadata = openCommandCenterMetadataService({ stateDir: path.join(root, 'state'), capabilities: { sessions: true } });
+  try {
+    const options = { mode: 'preflight', logicalOperationId: '7919cc10-07ac-4361-ac04-c556151d7b98', agentId: 'main',
+      metadata, sourceOptions, assertCurrent: () => {} };
+    assert.deepEqual(await importMessengerPreservation(options), { expectedCount: 14_000, verifiedCount: 0,
+      verifiedThreads: 0, totalThreads: 1, phase: 'preflight' });
+    assert.deepEqual(metadata.listImportedHistories(), []);
   } finally { metadata.close(); }
 });

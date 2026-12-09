@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync, realpathSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { readPreservedSourceFile } from './preservation-bundle.mjs';
 
 export const MESSENGER_HISTORY_KIND = 'messenger-export-v1';
-export const messengerThreadLimit = 2000;
+export const messengerThreadLimit = 20_000;
 const maxParts = 8;
-const maxPartBytes = 256 * 1024;
-const maxMediaBytes = 8 * 1024 * 1024;
+const maxPartBytes = 4 * 1024 * 1024;
+const maxThreadBytes = 16 * 1024 * 1024;
+export const maxMessengerMediaBytes = 64 * 1024 * 1024;
 const manifestName = 'messenger-history.json';
 const fileIdentityFields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'mode'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -16,6 +18,13 @@ const isText = (value, limit) => typeof value === 'string' && value.trim() && va
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const decode = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 const fail = (code = 'messenger-history-source-unavailable') => { throw Object.assign(new Error(code), { code }); };
+
+function mediaPath(uri) {
+  if (!isText(uri, 512) || /[\\:]/u.test(uri)) return null;
+  const segments = uri.split('/');
+  if (segments.some(segment => !segment || segment === '..')) return null;
+  return segments.filter(segment => segment !== '.').join('/') || null;
+}
 
 function snapshot(root, relative) {
   const file = path.join(root, relative);
@@ -35,21 +44,22 @@ function fileBinding(value, suffix) {
 }
 
 function mediaReferences(row, format) {
-  const fields = format === 'accounts-center' ? ['photos', 'videos', 'audio_files', 'files', 'gifs'] : ['media'];
+  const fields = format === 'accounts-center' ? ['photos', 'videos', 'audio_files', 'files', 'gifs', 'sticker'] : ['media'];
   return fields.flatMap(field => {
     const items = row[field] ?? [];
-    if (!Array.isArray(items)) fail('messenger-history-source-invalid');
-    return items.flatMap(item => {
+    const references = field === 'sticker' && object(items) ? [items] : items;
+    if (!Array.isArray(references)) fail('messenger-history-source-invalid');
+    return references.flatMap(item => {
       if (!object(item)) fail('messenger-history-source-invalid');
       const uri = item.uri;
-      return isText(uri, 240) ? [uri] : [];
+      return isText(uri, 512) ? [uri] : [];
     });
   });
 }
 
 // A digest-pinned selection of one thread. Raw export parts stay with the source.
 // The snapshot is revalidated before disclosure and at the owner commit fence.
-export async function readMessengerHistorySource({ root, expectedManifestSha256 } = {}) {
+export async function readMessengerHistorySource({ root, expectedManifestSha256 } = {}, { archiveThread = false, manifestPath = manifestName, catalogOnly = false } = {}) {
   try {
     if (!isHash(expectedManifestSha256) || typeof root !== 'string' || !path.isAbsolute(root)) fail('messenger-history-source-invalid');
     root = path.resolve(root);
@@ -61,18 +71,18 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
       snapshots.set(relative, before);
       return bytes;
     }
-    const manifest = decode(await bind(manifestName, expectedManifestSha256, 64 * 1024));
+    const manifest = decode(await bind(manifestPath, expectedManifestSha256, 1024 * 1024));
     if (!object(manifest) || Object.keys(manifest).sort().join(',') !== 'format,media,parts,schemaVersion,snapshotSha256,threadKey'
       || manifest.schemaVersion !== 1 || !['accounts-center', 'encrypted'].includes(manifest.format)
       || !isHash(manifest.snapshotSha256) || !isText(manifest.threadKey, 240)
       || !Array.isArray(manifest.parts) || !manifest.parts.length || manifest.parts.length > maxParts
       || (manifest.format === 'encrypted' && manifest.parts.length !== 1)
-      || !Array.isArray(manifest.media) || manifest.media.length > 128) fail('messenger-history-source-invalid');
+      || !Array.isArray(manifest.media) || manifest.media.length > 6_000) fail('messenger-history-source-invalid');
     const format = manifest.format;
     const accounts = format === 'accounts-center';
     // The original part names retain their literal export locators. In the
     // encrypted shape the selected JSON member is the only thread locator.
-    const used = new Set([manifestName]);
+    const used = new Set([manifestPath]);
     function unique(binding, suffix) {
       const file = fileBinding(binding, suffix);
       const identity = process.platform === 'win32' ? file.path.toLowerCase() : file.path;
@@ -83,46 +93,70 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
     const media = new Map(manifest.media.map(item => {
       if (!object(item)) fail('messenger-history-source-invalid');
       const { bytes, ...binding } = item;
-      if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxMediaBytes) fail('messenger-history-source-invalid');
+      if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxMessengerMediaBytes) fail('messenger-history-source-invalid');
       const file = unique(binding);
       return [file.path, { ...file, bytes }];
     }));
-    if ([...media.values()].reduce((bytes, file) => bytes + file.bytes, 0) > 16 * 1024 * 1024) fail('messenger-history-source-invalid');
     const mediaSnapshots = new Map();
-    for (const file of media.values()) {
+    async function withMedia(file, operation) {
+      const before = snapshot(root, file.path);
+      const handle = await open(path.join(root, file.path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
-        const before = snapshot(root, file.path);
-        const bytes = await readPreservedSourceFile(root, file.path, file.bytes);
-        if (snapshot(root, file.path) === before && bytes.length === file.bytes && hash(bytes) === file.sha256) {
-          mediaSnapshots.set(file.path, before);
-        }
-      } catch { /* Missing or changed media remains an unavailable original reference. */ }
+        const assertMedia = () => {
+          if (snapshot(root, file.path) !== before) fail('history-attachment-unavailable');
+        };
+        const details = await handle.stat({ bigint: true });
+        if (fileIdentityFields.map(field => details[field]).join('/') !== before || details.size !== BigInt(file.bytes)) fail('history-attachment-unavailable');
+        const value = await operation(handle, before);
+        assertMedia();
+        return { value, assertMedia };
+      } finally { await handle.close(); }
+    }
+    async function prepareMedia(uris) {
+      for (const uri of new Set(uris.map(mediaPath))) {
+        const file = media.get(uri);
+        if (!file || describeMedia(uri)) continue;
+        try {
+          await withMedia(file, async (handle, identity) => {
+            const digest = createHash('sha256');
+            for await (const chunk of handle.createReadStream({ autoClose: false })) digest.update(chunk);
+            if (digest.digest('hex') === file.sha256) mediaSnapshots.set(file.path, identity);
+          });
+        } catch { /* Missing or changed media remains an unavailable original reference. */ }
+      }
     }
     const rows = [];
+    let sourceMessageCount = 0;
+    let partBytes = 0;
     let title;
     for (const item of manifest.parts) {
       const file = unique(item, '.json');
-      const part = decode(await bind(file.path, file.sha256, maxPartBytes));
+      const raw = await bind(file.path, file.sha256, maxPartBytes);
+      partBytes += raw.length;
+      if (partBytes > maxThreadBytes) fail('messenger-history-source-invalid');
+      const part = decode(raw);
       if (!object(part) || !Array.isArray(part.participants) || !Array.isArray(part.messages)
         || (accounts ? part.thread_path !== manifest.threadKey : file.path !== manifest.threadKey)) fail('messenger-history-source-invalid');
       const participants = part.participants.map(person => accounts ? person?.name : person);
-      if (participants.length > 100 || participants.some(name => !isText(name, 200))) fail('messenger-history-source-invalid');
+      if (participants.length > 100 || (!archiveThread && participants.some(name => !isText(name, 200)))) fail('messenger-history-source-invalid');
       const partTitle = accounts ? part.title : part.threadName;
-      if (!isText(partTitle, 200) || (title !== undefined && title !== partTitle)
-        || rows.length + part.messages.length > messengerThreadLimit) fail('messenger-history-source-invalid');
-      title = partTitle;
+      sourceMessageCount += part.messages.length;
+      if ((!archiveThread && (!isText(partTitle, 200) || (title !== undefined && title !== partTitle)))
+        || sourceMessageCount > messengerThreadLimit) fail('messenger-history-source-invalid');
+      title ??= isText(partTitle, 200) ? partTitle : 'Messenger thread';
+      if (archiveThread && catalogOnly) continue;
       for (const [ordinal, row] of part.messages.entries()) {
         if (!object(row) || Buffer.byteLength(JSON.stringify(row)) > 32 * 1024) fail('messenger-history-source-invalid');
         const author = accounts ? row.sender_name : row.senderName;
         const time = accounts ? row.timestamp_ms : row.timestamp;
         const text = accounts ? row.content : row.text;
-        if (!isText(author, 200) || !Number.isSafeInteger(time) || time <= 0 || time > 253402300799999
-          || (text !== undefined && typeof text !== 'string')) fail('messenger-history-source-invalid');
+        if ((!archiveThread && !isText(author, 200)) || !Number.isSafeInteger(time) || time <= 0 || time > 253402300799999
+          || (text !== undefined && !(archiveThread && text === null) && typeof text !== 'string')) fail('messenger-history-source-invalid');
         const refs = [...new Set(mediaReferences(row, format))];
         const provenance = { schemaVersion: 1, disposition: 'historical', format, snapshotSha256: manifest.snapshotSha256,
           threadKey: manifest.threadKey, member: file.path, memberSha256: file.sha256, ordinal, participants,
           original: row, attachmentReferences: refs };
-        rows.push({ time, text: text ?? '', author, provenance });
+        rows.push({ time, text: text ?? '', author: isText(author, 200) ? author : 'Sender unavailable', provenance });
       }
     }
     rows.sort((a, b) => a.time - b.time);
@@ -133,10 +167,16 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
       const eventId = 'cc-messenger-history-' + key;
       const idempotencyKey = 'command-center:messenger-history:v1:' + key;
       // Keep original bytes behind the source reader, including after revocation.
-      entries.push({ eventId, parentId: entries.at(-1)?.eventId ?? null, idempotencyKey,
+      if (!archiveThread) entries.push({ eventId, parentId: entries.at(-1)?.eventId ?? null, idempotencyKey,
         message: { role: 'user', content: 'Preserved history reference', timestamp: 946684800000 + entries.length, idempotencyKey } });
       originals.set(eventId, { role: 'user', content: text, timestamp: time,
         __openclaw: { senderName: author, importedMessengerHistoryV1: provenance } });
+    }
+    if (archiveThread) {
+      const key = hash(JSON.stringify(['messenger-thread-anchor-v1', manifest.snapshotSha256, manifest.threadKey, expectedManifestSha256]));
+      const idempotencyKey = 'command-center:messenger-thread:v1:' + key;
+      entries.push({ eventId: 'cc-messenger-thread-' + key, parentId: null, idempotencyKey,
+        message: { role: 'user', content: 'Preserved history reference', timestamp: 946684800000, idempotencyKey } });
     }
     function assertCurrent() {
       for (const [file, expected] of snapshots) {
@@ -146,27 +186,34 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
     assertCurrent();
     // All included media is individually verified, only when the selected
     // message references it. A manifest reference alone never supplies bytes.
-    async function readMedia(uri) {
-      const file = media.get(uri);
-      if (!file) return null;
+    async function readMedia(uri, offset = 0, limit = maxMessengerMediaBytes) {
+      await prepareMedia([uri]);
+      const file = describeMedia(uri);
+      if (!file || offset > file.bytes) return null;
       try {
         assertCurrent();
-        const before = snapshot(root, file.path);
-        const bytes = await readPreservedSourceFile(root, file.path, maxMediaBytes);
-        if (bytes.length !== file.bytes || hash(bytes) !== file.sha256 || snapshot(root, file.path) !== before) return null;
+        const { value: bytes, assertMedia } = await withMedia(file, async (handle, identity) => {
+          if (mediaSnapshots.get(file.path) !== identity) fail('history-attachment-unavailable');
+          const buffer = Buffer.alloc(Math.min(limit, file.bytes - offset));
+          let length = 0;
+          while (length < buffer.length) {
+            const { bytesRead } = await handle.read(buffer, length, buffer.length - length, offset + length);
+            if (!bytesRead) fail('history-attachment-unavailable');
+            length += bytesRead;
+          }
+          return buffer;
+        });
         assertCurrent();
-        return { bytes, assertCurrent() {
-          if (snapshot(root, file.path) !== before) fail('history-attachment-unavailable');
-        } };
+        return { bytes, assertCurrent: assertMedia };
       } catch { return null; }
     }
     const source = { sourceKind: MESSENGER_HISTORY_KIND, sourceManifestSha256: expectedManifestSha256,
       sourceSnapshotSha256: manifest.snapshotSha256, sourceThreadId: manifest.threadKey, sourceDigest: hash(JSON.stringify(entries)), expectedCount: entries.length,
-      entries, title };
+      entries, title, ...(archiveThread ? { sourceMessageCount } : {}) };
     function describeMedia(uri) {
-      const file = media.get(uri);
+      const file = media.get(mediaPath(uri));
       if (!file) return null;
-      try { return snapshot(root, file.path) === mediaSnapshots.get(uri) ? file : null; }
+      try { return snapshot(root, file.path) === mediaSnapshots.get(file.path) ? file : null; }
       catch { return null; }
     }
     function original(eventId) {
@@ -175,7 +222,10 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
       if (!message) fail('messenger-history-source-changed');
       return structuredClone(message);
     }
-    return { source, assertCurrent, readMedia, describeMedia, original };
+    const originalIds = [...originals.keys()];
+    return { source, assertCurrent, readMedia, describeMedia, prepareMedia, original,
+      originalIds: (offset, limit) => originalIds.slice(offset, offset + limit),
+      originalPosition: eventId => originalIds.indexOf(eventId) };
   } catch (error) {
     if (typeof error?.code === 'string' && error.code.startsWith('messenger-history-')) throw error;
     fail();

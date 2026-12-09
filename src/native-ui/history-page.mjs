@@ -27,7 +27,7 @@ export function mountHistoryPage(container, context) {
     const pending = generation; const historyId = selected; const chunks = []; let byteOffset = 0;
     status.textContent = `Reading ${file.filename}…`;
     try {
-      if (!boundedInteger(file.totalBytes, 33_554_432) || !/^[a-f0-9]{64}$/.test(file.revision)) throw new Error('Attachment identity is unavailable.');
+      if (!boundedInteger(file.totalBytes, 67_108_864) || !/^[a-f0-9]{64}$/.test(file.revision)) throw new Error('Attachment identity is unavailable.');
       do {
         const result = unwrap(await host.request('command-center.v1.histories.attachment-read', { schemaVersion: 1, historyId,
           messageId: message.messageId, attachmentId: file.attachmentId, offset: byteOffset, observedRevision: file.revision }));
