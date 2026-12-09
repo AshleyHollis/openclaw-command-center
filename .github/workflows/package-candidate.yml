@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Install pinned candidate dependencies
         run: |
@@ -36,6 +37,7 @@ jobs:
           COMMAND_CENTER_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMAND_CENTER_SOURCE_COMMIT"
           docker pull "$TOOLCHAIN"
           sudo install -d -o 10001 -g 10001 -m 0700 "$RUNNER_TEMP/candidate-package"
           # The interruption fixture executes a temporary npm wrapper. Exec is
