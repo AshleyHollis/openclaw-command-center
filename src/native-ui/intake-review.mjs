@@ -9,6 +9,61 @@ const reasons = [
 const sourceLabels = { email: 'Email', chat: 'Chat', note: 'Note' };
 const unwrap = response => response?.result ?? response;
 
+const recoveryStorageKey = 'command-center.intake-resume.v1';
+const recoveryKey = /^intake-resume:[a-f0-9]{64}$/u;
+const recoveryFields = ['schemaVersion', 'sourceExternalId', 'sourceVersion', 'outcomeId', 'expectedOutcomeRevision',
+  'topicId', 'expectedTopicRevision', 'logicalOperationId'];
+
+function isRecoveryOperation(params) {
+  return params?.schemaVersion === 1 && Object.keys(params).length === recoveryFields.length
+    && recoveryFields.every(field => Object.hasOwn(params, field))
+    && ['sourceExternalId', 'sourceVersion', 'outcomeId', 'topicId'].every(field => typeof params[field] === 'string' && params[field].length > 0)
+    && /^sha256:[a-f0-9]{64}$/u.test(params.expectedOutcomeRevision)
+    && Number.isSafeInteger(params.expectedTopicRevision) && params.expectedTopicRevision >= 0
+    && /^[a-f0-9-]{36}$/u.test(params.logicalOperationId);
+}
+
+export function createIntakeResumeOperations() {
+  const entries = new Map();
+  const explicitWrites = new Set();
+  try {
+    const stored = JSON.parse(globalThis.sessionStorage.getItem(recoveryStorageKey) ?? '[]');
+    for (const [key, params] of stored) {
+      if (recoveryKey.test(key) && isRecoveryOperation(params)) entries.set(key, Object.freeze(params));
+    }
+  } catch { /* Browsers can deny storage. The current activation still retains the intent. */ }
+
+  function save() {
+    try {
+      const safeEntries = [...entries].filter(([key, params]) => recoveryKey.test(key) && isRecoveryOperation(params));
+      if (safeEntries.length) globalThis.sessionStorage.setItem(recoveryStorageKey, JSON.stringify(safeEntries));
+      else globalThis.sessionStorage.removeItem(recoveryStorageKey);
+    } catch { /* The current activation still retains the intent. */ }
+  }
+
+  return {
+    get: key => entries.get(key),
+    has: key => entries.has(key),
+    keys: () => entries.keys(),
+    mayRetry: key => explicitWrites.has(key),
+    set(key, params) {
+      entries.set(key, Object.freeze(params));
+      explicitWrites.add(key);
+      save();
+    },
+    delete(key) {
+      entries.delete(key);
+      explicitWrites.delete(key);
+      save();
+    },
+    retire() {
+      // Reloaded operations can only be reconciled by the authenticated owner.
+      entries.clear();
+      explicitWrites.clear();
+    }
+  };
+}
+
 export function createIntakeReview({ document, host, signal, current, formatInstant, operations = new Map(), requestMutation = (method, params) => host.request(method, params) }) {
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -57,11 +112,13 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     notice.setAttribute('role', 'status');
     let busy = false;
     const canWrite = () => allowRetry && active(pending) && host.connection.canWrite;
+    const canRetry = () => canWrite() && (operations.mayRetry?.(key) ?? true);
+    const showRetry = () => allowRetry && (operations.mayRetry?.(key) ?? true);
     const choose = button('Choose Topic', async () => {
       if (!canWrite() || busy) return;
       busy = true;
       choose.disabled = true;
-      notice.textContent = 'Loading Topics…';
+      notice.textContent = 'Loading Topicsâ€¦';
       try {
         const topics = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
         if (!canWrite()) return;
@@ -107,11 +164,11 @@ export function createIntakeReview({ document, host, signal, current, formatInst
 
     async function submit(action) {
       const operation = operations.get(key);
-      if (!active(pending) || busy || !operation || (action === 'apply' && !canWrite())) return;
+      if (!active(pending) || busy || !operation || (action === 'apply' && !canRetry())) return;
       busy = true;
       check.disabled = true;
       retry.disabled = true;
-      notice.textContent = action === 'apply' ? 'Assigning and resuming…' : 'Checking the recorded assignment…';
+      notice.textContent = action === 'apply' ? 'Assigning and resumingâ€¦' : 'Checking the recorded assignmentâ€¦';
       try {
         const response = await requestMutation('command-center.v1.intake-resume.' + action, operation);
         if (!active(pending)) return;
@@ -138,16 +195,16 @@ export function createIntakeReview({ document, host, signal, current, formatInst
         busy = false;
         if (active(pending) && operations.has(key)) {
           check.disabled = false;
-          retry.disabled = !canWrite();
-          box.replaceChildren(notice, check, ...(allowRetry ? [retry] : []));
+          retry.disabled = !canRetry();
+          box.replaceChildren(notice, check, ...(showRetry() ? [retry] : []));
         }
       }
     }
 
     if (operations.has(key)) {
       notice.textContent = 'The recorded assignment result is unconfirmed.';
-      retry.disabled = !canWrite();
-      box.append(notice, check, ...(allowRetry ? [retry] : []));
+      retry.disabled = !canRetry();
+      box.append(notice, check, ...(showRetry() ? [retry] : []));
     } else if (selection && canWrite()) {
       box.append(choose, notice);
     }
@@ -162,11 +219,11 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     const inspect = button('Inspect receipt', async () => {
       if (!active(pending) || inspect.disabled) return;
       inspect.disabled = true;
-      detail.replaceChildren(element('p', 'Loading receipt…'));
+      detail.replaceChildren(element('p', 'Loading receiptâ€¦'));
       try {
         const receipt = await getReceipt(row);
         if (!active(pending)) return;
-        detail.replaceChildren(element('p', `${receipt.receipt.summary} · ${receipt.receipt.reason}`));
+        detail.replaceChildren(element('p', `${receipt.receipt.summary} Â· ${receipt.receipt.reason}`));
         if (receipt.source?.availability === 'available') {
           const open = button('Open exact source', async () => {
             if (!active(pending) || open.disabled) return;
@@ -202,7 +259,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     });
     const reason = reasons.find(([value]) => value === row.status)?.[1];
     inspect.setAttribute('aria-label', `Inspect receipt for ${row.summary}`);
-    entry.append(element('strong', row.summary), element('p', `${sourceLabels[row.sourceKind]} · ${reason} · ${formatInstant(row.recordedAt)}`), element('p', row.reason), inspect, detail);
+    entry.append(element('strong', row.summary), element('p', `${sourceLabels[row.sourceKind]} Â· ${reason} Â· ${formatInstant(row.recordedAt)}`), element('p', row.reason), inspect, detail);
     return entry;
   }
 
@@ -212,7 +269,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     list.replaceChildren();
     prior.replaceChildren();
     controls.replaceChildren();
-    status.textContent = 'Loading Intake review…';
+    status.textContent = 'Loading Intake reviewâ€¦';
     try {
       const params = { schemaVersion: 1, limit: 20 };
       if (filter.value) params.reason = filter.value;

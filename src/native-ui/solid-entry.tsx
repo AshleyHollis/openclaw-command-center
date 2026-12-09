@@ -190,7 +190,7 @@ const mountTopicsPage = (container: Parameters<ControlUiView>[0], context: Param
 
 const renderers = { mountTitle, mountActivity, mountCoverage };
 const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
-const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Map<string, unknown>) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
+const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Parameters<typeof mountAttentionPage>[5]) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 
 export { mountTopics };
 export default createNativePlugin({ mountPlanner, mountDashboard, mountHistory, mountTopicsPage });

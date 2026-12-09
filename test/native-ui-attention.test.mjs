@@ -186,7 +186,7 @@ async function fixture(run) {
           if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: 'agent:main:fictional-activity' } };
           throw new Error(`Unexpected method ${method}`);
         } };
-      const deactivate = plugin.activate(host);
+      let deactivate = plugin.activate(host);
       if (!pages.has('attention') || !pages.has('planner')) throw new Error('First-live activation must register Dashboard and Planner destinations.');
       const mount = (definition) => {
         const root = document.querySelector('#mount');
@@ -204,6 +204,12 @@ async function fixture(run) {
         mount((root, next) => mountAttentionPage(root, next, operations));
       };
       window.mountInbox = () => window.mountRecord(null);
+      window.mountRegisteredInbox = ({ reactivate = false } = {}) => {
+        scope?.abort(); view?.dispose(); scope = new AbortController();
+        if (reactivate) { deactivate(); deactivate = plugin.activate(host); }
+        context = { host, props: {}, signal: scope.signal, presented: true };
+        mount(pages.get('attention').mount);
+      };
       window.clearUiOperations = () => operations.clear();
       window.mountPlanner = (topicId) => {
         scope?.abort(); view?.dispose(); scope = new AbortController();
@@ -1131,15 +1137,15 @@ test('Intake Needs review pages and inspects exact receipts, withholding results
   assert.equal(await page.getByText('Older fictional outcome', { exact: true }).count(), 0);
 }));
 
-test('Intake Assign and resume confirms one destination and reconciles a lost acknowledgement without a second write', () => fixture(async page => {
+test('Intake Assign and resume confirms one destination and reconciles a lost acknowledgement across reactivation without a second write', () => fixture(async page => {
   await page.evaluate(() => {
     window.cards = [];
-    window.reviewRows = [{ receiptId: 'fictional-assignment', recordedAt: '2026-11-19T00:00:00Z', sourceKind: 'email',
+    window.reviewRows = [{ receiptId: 'b'.repeat(64), recordedAt: '2026-11-19T00:00:00Z', sourceKind: 'email',
       status: 'unresolved-topic', summary: 'Fictional Topic requires review', reason: 'Topic ownership needs review.' }];
     window.reviewSource = { availability: 'unavailable' };
     window.reviewSelection = { sourceExternalId: 'fictional-email', sourceVersion: 'fictional-version',
       outcomeId: 'fictional-outcome', expectedOutcomeRevision: 'sha256:' + 'a'.repeat(64), title: 'Review fictional invoice' };
-    window.mountInbox();
+    window.mountRegisteredInbox();
   });
   const review = page.locator('details[data-intake-review]');
   await review.getByText('Needs review', { exact: true }).press('Enter');
@@ -1151,9 +1157,12 @@ test('Intake Assign and resume confirms one destination and reconciles a lost ac
   await review.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
   await submit.click();
   await review.getByText(/could not be confirmed/).waitFor();
-  await page.evaluate(() => { window.reviewRows = []; });
-  await review.getByText('Needs review', { exact: true }).press('Enter');
-  await review.getByRole('status').waitFor({ state: 'hidden' });
+  const stored = await page.evaluate(() => {
+    const stored = sessionStorage.getItem('command-center.intake-resume.v1');
+    window.reviewRows = [];
+    window.mountRegisteredInbox({ reactivate: true });
+    return JSON.parse(stored);
+  });
   await review.getByText('Needs review', { exact: true }).press('Enter');
   await review.getByText('The recorded assignment result is unconfirmed.').waitFor();
   assert.equal(await review.getByRole('button', { name: 'Retry the same assignment' }).count(), 0);
@@ -1166,6 +1175,8 @@ test('Intake Assign and resume confirms one destination and reconciles a lost ac
   assert.deepEqual(operations[1].params, operations[0].params);
   assert.equal(operations[0].params.expectedTopicRevision, 3);
   assert.equal(operations[0].params.title, undefined);
+  assert.deepEqual(stored, [['intake-resume:' + 'b'.repeat(64), operations[0].params]]);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('command-center.intake-resume.v1')), null);
 }));
 
 test('Planner uses the full workspace and exposes every card in real Kanban lanes', () => fixture(async (page) => {
