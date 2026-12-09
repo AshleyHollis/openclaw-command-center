@@ -27,10 +27,15 @@ function resolveIpcParent(parent, target) {
     try { return realpathSync(parent); }
     catch (error) {
       if (!waitForBroker || error.code !== 'ENOENT'
-          || realpathSync(manifest.tempRoot) !== isolatedIpcRoot
-          || lstatSync(parent, { throwIfNoEntry: false })) throw error;
-      if (performance.now() >= deadline) return undefined;
-      // The separate broker process may still be creating its private directory.
+          || realpathSync(manifest.tempRoot) !== isolatedIpcRoot) throw error;
+      const entry = lstatSync(parent, { throwIfNoEntry: false });
+      if (entry && !entry.isDirectory()) throw error;
+      if (performance.now() >= deadline) {
+        if (entry) throw error;
+        return undefined;
+      }
+      // The broker directory can appear between realpath and lstat. Resolve
+      // the canonical path again before admitting any connection.
       Atomics.wait(brokerStartupSleep, 0, 0, 10);
     }
   }
