@@ -227,7 +227,8 @@ function actionResultSchema(method) {
   if (billActionResultSchema(method)) return billActionResultSchema(method);
   if (method.startsWith('command-center.v1.intake-resume.')) return Object.freeze({
     type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 },
-      status: { enum: ['applied', 'unknown'] }, topicId: { type: 'string' }, loopId: { type: 'string' }, outcomeId: { type: 'string' }
+      status: { type: 'string', enum: ['applied', 'unknown', 'not-applied'] }, topicId: { type: 'string' }, loopId: { type: 'string' }, outcomeId: { type: 'string' },
+      reason: { type: 'string', enum: ['source-unavailable', 'selection-changed'] }
     }), required: ['schemaVersion', 'status']
   });
   if (method.startsWith('command-center.v1.intake-review.')) {
@@ -991,7 +992,12 @@ function sanitizeAttentionValue(method, value) {
 export function sanitizeBridgeResult(method, result) {
   const contract = BRIDGE_CONTRACTS[method];
   if (!contract) throw sourceError('invalid-request', 'Unsupported Command Center bridge method.');
-  const sanitized = sanitize(result, contract.resultSchema.properties.result, 'Bridge result');
+  const resultSchema = contract.resultSchema.properties.result;
+  const sanitized = sanitize(result, resultSchema, 'Bridge result');
+  if (method === 'command-center.v1.intake-resume.apply' && sanitized.status === 'not-applied'
+      && !resultSchema.properties.reason.enum.includes(sanitized.reason)) {
+    throw sourceError('source-recovery', 'The Intake rejection reason is unavailable.');
+  }
   if (sanitized?.topic !== undefined) sanitized.topic = sanitizeTopic(sanitized.topic, method === 'command-center.v1.topics.get');
   if (sanitized?.activeGroups !== undefined) sanitized.activeGroups = sanitizeGroups(sanitized.activeGroups);
   for (const key of ['provisioning', 'archived', 'retired']) if (Array.isArray(sanitized?.[key])) sanitized[key] = sanitized[key].map(sanitizeTopic);
