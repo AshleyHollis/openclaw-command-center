@@ -150,6 +150,8 @@ test('guarded child admits cold broker IPC and fences parent and endpoint symlin
       import { connect } from 'node:net';
       const outside = ${JSON.stringify([outside, path.join(linkedParent, 'outside.sock'), linkedSocket])};
       for (const path of outside) assert.throws(() => connect({ path }), /Prohibited/);
+      const absentBroker = ${JSON.stringify(path.join(tempRoot, `oc-br-${'b'.repeat(32)}`, 'resource.sock'))};
+      assert.throws(() => connect({ path: absentBroker }), { code: 'ENOENT' });
       process.stdout.write('dialing');
       const path = ${JSON.stringify(broker)};
       for (;;) {

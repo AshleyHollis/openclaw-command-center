@@ -26,9 +26,10 @@ function resolveIpcParent(parent, target) {
   for (;;) {
     try { return realpathSync(parent); }
     catch (error) {
-      if (!waitForBroker || error.code !== 'ENOENT' || performance.now() >= deadline
+      if (!waitForBroker || error.code !== 'ENOENT'
           || realpathSync(manifest.tempRoot) !== isolatedIpcRoot
           || lstatSync(parent, { throwIfNoEntry: false })) throw error;
+      if (performance.now() >= deadline) return undefined;
       // The separate broker process may still be creating its private directory.
       Atomics.wait(brokerStartupSleep, 0, 0, 10);
     }
@@ -39,6 +40,7 @@ function resolveFencedIpc(target) {
   if (!isolatedIpcRoot || !isContainedIpcDestination(target, manifest.tempRoot) || target !== path.normalize(target)) return null;
   try {
     const parent = resolveIpcParent(path.dirname(target), target);
+    if (parent === undefined) return undefined;
     if (parent !== isolatedIpcRoot && !isContainedIpcDestination(parent, isolatedIpcRoot)) return null;
     const socket = path.join(parent, path.basename(target));
     const endpoint = lstatSync(socket, { throwIfNoEntry: false });
@@ -63,6 +65,11 @@ function guard(value, source) {
 function guardSocket(options, source) {
   if (options.path) {
     const socket = resolveFencedIpc(options.path);
+    if (socket === undefined) {
+      // A verified absent broker directory has no endpoint to dial. Preserve
+      // the retryable startup/teardown outcome without an unfenced connection.
+      throw Object.assign(new Error('The isolated resource socket is not ready.'), { code: 'ENOENT' });
+    }
     assertDestination(options.path, source, socket !== null);
     return socket;
   }
