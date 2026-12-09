@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { normalizeProducerIntakeScope } from './producer-intake-plan.mjs';
+import { supplierMailboxNamespace } from './message-intake.mjs';
 
 const matchKinds = new Set(['quote', 'support-waiting', 'appointment-confirmed']);
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -29,10 +30,9 @@ export function createScopedMailboxIntake({ mailbox, metadata }) {
       const association = record.accepted;
       const matched = association?.topicId === topicId && matchKinds.has(association.kind) && text(association.caseId);
       const quoteDecision = matched && association.kind === 'quote' && association.requiresDecision === true && record.historicalBaseline !== true;
-      const namespace = createHash('sha256').update(JSON.stringify([record.system, scope.accountBinding])).digest('hex');
       const input = {
         schemaVersion: 1, channel: 'email', mailboxBinding: scope.accountBinding, mailboxSystem: record.system,
-        source: { system: `mailbox:${namespace}`, externalId: selection.externalId, version: selection.version },
+        source: { system: supplierMailboxNamespace(record.system, scope.accountBinding), externalId: selection.externalId, version: selection.version },
         occurredAt: record.occurredAt, observedAt: record.observedAt, historicalBaseline: record.historicalBaseline === true,
         disposition: quoteDecision ? 'explicit-request' : 'informational', requestKind: quoteDecision ? 'review' : 'none', explicitRequest: quoteDecision,
         summary: record.summary, attachmentIds: record.attachmentIds, evidenceSelectors: record.evidenceSelectors

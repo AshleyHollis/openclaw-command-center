@@ -57,6 +57,7 @@ import { RECONCILIATION_OPERATION, installReconciliationMetadata } from './recon
 import { CONDITIONAL_PRIMARY_MODE, PROVISIONING_PRIMARY_OPERATION, installProvisioningPrimaryMetadata, assertConditionalFolderClaims } from './provisioning-primary.mjs';
 import { installOpenLoopMetadata } from './open-loops.mjs';
 import { installMessageIntake } from './message-intake.mjs';
+import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
 import { installOpenLoopActions } from './open-loop-actions.mjs';
 import { CLARIFICATION_PROPOSAL_OPERATION, CLARIFICATION_WORKER_DISPOSITION_OPERATION, installClarificationProposalMetadata } from './clarification-proposals.mjs';
 import { installTransactionIntake } from './transaction-intake.mjs';
@@ -1406,6 +1407,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const updatedAt = timestamp(value.updatedAt, 'updatedAt', now);
     return mutate(null, (db) => {
       const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
+      if (operationKind === supplierOutboundKind || existing?.operation_kind === supplierOutboundKind) throw new CommandCenterMetadataError('supplier-outbound-owner-required', 'Supplier deliveries require their dedicated owner.');
       if ([IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(operationKind) || [IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(existing?.operation_kind)) throw new CommandCenterMetadataError('history-owner-required', 'Imported History receipts require their dedicated owner.');
       if (operationKind === TOPIC_BOOTSTRAP_OPERATION || existing?.operation_kind === TOPIC_BOOTSTRAP_OPERATION) throw new CommandCenterMetadataError('bootstrap-owner-required', 'Topic bootstrap receipts require their dedicated owner.');
       if (operationKind === RECONCILIATION_OPERATION || existing?.operation_kind === RECONCILIATION_OPERATION) throw new CommandCenterMetadataError('reconciliation-owner-required', 'Reconciliation receipts require their dedicated owner.');

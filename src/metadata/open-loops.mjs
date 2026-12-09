@@ -4,6 +4,7 @@ import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopR
 import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target.mjs';
 import { supportingNoteOperationId } from '../open-loops/supporting-note-annotation.mjs';
 import { projectQuietInbox } from '../open-loops/quiet-attention.mjs';
+import { installSupplierOutbound } from './supplier-outbound.mjs';
 
 const OBSERVE_OPERATION = 'open-loop.observe.v1';
 const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
@@ -254,6 +255,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       } });
     return selected.status === 'none' ? undefined : selected;
   }
+
+  installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop });
 
   service.applyOpenLoopChange = input => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);

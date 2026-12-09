@@ -39,6 +39,16 @@ function closed(value, allowed, field) {
 }
 function stableId(parts) { return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32); }
 
+export function supplierMailboxNamespace(system, binding) {
+  return `mailbox:${createHash('sha256').update(JSON.stringify([system, binding])).digest('hex')}`;
+}
+
+export function supplierCaseSubject(topicId, sourceSystem, mailboxBinding, caseId) {
+  return `supplier:${stableId([topicId, sourceSystem, mailboxBinding, caseId])}`;
+}
+
+export const supplierCaseLoopId = subject => `open-loop:${stableId(['response', subject])}`;
+
 function supplierEvent(value) {
   if (value.supplierEvent === undefined) return undefined;
   const input = closed(value.supplierEvent, new Set(['kind', 'caseId', 'appointmentAt']), 'supplier event');
@@ -97,7 +107,7 @@ export function normalizeMessageIntake(input) {
 }
 
 function subjectFor(value) {
-  if (value.supplierEvent) return `supplier:${stableId([value.topicId, value.source.system, value.mailboxBinding, value.supplierEvent.caseId])}`;
+  if (value.supplierEvent) return supplierCaseSubject(value.topicId, value.source.system, value.mailboxBinding, value.supplierEvent.caseId);
   if (value.requestKind === 'payment') {
     const authority = value.authorityId ?? value.source.system;
     const account = value.accountId ?? 'unscoped';
@@ -161,7 +171,7 @@ export function planMessageIntake(input) {
   const title = isPayment ? [suggested ? 'Review' : 'Pay', value.purpose ?? 'payment request', value.payee ? `from ${value.payee}` : ''].filter(Boolean).join(' ') : value.summary;
   const loop = normalizeLoop({
     schemaVersion: 1,
-    loopId: `open-loop:${stableId([isPayment ? 'payment' : 'response', subject])}`,
+    loopId: supplier ? supplierCaseLoopId(subject) : `open-loop:${stableId([isPayment ? 'payment' : 'response', subject])}`,
     kind: isPayment ? 'payment' : supplier || value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'response' : 'decision',
     stableSubjectId: subject,
     title,
