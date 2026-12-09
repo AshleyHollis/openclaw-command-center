@@ -33,15 +33,37 @@ export async function selectNativeSidebarView(sidebar, view, activate = button =
   if (await control.isVisible() && await control.getAttribute('aria-pressed') !== 'true') await activate(control);
 }
 
-export async function resolveNativeManageTopicsLink(page, openPages) {
+export async function resolveNativeManageTopicsLink(page, openPages = control => control.press('Enter', { timeout: 10_000 })) {
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();
-  const link = sidebar.locator('[data-sidebar-entry="plugin:command-center/topics"]')
+  const link = page.locator('[data-sidebar-entry="plugin:command-center/topics"]:visible')
     .getByRole('link', { name: 'Manage Topics', exact: true }).first();
   if (!await link.isVisible()) {
-    await selectNativeSidebarView(sidebar, 'pages', openPages);
+    const pages = sidebar.locator('button[data-rail-more]:visible');
+    if (await pages.count()) {
+      if (await pages.getAttribute('aria-expanded') !== 'true') {
+        await openPages(pages);
+      }
+    } else {
+      await selectNativeSidebarView(sidebar, 'pages', openPages);
+    }
     await link.waitFor({ state: 'visible', timeout: 10_000 });
   }
   return link;
+}
+
+export async function verifyNativeTopicFilesDialog({ page, fixture }) {
+  const { topic } = await revealNativeTopic({ page, fixture, actionLabel: 'Files' });
+  const files = topic.getByRole('button', { name: 'Open Topic Files', exact: true });
+  await files.click({ timeout: 10_000 });
+  const dialog = page.getByRole('dialog', { name: `Files for ${fixture.name}`, exact: true });
+  await dialog.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).click({ timeout: 30_000 });
+  const note = dialog.getByRole('region', { name: 'Note content', exact: true });
+  await assertNativeFormattedNote(note, fixture);
+  await assertNativeNoteSource(dialog, fixture);
+  await dialog.getByRole('button', { name: 'Close Files', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden', timeout: 10_000 });
+  const chat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+  assert.equal(await chat.evaluate(pane => pane.sessionKey), fixture.sessionKey);
 }
 
 // Native sidebar grouping is an operator presentation preference, not Topic

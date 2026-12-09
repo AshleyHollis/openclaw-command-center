@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, resolveNativeManageTopicsLink, verifyNativeTopicFilesDialog, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
@@ -1466,7 +1466,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(fixtureTopic.topicId, fixture.topicId);
       progress('primary-sidebar-roster');
       await organizeNativeTopicConversations({ page, nativePage, fixture, observedRosters: () => scaleResponses.rosters });
-      await page.goto(topicsUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await (await resolveNativeManageTopicsLink(page)).press('Enter');
       const planned = catalogJourney ? { path: 'Z Projects/Alpha/Planning/Plan.md',
         text: await readFile(path.join(fixture.folder, 'Z Projects', 'Alpha', 'Planning', 'Plan.md'), 'utf8') } : undefined;
       const catalogPages = catalogJourney ? await readNativeCatalogPagesToPath({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
@@ -1515,17 +1515,10 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(browserNavigation?.input.expectedSessionId, fixture.sessionId);
       assert.equal(browserNavigation?.value.sessionKey, fixture.sessionKey);
       assert.deepEqual(Object.keys(browserNavigation?.value ?? {}), ['sessionKey']);
-      if (!keyboard) await verifyNativeTopicNotesPane({ page, fixture,
-        onPromoted: catalogJourney ? async () => {
-          await page.setViewportSize({ width: 1440, height: 900 });
-          await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440');
-          await page.setViewportSize({ width: 1366, height: 768 });
-          await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1366');
-        } : undefined
-      });
+      await verifyNativeTopicFilesDialog({ page, fixture });
       // Return through the host's native navigation contribution, not a new
       // page.goto/document or a synthetic plugin activation.
-      await page.locator('openclaw-app-sidebar [data-sidebar-entry="plugin:command-center/topics"]').getByRole('link', { name: 'Manage Topics', exact: true }).press('Enter');
+      await (await resolveNativeManageTopicsLink(page)).press('Enter');
       progress('primary-native-return');
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
