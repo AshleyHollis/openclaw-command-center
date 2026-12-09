@@ -906,7 +906,6 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await writeFile(world.manifest.configPath, `${JSON.stringify(configured)}\n`);
     }
     const bootstrap = directTopicSetup ? null : await prepareNativeLegacyBootstrap({ world, signal, scale, catalog: catalogJourney });
-    const citationNote = notesWorkspaceOnly ? await prepareInstalledCitationNote(bootstrap.folder) : null;
     const historySource = nativeFilesWorkspace || historyWorkspace ? await prepareNativeHistorySource({ world, paged: historyWorkspace }) : null;
     let host = await withDeadline('native pinned host launch', (launchSignal) => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 120_000, signal);
     let removeAbortCleanup = stopHostOnAbort(signal, host);
@@ -947,7 +946,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(matches.length, 1);
       const native = matches[0];
       assert.match(native.revision, /^[a-f0-9]{64}$/u);
-      const grantPrefix = '/__openclaw__/plugins/control-ui/command-center/';
+      const grantPrefix = citationBasePath + '/__openclaw__/plugins/control-ui/command-center/';
       const entryUrl = new URL(native.entryUrl, world.gateway.url);
       assert.equal(entryUrl.origin, new URL(world.gateway.url).origin);
       assert.equal(entryUrl.pathname, `${grantPrefix}${native.revision}/entry.mjs`);
@@ -979,6 +978,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const fixture = directTopicSetup
         ? await seedNativeExistingTopic({ world, host, signal, catalog: nativeFilesWorkspace })
         : bootstrapped.fixture;
+      // Keep the verified legacy import catalogue intact. This extra Note
+      // appears through the normal live Files read before the browser opens.
+      const citationNote = notesWorkspaceOnly ? await prepareInstalledCitationNote(fixture.folder) : null;
       const resourceFixture = nativeFilesWorkspace ? await seedNativeResourceTopic({ world, signal }) : null;
       const unassignedFixture = nativeFilesWorkspace ? await seedNativeUnassignedConversation({ world, signal }) : null;
       let importedHistory;
