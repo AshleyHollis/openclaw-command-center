@@ -145,7 +145,7 @@ async function openNativeCatalogPageForPath({ workspace, pages, path: targetPath
 // The isolated history source is pinned by an inventory digest before the
 // plugin starts. Its fixture transcript never overlaps an active Chat and is
 // imported through the same durable, read-only owner used by production.
-async function prepareNativeHistorySource({ world }) {
+async function prepareNativeHistorySource({ world, paged = false }) {
   const root = path.join(world.tempRoot, 'native-history-source');
   await mkdir(root, { recursive: true });
   const records = [
@@ -153,6 +153,17 @@ async function prepareNativeHistorySource({ world }) {
     { type: 'message', id: 'fictional-history-message', parentId: null, timestamp: '2026-01-01T00:01:00.000Z', message: { role: 'assistant', content: 'Fictional preserved imported history.' } },
     { type: 'compaction', id: 'fictional-history-event', parentId: 'fictional-history-message', timestamp: '2026-01-01T00:02:00.000Z', summary: 'Fictional preserved event.' }
   ];
+  if (paged) {
+    const messages = Array.from({ length: 11 }, (_, index) => ({
+      type: 'message', id: `fictional-history-page-${index + 2}`,
+      parentId: index === 0 ? records[1].id : `fictional-history-page-${index + 1}`,
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, index + 2)).toISOString(),
+      message: { role: 'assistant', content: `Fictional preserved item ${index + 2}.` }
+    }));
+    records[2].parentId = messages.at(-1).id;
+    records[2].timestamp = '2026-01-01T00:20:00.000Z';
+    records.splice(2, 0, ...messages);
+  }
   const fileName = 'fictional-imported-history.jsonl.bak-001';
   const fileBytes = Buffer.from(`${records.map(record => JSON.stringify(record)).join('\n')}\n`);
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -430,6 +441,10 @@ export async function exerciseNativeTopicNotesWorkspaceJourney({ descriptor, bui
 // users actually open next to native Chat.
 export async function exerciseNativeTopicFilesWorkspaceJourney({ descriptor, buildReceipt, signal, onFinalization }) {
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, nativeFilesWorkspace: true });
+}
+
+export function exerciseNativeHistoryWorkspaceJourney(options) {
+  return exerciseNativeJourney({ ...options, historyWorkspace: true });
 }
 
 // A deliberately small real-host reproduction of the Topic button path. It
@@ -858,7 +873,7 @@ export async function exerciseNativeKeyboardJourney({ descriptor, buildReceipt, 
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, keyboard: true });
 }
 
-export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, diagnosticBoundary }) {
+export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, diagnosticBoundary }) {
   if (scaleDiagnostic) assert.equal(process.env.COMMAND_CENTER_CAPTURE_PERFORMANCE_BASELINE, undefined);
   const scaleNow = scaleDiagnostic ? () => 0 : () => performance.now();
   const progressStarted = performance.now();
@@ -867,7 +882,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
   let fictionalModel;
   try {
     return await withIsolatedWorld(async (world) => {
-    const exercisesCreatedConversation = !keyboard && !scale && !chatHandoffOnly && !notesWorkspaceOnly && !nativeFilesWorkspace;
+    const directTopicSetup = keyboard || nativeFilesWorkspace || historyWorkspace;
+    const exercisesCreatedConversation = !directTopicSetup && !scale && !chatHandoffOnly && !notesWorkspaceOnly;
     if (exercisesCreatedConversation) {
       fictionalModel = await startFictionalOpenAiModel({ firstTurnFinal: true });
       const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
@@ -877,8 +893,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       configured.models.providers.fixture.request = { allowPrivateNetwork: true };
       await writeFile(world.manifest.configPath, `${JSON.stringify(configured)}\n`);
     }
-    const bootstrap = keyboard || nativeFilesWorkspace ? null : await prepareNativeLegacyBootstrap({ world, signal, scale, catalog: catalogJourney });
-    const historySource = nativeFilesWorkspace ? await prepareNativeHistorySource({ world }) : null;
+    const bootstrap = directTopicSetup ? null : await prepareNativeLegacyBootstrap({ world, signal, scale, catalog: catalogJourney });
+    const historySource = nativeFilesWorkspace || historyWorkspace ? await prepareNativeHistorySource({ world, paged: historyWorkspace }) : null;
     let host = await withDeadline('native pinned host launch', (launchSignal) => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 120_000, signal);
     let removeAbortCleanup = stopHostOnAbort(signal, host);
     const browserGuard = new TrafficGuard();
@@ -931,7 +947,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(body?.pluginFrameGrants?.some((grant) => grant.pluginId === 'command-center' && grant.match === 'prefix' && grant.path === grantPrefix), true);
       assert.equal(JSON.stringify(body).includes(world.gatewayCredential), false);
 
-      let bootstrapped = keyboard || nativeFilesWorkspace ? null : await readNativeLegacyBootstrap({ world, host, signal, bootstrap });
+      let bootstrapped = directTopicSetup ? null : await readNativeLegacyBootstrap({ world, host, signal, bootstrap });
       let startupReadinessMs;
       if (scale) {
         progress('conversation-preparation');
@@ -946,13 +962,13 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         bootstrapped = await readRetainedNativeBootstrap({ world, host, signal, bootstrap, expectedConversationCount: 100, scale: true,
           onReady: () => { startupReadinessMs = scaleNow() - started; } });
       }
-      const fixture = keyboard || nativeFilesWorkspace
+      const fixture = directTopicSetup
         ? await seedNativeExistingTopic({ world, host, signal, catalog: nativeFilesWorkspace })
         : bootstrapped.fixture;
       const resourceFixture = nativeFilesWorkspace ? await seedNativeResourceTopic({ world, signal }) : null;
       const unassignedFixture = nativeFilesWorkspace ? await seedNativeUnassignedConversation({ world, signal }) : null;
       let importedHistory;
-      if (nativeFilesWorkspace) {
+      if (historySource) {
         // The host must not share its SQLite connection with fixture setup.
         // Persist the deliberate read-only import while it is stopped, then
         // restart the same configured host for the public reader journey.
@@ -1036,6 +1052,32 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         progress('native-roster');
         await openNativeSessionRoster(page);
         result = { performanceQualified: false, rosterNavigation: true };
+      } else if (historyWorkspace) {
+        await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
+        await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
+        await openTopicDetails(nativePage, async target => {
+          await tabTo(target);
+          await page.keyboard.press('Enter');
+        });
+        const history = nativePage.locator(`[data-history-id=${JSON.stringify(importedHistory.historyId)}]`)
+          .getByRole('button', { name: importedHistory.title, exact: true });
+        await history.waitFor({ timeout: 30_000 });
+        await tabTo(history);
+        await page.keyboard.press('Enter');
+        const messages = nativePage.getByRole('region', { name: 'Preserved messages', exact: true });
+        await messages.getByText('Fictional preserved imported history.', { exact: true }).waitFor({ timeout: 30_000 });
+        assert.equal(new URL(page.url()).searchParams.get('p.historyId'), importedHistory.historyId);
+        assert.equal(await messages.locator('textarea').count(), 0);
+        const next = nativePage.getByRole('button', { name: 'Next Messages', exact: true });
+        await tabTo(next);
+        await page.keyboard.press('Enter');
+        await messages.getByText('Fictional preserved item 12.', { exact: true }).waitFor({ timeout: 20_000 });
+        const previous = nativePage.getByRole('button', { name: 'Previous Messages', exact: true });
+        assert.equal(await previous.evaluate(control => control.getRootNode().activeElement === control), true);
+        await page.keyboard.press('Enter');
+        await messages.getByText('Fictional preserved imported history.', { exact: true }).waitFor({ timeout: 20_000 });
+        assert.equal(await next.evaluate(control => control.getRootNode().activeElement === control), true);
+        result = { exactHistoryFromTopic: true, readOnlyPagedHistory: true, keyboardFocusAtPageEdges: true };
       } else if (nativeFilesWorkspace) {
       // Open the exact linked Conversation through the public Topic resolver.
       // The host then mounts the selected `session-files` replacement, which is
