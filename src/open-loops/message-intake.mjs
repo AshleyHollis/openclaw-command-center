@@ -4,11 +4,12 @@ import { normalizeLoop, normalizeObservation } from './contracts.mjs';
 const dispositions = new Set(['informational', 'explicit-request', 'potential-obligation', 'confirmed-obligation', 'source-reminder']);
 const requestKinds = new Set(['none', 'reply', 'payment', 'review', 'form', 'confirm-appointment']);
 const channels = new Set(['email', 'sms']);
+const supplierKinds = new Set(['quote', 'support-waiting', 'appointment-confirmed']);
 const keys = new Set([
   'schemaVersion', 'channel', 'source', 'occurredAt', 'observedAt', 'historicalBaseline', 'topicId',
   'disposition', 'requestKind', 'explicitRequest', 'summary', 'payee', 'purpose', 'amount',
   'currency', 'dueAt', 'deadlineAt', 'authorityId', 'invoiceId', 'accountId', 'obligationId', 'conversationId',
-  'appointmentId', 'attachmentIds', 'evidenceSelectors'
+  'appointmentId', 'attachmentIds', 'evidenceSelectors', 'mailboxBinding', 'mailboxSystem', 'supplierEvent', 'supportingNote'
 ]);
 const sourceKeys = new Set(['system', 'externalId', 'version']);
 
@@ -38,6 +39,17 @@ function closed(value, allowed, field) {
 }
 function stableId(parts) { return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32); }
 
+function supplierEvent(value) {
+  if (value.supplierEvent === undefined) return undefined;
+  const input = closed(value.supplierEvent, new Set(['kind', 'caseId', 'appointmentAt']), 'supplier event');
+  if (value.channel !== 'email' || !supplierKinds.has(input.kind) || !value.topicId) fail('Supplier evidence requires a Topic and email source');
+  if (input.kind === 'quote' ? !['none', 'review'].includes(value.requestKind) : value.requestKind !== 'none') fail('Supplier evidence has an unsupported request kind');
+  if (input.kind !== 'appointment-confirmed' && input.appointmentAt !== undefined) fail('Appointment timing requires a confirmed appointment event');
+  if (input.kind === 'appointment-confirmed' && !value.appointmentId) fail('A confirmed appointment requires its exact appointment identity');
+  return Object.freeze({ kind: input.kind, caseId: text(input.caseId, 'supplier case identity'),
+    ...(input.kind === 'appointment-confirmed' ? { appointmentAt: timestamp(input.appointmentAt, 'appointmentAt') } : {}) });
+}
+
 export function normalizeMessageIntake(input) {
   const value = closed(input, keys, 'message intake');
   if (value.schemaVersion !== 1 || !channels.has(value.channel) || !dispositions.has(value.disposition) || !requestKinds.has(value.requestKind)) fail('message intake vocabulary is unsupported');
@@ -53,6 +65,11 @@ export function normalizeMessageIntake(input) {
   if (value.requestKind === 'payment' && !['potential-obligation', 'confirmed-obligation', 'source-reminder'].includes(value.disposition)) fail('payment requests require an obligation disposition');
   if (value.dueAt !== undefined && value.requestKind !== 'payment') fail('dueAt belongs to a payment obligation');
   if (value.deadlineAt !== undefined && value.requestKind === 'payment') fail('payment deadlines use dueAt');
+  const supplier = supplierEvent(value);
+  const mailboxBinding = supplier || value.mailboxBinding !== undefined ? text(value.mailboxBinding, 'mailbox binding') : undefined;
+  const mailboxSystem = mailboxBinding ? text(value.mailboxSystem, 'mailbox system', 80) : undefined;
+  const note = value.supportingNote === undefined ? undefined : closed(value.supportingNote, new Set(['referenceId', 'path', 'revision']), 'supporting Note');
+  if (note && !supplier) fail('A supporting Note requires exact supplier evidence');
   return Object.freeze({
     schemaVersion: 1,
     channel: value.channel,
@@ -64,6 +81,9 @@ export function normalizeMessageIntake(input) {
     disposition: value.disposition,
     requestKind: value.requestKind,
     explicitRequest: value.explicitRequest,
+    ...(supplier ? { supplierEvent: supplier } : {}),
+    ...(mailboxBinding ? { mailboxBinding, mailboxSystem } : {}),
+    ...(note ? { supportingNote: Object.freeze({ referenceId: text(note.referenceId, 'Note reference'), path: text(note.path, 'Note path', 1000), revision: text(note.revision, 'Note revision') }) } : {}),
     summary: text(value.summary, 'summary'),
     ...(value.payee === undefined ? {} : { payee: text(value.payee, 'payee', 200) }),
     ...(value.purpose === undefined ? {} : { purpose: text(value.purpose, 'purpose', 300) }),
@@ -77,6 +97,7 @@ export function normalizeMessageIntake(input) {
 }
 
 function subjectFor(value) {
+  if (value.supplierEvent) return `supplier:${stableId([value.topicId, value.source.system, value.mailboxBinding, value.supplierEvent.caseId])}`;
   if (value.requestKind === 'payment') {
     const authority = value.authorityId ?? value.source.system;
     const account = value.accountId ?? 'unscoped';
@@ -90,17 +111,24 @@ function subjectFor(value) {
 
 export function planMessageIntake(input) {
   const value = normalizeMessageIntake(input);
-  const observationId = `message-observation:${stableId([value.source.system, value.channel, value.source.externalId, value.source.version])}`;
+  const supplier = value.supplierEvent;
+  const observationId = `message-observation:${stableId([value.source.system, value.channel, value.source.externalId, value.source.version,
+    ...(value.mailboxBinding ? [value.mailboxBinding] : [])])}`;
   const facts = {
     disposition: value.disposition,
     requestKind: value.requestKind,
     explicitRequest: value.explicitRequest,
     summary: value.summary,
+    ...(supplier ? { supplierEvent: supplier } : {}),
+    ...(value.mailboxBinding ? { mailboxBinding: value.mailboxBinding, mailboxSystem: value.mailboxSystem } : {}),
+    ...(value.supportingNote ? { sourceReferenceId: value.supportingNote.referenceId, sourcePath: value.supportingNote.path, sourceReferenceVersion: value.supportingNote.revision } : {}),
+    ...(supplier && value.deadlineAt ? { dueAt: value.deadlineAt } : {}),
     ...Object.fromEntries(['payee', 'purpose', 'amount', 'currency', 'dueAt', 'deadlineAt', 'authorityId', 'invoiceId', 'accountId', 'obligationId', 'conversationId', 'appointmentId'].flatMap(field => value[field] === undefined ? [] : [[field, value[field]]])),
     attachmentIds: value.attachmentIds,
     evidenceSelectors: value.evidenceSelectors
   };
-  const observationType = value.requestKind === 'payment' ? (value.disposition === 'source-reminder' ? 'payment-request' : 'bill')
+  const observationType = supplier ? { quote: 'quote', 'support-waiting': 'reply-evidence', 'appointment-confirmed': 'appointment' }[supplier.kind]
+    : value.requestKind === 'payment' ? (value.disposition === 'source-reminder' ? 'payment-request' : 'bill')
     : value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'reply-request'
       : value.requestKind === 'none' ? 'general' : 'decision-evidence';
   const observation = normalizeObservation({
@@ -117,7 +145,8 @@ export function planMessageIntake(input) {
     ],
     facts
   });
-  if (value.disposition === 'informational') return Object.freeze({ schemaVersion: 1, observation, loop: null });
+  const waiting = supplier?.kind === 'support-waiting';
+  if (value.disposition === 'informational' && !waiting) return Object.freeze({ schemaVersion: 1, observation, loop: null });
 
   const subject = subjectFor(value);
   const currentEvidence = !value.historicalBaseline;
@@ -127,17 +156,17 @@ export function planMessageIntake(input) {
     ? suggested ? ['Open original', 'Confirm obligation', 'Dismiss suggestion'] : ['Open bill', 'Record payment', 'Remind me', 'Review or query']
     : ['Open original', value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'Draft reply' : 'Review request', 'Remind me'];
   let attention;
-  if (!suggested && currentEvidence && (!isPayment || !value.dueAt)) attention = { reason: isPayment ? 'material-change' : value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'response-requested' : 'decision-requested', whyNow: value.summary, actions, activated: true, currentEvidence: true };
+  if (!waiting && !suggested && currentEvidence && (!isPayment || !value.dueAt)) attention = { reason: isPayment ? 'material-change' : value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'response-requested' : 'decision-requested', whyNow: value.summary, actions, activated: true, currentEvidence: true };
   else attention = { actions, activated: !suggested, currentEvidence };
   const title = isPayment ? [suggested ? 'Review' : 'Pay', value.purpose ?? 'payment request', value.payee ? `from ${value.payee}` : ''].filter(Boolean).join(' ') : value.summary;
   const loop = normalizeLoop({
     schemaVersion: 1,
     loopId: `open-loop:${stableId([isPayment ? 'payment' : 'response', subject])}`,
-    kind: isPayment ? 'payment' : value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'response' : 'decision',
+    kind: isPayment ? 'payment' : supplier || value.requestKind === 'reply' || value.requestKind === 'confirm-appointment' ? 'response' : 'decision',
     stableSubjectId: subject,
     title,
     ...(value.topicId === undefined ? {} : { topicId: value.topicId }),
-    state: suggested ? 'suggested' : 'confirmed',
+    state: waiting ? 'waiting' : supplier ? 'decision-needed' : suggested ? 'suggested' : 'confirmed',
     ...(isPayment ? { paymentState: suggested ? 'potential' : 'unpaid' } : {}),
     ...(value.amount === undefined ? {} : { amount: value.amount, currency: value.currency }),
     ...(value.dueAt === undefined ? {} : { dueAt: value.dueAt }),

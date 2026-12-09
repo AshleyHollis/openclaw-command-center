@@ -14,6 +14,7 @@ import { invokeBridgeMethod } from '../src/bridge/register.mjs';
 import { createHostFileAccessFixture, installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
 import { withNoteFilesystemOwner } from '../src/sources/note-filesystem-owner.mjs';
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
+import { createScopedMailboxIntake } from '../src/open-loops/scoped-mailbox-intake.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
 import { build, distRoot } from '../src/build.mjs';
 
@@ -424,6 +425,45 @@ test('bounded document intake reads authoritative content and revision through t
     const restartedHost = fakePublishedApi(stateDir); plugin.register(restartedHost.api); service = restartedHost.services[0]; await service.start();
     const replayWithoutReference = await service.openLoopsIngestSelected(request);
     assert.equal(replayWithoutReference.results[0].sourceVersion, 'authoritative-v7', 'a completed receipt replays after its Source Reference is removed');
+  } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test('scoped supplier intake reaches registered Attention detail with the exact retained Note revision', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-mailbox-projection-'));
+  let service;
+  try {
+    const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+    const topicId = 'fictional-supplier-topic';
+    const note = { referenceId: 'fictional-quote-note', path: 'Inbox/fictional-quote.md', revision: `sha256:${'a'.repeat(64)}` };
+    const identity = { externalId: 'fictional-quote-message', version: 'fictional-source-v1' };
+    const scope = { accountBinding: 'fictional-mailbox', folders: ['inbox'], sinceUtc: '2026-10-01T00:00:00Z',
+      beforeUtc: '2026-11-01T00:00:00Z', batchKind: 'canary', maxMessages: 1 };
+    let loopId;
+    try {
+      metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
+      metadata.createSourceReference({ version: 1, referenceId: note.referenceId, topicId, sourceSystem: 'obsidian', sourceKind: 'note',
+        externalSourceId: 'fictional-quote-note-identity', observedRevision: note.revision });
+      const intake = createScopedMailboxIntake({ metadata, mailbox: {
+        readExact: async () => ({ ...identity, system: 'fictional-mail', accountBinding: scope.accountBinding, folder: 'inbox',
+          occurredAt: '2026-10-18T00:00:00Z', observedAt: '2026-10-18T00:01:00Z', summary: 'Review the fictional supplier quote.',
+          accepted: { kind: 'quote', topicId, caseId: 'fictional-case', requiresDecision: true, amount: 80000, currency: 'AUD', supportingNote: note } }),
+        isCurrent: () => true
+      } });
+      loopId = (await intake.intake({ scope, topicId, message: identity })).loop.loopId;
+    } finally { metadata.close(); }
+    const host = fakePublishedApi(stateDir);
+    plugin.register(host.api);
+    service = host.services[0];
+    await service.start();
+    const detail = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.get', { schemaVersion: 1, loopId });
+    assert.equal(detail.loop.state, 'decision-needed');
+    assert.equal(detail.loop.amount, 80000);
+    assert.equal(detail.evidence[0].type, 'quote');
+    assert.equal(detail.evidence[0].sourceReferenceId, note.referenceId);
+    assert.equal(detail.evidence[0].sourceReferenceVersion, note.revision);
+    assert.equal(detail.evidence[0].sourcePath, note.path);
+    assert.equal(detail.evidence[0].sourceVersion, identity.version);
+    assert.equal(detail.evidence[0].mailboxBinding, undefined);
   } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 

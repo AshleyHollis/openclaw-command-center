@@ -1,0 +1,63 @@
+import { createHash } from 'node:crypto';
+import { normalizeProducerIntakeScope } from './producer-intake-plan.mjs';
+
+const matchKinds = new Set(['quote', 'support-waiting', 'appointment-confirmed']);
+const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const text = value => typeof value === 'string' && value.length > 0 && value === value.trim();
+
+/** Admit an exact, versioned provider message to the existing message-intake owner. */
+export function createScopedMailboxIntake({ mailbox, metadata }) {
+  if (typeof mailbox?.readExact !== 'function' || typeof mailbox?.isCurrent !== 'function' || typeof metadata?.ingestIncomingMessage !== 'function') {
+    throw new TypeError('Mailbox intake requires a scoped reader and the message-intake owner.');
+  }
+  return Object.freeze({
+    async intake({ scope: requestedScope, topicId, message, signal }) {
+      const scope = normalizeProducerIntakeScope(requestedScope, 1);
+      if (!text(topicId) || !text(message?.externalId) || !text(message.version)) throw new TypeError('Select an exact Topic and message version.');
+      signal?.throwIfAborted();
+      const selection = Object.freeze({ externalId: message.externalId, version: message.version });
+      const record = await mailbox.readExact(scope, selection, { signal });
+      signal?.throwIfAborted();
+      if (!record) fail('mailbox-message-unavailable', 'The selected message is unavailable.');
+      if (record.accountBinding !== scope.accountBinding || !scope.folders.includes(record.folder) || !text(record.system) ||
+          !Number.isFinite(Date.parse(record.occurredAt)) || Date.parse(record.occurredAt) < Date.parse(scope.sinceUtc) || Date.parse(record.occurredAt) >= Date.parse(scope.beforeUtc)) {
+        fail('mailbox-scope-mismatch', 'The selected message is outside the authorized mailbox scope.');
+      }
+      if (record.externalId !== selection.externalId || record.version !== selection.version) {
+        fail('mailbox-message-replaced', 'The selected message version changed.');
+      }
+      const association = record.accepted;
+      const matched = association?.topicId === topicId && matchKinds.has(association.kind) && text(association.caseId);
+      const quoteDecision = matched && association.kind === 'quote' && association.requiresDecision === true && record.historicalBaseline !== true;
+      const namespace = createHash('sha256').update(JSON.stringify([record.system, scope.accountBinding])).digest('hex');
+      const input = {
+        schemaVersion: 1, channel: 'email', mailboxBinding: scope.accountBinding, mailboxSystem: record.system,
+        source: { system: `mailbox:${namespace}`, externalId: selection.externalId, version: selection.version },
+        occurredAt: record.occurredAt, observedAt: record.observedAt, historicalBaseline: record.historicalBaseline === true,
+        disposition: quoteDecision ? 'explicit-request' : 'informational', requestKind: quoteDecision ? 'review' : 'none', explicitRequest: quoteDecision,
+        summary: record.summary, attachmentIds: record.attachmentIds, evidenceSelectors: record.evidenceSelectors
+      };
+      if (matched) {
+        input.topicId = topicId;
+        input.supplierEvent = { kind: association.kind, caseId: association.caseId };
+        if (association.supportingNote !== undefined) input.supportingNote = association.supportingNote;
+        if (association.kind === 'appointment-confirmed') {
+          input.appointmentId = association.appointmentId;
+          input.supplierEvent.appointmentAt = association.appointmentAt;
+        }
+        if (quoteDecision && association.deadlineAt !== undefined) input.deadlineAt = association.deadlineAt;
+        if (association.kind === 'quote' && association.amount !== undefined) {
+          input.amount = association.amount;
+          input.currency = association.currency;
+        }
+      }
+      const identity = JSON.stringify([record.system, scope.accountBinding, selection.externalId, selection.version]);
+      const logicalOperationId = `scoped-mailbox:${createHash('sha256').update(identity).digest('hex')}`;
+      // The adapter must check the same scope, selected version and active Topic grant synchronously before the local commit.
+      if (mailbox.isCurrent(scope, selection, { topicId }) !== true) fail('mailbox-admission-stale', 'Mailbox access or source evidence changed before intake.');
+      signal?.throwIfAborted();
+      const recorded = metadata.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId, message: input });
+      return Object.freeze({ ...recorded, association: matched ? 'matched' : 'unmatched' });
+    }
+  });
+}

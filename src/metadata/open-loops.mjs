@@ -103,6 +103,14 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     if (existing && existing.observation_digest !== observation.digest) fail('open-loop-observation-conflict', 'An immutable source observation changed without a new source version.');
     if (existingById && existingBySource && existingById.observation_id !== existingBySource.observation_id) fail('open-loop-observation-conflict');
     if (observation.topicId && !db.prepare('SELECT 1 FROM topics WHERE topic_id = ?').get(observation.topicId)) fail('open-loop-topic-missing');
+    if (observation.facts.supplierEvent && !db.prepare("SELECT 1 FROM topics WHERE topic_id = ? AND lifecycle = 'active'").get(observation.topicId)) {
+      fail('open-loop-topic-inactive', 'The exact supplier Topic is no longer active.');
+    }
+    if (observation.facts.supplierEvent && observation.facts.sourceReferenceId && !db.prepare(`SELECT 1 FROM source_references
+      WHERE reference_id = ? AND topic_id = ? AND source_system = 'obsidian' AND source_kind = 'note' AND last_observed_revision = ?`)
+      .get(observation.facts.sourceReferenceId, observation.topicId, observation.facts.sourceReferenceVersion)) {
+      fail('open-loop-supplier-evidence-stale', 'The supporting Note does not match the selected supplier evidence.');
+    }
     if (!existing) db.prepare(`INSERT INTO source_observations (observation_id, source_system, source_kind, external_source_id, source_version, observation_type, occurred_at, observed_at, historical_baseline, topic_id, entity_refs_json, facts_json, observation_digest, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(observation.observationId, observation.source.system, observation.source.kind, observation.source.externalId, observation.source.version, observation.type, observation.occurredAt, observation.observedAt, observation.historicalBaseline ? 1 : 0, observation.topicId ?? null, JSON.stringify(observation.entityRefs), JSON.stringify(observation.facts), observation.digest, observation.observedAt);
     return { existing: Boolean(existing), observation: mapObservation(existing ?? db.prepare('SELECT * FROM source_observations WHERE observation_id = ?').get(observation.observationId)) };

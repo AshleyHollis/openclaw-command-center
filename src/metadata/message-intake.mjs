@@ -2,8 +2,19 @@ import { planMessageIntake } from '../open-loops/message-intake.mjs';
 
 export function installMessageIntake(service, { ErrorType }) {
   const fail = (code, message = code) => { throw new ErrorType(code, message); };
-  const merge = (existing, candidate, historicalBaseline, disposition) => {
+  const mergeSupplier = (existing, candidate, evidenceObservationIds, observation) => {
+    const newerQuote = existing.evidenceObservationIds.some(id => {
+      const evidence = service.getOpenLoopObservation(id);
+      return evidence?.type === 'quote' && !evidence.historicalBaseline && Date.parse(evidence.occurredAt) >= Date.parse(observation.occurredAt);
+    });
+    const canUpdate = !observation.historicalBaseline && observation.type === 'quote' && !newerQuote &&
+      ['waiting', 'decision-needed'].includes(existing.state) && !existing.attention?.priorUserActionOperationId;
+    return { ...(canUpdate ? candidate : existing), loopId: existing.loopId, evidenceObservationIds, revision: existing.revision + 1 };
+  };
+  const merge = (existing, candidate, observation, disposition) => {
     const evidenceObservationIds = [...new Set([...existing.evidenceObservationIds, ...candidate.evidenceObservationIds])];
+    if (observation.facts.supplierEvent) return mergeSupplier(existing, candidate, evidenceObservationIds, observation);
+    const { historicalBaseline } = observation;
     const incomingCurrent = !historicalBaseline;
     const paymentConflict = incomingCurrent && existing.kind === 'payment' && (
       existing.state === 'resolved' && ['confirmed-obligation', 'source-reminder'].includes(disposition)
@@ -61,7 +72,7 @@ export function installMessageIntake(service, { ErrorType }) {
       return Object.freeze({ schemaVersion: 1, disposition: 'informational', observation: changed.observation, loop: null });
     }
     const existing = service.findOpenLoopBySubject(plan.loop.kind, plan.loop.stableSubjectId);
-    const loop = existing ? merge(existing, plan.loop, plan.observation.historicalBaseline, input.message.disposition) : plan.loop;
+    const loop = existing ? merge(existing, plan.loop, plan.observation, input.message.disposition) : plan.loop;
     const newObservationId = plan.observation.observationId;
     const conflict = loop.attention?.reason === 'evidence-conflict';
     const result = service.applyOpenLoopChange({
