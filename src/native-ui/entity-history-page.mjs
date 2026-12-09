@@ -119,22 +119,24 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
     const resetSms = () => {
       smsGeneration++;
       smsPanel.replaceChildren();
-      browseSms.disabled = !selected()?.entityId;
+      browseSms.disabled = !confirmation.canWrite();
     };
     chooser.addEventListener('change', resetSms, { signal: active });
     resetSms();
     async function showSms(offset, notice, snapshotRevision) {
-      const entity = entities[Number(chooser.value)];
-      if (!entity?.entityId || !confirmation.canWrite()) return;
+      const entity = selected()?.entityId ? entities[Number(chooser.value)] : undefined;
+      if (!confirmation.canWrite()) return;
       const generation = ++smsGeneration;
       const live = () => !active.aborted && smsGeneration === generation && confirmation.canWrite();
       const progress = element('p', 'Reading retained SMS…');
       progress.setAttribute('role', 'status');
-      smsPanel.replaceChildren(element('h2', 'Retained SMS for ' + entity.label), progress);
+      smsPanel.replaceChildren(element('h2', entity ? 'Retained SMS for ' + entity.label : 'Retained SMS'), progress);
       try {
-        const page = await reviewSms.list(offset, snapshotRevision, entity.entityId);
+        const page = await reviewSms.list(offset, snapshotRevision, entity?.entityId);
         if (!live()) return;
-        progress.textContent = notice ?? (page.items.length ? 'Choose an SMS to review its link.' : 'This retained page has no eligible SMS.');
+        progress.textContent = notice ?? (page.items.length
+          ? entity ? 'Choose an SMS to review its link.' : 'Choose a sent SMS to review a new recipient.'
+          : 'This retained page has no eligible SMS.');
         if (page.window.pageLimitReached || page.window.offset > 0) {
           smsPanel.append(element('p', 'Only a portion of the original search results is retained.'));
         }
@@ -155,15 +157,19 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
                 throw new Error('Matching receipt unavailable.');
               }
               const summary = [
-                ...(result.created ? [result.created + ' new Entities'] : []),
+                ...(result.created ? [result.created + (result.created === 1 ? ' new Entity' : ' new Entities')] : []),
                 result.linked + ' linked',
                 result.alreadyLinked + ' already linked',
                 result.unmatched + ' unmatched',
                 (result.needsReview + result.unavailable) + ' unresolved',
                 result.notEligible + ' skipped'
               ].join(' · ');
-              void showSms(offset, summary, page.snapshotRevision);
-              void load();
+              if (result.created) {
+                confirmation.onConfirmed(summary, entity?.entityId);
+              } else {
+                void showSms(offset, summary, page.snapshotRevision);
+                void load();
+              }
             } catch (error) {
               if (!live()) return;
               if (['invalid-request', 'conflict', 'capability-unavailable', 'unauthenticated'].includes(error?.code)) {
@@ -212,76 +218,78 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
             + ' · ' + (item.address || 'Unknown correspondent');
           const entry = element('li', description + (item.automatic ? ' · Matched recipient' : '') + (item.keptSeparate ? ' · Kept separate' : ''));
           if (item.excerpt) entry.append(element('p', item.excerpt));
-          const choose = button(item.associationRevision ? 'Review existing link' : 'Review link');
-          choose.disabled = !item.address?.trim();
-          choose.addEventListener('click', () => {
-            if (!live()) return;
-            const { sourceId, messageId, messageRevision, associationRevision } = item;
-            const intent = { schemaVersion: 1, action: 'sms-correspondent', logicalOperationId: crypto.randomUUID(),
-              entityId: entity.entityId, entityRevision: entity.entityRevision, sourceId, messageId, messageRevision, expectedRevision: associationRevision };
-            reviewed = intent;
-            const reviewing = () => live() && reviewed === intent;
-            const confirm = button('Confirm SMS link');
-            confirm.disabled = Boolean(item.keptSeparate);
-            const summary = item.keptSeparate ? 'This SMS is kept separate from ' + entity.label + '.'
-              : (associationRevision ? 'Replace the existing SMS link with ' : 'Link the selected SMS to ') + entity.label + '.';
-            review.replaceChildren(element('p', summary + ' ' + description), ...(item.excerpt ? [element('p', item.excerpt)] : []), confirm);
-            if (item.canKeepSeparate && reviewSms.request) {
-              const change = button(item.keptSeparate ? 'Withdraw keep-separate decision' : 'Keep separate from ' + entity.label);
-              let protectionIntent;
-              change.addEventListener('click', async () => {
-                if (!reviewing() || change.disabled) return;
-                change.disabled = true;
+          if (entity) {
+            const choose = button(item.associationRevision ? 'Review existing link' : 'Review link');
+            choose.disabled = !item.address?.trim();
+            choose.addEventListener('click', () => {
+              if (!live()) return;
+              const { sourceId, messageId, messageRevision, associationRevision } = item;
+              const intent = { schemaVersion: 1, action: 'sms-correspondent', logicalOperationId: crypto.randomUUID(),
+                entityId: entity.entityId, entityRevision: entity.entityRevision, sourceId, messageId, messageRevision, expectedRevision: associationRevision };
+              reviewed = intent;
+              const reviewing = () => live() && reviewed === intent;
+              const confirm = button('Confirm SMS link');
+              confirm.disabled = Boolean(item.keptSeparate);
+              const summary = item.keptSeparate ? 'This SMS is kept separate from ' + entity.label + '.'
+                : (associationRevision ? 'Replace the existing SMS link with ' : 'Link the selected SMS to ') + entity.label + '.';
+              review.replaceChildren(element('p', summary + ' ' + description), ...(item.excerpt ? [element('p', item.excerpt)] : []), confirm);
+              if (item.canKeepSeparate && reviewSms.request) {
+                const change = button(item.keptSeparate ? 'Withdraw keep-separate decision' : 'Keep separate from ' + entity.label);
+                let protectionIntent;
+                change.addEventListener('click', async () => {
+                  if (!reviewing() || change.disabled) return;
+                  change.disabled = true;
+                  confirm.disabled = true;
+                  protectionIntent ??= { ...intent, action: item.keptSeparate ? 'sms-withdraw-keep-separate' : 'sms-keep-separate',
+                    logicalOperationId: crypto.randomUUID(), expectedRevision: item.protectionRevision ?? null };
+                  try {
+                    const receipt = await reviewSms.request('command-center.v1.entity-identity.confirm', protectionIntent);
+                    if (!reviewing()) return;
+                    if (receipt?.entityId !== entity.entityId || receipt.keptSeparate !== !item.keptSeparate
+                      || !Number.isSafeInteger(receipt.protectionRevision)) throw new Error('Protection receipt unavailable.');
+                    void showSms(offset, receipt.keptSeparate ? 'SMS kept separate.' : 'Keep-separate decision withdrawn.', page.snapshotRevision);
+                  } catch (error) {
+                    if (!reviewing()) return;
+                    if (['conflict', 'invalid-request'].includes(error?.code)) {
+                      void showSms(offset, 'The SMS decision changed. Review the current page.', page.snapshotRevision);
+                    } else {
+                      change.disabled = false;
+                      change.textContent = 'Retry the same SMS decision';
+                      progress.textContent = 'The decision outcome is unknown.';
+                    }
+                  }
+                }, { signal: active });
+                review.append(change);
+                if (item.keptSeparate) change.focus();
+              }
+              if (reviewSms.request) review.append(createEntityContactReview({ document, signal: active, entity,
+                isCurrent: reviewing, request: reviewSms.request, evidence: { sourceKind: 'sms', sourceId, messageId, messageRevision } }));
+              if (!confirm.disabled) confirm.focus();
+              confirm.addEventListener('click', async () => {
+                if (!reviewing() || confirm.disabled) return;
                 confirm.disabled = true;
-                protectionIntent ??= { ...intent, action: item.keptSeparate ? 'sms-withdraw-keep-separate' : 'sms-keep-separate',
-                  logicalOperationId: crypto.randomUUID(), expectedRevision: item.protectionRevision ?? null };
                 try {
-                  const receipt = await reviewSms.request('command-center.v1.entity-identity.confirm', protectionIntent);
-                  if (!reviewing()) return;
-                  if (receipt?.entityId !== entity.entityId || receipt.keptSeparate !== !item.keptSeparate
-                    || !Number.isSafeInteger(receipt.protectionRevision)) throw new Error('Protection receipt unavailable.');
-                  void showSms(offset, receipt.keptSeparate ? 'SMS kept separate.' : 'Keep-separate decision withdrawn.', page.snapshotRevision);
+                  await reviewSms.confirm(intent);
+                  if (reviewing()) {
+                    resetSms();
+                    void load();
+                    browseSms.focus();
+                    smsPanel.append(element('p', 'SMS link confirmed.'));
+                  }
                 } catch (error) {
                   if (!reviewing()) return;
-                  if (['conflict', 'invalid-request'].includes(error?.code)) {
-                    void showSms(offset, 'The SMS decision changed. Review the current page.', page.snapshotRevision);
+                  if (['conflict', 'not-found', 'invalid-request', 'capability-unavailable'].includes(error?.code)) {
+                    progress.textContent = 'The source or link changed. Reopen the retained page and review it again.';
                   } else {
-                    change.disabled = false;
-                    change.textContent = 'Retry the same SMS decision';
-                    progress.textContent = 'The decision outcome is unknown.';
+                    progress.textContent = 'The confirmation outcome is unknown.';
+                    confirm.textContent = 'Retry the same confirmation';
+                    confirm.disabled = false;
                   }
                 }
               }, { signal: active });
-              review.append(change);
-              if (item.keptSeparate) change.focus();
-            }
-            if (reviewSms.request) review.append(createEntityContactReview({ document, signal: active, entity,
-              isCurrent: reviewing, request: reviewSms.request, evidence: { sourceKind: 'sms', sourceId, messageId, messageRevision } }));
-            if (!confirm.disabled) confirm.focus();
-            confirm.addEventListener('click', async () => {
-              if (!reviewing() || confirm.disabled) return;
-              confirm.disabled = true;
-              try {
-                await reviewSms.confirm(intent);
-                if (reviewing()) {
-                  resetSms();
-                  void load();
-                  browseSms.focus();
-                  smsPanel.append(element('p', 'SMS link confirmed.'));
-                }
-              } catch (error) {
-                if (!reviewing()) return;
-                if (['conflict', 'not-found', 'invalid-request', 'capability-unavailable'].includes(error?.code)) {
-                  progress.textContent = 'The source or link changed. Reopen the retained page and review it again.';
-                } else {
-                  progress.textContent = 'The confirmation outcome is unknown.';
-                  confirm.textContent = 'Retry the same confirmation';
-                  confirm.disabled = false;
-                }
-              }
             }, { signal: active });
-          }, { signal: active });
-          entry.append(choose);
+            entry.append(choose);
+          }
           if (reviewSms.request && page.snapshotRevision && item.direction === 'sent'
             && !item.associationRevision && /^\+[1-9]\d{1,14}$/u.test(item.address)) {
             const create = button('Review a new recipient');
@@ -292,7 +300,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
               review.replaceChildren(createSmsRecipientEstablishment({ document, signal: active, request: reviewSms.request,
                 current: () => live() && reviewed === selection, page, item, onSaved(receipt) {
                   if (receipt.state === 'pending') void showSms(offset, 'Recipient confirmed for future matching.', page.snapshotRevision);
-                  else confirmation.onConfirmed(`Recipient confirmed and ${receipt.linked} sent SMS linked.`);
+                  else confirmation.onConfirmed(`Recipient confirmed and ${receipt.linked} sent SMS linked.`, receipt.entityId);
                 } }));
             }, { signal: active });
             entry.append(create);
@@ -714,6 +722,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
   more.addEventListener('click', () => void load(true), { signal: active });
   active.addEventListener('abort', () => { clearOriginal(); container.replaceChildren(); }, { once: true });
   void load();
+  if (confirmation?.notice && entities.length) chooser.focus();
   return () => lifetime.abort();
 }
 
@@ -814,7 +823,7 @@ export function mountNativeEntityHistory(container, context) {
           async list(offset, snapshotRevision, entityId) {
             if (!current() || !writable()) throw new Error('SMS review is unavailable.');
             const response = await host.request('command-center.v1.entity-history.sms.list', {
-              schemaVersion: 1, offset, entityId, ...(snapshotRevision === undefined ? {} : { snapshotRevision })
+              schemaVersion: 1, offset, ...(entityId === undefined ? {} : { entityId }), ...(snapshotRevision === undefined ? {} : { snapshotRevision })
             });
             return response?.result ?? response;
           },

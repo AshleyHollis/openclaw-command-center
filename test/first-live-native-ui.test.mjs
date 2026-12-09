@@ -36,6 +36,61 @@ test('Entity history can continue a selected source at a narrow viewport', { tim
   });
 }));
 
+test('first retained SMS recipient can establish and open its Entity by keyboard', { timeout: 30000 }, () => fixture(async page => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.evaluate(async () => {
+    const { mountNativeEntityHistory } = await import('/native-ui/entity-history-page.mjs');
+    const scope = new AbortController();
+    const sourceId = 'a'.repeat(64);
+    const snapshotRevision = 'b'.repeat(64);
+    const entity = { entityId: 'fictional-first-entity', entityRevision: 1, kind: 'person', label: 'Fictional recipient' };
+    const knowledge = { kind: 'person', agentId: 'main', vaultId: 'fictional', recordId: 'fictional-recipient', revision: 4, hash: 'c'.repeat(64) };
+    const item = { sourceId, messageId: 'd'.repeat(64), messageRevision: 'e'.repeat(64),
+      timestamp: Date.parse('2026-12-06T01:00:00Z'), direction: 'sent', address: '+12025550109' };
+    let created = false;
+    window.smsRequests = [];
+    const host = {
+      connection: { connected: true, canRead: true, canWrite: true }, signal: scope.signal, subscribe() { return () => {}; },
+      async request(method, input) {
+        window.smsRequests.push({ method, input });
+        if (method.endsWith('.sms.list')) return { items: [item], window: { offset: 0 }, nextOffset: null, sourceId, snapshotRevision };
+        if (method.endsWith('.list')) return { configured: true, smsConfigured: true, entities: created ? [entity] : [] };
+        if (method.endsWith('.lookup')) return { candidates: [{ label: entity.label, knowledge }] };
+        if (method.endsWith('.confirm')) {
+          created = true;
+          return { sourceId, snapshotRevision, entityId: entity.entityId, linked: 1 };
+        }
+        if (method.endsWith('.sms.read')) return { original: { timestamp: item.timestamp, direction: item.direction,
+          address: item.address, text: 'Fictional sent original' } };
+        return { rows: [{ kind: 'message', id: 'fictional-sms', label: 'Sent SMS', date: '2026-12-06',
+          sms: { entityId: entity.entityId, sourceId, messageId: item.messageId, associationRevision: 1 } }], cursor: null };
+      }
+    };
+    mountNativeEntityHistory(document.querySelector('#mount'), { host, signal: scope.signal, presented: true });
+  });
+  await page.getByRole('button', { name: 'Link retained SMS', exact: true }).press('Enter');
+  assert.equal(await page.getByRole('button', { name: 'Review link', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Review a new recipient' }).press('Enter');
+  await page.getByRole('searchbox', { name: 'Recipient name' }).fill('Fictional');
+  await page.getByRole('button', { name: 'Find recipient in Knowledge' }).press('Enter');
+  await page.getByRole('combobox', { name: 'Knowledge recipient' }).selectOption('0');
+  await page.getByRole('button', { name: 'Confirm recipient and match sent SMS' }).press('Enter');
+  await page.getByText('Recipient confirmed and 1 sent SMS linked.').waitFor();
+  const chooser = page.getByRole('combobox', { name: 'Person or company' });
+  assert.equal(await chooser.evaluate(control => control === control.getRootNode().activeElement), true);
+  await page.getByRole('button', { name: 'Open original for Sent SMS' }).press('Enter');
+  await page.getByText('Fictional sent original', { exact: true }).waitFor();
+  const requests = await page.evaluate(() => window.smsRequests);
+  assert.deepEqual(requests.find(entry => entry.method.endsWith('.sms.list')).input, { schemaVersion: 1, offset: 0 });
+  const creation = requests.find(entry => entry.method.endsWith('.confirm')).input;
+  assert.equal(creation.action, 'sms-establish-recipient');
+  assert.equal(creation.knowledge.revision, 4);
+  assert.equal(creation.snapshotRevision, 'b'.repeat(64));
+  assert.equal(creation.messageRevision, 'e'.repeat(64));
+  assert.deepEqual(requests.at(-1).input, { schemaVersion: 1, entityId: 'fictional-first-entity',
+    sourceId: 'a'.repeat(64), messageId: 'd'.repeat(64), associationRevision: 1 });
+}));
+
 // The production plugin mounts in a real DOM. Only the external native host is
 // fictional; no internal UI owner is replaced and no live Gateway is contacted.
 async function fixture(run, options = {}) {
@@ -491,14 +546,46 @@ test('native creation hands the verified receipt incarnation to the resolver wit
   assert.equal(resolver.expectedSessionId, 'receipt-session');
 }, { start: 'topic', rpcCreation: true }));
 
-test('Topics does not load Entity history until the registered page opens', { timeout: 30000 }, () => fixture(async page => {
-  const entityModuleFetched = () => page.evaluate(() => performance.getEntriesByType('resource')
-    .some(entry => new URL(entry.name).pathname === '/native-ui/entity-history-page.mjs'));
+test('Topics loads secondary page modules only when their registered pages open', { timeout: 30000 }, () => fixture(async page => {
+  const fetched = path => page.evaluate(modulePath => performance.getEntriesByType('resource')
+    .some(entry => new URL(entry.name).pathname === '/native-ui/' + modulePath), path);
+  const pages = [
+    ['entity-history', 'entity-history-page.mjs', 'Entity history'],
+    ['histories', 'history-page.mjs', 'Imported History'],
+    ['attention', 'attention-page.mjs', 'Command Center'],
+    ['planner', 'attention-page.mjs', 'Planner']
+  ];
   await page.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
-  assert.equal(await entityModuleFetched(), false);
-  await page.evaluate(() => window.navigate('entity-history'));
-  await page.getByRole('heading', { name: 'Entity history', exact: true }).waitFor();
-  assert.equal(await entityModuleFetched(), true);
+  for (const [, module] of pages) assert.equal(await fetched(module), false, module);
+  for (const [id, module, heading] of pages) {
+    await page.evaluate(destination => window.navigate(destination), id);
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor();
+    assert.equal(await fetched(module), true, module);
+  }
+}, { messengerLink: true }));
+
+test('leaving a pending Imported History module keeps the new Topics view', { timeout: 30000 }, () => fixture(async page => {
+  let release;
+  let intercepted;
+  const pendingImport = new Promise(resolve => { release = resolve; });
+  const startedImport = new Promise(resolve => { intercepted = resolve; });
+  await page.route('**/native-ui/history-page.mjs', async route => {
+    intercepted();
+    await pendingImport;
+    await route.continue();
+  });
+  try {
+    await page.evaluate(() => window.navigate('histories'));
+    await startedImport;
+    await page.getByText('Loading Imported History…').waitFor();
+    await page.evaluate(() => window.navigate('topics'));
+    const fetched = page.waitForResponse(response => new URL(response.url()).pathname === '/native-ui/history-page.mjs');
+    release();
+    await fetched;
+    await page.evaluate(() => import('/native-ui/history-page.mjs'));
+    await page.getByRole('button', { name: 'View Notes for Fictional project', exact: true }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'Imported History', exact: true }).count(), 0);
+  } finally { release(); }
 }, { messengerLink: true }));
 
 test('normal creation keeps an applied receipt across reactivation until explicit acknowledgement', { timeout: 30000 }, () => fixture(async page => {

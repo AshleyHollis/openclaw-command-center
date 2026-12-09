@@ -31,7 +31,7 @@ import { emailReaderPlanDigest } from '../src/open-loops/email-reader-plan.mjs';
 import { expectedRollbackRelease } from '../src/metadata/recovery.mjs';
 import { importedProvenance } from '../src/migration/transcript.mjs';
 import { controlUiPluginUrl, isCommandCenterMetadataReady, isControlUiBootstrapUrl, isControlUiPluginUrl } from '../src/acceptance-readiness.mjs';
-import { assertPerformanceHostIdentity, assertPerformanceObservationWithinBaseline, captureFirstReleasePerformanceBaseline, RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, RELEASE_PERFORMANCE_BASELINE_VERSION, releasePerformanceIdentity, validateReleasePerformanceBaseline } from '../src/performance-baseline.mjs';
+import { assertPerformanceHostIdentity, assertPerformanceObservationWithinBaseline, captureFirstReleasePerformanceBaseline, RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, RELEASE_PERFORMANCE_BASELINE_VERSION, releasePerformanceIdentity, readFrozenReleasePerformanceBaseline } from '../src/performance-baseline.mjs';
 import { scanPublicEvidence, scanRepositorySafety } from '../src/safety.mjs';
 import { compatibilityTuple } from '../src/compatibility.mjs';
 import { createAcceptanceScenarioCoordinator, requireBoundedMutationResponse, runAbortableAcceptanceBoundary, runBoundedAcceptanceSlice } from '../src/acceptance-scenario-coordinator.mjs';
@@ -2508,7 +2508,7 @@ test('mounts the built plugin through the isolated authenticated external tab', 
       await withDeadline('candidate build digest verification', () => assertBuiltDigest(buildReceipt));
       await assertCandidatePluginPermissions(process.cwd());
       if (!capturePerformanceBaseline && acceptancePlan.kind === 'release') {
-        baseline = validateReleasePerformanceBaseline(JSON.parse(await readFile(capturedPerformanceBaselinePath, 'utf8')));
+        baseline = readFrozenReleasePerformanceBaseline(await readFile(capturedPerformanceBaselinePath, 'utf8'));
       }
       reportProgress(testContext, 'build:passed');
     } catch (error) { preparationError = error; throw error; }

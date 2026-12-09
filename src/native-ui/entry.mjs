@@ -2,8 +2,6 @@ import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicPage } from './topic-page.mjs';
 import { mountTopicNotesPanel } from './topic-notes-panel.mjs';
 import { createTopicGroupSetup } from './topic-group-setup.mjs';
-import { mountHistoryPage } from './history-page.mjs';
-import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
 import { createNativeCreationForm } from './creation-form.mjs';
 import { createNativeState } from './mutations.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
@@ -201,27 +199,39 @@ export function mountTopics(container, context, state = createNativeState()) {
   };
 }
 
-function mountEntityHistoryPage(container, initialContext) {
-  const lifetime = new AbortController();
-  const signal = AbortSignal.any([initialContext.signal, lifetime.signal]);
-  let context = { ...initialContext, signal };
-  let view;
-  const status = container.ownerDocument.createElement('p');
-  status.setAttribute('role', 'status');
-  status.textContent = 'Loading Entity history…';
-  container.replaceChildren(status);
-  void import('./entity-history-page.mjs').then(({ mountNativeEntityHistory }) => {
-    if (!signal.aborted) view = mountNativeEntityHistory(container, context);
-  }).catch(error => {
-    if (signal.aborted) return;
-    status.textContent = 'Entity history is unavailable.';
-    context.reportError?.(error);
-  });
-  return {
-    update(next) { context = { ...next, signal }; view?.update(context); },
-    dispose() { lifetime.abort(); view?.dispose(); status.remove(); }
+function deferredPage(label, loadMount) {
+  return (container, initialContext) => {
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([initialContext.signal, initialContext.host.signal, lifetime.signal]);
+    let context = { ...initialContext, signal };
+    let view;
+    const status = container.ownerDocument.createElement('p');
+    status.setAttribute('role', 'status');
+    status.tabIndex = -1;
+    status.textContent = `Loading ${label}…`;
+    container.replaceChildren(status);
+    void loadMount().then(mount => {
+      if (signal.aborted) return;
+      const restoreFocus = status.getRootNode().activeElement === status;
+      view = mount(container, context);
+      if (restoreFocus) view.focus?.();
+    }).catch(error => {
+      if (signal.aborted) return;
+      status.textContent = `${label} is unavailable.`;
+      context.reportError?.(error);
+    });
+    return {
+      update(next) { context = { ...next, signal }; view?.update(context); },
+      focus() { if (view) view.focus?.(); else status.focus(); },
+      dispose() { lifetime.abort(); view?.dispose(); status.remove(); }
+    };
   };
 }
+
+const mountEntityHistoryPage = deferredPage('Entity history', () => import('./entity-history-page.mjs').then(module => module.mountNativeEntityHistory));
+const mountImportedHistory = deferredPage('Imported History', () => import('./history-page.mjs').then(module => module.mountHistoryPage));
+const mountDashboard = deferredPage('Dashboard', () => import('./attention-page.mjs').then(module => module.mountAttentionPage));
+const mountPlanner = deferredPage('Planner', () => import('./attention-page.mjs').then(module => module.mountPlannerPage));
 
 /** @type {import('openclaw/plugin-sdk/control-ui').ControlUiPlugin} */
 export default {
@@ -251,15 +261,15 @@ export default {
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopics(container, context, state) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state) });
-    const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistoryPage });
+    const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountImportedHistory });
     const group = { id: 'workspace', label: 'Command Center' };
     const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountEntityHistoryPage });
     const chatEntityReviews = registerChatEntityReviews(host);
     const entityNavigation = host.ui.registerNavigation({ id: 'entity-history', label: 'Entity history', page: { id: 'entity-history' }, group, order: 12 });
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });
     const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, group, order: 10 });
-    const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: mountAttentionPage }) : () => {};
-    const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlannerPage }) : () => {};
+    const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: mountDashboard }) : () => {};
+    const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlanner }) : () => {};
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, group, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, group, order: 9 }) : () => {};
     return () => { state.retire(); sidebarState.retire(); if (replacements) { if (!dockedTopicFiles) host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); chatEntityReviews(); entityNavigation(); entityHistory(); historyNavigation(); histories(); navigation(); topic(); page(); };

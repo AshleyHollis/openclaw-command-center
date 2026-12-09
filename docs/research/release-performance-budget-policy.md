@@ -15,6 +15,16 @@ pinned-host startup row and measured scale row, while deriving the predeclared
 budget from the unchanged historical observations. Updating the historical
 identity fields to make a new build pass is invalid evidence.
 
+For a split qualification on the current Gateway, the release launcher records
+the source commit, workflow run, immutable image, verified host version and
+receipt, and sealed Command Center build digest before either worker starts.
+Pass that file to `seal-release-qualification.mjs` as
+`QUALIFICATION_SELECTION_PATH`. The sealer checks both slices against the
+selection and records the verified measurement identity in the version 2
+receipt. The version 1 path remains available for the historical host. The
+launcher supplies the selection independently of the slices. Workflow
+provenance still comes from the runner and its artifact records.
+
 ## Native workspace update measurement (2026-09-10)
 
 The native workspace update uses a separately named

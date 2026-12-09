@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createAcceptanceReport, assertAcceptanceReportPassed, assertNonPerformanceAcceptanceEvidence, FINALIZATION_PHASES, RELEASE_ROW_IDS } from '../src/acceptance-report.mjs';
-import { deriveReleasePerformanceBudget, RELEASE_FIXTURE_IDENTITY, releasePerformanceIdentity, validateReleasePerformanceBaseline } from '../src/performance-baseline.mjs';
+import { deriveReleasePerformanceBudget, RELEASE_FIXTURE_IDENTITY, releasePerformanceIdentity, readFrozenReleasePerformanceBaseline } from '../src/performance-baseline.mjs';
 import { scanPublicEvidence } from '../src/safety.mjs';
+import { createScaleMeasurementIdentity, selectedScaleMeasurement } from './validate-scale-qualification-log.mjs';
 
 const SOURCE_COMMIT = /^[a-f0-9]{40}$/u;
 const BUILD_DIGEST = /^[a-f0-9]{64}$/u;
@@ -51,11 +52,28 @@ assert.match(sourceCommit ?? '', SOURCE_COMMIT);
 assert.match(workflowRun ?? '', /^[0-9]+$/u);
 assert.match(hostImage ?? '', /^ghcr\.io\/ashleyhollis\/openclaw@sha256:[a-f0-9]{64}$/u);
 
+const baseline = readFrozenReleasePerformanceBaseline(await readFile(
+  new URL('../test/fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8'));
+const selectionPath = process.env.QUALIFICATION_SELECTION_PATH;
+let selectedMeasurement;
+if (selectionPath !== undefined) {
+  // This file comes from the launcher before either worker starts. Never
+  // reconstruct it from the qualification slices under review.
+  const selection = exactKeys(JSON.parse(await readFile(selectionPath, 'utf8')),
+    ['sourceCommit', 'workflowRun', 'hostImage', 'hostVersion', 'hostReceipt', 'buildDigest'], 'qualification selection');
+  assert.equal(selection.sourceCommit, sourceCommit);
+  assert.equal(selection.workflowRun, workflowRun);
+  assert.equal(selection.hostImage, hostImage);
+  selectedMeasurement = selectedScaleMeasurement({ ...selection, baseline });
+}
+const expectedHostReceipt = selectedMeasurement?.hostReceipt ?? releasePerformanceIdentity.hostReceipt;
+
 const prerequisites = validateSlice(JSON.parse(await readFile(path.join(sliceDirectory, 'native-release-prerequisites.json'), 'utf8')),
   'native-release-prerequisites', sourceCommit, workflowRun, hostImage);
 const scale = validateSlice(JSON.parse(await readFile(path.join(sliceDirectory, 'scale-performance.json'), 'utf8')),
   'scale-performance', sourceCommit, workflowRun, hostImage);
 assert.equal(prerequisites.buildDigest, scale.buildDigest, 'Qualification slices use different builds');
+if (selectedMeasurement) assert.equal(prerequisites.buildDigest, selectedMeasurement.buildDigest, 'Qualification slices differ from the selected build');
 
 const prerequisiteEvidence = exactKeys(prerequisites.evidence,
   ['schemaVersion', 'kind', 'performanceQualified', 'buildDigest', 'hostIntegrity', 'rows', 'participants', 'finalization', 'privacy'],
@@ -65,10 +83,11 @@ assert.equal(prerequisiteEvidence.kind, 'native-release-prerequisites');
 assert.equal(prerequisiteEvidence.performanceQualified, false);
 assert.equal(prerequisiteEvidence.buildDigest, prerequisites.buildDigest);
 const { schemaVersion: _hostReceiptVersion, commit: _hostReceiptCommit, ...expectedHostIntegrity } =
-  releasePerformanceIdentity.hostReceipt;
+  expectedHostReceipt;
 assert.deepEqual(prerequisiteEvidence.hostIntegrity, expectedHostIntegrity);
 const prerequisiteRows = assertNonPerformanceAcceptanceEvidence({
   buildDigest: prerequisites.buildDigest,
+  expectedHostReceipt,
   rows: prerequisiteEvidence.rows
 });
 exactKeys(prerequisiteEvidence.participants, PARTICIPANTS, 'prerequisite participants');
@@ -87,8 +106,14 @@ assert.equal(scaleResult.buildDigest, scale.buildDigest);
 assert.equal(scaleResult.performanceQualified, false);
 validateTerminals(scale.finalization, 'scale', { paired: true });
 
-const baseline = validateReleasePerformanceBaseline(JSON.parse(await readFile(
-  new URL('../test/fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8')));
+if (selectedMeasurement) {
+  assert.deepEqual(createScaleMeasurementIdentity(scaleResult.evidence.measurementIdentity), selectedMeasurement, 'Measured candidate identity differs');
+} else if (Object.hasOwn(scaleResult.evidence, 'measurementIdentity')) {
+  const historicalMeasurement = createScaleMeasurementIdentity({ schemaVersion: 1,
+    hostVersion: baseline.hostVersion, hostReceipt: expectedHostReceipt, buildDigest: prerequisites.buildDigest,
+    browser: baseline.browser, viewport: baseline.viewport, fixtureIdentity: baseline.fixtureIdentity, fixtureCounts: baseline.fixtureCounts });
+  assert.deepEqual(createScaleMeasurementIdentity(scaleResult.evidence.measurementIdentity), historicalMeasurement, 'Historical measurement identity differs');
+}
 assert.deepEqual(scaleResult.evidence.browser, baseline.browser, 'Scale browser differs from the frozen baseline');
 assert.deepEqual(scaleResult.evidence.viewport, baseline.viewport, 'Scale viewport differs from the frozen baseline');
 const scaleRow = {
@@ -111,9 +136,10 @@ const report = createAcceptanceReport({
   buildDigest: prerequisites.buildDigest,
   rows: RELEASE_ROW_IDS.map((id, index) => ({ id, outcome: 'passed', evidence: rowEvidence[index] })),
   finalization: FINALIZATION_PHASES.map(phase => ({ phase })),
-  performanceBaseline: baseline
+  performanceBaseline: baseline,
+  expectedHostReceipt
 });
-assertAcceptanceReportPassed(report);
+assertAcceptanceReportPassed(report, expectedHostReceipt);
 const acceptance = {
   schemaVersion: 1,
   outcome: 'passed',
@@ -123,7 +149,9 @@ const acceptance = {
   buildDigest: prerequisites.buildDigest,
   performanceBaseline: report.performanceBaseline
 };
-const receipt = { schemaVersion: 1, sourceCommit, workflowRun, hostImage, acceptance };
+const receipt = selectedMeasurement
+  ? { schemaVersion: 2, sourceCommit, workflowRun, hostImage, measurementIdentity: selectedMeasurement, acceptance }
+  : { schemaVersion: 1, sourceCommit, workflowRun, hostImage, acceptance };
 scanPublicEvidence([JSON.stringify(prerequisites), JSON.stringify(scale), JSON.stringify(report), JSON.stringify(receipt)],
   { label: 'qualification-receipt' });
 await mkdir(outputDirectory, { recursive: true });

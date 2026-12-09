@@ -635,6 +635,48 @@ test('matching sent SMS uses one exact snapshot across Entities and retries the 
   } finally { mounted.dispose(); }
 });
 
+test('quiet creation through snapshot matching refreshes the Entity selector and announces its receipt', async () => {
+  const document = { createElement: tag => new Element(document, tag) };
+  const container = new Element(document);
+  const lifetime = new AbortController();
+  const sourceId = 'a'.repeat(64);
+  const snapshotRevision = 'b'.repeat(64);
+  const person = { entityId: 'fictional-existing-entity', entityRevision: 2, kind: 'person', label: 'Existing fictional person' };
+  const company = { entityId: 'fictional-new-company', entityRevision: 1, kind: 'company', label: 'New fictional company' };
+  let catalogueReads = 0;
+  const reads = [];
+  const host = {
+    connection: { connected: true, canRead: true, canWrite: true }, signal: lifetime.signal, subscribe() { return () => {}; },
+    async request(method, input) {
+      if (method.endsWith('.sms.list')) return { items: [], window: { offset: 0 }, nextOffset: null, sourceId, snapshotRevision };
+      if (method.endsWith('.list')) return { configured: true, smsConfigured: true,
+        entities: ++catalogueReads === 1 ? [person] : [company, person] };
+      if (method.endsWith('.confirm')) return {
+        sourceId, snapshotRevision, created: 1, linked: 2, alreadyLinked: 0, unmatched: 0, needsReview: 0, unavailable: 0, notEligible: 0
+      };
+      reads.push(input);
+      return { rows: [], cursor: null };
+    }
+  };
+  const mounted = mountNativeEntityHistory(container, { host, signal: lifetime.signal, presented: true });
+  try {
+    await tick();
+    container.find(node => node.textContent === 'Link retained SMS').dispatchEvent(new Event('click'));
+    await tick();
+    container.find(node => node.textContent === 'Match sent SMS across Entities').dispatchEvent(new Event('click'));
+    await tick();
+    assert.equal(catalogueReads, 2);
+    assert.equal(reads.at(-1).entityId, person.entityId);
+    const chooser = document.activeElement;
+    assert.deepEqual(chooser.children.map(node => node.textContent), [company.label, person.label]);
+    assert.match(container.textContent, /1 new Entity · 2 linked/u);
+    chooser.value = '0';
+    chooser.dispatchEvent(new Event('change'));
+    await tick();
+    assert.equal(reads.at(-1).entityId, company.entityId);
+  } finally { mounted.dispose(); }
+});
+
 test('retained SMS can be kept separate from the selected Entity and withdrawn at the shown revision', async () => {
   const document = { createElement: tag => new Element(document, tag) };
   const container = new Element(document);

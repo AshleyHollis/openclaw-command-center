@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
+import canonical from '../../src/compatibility-tuple.json' with { type: 'json' };
+import { createScaleMeasurementIdentity, selectedScaleMeasurement } from '../../scripts/validate-scale-qualification-log.mjs';
 import { createAcceptanceReport, assertAcceptanceReportPassed, assertNonPerformanceAcceptanceEvidence, NON_PERFORMANCE_ROW_IDS, FINALIZATION_PHASES, RELEASE_ROW_IDS } from '../../src/acceptance-report.mjs';
 import { runBoundedAcceptanceSlice, runIsolatedAcceptanceSlices } from '../../src/acceptance-scenario-coordinator.mjs';
 import { captureFirstReleasePerformanceBaseline, validateReleasePerformanceBaseline, deriveReleasePerformanceBudget, RELEASE_PERFORMANCE_BASELINE_VERSION, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, releasePerformanceIdentity } from '../../src/performance-baseline.mjs';
@@ -99,6 +102,13 @@ async function runNativeRelease({ buildReceipt, descriptor, runners, capturePerf
   const sealedDigest = buildReceipt.digest;
   const sealedIntegrity = structuredClone(descriptor.integrity);
   const existingBaseline = prerequisitesOnly || capturePerformanceBaseline ? undefined : validateReleasePerformanceBaseline(structuredClone(baseline));
+  const expectedHostReceipt = { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...sealedIntegrity };
+  let selectedMeasurement;
+  if (!prerequisitesOnly && !isDeepStrictEqual(expectedHostReceipt, releasePerformanceIdentity.hostReceipt)) {
+    assert.ok(existingBaseline, 'A current host requires the historical performance baseline');
+    selectedMeasurement = selectedScaleMeasurement({ hostVersion: canonical.host.range.slice(1),
+      hostReceipt: expectedHostReceipt, buildDigest: sealedDigest, baseline: existingBaseline });
+  }
   const bounds = { timeoutMs, cleanupTimeoutMs };
   const results = new Map();
   const outcomes = new Map();
@@ -152,7 +162,6 @@ async function runNativeRelease({ buildReceipt, descriptor, runners, capturePerf
   if (failures.length) throw captureFailure(failures, outcomes);
   validateSupplementalEvidence(results);
   const primary = results.get('primary');
-  const expectedHostReceipt = { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...sealedIntegrity };
   assert.deepEqual(primary.startup.hostReceipt, expectedHostReceipt, 'Startup must observe the supplied pinned host receipt');
   const { schemaVersion: _schema, commit: _commit, ...observedIntegrity } = primary.startup.hostReceipt;
   assert.deepEqual(observedIntegrity, sealedIntegrity, 'Startup must observe the supplied sealed host');
@@ -213,6 +222,9 @@ async function runNativeRelease({ buildReceipt, descriptor, runners, capturePerf
   }
   if (observerFailure) throw captureFailure([{ id: 'progress-observer', error: observerFailure }], outcomes);
   const scale = results.get('scale');
+  if (selectedMeasurement) {
+    assert.deepEqual(createScaleMeasurementIdentity(scale.measurementIdentity), selectedMeasurement, 'Measured candidate identity differs');
+  }
   const seed = {
     schemaVersion: RELEASE_PERFORMANCE_BASELINE_VERSION,
     hostVersion: releasePerformanceIdentity.hostVersion, hostReceipt: primary.startup.hostReceipt,

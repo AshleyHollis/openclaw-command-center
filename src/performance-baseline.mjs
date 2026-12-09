@@ -90,7 +90,7 @@ function assertFixtureCounts(value) {
   return Object.freeze({ ...value });
 }
 
-function assertHostReceipt(value, { pinned = false } = {}) {
+export function assertHostReceipt(value, { pinned = false } = {}) {
   closed(value, REQUIRED_HOST_RECEIPT_FIELDS, 'hostReceipt');
   if (value.schemaVersion !== 2 || typeof value.commit !== 'string' || !/^[a-f0-9]{40}$/u.test(value.commit)) invalid('hostReceipt is incomplete');
   for (const key of REQUIRED_HOST_RECEIPT_FIELDS.filter(key => key.endsWith('Digest'))) digest(value[key], `hostReceipt.${key}`);
@@ -182,6 +182,12 @@ export function validateReleasePerformanceBaseline(value) {
   if (value.capture.identityDigest !== expectedIdentityDigest || value.capture.observationsDigest !== expectedObservationsDigest) invalid('capture evidence does not match the pinned identities and observations');
   const capture = Object.freeze({ ...value.capture });
   return Object.freeze({ schemaVersion: RELEASE_PERFORMANCE_BASELINE_VERSION, hostVersion: HOST_VERSION, hostReceipt, pluginBuildDigest: value.pluginBuildDigest, browser, viewport, fixtureIdentity, fixtureCounts, observations, thresholds, capture });
+}
+
+export function readFrozenReleasePerformanceBaseline(baselineText) {
+  const hash = createHash('sha256').update(baselineText.replace(/\r\n/gu, '\n')).digest('hex');
+  if (hash !== '55d39b3694c49126f0d4ec74c0a00ad656fc6d32d48c5cc3a2b2eee8cc0fb8a8') invalid('Historical baseline bytes changed');
+  return validateReleasePerformanceBaseline(JSON.parse(baselineText));
 }
 
 export function assertPerformanceObservationWithinBaseline(name, observation, baseline) {

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { FINALIZATION_PHASES } from '../src/acceptance-report.mjs';
@@ -10,6 +9,7 @@ import {
   RELEASE_MEASUREMENTS,
   RELEASE_PERFORMANCE_VIEWPORT,
   assertPerformanceObservationWithinBudget,
+  readFrozenReleasePerformanceBaseline,
   validateReleasePerformanceBaseline
 } from '../src/performance-baseline.mjs';
 
@@ -60,11 +60,10 @@ export function validateScaleQualificationLog(log, baselineText, expectedMeasure
   assert.equal(result.outcome, 'passed');
   assert.equal(result.scenario, 'scale-performance');
   assert.deepEqual(result.scenarioIds, ['scale-performance']);
+  const baseline = expectedMeasurement === undefined
+    ? validateReleasePerformanceBaseline(JSON.parse(baselineText))
+    : readFrozenReleasePerformanceBaseline(baselineText);
   if (expectedMeasurement !== undefined) {
-    // Historical bytes and budget remain the comparison, never this candidate's
-    // new observations or a caller-selected replacement baseline.
-    assert.equal(createHash('sha256').update(baselineText.replace(/\r\n/gu, '\n')).digest('hex'),
-      '55d39b3694c49126f0d4ec74c0a00ad656fc6d32d48c5cc3a2b2eee8cc0fb8a8', 'Historical baseline bytes changed');
     const expected = createScaleMeasurementIdentity(expectedMeasurement);
     assert.deepEqual(createScaleMeasurementIdentity(result.evidence.measurementIdentity), expected, 'Measured candidate identity differs');
     assert.equal(result.buildDigest, expected.buildDigest);
@@ -79,7 +78,6 @@ export function validateScaleQualificationLog(log, baselineText, expectedMeasure
       { schemaVersion: 1, scenario: 'scale-performance', phase, status: 'passed' }
     ]), 'Scale finalization differs');
   }
-  const baseline = validateReleasePerformanceBaseline(JSON.parse(baselineText));
   for (const name of RELEASE_MEASUREMENTS) assertPerformanceObservationWithinBudget(name, result.evidence.observations[name], baseline);
   return { status: 'scale-performance-within-budget', observations: result.evidence.observations,
     ...(expectedMeasurement !== undefined ? { measurementBound: true, performanceQualified: false, actionsAttested: false } : {}) };
