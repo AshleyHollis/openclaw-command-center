@@ -386,6 +386,10 @@ export async function verifyNativeTopicNotesPane({ page, fixture, docked = false
   await onStage?.('open-exact-overview');
   await overview.press('Enter', { timeout: 10_000 });
   if (docked) {
+    await onStage?.('wait-for-exact-docked-note');
+    // Selecting a Note can refresh native Files while its reader settles.
+    // Open the frame menu once the selected Note is usable in the side pane.
+    await assertNativeFormattedNote(workspace.getByRole('region', { name: 'Note content', exact: true }), fixture);
     await onStage?.('promote-files');
     await swapNativeTopicFilesWithChat({ page, nativeChat, docked });
   }
