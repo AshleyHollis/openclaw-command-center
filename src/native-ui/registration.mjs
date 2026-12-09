@@ -203,6 +203,7 @@ export function mountTopics(container, context, state = createNativeState()) {
 /** @returns {import('openclaw/plugin-sdk/control-ui').ControlUiPluginV2} */
 export function createNativePlugin({
   mountPlanner = mountPlannerPage,
+  mountHistory = mountHistoryPage,
   mountDashboard = (container, context, intakeResumes) => mountAttentionPage(container, context, undefined, undefined, undefined, intakeResumes)
 } = {}) {
   function activate(host) {
@@ -230,7 +231,7 @@ export function createNativePlugin({
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopics(container, context, state) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state, { lastConversations: sidebarState.lastConversations }) });
-    const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistoryPage });
+    const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistory });
     const group = { id: 'workspace', label: 'Command Center' };
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });
     const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, group, order: 10 });

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { build, distRoot } from '../src/build.mjs';
 
-test('sealed Solid Planner and Dashboard views use the native lifecycle and retire late requests', async () => {
+test('sealed Solid workspace views preserve exact Activity, Intake and history interactions', async () => {
   const receipt = await build();
   const files = new Set(receipt.files.map(file => file.path));
   const server = createServer(async (request, response) => {
@@ -205,6 +205,86 @@ test('sealed Solid Planner and Dashboard views use the native lifecycle and reti
       mountedChildren: 0,
       registeredPages: 0
     });
+    const historyRequests = await page.evaluate(async () => {
+      const { default: plugin } = await import('/native-ui/entry.mjs');
+      const root = document.querySelector('main');
+      const lifetime = new AbortController();
+      const pages = new Map();
+      const reads = [];
+      const bytes = new TextEncoder().encode('Fictional history export.\n');
+      const revision = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+        .map(byte => byte.toString(16).padStart(2, '0')).join('');
+      const file = { attachmentId: 'fictional-attachment', filename: 'fictional-history.txt', revision,
+        totalBytes: bytes.length, declaredBytes: bytes.length, preservationStatus: 'verified' };
+      let view;
+      let scope;
+      const host = {
+        signal: lifetime.signal,
+        connection: { connected: true, canRead: true, canWrite: false },
+        redact: message => message,
+        subscribe: () => () => {},
+        ui: {
+          registerPage(value) { pages.set(value.id, value); return () => pages.delete(value.id); },
+          registerNavigation() { return () => {}; }
+        },
+        navigation: {
+          openPage(target) {
+            scope?.abort(); view?.dispose();
+            scope = new AbortController();
+            view = pages.get(target.id).mount(root, { host, signal: scope.signal, presented: true, props: target.params ?? {} });
+          }
+        },
+        async request(method, params) {
+          reads.push({ method, params });
+          if (method.endsWith('histories.list')) return { histories: [
+            { historyId: 'fictional-history', title: 'Fictional imported history', totalMessages: 2, readOnly: true }
+          ] };
+          if (method.endsWith('histories.read') && params.historyId === 'fictional-history') {
+            const first = params.offset === 0;
+            return { historyId: 'fictional-history', title: 'Fictional imported history', offset: params.offset, totalMessages: 2,
+              readOnly: true, hasMore: first, nextOffset: first ? 1 : null, messages: [{
+                messageId: first ? 'fictional-message' : 'fictional-later',
+                author: 'Fictional user', timestamp: '2026-10-23T00:00:00Z',
+                text: first ? 'Fictional retained message.' : 'Fictional later message.',
+                detailsJson: JSON.stringify({ message: { embeds: [{ title: '<img src="/fictional-embed">', description: 'Fictional embed text' }] } }),
+                attachments: first ? [file] : []
+              }] };
+          }
+          if (method.endsWith('histories.attachment-read') && params.attachmentId === file.attachmentId &&
+              params.historyId === 'fictional-history' && params.messageId === 'fictional-message' && params.observedRevision === revision) {
+            return { ...file, historyId: params.historyId, messageId: params.messageId, byteOffset: 0,
+              nextOffset: file.totalBytes, complete: true, contentBase64: btoa(String.fromCharCode(...bytes)) };
+          }
+          throw new Error('Unexpected fictional history request');
+        }
+      };
+      const deactivate = plugin.activate(host);
+      window.fictionalHistoryFixture = { reads, dispose() { scope?.abort(); view?.dispose(); deactivate(); } };
+      host.navigation.openPage({ id: 'histories' });
+      return reads.length;
+    });
+    assert.equal(historyRequests, 1);
+    await page.getByRole('button', { name: 'Read Fictional imported history', exact: true }).click();
+    const messages = page.getByRole('region', { name: 'Preserved messages', exact: true });
+    await messages.getByText('Fictional retained message.', { exact: true }).waitFor();
+    await messages.getByText('<img src="/fictional-embed">', { exact: true }).waitFor();
+    assert.equal(await messages.locator('img').count(), 0);
+    assert.equal(await messages.locator('textarea').count(), 0);
+    const downloadEvent = page.waitForEvent('download');
+    await messages.getByRole('button', { name: 'Download fictional-history.txt', exact: true }).click();
+    const download = await downloadEvent;
+    assert.equal(download.suggestedFilename(), 'fictional-history.txt');
+    assert.equal(await readFile(await download.path(), 'utf8'), 'Fictional history export.\n');
+    await page.getByRole('button', { name: 'Next Messages', exact: true }).click();
+    await messages.getByText('Fictional later message.', { exact: true }).waitFor();
+    assert.equal(await messages.getByRole('button', { name: 'Download fictional-history.txt', exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Previous Messages', exact: true }).click();
+    await messages.getByText('Fictional retained message.', { exact: true }).waitFor();
+    const offsets = await page.evaluate(() => window.fictionalHistoryFixture.reads
+      .filter(read => read.method.endsWith('histories.read')).map(read => [read.params.historyId, read.params.offset]));
+    assert.deepEqual(offsets, [['fictional-history', 0], ['fictional-history', 1], ['fictional-history', 0]]);
+    await page.evaluate(() => window.fictionalHistoryFixture.dispose());
+
   } finally {
     await browser?.close();
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
