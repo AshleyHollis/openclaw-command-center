@@ -19,11 +19,14 @@ export async function exerciseInstalledResultReview({ world, page, cardUrl, card
   const dashboard = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'attention',
     fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
   const drawer = page.locator('#workboard-card-detail-drawer');
-  await open(cardUrl);
-  // Tracking left the card at todo. Start this card explicitly in Workboard.
-  const options = drawer.locator('details.workboard-detail__engine-options');
-  await options.locator('summary').click({ timeout: 30_000 });
-  await options.locator('button.workboard-card__start--autonomous.workboard-card__start--default').click({ timeout: 30_000 });
+  const cardDestination = new URL(cardUrl);
+  const dashboardDestination = new URL(dashboard);
+  assert.equal(cardDestination.origin, dashboardDestination.origin);
+  assert.equal(cardDestination.searchParams.get('p.cardId'), cardId);
+  cardDestination.hash = dashboardDestination.hash;
+  await open(cardDestination.href);
+  // Tracking left the card at todo. Start its default agent explicitly in Workboard.
+  await drawer.getByRole('button', { name: 'Run default agent', exact: true }).click({ timeout: 30_000 });
   let pending;
   await waitForConsecutiveReadiness(async () => {
     const list = (await requests()).requests;
