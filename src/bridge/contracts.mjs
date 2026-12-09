@@ -45,6 +45,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.finance-plan.bills',
   'command-center.v1.finance-plan.shopping-plans',
   'command-center.v1.finance-plan.savings-watch',
+  'command-center.v1.finance-plan.savings-reminder',
   'command-center.v1.finance-plan.subscription-reviews',
   'command-center.v1.supplier-outbound.purchases',
   'command-center.v1.supplier-outbound.review',
@@ -100,6 +101,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.finance-plan.save',
   'command-center.v1.finance-plan.shopping-plan-save',
   'command-center.v1.finance-plan.savings-watch-save',
+  'command-center.v1.finance-plan.savings-reminder-save',
   'command-center.v1.finance-plan.subscription-save',
   'command-center.v1.finance-plan.subscription-observe',
   'command-center.v1.open-loops.intake-selected',
@@ -209,6 +211,13 @@ function actionResultSchema(method) {
     const string = { type: 'string' };
     const integer = { type: 'integer' };
     const nullableString = { type: ['string', 'null'] };
+    if (method.endsWith('.savings-reminder') || method.endsWith('.savings-reminder-save')) {
+      return { type: 'object', additionalProperties: false, properties: { timeZone: string,
+        reminder: { type: ['object', 'null'], additionalProperties: false, properties: {
+          configRevision: string, enabled: { type: 'boolean' }, everyDays: { type: ['integer', 'null'] }, nextAt: nullableString
+        }, required: ['configRevision', 'enabled', 'everyDays', 'nextAt'] }
+      }, required: ['reminder', 'timeZone'] };
+    }
     if (method.endsWith('.bills')) return { type: 'object', additionalProperties: false, properties: {
       truncated: { type: 'boolean' }, bills: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
         id: string, topicId: string, topicName: string, title: string, revision,
@@ -552,6 +561,8 @@ const required = Object.freeze({
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.savings-reminder': ['topicId'],
+  'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
   'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
@@ -663,6 +674,8 @@ const fields = Object.freeze({
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.savings-reminder': ['topicId'],
+  'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
   'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],

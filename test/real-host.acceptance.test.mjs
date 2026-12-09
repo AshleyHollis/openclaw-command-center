@@ -3335,7 +3335,36 @@ test('mounts the built plugin through the isolated authenticated external tab', 
           },
           signal
         });
-        return { created: Boolean((response?.result ?? response)?.value?.job?.id) };
+        const created = Boolean((response?.result ?? response)?.value?.job?.id);
+        const request = async (method, params) => {
+          const reply = await requestAuthenticatedGateway({ gatewayUrl, credential: world.gatewayCredential,
+            scopes: ['operator.read', 'operator.write', 'operator.admin'], method: `command-center.v1.${method}`,
+            params: { schemaVersion: 1, topicId: RELEASE_ALPHA_TOPIC_ID, ...params }, signal });
+          return reply?.result ?? reply;
+        };
+        const { topic } = await request('topics.get', {});
+        const watch = await request('finance-plan.savings-watch', {});
+        const anchorOn = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+        const saved = await request('finance-plan.savings-watch-save', {
+          expectedTopicRevision: topic.revision, expectedRevision: watch.revision, logicalOperationId: randomUUID(),
+          input: { action: 'cadence', anchorOn, everyDays: 14 }
+        });
+        const before = await request('finance-plan.savings-reminder', {});
+        assert.equal(before.reminder, null);
+        const scope = { expectedTopicRevision: topic.revision, expectedRevision: saved.revision };
+        const set = { ...scope, logicalOperationId: randomUUID(), input: { action: 'set', timeZone: before.timeZone, expectedConfigRevision: null } };
+        const active = await request('finance-plan.savings-reminder-save', set);
+        assert.equal(active.reminder.enabled, true);
+        assert.equal(active.reminder.everyDays, 14);
+        assert.ok(Date.parse(active.reminder.nextAt) > Date.now());
+        assert.deepEqual(await request('finance-plan.savings-reminder-save', set), active);
+        assert.deepEqual(await request('finance-plan.savings-reminder', {}), active);
+        const paused = await request('finance-plan.savings-reminder-save', {
+          ...scope, logicalOperationId: randomUUID(), input: { action: 'pause', timeZone: before.timeZone, expectedConfigRevision: active.reminder.configRevision }
+        });
+        assert.equal(paused.reminder.enabled, false);
+        assert.deepEqual(await request('finance-plan.savings-reminder', {}), paused);
+        return { created, savingsReminderScheduled: true, savingsReminderReplayed: true, savingsReminderPaused: true };
       } catch (error) {
         throw new Error(`${error.message}; host stdout: ${host.diagnostics.stdout}; host stderr: ${host.diagnostics.stderr}`);
       }

@@ -50,7 +50,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const topicId = 'fictional-supplier-panel-topic';
   const outlookGrant = { id: 'fictional-outlook', name: 'Example Outlook', principalId: 'fictional-operator', topicIds: [topicId],
     mailboxId: 'fictional-outlook-mailbox', accessTokenFile: 'fixture-secret-source', folders: [{ id: 'ExampleFolder', name: 'Example inbox' }] };
-  const host = fakePublishedApi(stateDir, { pluginConfig: { outlookMailboxes: [outlookGrant] } });
+  const scheduler = fictionalSchedulerGateway();
+  const host = fakePublishedApi(stateDir, { gateway: scheduler, pluginConfig: { outlookMailboxes: [outlookGrant] } });
   const outlookMessage = { id: 'ExampleMessage', changeKey: 'ExampleVersion', parentFolderId: 'ExampleFolder',
     receivedDateTime: '2026-10-05T01:00:00Z', lastModifiedDateTime: '2026-10-05T01:00:00Z', subject: 'Fictional support update',
     body: { contentType: 'text', content: 'Case EX-1 is awaiting a replacement part.' },
@@ -489,7 +490,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Revisit on 2030-01-02.', { exact: true }).waitFor();
     assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
     const savings = page.locator('details.cc-savings-comparison');
-    const summary = savings.locator('summary');
+    const summary = savings.locator(':scope > summary');
     await summary.press('Enter');
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-preview');
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();
@@ -510,6 +511,19 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByLabel('Days between reviews').fill('14');
     await savings.getByRole('button', { name: 'Save review cadence' }).click();
     await savings.getByText(`Review due ${reviewDay} · Every 14 days`, { exact: true }).waitFor();
+    const nativeReminder = savings.locator('details').filter({ hasText: 'Native Savings Review Reminder' });
+    await nativeReminder.locator('summary').press('Enter');
+    await nativeReminder.getByText(/No native Reminder scheduled/).waitFor();
+    assert.equal([...scheduler.jobs.values()].filter(job => job.name === 'Savings Review').length, 0);
+    await nativeReminder.getByRole('button', { name: 'Schedule from saved cadence' }).click();
+    await nativeReminder.getByText(/Scheduled every 14 day/).waitFor();
+    const active = [...scheduler.jobs.values()].find(job => job.name === 'Savings Review');
+    assert.equal(active?.enabled, true);
+    assert.deepEqual(active.schedule, { kind: 'every', everyMs: 14 * 86_400_000, anchorMs: Date.parse(`${reviewDay}T09:00:00.000Z`) });
+    assert.equal(active.payload.kind, 'systemEvent');
+    const privateSchedule = await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-reminder',
+      { schemaVersion: 1, topicId }, { profileId: 'fictional-other-operator' });
+    assert.equal(privateSchedule.result.reminder, null);
     const savingsDashboard = { schemaVersion: 1, activityOffset: 0, activityLimit: 20 };
     const readSavingsDashboard = options => host.authenticatedGatewayRequest('command-center.v1.dashboard.get', savingsDashboard, options);
     assert.deepEqual((await readSavingsDashboard()).result.savingsReviews, [{ topicId, dueOn: reviewDay, due: true }]);
@@ -538,6 +552,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savingsAgenda.getByRole('button').press('Enter');
     await savings.getByRole('button', { name: 'Pause periodic review' }).click();
     await savings.getByText('No periodic review scheduled.', { exact: true }).waitFor();
+    await nativeReminder.locator('summary').press('Enter');
+    await nativeReminder.getByText(/Scheduled every 14 day/).waitFor();
+    await nativeReminder.getByRole('button', { name: 'Pause native Reminder' }).click();
+    await nativeReminder.getByText('Native Reminder paused.', { exact: true }).waitFor();
+    assert.equal(scheduler.jobs.get(active.id)?.enabled, false);
     await summary.getByText(/1 coming up/).waitFor();
     statements.set('fictional-savings-record', savingsSource(400));
     await page.reload();
@@ -694,8 +713,13 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       // Gateway dispatch scope. Other native routes retain their client grant.
       const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
         ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
+      const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
+        ...(gateway ? { getGatewayMethodRegistry: () => ({ getHandler: method => method.startsWith('cron.') ? async ({ params, respond }) => {
+          try { respond(true, await gateway.request(method, params)); }
+          catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }
+        } : undefined }) } : {}) };
       try {
-        await handler({ req: { id: 'fictional-request' }, params, client, context: { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []) }, respond(ok, result, error) { response = { ok, result, error }; } });
+        await handler({ req: { id: 'fictional-request' }, params, client, context, respond(ok, result, error) { response = { ok, result, error }; } });
       } finally { currentBindingAvailable = false; }
       if (!response?.ok) throw response?.error ?? new Error('Fake authenticated Gateway request failed');
       return response.result;

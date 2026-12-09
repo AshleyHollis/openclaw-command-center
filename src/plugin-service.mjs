@@ -8,7 +8,7 @@ import { createPreservedHistoryReader } from './migration/preserved-history-read
 import { createAuthoritativeSourceService } from './sources/service.mjs';
 import { createTopicService } from './topics/service.mjs';
 import { inspectTopicDiscoverability } from './topics/discoverability.mjs';
-import { SourceServiceError } from './sources/errors.mjs';
+import { assertNoUnexpectedKeys, SourceServiceError } from './sources/errors.mjs';
 import { withNoteFilesystemOwner } from './sources/note-filesystem-owner.mjs';
 import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-annotation.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
@@ -27,6 +27,7 @@ import { createGraphMailboxReader } from './open-loops/graph-mailbox-reader.mjs'
 import { createGraphSupplierProvider } from './open-loops/graph-supplier-provider.mjs';
 import { createTopicMailbox } from './open-loops/topic-mailbox.mjs';
 import { scopedMailboxReaderIdentity } from './open-loops/email-reader-locator.mjs';
+import { savingsReviewReminder } from './open-loops/savings-review-reminder.mjs';
 
 const activeTopicMaintenanceOwners = Symbol.for('openclaw.command-center.active-topic-maintenance-owners.v1');
 
@@ -195,6 +196,34 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const { year, month, day } = Object.fromEntries(formatter.formatToParts(instant).map(part => [part.type, part.value]));
       return `${year}-${month}-${day}`;
     } catch { return instant.toISOString().slice(0, 10); }
+  }
+  function withSavingsReminder(request, runtime, operation) {
+    return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
+      const { topicId, expectedTopicRevision, expectedRevision } = request;
+      const source = sourceService;
+      const settings = () => {
+        assertFinanceCurrent();
+        if (sourceService !== source) throw new SourceServiceError('unavailable', 'The Reminder activation changed.');
+        const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+        if (expectedRevision !== undefined && (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision)) {
+          throw new SourceServiceError('conflict', 'The Topic or saved review cadence changed. Reload before scheduling.');
+        }
+        return state;
+      };
+      const saved = settings();
+      if (!runtime.gateway) throw new SourceServiceError('capability-unavailable', 'The authenticated native Scheduler is unavailable.');
+      const schedulerGateway = { async request(...args) {
+        settings();
+        const result = await runtime.gateway.request(...args);
+        settings();
+        return result;
+      } };
+      const { reminders } = source.requireTopicService({ topicId }, { write: expectedRevision !== undefined, schedulerGateway });
+      if (!reminders) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
+      const owner = savingsReviewReminder({ metadata, reminder: reminders, topicId, principalId,
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC', assertCurrent: settings });
+      return operation(owner, saved.cadence);
+    });
   }
   function topicMailbox(topicId, runtime) {
     requireOperational();
@@ -681,6 +710,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
       }, assertCurrent));
+    },
+    financeSavingsReminder(input, runtime) {
+      return withSavingsReminder(input, runtime, owner => owner.inspect());
+    },
+    financeSavingsReminderSave(request, runtime) {
+      assertNoUnexpectedKeys(request.input, ['action', 'expectedConfigRevision', 'timeZone'], 'Savings Review Reminder');
+      const { action, expectedConfigRevision, timeZone } = request.input;
+      if (!['set', 'pause'].includes(action) || typeof timeZone !== 'string' || (expectedConfigRevision !== null &&
+          (typeof expectedConfigRevision !== 'string' || !expectedConfigRevision.trim() || expectedConfigRevision.length > 300)) ||
+          (action === 'pause' && expectedConfigRevision === null)) {
+        throw new SourceServiceError('invalid-request', 'Review the exact schedule and its current version.');
+      }
+      if (timeZone !== (api.config?.agents?.defaults?.userTimezone ?? 'UTC')) {
+        throw new SourceServiceError('conflict', 'The native Reminder timezone changed. Reload before scheduling.');
+      }
+      return withSavingsReminder(request, runtime, (owner, cadence) => owner.save({
+        action, expectedConfigRevision, logicalOperationId: request.logicalOperationId, cadence
+      }));
     },
     financeSubscriptionReviews({ topicId }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>

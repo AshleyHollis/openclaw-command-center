@@ -65,7 +65,11 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   first.required = interval.required = true;
   form.append(node('legend', 'Review cadence'), node('p', 'Finances shows the review date when you open it.'),
     field('First review', first), field('Days between reviews', interval), save, pause, done);
-  root.append(settings, status, form, reload, retry, list, upcoming);
+  const nativeReminder = mountNativeSavingsReminder({
+    host, signal, topicId, topicRevision, node, button, readable, writable,
+    settings: () => ({ revision, cadence, available: !busy && !pending })
+  });
+  root.append(settings, status, form, nativeReminder.root, reload, retry, list, upcoming);
 
   function sync() {
     const dueOn = savedSavingsReviewDue(cadence);
@@ -83,6 +87,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     reload.disabled = !readable() || busy || Boolean(pending);
     retry.hidden = !pending;
     retry.disabled = !writable() || busy;
+    nativeReminder.sync();
     list.replaceChildren(...entries.map(entry => {
       const item = node('li');
       const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));
@@ -189,4 +194,77 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     selected = value ? { ...value.scope, recordId: value.locator.id, sha256: value.locator.sha256 } : undefined;
     sync();
   } };
+}
+
+function mountNativeSavingsReminder({ host, signal, topicId, topicRevision, node, button, readable, writable, settings }) {
+  const root = node('details');
+  const description = node('p');
+  const status = node('p');
+  status.setAttribute('role', 'status');
+  let state;
+  let attempt;
+  let busy = false;
+  let generation = 0;
+  const schedule = button('Schedule from saved cadence', () => change('set'));
+  const pause = button('Pause native Reminder', () => change('pause'));
+  const retry = button('Retry the same Reminder change', () => void load(attempt));
+  const refresh = button('Check native Reminder', () => void load());
+  root.append(node('summary', 'Native Savings Review Reminder'), description, schedule, pause, retry, refresh, status);
+  function sync() {
+    if (!readable()) {
+      if (state || attempt || busy) generation += 1;
+      state = attempt = undefined;
+      busy = false;
+      status.textContent = '';
+    }
+    const { revision, cadence, available } = settings();
+    const active = state?.reminder;
+    const dueOn = savedSavingsReviewDue(cadence);
+    let next = '';
+    if (active?.enabled && active.nextAt) next = new Intl.DateTimeFormat(undefined,
+      { dateStyle: 'medium', timeStyle: 'short', timeZone: state.timeZone }).format(new Date(active.nextAt));
+    const current = !state ? '' : active?.enabled
+      ? `Scheduled every ${active.everyDays ?? 'unverified'} day(s). ${next ? `Next scheduled run ${next}.` : 'Next run is unavailable.'}`
+      : active ? 'Native Reminder paused.' : 'No native Reminder scheduled.';
+    description.textContent = [current, dueOn && state ? `Schedule every ${cadence.everyDays} × 24 hours, anchored at 9:00 am on ${dueOn} (${state.timeZone}).` : ''].filter(Boolean).join(' ');
+    const canEdit = writable() && available && Number.isSafeInteger(revision) && state && !busy && !attempt;
+    schedule.disabled = !canEdit || !dueOn;
+    pause.disabled = !canEdit || active?.enabled !== true;
+    retry.hidden = !attempt;
+    retry.disabled = !writable() || busy;
+    refresh.disabled = !readable() || busy || Boolean(attempt);
+  }
+  async function load(command) {
+    if (!readable() || busy || (command && !writable())) return;
+    const active = ++generation;
+    const current = () => active === generation && readable();
+    busy = true;
+    status.textContent = command ? 'Saving native Reminder…' : 'Checking native Reminder…';
+    sync();
+    try {
+      const response = command ? await host.request('command-center.v1.finance-plan.savings-reminder-save', command)
+        : await host.request('command-center.v1.finance-plan.savings-reminder', { schemaVersion: 1, topicId });
+      if (!current()) return;
+      state = result(response);
+      attempt = undefined;
+      status.textContent = command ? 'Native Reminder saved.' : '';
+    } catch (error) {
+      if (!current()) return;
+      if (!command) state = undefined;
+      if (['conflict', 'invalid-request', 'not-applied', 'unauthenticated', 'capability-unavailable', 'intent-mismatch'].includes(error.code)) {
+        state = attempt = undefined;
+      }
+      status.textContent = host.redact(error.message || 'The native Reminder could not be verified.');
+    } finally {
+      if (current()) { busy = false; sync(); }
+    }
+  }
+  function change(action) {
+    if (!writable() || !state || busy || attempt) return;
+    attempt = { schemaVersion: 1, topicId, expectedTopicRevision: topicRevision, expectedRevision: settings().revision,
+      logicalOperationId: crypto.randomUUID(), input: { action, timeZone: state.timeZone, expectedConfigRevision: state.reminder?.configRevision ?? null } };
+    void load(attempt);
+  }
+  root.addEventListener('toggle', () => { if (root.open && !state && !attempt) void load(); }, { signal });
+  return { root, sync };
 }
