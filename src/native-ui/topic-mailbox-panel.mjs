@@ -88,9 +88,11 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   confirmedAmount.max = '9000000000';
   confirmedAmount.step = '0.01';
   const paymentOn = input('date', true);
+  const financeTarget = node('select');
   const matchedQuote = node('p');
   const confirmedQuoteFields = node('div');
-  confirmedQuoteFields.append(matchedQuote, field('Confirmed amount (AUD)', confirmedAmount), field('Planned payment date for this quote', paymentOn));
+  confirmedQuoteFields.append(matchedQuote, field('Confirmed amount (AUD)', confirmedAmount),
+    field('Planned payment date for this quote', paymentOn), field('Finances Topic for this payment', financeTarget));
   const confirmation = input('text', true);
   confirmation.maxLength = 300;
   const startsAt = input('datetime-local', true);
@@ -102,8 +104,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     if (readable()) host.navigation.openPage({ id: 'planner', params: { topicId } });
   });
   planner.hidden = true;
+  let plannedTopicId;
   const finances = button('Open planned payment in Finances', () => {
-    if (readable()) host.navigation.openPage({ id: 'finances', params: { topicId } });
+    if (readable() && plannedTopicId) host.navigation.openPage({ id: 'finances', params: { topicId: plannedTopicId } });
   });
   finances.hidden = true;
 
@@ -113,6 +116,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   let searchScope;
   let reviewed;
   let reviewedOriginal;
+  let availableTargets = [];
   let pending;
   let busy = false;
   let generation = 0;
@@ -149,6 +153,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       linkRequest.checked = Boolean(value.matchedRequest);
       matchedSubject.textContent = value.matchedRequest?.subject ?? '';
       if (value.matchedRequest?.quote) {
+        availableTargets = value.financeTargets ?? [];
+        financeTarget.replaceChildren(option('', 'This Topic'), ...availableTargets.map((target, index) => option(String(index), target.name)));
         const { reference, cents } = value.matchedRequest.quote;
         matchedQuote.textContent = `The sent acceptance approved ${aud(cents)} for quote ${reference}. Enter the amount the supplier confirmed.`;
         outcome.append(confirmQuote);
@@ -185,7 +191,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       }
       if (kind === 'quote-confirmed') {
         if (!confirmedAmount.reportValidity() || !paymentOn.reportValidity()) return;
-        Object.assign(decision, { amount: Math.round(confirmedAmount.valueAsNumber * 100), paymentOn: paymentOn.value });
+        const target = financeTarget.value === '' ? undefined : availableTargets[Number(financeTarget.value)];
+        Object.assign(decision, { amount: Math.round(confirmedAmount.valueAsNumber * 100), paymentOn: paymentOn.value,
+          ...(target ? { financeTarget: { topicId: target.topicId, revision: target.revision } } : {}) });
       }
       pending = { scope: searchScope, ...reviewed, outcome: decision, logicalOperationId: crypto.randomUUID() };
     }
@@ -201,8 +209,10 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
         planner.hidden = false;
       }
       if (saved.confirmedQuote) {
-        const { cents, paymentOn } = saved.confirmedQuote;
-        status.textContent = `Supplier confirmation recorded · ${aud(cents)} planned for ${paymentOn} in this Topic’s Finances.`;
+        const { cents, paymentOn, financeTopicId } = saved.confirmedQuote;
+        plannedTopicId = financeTopicId ?? topicId;
+        const name = availableTargets.find(target => target.topicId === plannedTopicId)?.name;
+        status.textContent = `Supplier confirmation recorded · ${aud(cents)} planned for ${paymentOn} in ${name ? `Finances · ${name}` : 'this Topic’s Finances'}.`;
         finances.hidden = false;
       }
       clearPreview();
@@ -220,6 +230,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     linkRequest.checked = false;
     outcome.value = 'activity';
     confirmQuote.remove();
+    availableTargets = [];
+    financeTarget.replaceChildren();
     matchedQuote.textContent = confirmedAmount.value = paymentOn.value = '';
     caseId.value = amount.value = deadline.value = quoteReference.value = confirmation.value = startsAt.value = endsAt.value = '';
     sync();
@@ -243,7 +255,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     review.disabled = !messages.value || !searchScope;
     preview.hidden = !reviewed && !pending;
     for (const control of [outcome, caseId, linkRequest, amount, deadline, quoteReference, prepare, confirmation, startsAt, endsAt,
-      confirmedAmount, paymentOn]) control.disabled = busy || Boolean(pending) || !writable();
+      confirmedAmount, paymentOn, financeTarget]) control.disabled = busy || Boolean(pending) || !writable();
     const hasCase = ['support-waiting', 'quote'].includes(outcome.value);
     matchedSubject.hidden = linkRequestField.hidden = !hasCase || !matchedSubject.textContent;
     caseField.hidden = !hasCase || linkRequest.checked;
@@ -261,8 +273,15 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     status.textContent = action === 'record' ? 'Recording reviewed email…' : 'Reading Outlook…';
     sync();
     try {
-      const data = result(await host.request(method(action), { schemaVersion: 1, topicId,
+      let data = result(await host.request(method(action), { schemaVersion: 1, topicId,
         ...(payload ? { input: payload } : {}), ...(logicalOperationId ? { logicalOperationId } : {}) }));
+      if (action === 'review' && data.matchedRequest?.quote && current(request)) {
+        let activeGroups;
+        try {
+          ({ activeGroups } = result(await host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
+        } catch { /* The current Topic can still retain its own purchase. */ }
+        data = { ...data, financeTargets: Object.values(activeGroups ?? {}).flat().filter(topic => topic.topicId !== topicId && topic.usable) };
+      }
       if (current(request)) { status.textContent = ''; apply(data); }
     } catch (error) {
       if (!current(request)) return;
@@ -305,6 +324,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       bindingRows = [];
       pending = undefined;
       planner.hidden = finances.hidden = true;
+      plannedTopicId = undefined;
       mailbox.replaceChildren();
       folder.replaceChildren();
       clearSelection();

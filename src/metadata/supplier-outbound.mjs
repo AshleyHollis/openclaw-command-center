@@ -114,7 +114,8 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     assertCurrent();
     return db.prepare(`SELECT json_extract(result_identity, '$.result.purchase') AS purchase FROM operation_journal
       WHERE operation_kind = ? AND state = 'applied' AND result_status IN ('quote-accepted', 'quote-confirmed')
-      AND json_extract(result_identity, '$.intent.draft.topicId') = ? ORDER BY created_at, logical_operation_id`)
+      AND coalesce(json_extract(result_identity, '$.confirmation.financeTopicId'), json_extract(result_identity, '$.intent.draft.topicId')) = ?
+      ORDER BY created_at, logical_operation_id`)
       .all(supplierOutboundKind, topicId).map(row => JSON.parse(row.purchase));
   });
 
@@ -136,7 +137,8 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     return rows.length === 1 ? rows[0] : undefined;
   });
 
-  service.confirmOutlookSupplierQuote = ({ topicId, topicRevision, principalId, mailboxGrant, mailboxId, operationId, record, amount, paymentOn }, assertCurrent) => mutate(null, db => {
+  service.confirmOutlookSupplierQuote = ({ topicId, topicRevision, principalId, mailboxGrant, mailboxId, operationId, record,
+    amount, paymentOn, financeTarget }, assertCurrent) => mutate(null, db => {
     assertCurrent();
     const row = db.prepare(`SELECT result_identity FROM operation_journal WHERE logical_operation_id = ?
       AND operation_kind = ? AND state = 'applied' AND result_status IN ('sent', 'quote-confirmed')`).get(operationId, supplierOutboundKind);
@@ -149,12 +151,19 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       fail('not-applied', 'The reply does not match the exact sent acceptance and approved quote amount.');
     }
     assertTopic(db, { ...draft, expectedTopicRevision: topicRevision }, true);
+    const financeTopicId = financeTarget?.topicId ?? topicId;
     const identity = [record.externalId, record.version, paymentOn];
     if (prior.confirmation) {
-      if (JSON.stringify(prior.confirmation.identity) !== JSON.stringify(identity)) {
-        fail('conflict', 'This accepted quote already has a different supplier confirmation or payment date.');
+      if (JSON.stringify(prior.confirmation.identity) !== JSON.stringify(identity) ||
+          (prior.confirmation.financeTopicId ?? topicId) !== financeTopicId ||
+          (prior.confirmation.financeRevision ?? null) !== (financeTarget?.revision ?? null)) {
+        fail('conflict', 'This accepted quote already has a different confirmation, planned date or Finances Topic.');
       }
       return { ...prior.confirmation.publication, disposition: 'duplicate' };
+    }
+    if (financeTarget) {
+      const target = db.prepare("SELECT revision FROM topics WHERE topic_id = ? AND lifecycle = 'active' AND para_category <> 'archive'").get(financeTopicId);
+      if (!target || target.revision !== financeTarget.revision) fail('conflict', 'The selected Finances Topic changed. Review the confirmation again.');
     }
     const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(prior.result.loopId));
     if (!loop || loop.topicId !== topicId || !['waiting', 'resolved'].includes(loop.state) || loop.attention?.pendingClarificationId) {
@@ -177,9 +186,10 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     const purchase = { id: operationId, title: draft.subject, cents: amount, currency: 'AUD', paymentOn,
       quoteId: quote.reference, quoteRevision: quote.version, receiptId: observationId };
     const publication = { disposition: 'inserted', association: 'matched', observationId, loopId: loop.loopId,
-      state: resolved.state, confirmedQuote: { cents: amount, paymentOn } };
+      state: resolved.state, confirmedQuote: { cents: amount, paymentOn, ...(financeTarget ? { financeTopicId } : {}) } };
     db.prepare("UPDATE operation_journal SET result_status = 'quote-confirmed', result_identity = ?, updated_at = ? WHERE logical_operation_id = ?")
-      .run(JSON.stringify({ ...prior, result: { ...prior.result, purchase }, confirmation: { identity, publication } }), updatedAt, operationId);
+      .run(JSON.stringify({ ...prior, result: { ...prior.result, purchase }, confirmation: { identity, publication,
+        ...(financeTarget ? { financeTopicId, financeRevision: financeTarget.revision } : {}) } }), updatedAt, operationId);
     assertCurrent();
     return publication;
   });

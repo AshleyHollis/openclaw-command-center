@@ -205,7 +205,7 @@ function actionResultSchema(method) {
     [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
     return object({ disposition: string, association: string, observationId: string, loopId: string, state: string,
       appointment: object({ startsAt: string, hasConflict: { type: 'boolean' } }),
-      confirmedQuote: object({ cents: { type: 'integer' }, paymentOn: string }) },
+      confirmedQuote: object({ cents: { type: 'integer' }, paymentOn: string, financeTopicId: string }, ['cents', 'paymentOn']) },
       ['disposition', 'association', 'observationId']);
   }
   if (method.startsWith('command-center.v1.finance-plan.')) {

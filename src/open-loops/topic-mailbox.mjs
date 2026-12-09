@@ -56,11 +56,18 @@ function decision(input, topicId) {
       return { kind: input.kind, topicId, caseId: input.caseId === null ? null : idText(input.caseId), requiresDecision: true, ...details };
     }
     case 'quote-confirmed': {
-      const { amount, paymentOn } = object(input, ['kind', 'amount', 'paymentOn']);
+      const fields = ['kind', 'amount', 'paymentOn'];
+      if (Object.hasOwn(input, 'financeTarget')) fields.push('financeTarget');
+      const { amount, paymentOn, financeTarget } = object(input, fields);
       if (!Number.isSafeInteger(amount) || amount < 1 || amount > 900_000_000_000 ||
           typeof paymentOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(paymentOn) ||
           toInstant(paymentOn).slice(0, 10) !== paymentOn) invalid();
-      return { kind: input.kind, amount, paymentOn };
+      if (financeTarget !== undefined) {
+        object(financeTarget, ['topicId', 'revision']);
+        if (idText(financeTarget.topicId) !== financeTarget.topicId ||
+            !Number.isSafeInteger(financeTarget.revision) || financeTarget.revision < 0) invalid();
+      }
+      return { kind: input.kind, amount, paymentOn, financeTarget };
     }
     default: return invalid();
   }
@@ -167,7 +174,7 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
         try {
           return metadata.confirmOutlookSupplierQuote({ topicId, topicRevision, principalId, mailboxId: binding.mailboxId,
             mailboxGrant: outlookMailboxGrantRevision(binding), operationId: matched.operationId, record,
-            amount: accepted.amount, paymentOn: accepted.paymentOn }, assertGrant);
+            amount: accepted.amount, paymentOn: accepted.paymentOn, financeTarget: accepted.financeTarget }, assertGrant);
         } catch (error) {
           if (['conflict', 'not-applied'].includes(error.code)) fail(error.code, error.message);
           if (['outbound-topic-stale', 'open-loop-stale-revision', 'open-loop-clarification-pending'].includes(error.code)) {

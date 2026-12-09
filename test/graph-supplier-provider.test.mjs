@@ -128,15 +128,24 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
   await assert.rejects(mailbox().record(record), { code: 'conflict' });
   const revisedMessage = { ...message, version: 'ConfirmationV2' };
   const revised = await mailbox().review({ scope, message: revisedMessage });
-  const confirmed = { ...record, message: revisedMessage, reviewDigest: revised.reviewDigest };
+  const finance = store().createTopic({ topicId: 'fictional-household-finances', name: 'Fictional Household', paraCategory: 'area', lifecycle: 'active' });
+  const financeTarget = { topicId: finance.topicId, revision: finance.revision };
+  const confirmed = { ...record, message: revisedMessage, reviewDigest: revised.reviewDigest, outcome: { ...record.outcome, financeTarget } };
+  await assert.rejects(mailbox().record({ ...confirmed, outcome: { ...confirmed.outcome,
+    financeTarget: { ...financeTarget, revision: finance.revision + 1 } } }), { code: 'conflict' });
+  assert.equal(store().getOpenLoop(result.loopId).state, 'waiting');
+  assert.deepEqual(store().listConfirmedSupplierPurchases(finance.topicId, () => {}), []);
   const [first, second] = await Promise.all([mailbox().record(confirmed), mailbox().record(confirmed)]);
   assert.deepEqual([first.disposition, second.disposition].sort(), ['duplicate', 'inserted']);
   assert.equal(first.observationId, second.observationId);
   assert.equal(store().getOpenLoop(result.loopId).state, 'resolved');
   reopen();
-  assert.deepEqual((await mailbox().record(confirmed)).confirmedQuote, { cents: 36_000, paymentOn: '2026-10-21' });
+  assert.deepEqual((await mailbox().record(confirmed)).confirmedQuote,
+    { cents: 36_000, paymentOn: '2026-10-21', financeTopicId: finance.topicId });
   await assert.rejects(mailbox().record({ ...confirmed, outcome: { ...confirmed.outcome, paymentOn: '2026-10-22' } }), { code: 'conflict' });
-  assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), [{ id: approved.operationId, title: draft.subject,
+  await assert.rejects(mailbox().record({ ...confirmed, outcome: record.outcome }), { code: 'conflict' });
+  assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), []);
+  assert.deepEqual(store().listConfirmedSupplierPurchases(finance.topicId, () => {}), [{ id: approved.operationId, title: draft.subject,
     cents: 36_000, currency: 'AUD', paymentOn: '2026-10-21', quoteId: 'EX-42', quoteRevision: 'QuoteV1', receiptId: first.observationId }]);
   assert.equal(graph.dispatches(), 1);
 }));

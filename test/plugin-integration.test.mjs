@@ -698,9 +698,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Outcome for this email').selectOption('quote-confirmed');
     await page.getByLabel('Confirmed amount (AUD)').fill('360');
     await page.getByLabel('Planned payment date for this quote', { exact: true }).fill(paymentOn);
+    await page.getByLabel('Finances Topic for this payment', { exact: true }).selectOption({ label: 'Fictional Home' });
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
     await page.getByText(/Supplier confirmation recorded · \$360\.00 planned/).waitFor();
     await page.getByRole('button', { name: 'Open planned payment in Finances' }).click();
+    await page.getByRole('heading', { name: 'Finances · Fictional Home', exact: true }).waitFor();
+    await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
+    await page.reload();
     await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
     await service.stop();
     const productionHost = fakePublishedApi(stateDir);
