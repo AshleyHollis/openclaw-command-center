@@ -145,6 +145,24 @@ function textCompletion({ id, model, text }) {
   ];
 }
 
+// Only the isolated native Workboard run supplies this header.
+function workboardWorkerClaim(messages) {
+  const content = latestUserMessage(messages)?.content;
+  const text = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map(part => part?.text ?? '').join('\n') : '';
+  const lines = text.split(/\r?\n/u);
+  const start = lines.indexOf('## Worker protocol');
+  if (start < 0) return null;
+  const header = new Map();
+  for (const line of lines.slice(start + 1, start + 4)) {
+    const field = /^([^:]+): (\S+)$/u.exec(line);
+    if (field) header.set(field[1], field[2]);
+  }
+  const cardId = header.get('Card id');
+  const token = header.get('Claim token');
+  return cardId && token ? { cardId, token } : null;
+}
+
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
 export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult } = {}) {
   const requests = [];
@@ -196,6 +214,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const targetedMatch = serializedMessages.match(/\[fixture:targeted-clarification:([A-Za-z0-9_-]+)\]/u);
     const targeted = targetedMatch ? JSON.parse(Buffer.from(targetedMatch[1], 'base64url').toString('utf8')) : null;
     const recallFixtureTurn = noteRecall && currentRecallUserText(messages).includes('[fixture:notes-recall]');
+    const workerClaim = completeWorkboardResult ? workboardWorkerClaim(messages) : null;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
       const result = latestToolResult(messages);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
@@ -305,41 +324,40 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       else if (step === 1 || step === 3) { const payment = step === 1; const obligation = durableExtraction?.obligations?.find(item => item.obligationId === (payment ? 'real-host-payment' : 'real-host-reply')); action = payment ? 'accounted-capture-payment' : 'accounted-capture-reply'; frames = toolCall({ id, model, name: 'command_center_capture_source_commitment', arguments: { ...obligation, classification: undefined, topicId: retained?.topicId, ...source, sourceReferenceId: retained?.sourceReferenceId, sourcePath: retained?.sourcePath, sourceReferenceVersion: retained?.sourceReferenceVersion } }); }
       else if (step === 2 || step === 4) { const payment = step === 2; const outcome = durableOutcome(payment ? 'real-host-payment' : 'real-host-reply'); const obligation = durableExtraction?.obligations?.find(item => item.obligationId === outcome?.outcomeId); action = payment ? 'accounted-outcome-payment' : 'accounted-outcome-reply'; frames = toolCall({ id, model, name: 'command_center_record_intake_outcome', arguments: { ...source, outcomeId: outcome?.outcomeId, kind: outcome?.kind, status: 'applied', summary: obligation?.title, loopId: accounted.captured?.loopId, recordedAt: payment ? '2026-09-22T04:01:10.000Z' : '2026-09-22T04:01:20.000Z' } }); }
       else { action = 'accounted-receipt'; frames = toolCall({ id, model, name: 'command_center_record_intake_receipt', arguments: { sourceKind: 'email', runId: 'fictional-real-host-resume', checkpoint: 'page-1:fictional-real-host-mixed-message', status: 'healthy-processed', observedAt: '2026-09-22T04:02:00.000Z', lastSuccessfulAt: '2026-09-22T04:02:00.000Z', nextExpectedAt: '2026-09-23T04:02:00.000Z', processedCount: 1, actionableCount: 2, noteCount: 0, scope: { accountBinding: fictionalAccountedEmailBinding, folders: ['inbox'], sinceUtc: '2026-09-21T00:00:00.000Z', beforeUtc: '2026-09-22T00:00:00.000Z', maxMessages: 50, batchKind: 'bounded' }, enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } } }); }
+    } else if (workerClaim) {
+      const directTool = 'workboard_complete';
+      const dispatchTool = 'dispatch_action';
+      const direct = tools.has(directTool);
+      const submitted = completedCurrentTool && [directTool, dispatchTool].includes(completedToolAction);
+      const lookup = completedCurrentTool && completedToolAction === 'tool_search';
+      const candidates = lookup ? latestToolResult(messages, currentToolResultId) : null;
+      const matches = Array.isArray(candidates) ? candidates.filter(candidate =>
+        candidate?.name === directTool && candidate.source === 'openclaw'
+        && candidate.sourceName === 'workboard' && typeof candidate.id === 'string' && candidate.id.trim()) : [];
+      if (submitted) {
+        frames = textCompletion({ id, model, text: 'Fictional Workboard result sent for review.' });
+      } else if (direct || (matches.length === 1 && tools.has(dispatchTool))) {
+        let input;
+        try {
+          input = await completeWorkboardResult(workerClaim.cardId, workerClaim.token);
+          if (!input) throw new Error('Missing fixture result');
+        } catch {
+          response.writeHead(400);
+          response.end(JSON.stringify({ error: { message: 'The exact fictional Workboard run did not become ready.' } }));
+          return;
+        }
+        action = 'workboard-result';
+        frames = toolCall({ id, model, ...(direct
+          ? { name: directTool, arguments: input }
+          : { name: dispatchTool, arguments: { id: matches[0].id, args: input } }) });
+      } else if (!completedCurrentTool && tools.has('tool_search') && tools.has(dispatchTool)) {
+        action = 'workboard-search';
+        frames = toolCall({ id, model, name: 'tool_search', arguments: { query: directTool, limit: 8 } });
+      } else {
+        frames = textCompletion({ id, model, text: 'Fictional authorized Workboard completion tool unavailable.' });
+      }
     } else if (completedCurrentTool) {
       frames = textCompletion({ id, model, text: 'Fictional native tool action completed.' });
-    } else if (completeWorkboardResult && completedToolAction === 'workboard_complete') {
-      frames = textCompletion({ id, model, text: 'Fictional Workboard result sent for review.' });
-    } else if (completeWorkboardResult && tools.has('workboard_complete')) {
-      const workerMessage = latestUserMessage(messages)?.content;
-      const workerText = typeof workerMessage === 'string' ? workerMessage
-        : Array.isArray(workerMessage) ? workerMessage.map(part => part?.text ?? '').join('\n') : '';
-      const lines = workerText.split(/\r?\n/u);
-      const protocolStart = lines.indexOf('## Worker protocol');
-      // Only read the native header for this isolated worker. Keep its
-      // temporary claim out of the provider evidence and all output.
-      const header = new Map();
-      if (protocolStart >= 0) {
-        for (const line of lines.slice(protocolStart + 1, protocolStart + 4)) {
-          const field = /^([^:]+): (\S+)$/u.exec(line);
-          if (field) header.set(field[1], field[2]);
-        }
-      }
-      const workerCard = header.get('Card id');
-      const claimValue = header.get('Claim token');
-      let input;
-      try {
-        if (workerCard && claimValue) input = await completeWorkboardResult(workerCard, claimValue);
-      } catch {
-        response.writeHead(400);
-        response.end(JSON.stringify({ error: { message: 'The exact fictional Workboard run did not become ready.' } }));
-        return;
-      }
-      if (input) {
-        action = 'workboard-result';
-        frames = toolCall({ id, model, name: 'workboard_complete', arguments: input });
-      } else {
-        frames = textCompletion({ id, model, text: firstTurnFinalText });
-      }
     } else if (firstTurnFinal && !initialTurnCompleted) {
       // The native Chat transport may normalize user content before it reaches
       // an OpenAI-compatible provider. This journey needs one explicit
