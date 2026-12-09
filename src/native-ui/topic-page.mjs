@@ -1,4 +1,5 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
 import { readNativeNote, readNativeDocument } from './note-read.mjs';
 import { encodeNoteText, beginNativeNoteOperation, settleNativeNoteOperation, createNativeState, subscribeNativeState } from './mutations.mjs';
 import { createNativeCreationForm, createNativeNoteCreationForm } from './creation-form.mjs';
@@ -43,6 +44,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const documentUrls = new Set();
   let preview;
   let handledSourceRequest;
+  let verifiedCitation;
   const drafts = state.drafts;
   const views = state.readerViews ??= new Map();
   let viewState;
@@ -60,9 +62,9 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; if (tag === 'button') node.className = 'btn btn--sm'; return node; };
   const sourceRequest = props => {
     if (props?.sourceReferenceId === undefined && props?.sourcePath === undefined && props?.evidenceSourceVersion === undefined) return null;
-    const values = [props?.sourceReferenceId, props?.sourcePath, props?.evidenceSourceVersion];
-    if (values.some(value => typeof value !== 'string' || !value.trim()) || props.sourceReferenceId.length > 500 || props.sourcePath.length > 1000 || props.evidenceSourceVersion.length > 500) return Object.freeze({ invalid: true });
-    return Object.freeze({ referenceId: props.sourceReferenceId, path: props.sourcePath, evidenceSourceVersion: props.evidenceSourceVersion });
+    const target = exactTopicSourcePage({ ...props, topicId });
+    if (!target) return Object.freeze({ invalid: true });
+    return Object.freeze({ referenceId: target.params.sourceReferenceId, path: target.params.sourcePath, evidenceSourceVersion: target.params.evidenceSourceVersion });
   };
   const sourceRequestKey = props => JSON.stringify([props?.sourceReferenceId ?? null, props?.sourcePath ?? null, props?.evidenceSourceVersion ?? null]);
   const heading = element('h1', 'Topic');
@@ -112,7 +114,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const source = element('pre'); source.setAttribute('role', 'region'); source.setAttribute('aria-label', 'Note source'); source.tabIndex = 0;
   source.style.whiteSpace = 'pre-wrap'; source.style.overflowWrap = 'anywhere'; source.style.lineHeight = '1.65'; source.style.maxInlineSize = '80ch'; source.hidden = true;
   const documentAction = element('button', 'Download'); documentAction.setAttribute('aria-label', 'Download original attachment'); documentAction.type = 'button'; documentAction.hidden = true;
-  noteModes.append(readingMode, sourceMode);
+  const copyCitation = element('button', 'Copy citation'); copyCitation.type = 'button'; copyCitation.hidden = true;
+  noteModes.append(readingMode, sourceMode, copyCitation);
   const notesWorkspace = element('section'); notesWorkspace.dataset.topicNotesWorkspace = ''; notesWorkspace.setAttribute('aria-labelledby', notesLabel.id);
   notesWorkspace.style.minInlineSize = '0';
   const files = element('section'); files.className = 'reader-files'; files.setAttribute('aria-label', 'Files');
@@ -202,7 +205,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     renderNativeExplorer();
     if (compact) { setFilesVisible(false); toggleFiles.focus({ preventScroll: true }); }
   }
+  const citationIsCurrent = () => Boolean(verifiedCitation && selected === verifiedCitation && !signal.aborted && presented && readable() && noteView === 'reading');
+  const refreshCitation = () => { copyCitation.hidden = !citationIsCurrent(); };
   async function renderNoteView() {
+    refreshCitation();
     const pending = ++renderGeneration;
     const reading = noteView === 'reading';
     readingMode.setAttribute('aria-pressed', String(reading)); sourceMode.setAttribute('aria-pressed', String(!reading));
@@ -478,7 +484,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     navigation.cancel(); reading.abort(); preview?.dispose(); preview = undefined; reading = new AbortController(); const pending = ++generation;
     const readSignal = AbortSignal.any([signal, reading.signal]);
     const descriptor = { topicId, referenceId: documentEntry.sourceReference.referenceId, path: documentEntry.path, observedRevision: documentEntry.revision, sourceKind: 'document' };
-    selected = descriptor; rememberSelection();
+    selected = descriptor; refreshCitation(); rememberSelection();
     noteText = ''; renderGeneration += 1; showReaderPath(documentEntry.path);
     content.hidden = false; source.hidden = true; source.textContent = ''; documentAction.hidden = false; documentAction.disabled = false;
     readingMode.hidden = true; sourceMode.hidden = true;
@@ -536,7 +542,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const descriptor = { topicId, referenceId: note.sourceReference.referenceId, path: note.path, observedRevision: note.revision, sourceKind: 'note' };
     const key = draftKey(descriptor);
     const existing = drafts.get(key); const version = existing?.version;
-    selected = descriptor; noteText = ''; documentAction.hidden = true; content.replaceChildren(); source.textContent = ''; showReaderPath(note.path); showDraft();
+    selected = descriptor; refreshCitation(); noteText = ''; documentAction.hidden = true; content.replaceChildren(); source.textContent = ''; showReaderPath(note.path); showDraft();
     readingMode.hidden = false; sourceMode.hidden = false;
     rememberSelection();
     status.textContent = 'Opening authoritative Note…';
@@ -549,6 +555,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       if (readSignal.aborted || !current(pending)) return;
       await verifyContext?.();
       if (readSignal.aborted || !current(pending)) return;
+      if (result.revision === descriptor.observedRevision) verifiedCitation = descriptor;
       noteText = result.text; await renderNoteView();
       if (readSignal.aborted || !current(pending)) return;
       // Read-only browsing must not create a local authoring/operation owner.
@@ -578,7 +585,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     showReaderPath(); status.title = '';
     creation?.dispose(); creation?.form.remove(); creation = undefined;
     noteCreation?.dispose(); noteCreation?.form.remove(); noteCreation = undefined;
-    tree.replaceChildren(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
+    tree.replaceChildren(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; refreshCitation(); editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
     if (signal.aborted || !presented) return;
     if (!readable()) { status.textContent = 'Connect with read access to view Notes.'; renderNativeExplorer(); return; }
     if (typeof topicId !== 'string' || !topicId.trim()) { status.textContent = 'Select a Topic from All Topics.'; renderNativeExplorer(); return; }
@@ -729,7 +736,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       for (const note of catalogAllNotes) {
         if (receipt.status === 'applied' && note.sourceReference?.topicId === input.topicId && note.sourceReference?.referenceId === input.referenceId && note.path === input.path) note.revision = result.revision;
       }
-      if (receipt.status === 'applied') { noteText = receipt.text; renderNoteView(); }
+      if (receipt.status === 'applied') { verifiedCitation = undefined; noteText = receipt.text; renderNoteView(); }
       showDraft(); status.textContent = receipt.status === 'applied' ? 'Note saved.' : 'Save was not applied; no write was retried.';
     } catch (error) {
       draft.error = host.redact(error.message);
@@ -817,6 +824,29 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     (nativeSearch ?? filter).focus({ preventScroll: true });
   }, { signal });
   focusReader.addEventListener('click', () => (noteView === 'reading' ? content : source).focus({ preventScroll: true }), { signal });
+  copyCitation.addEventListener('click', () => void (async () => {
+    if (!citationIsCurrent() || copyCitation.getAttribute('aria-disabled') === 'true') return;
+    const descriptor = verifiedCitation;
+    const target = exactTopicSourcePage({
+      topicId: descriptor.topicId, sourceReferenceId: descriptor.referenceId,
+      sourcePath: descriptor.path, evidenceSourceVersion: descriptor.observedRevision
+    });
+    copyCitation.setAttribute('aria-disabled', 'true');
+    try {
+      const href = target && host.navigation?.pageHref?.(target);
+      if (typeof href !== 'string' || !href) throw new Error('Citation route unavailable');
+      const url = new URL(href, document.location.href);
+      if (url.origin !== document.location.origin || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('Citation route unavailable');
+      }
+      await document.defaultView.navigator.clipboard.writeText(fileName(descriptor.path) + '\n' + url.href);
+      if (citationIsCurrent() && verifiedCitation === descriptor) announce('Note citation copied.');
+    } catch {
+      if (citationIsCurrent() && verifiedCitation === descriptor) announce('The Note citation could not be copied.');
+    } finally {
+      copyCitation.removeAttribute('aria-disabled');
+    }
+  })(), { signal });
   readingMode.addEventListener('click', () => { noteView = 'reading'; renderNoteView(); }, { signal });
   sourceMode.addEventListener('click', () => { noteView = 'source'; renderNoteView(); }, { signal });
   back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: 'topics' }); }, { signal });

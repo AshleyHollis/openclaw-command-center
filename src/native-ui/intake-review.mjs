@@ -1,3 +1,5 @@
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+
 const reasons = [
   ['', 'All reasons'],
   ['unresolved-topic', 'Unresolved Topic'],
@@ -173,10 +175,9 @@ export function createIntakeReview({ document, host, signal, current, formatInst
               const { source } = await getReceipt(row);
               if (!active(pending)) return;
               if (source?.availability !== 'available') throw new Error('Intake source unavailable.');
-              host.navigation.openPage({ id: 'topic', params: {
-                topicId: source.topicId, sourceReferenceId: source.sourceReferenceId,
-                sourcePath: source.sourcePath, evidenceSourceVersion: source.sourceVersion
-              } });
+              const target = exactTopicSourcePage({ ...source, evidenceSourceVersion: source.sourceVersion });
+              if (!target) throw new Error('Intake source unavailable.');
+              host.navigation.openPage(target);
             } catch {
               if (active(pending)) {
                 detail.replaceChildren(element('p', 'The exact source is no longer available.'));

@@ -1,6 +1,7 @@
 import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 import { createIntakeReview } from './intake-review.mjs';
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
 
 const text = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null);
 const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -340,8 +341,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       if (item.sourceAvailable === false) article.append(element('p', 'The original source is currently unavailable. This does not mean the open loop is complete.'));
       const exactNote = item.sourceKind === 'email' && nonBlank(item.sourceReferenceVersion);
       const evidenceRevision = exactNote ? item.sourceReferenceVersion : item.sourceVersion;
-      const navigableSource = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && nonBlank(item.topicId) && item.topicId === loop?.topicId && nonBlank(item.sourceReferenceId) && nonBlank(item.sourcePath) && nonBlank(evidenceRevision);
-      if (navigableSource) {
+      const sourcePage = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && item.topicId === loop?.topicId
+        ? exactTopicSourcePage({ ...item, evidenceSourceVersion: evidenceRevision }) : null;
+      if (sourcePage) {
         const open = element('button', exactNote ? 'Open supporting Note' : 'Open original'); open.type = 'button';
         open.addEventListener('click', async () => {
           if (!readable() || open.disabled) return;
@@ -349,7 +351,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           try {
             const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: item.topicId });
             if (!readable() || unwrap(response)?.topic?.topicId !== item.topicId) throw new Error('The exact source Topic is unavailable.');
-            host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, sourceReferenceId: item.sourceReferenceId, sourcePath: item.sourcePath, evidenceSourceVersion: evidenceRevision } });
+            host.navigation.openPage(sourcePage);
           } catch (error) { report(error?.message || 'The original source is unavailable.'); }
           finally { open.disabled = false; }
         }, { signal });
@@ -703,8 +705,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const act = async (action, until) => { const key = `routine:${item.routineId}:${item.occurrenceDate}:${action}`; const operation = operations.get(key) ?? { method: 'command-center.v1.routines.decide', params: { schemaVersion: 1, logicalOperationId: crypto.randomUUID(), routineId: item.routineId, occurrenceDate: item.occurrenceDate, expectedRevision: item.revision, action, ...(until ? { until } : {}) } }; operations.set(key, operation); try { await host.request(operation.method, operation.params); operations.delete(key); if (current(pending)) await load(action === 'complete' ? 'Routine occurrence completed.' : 'Routine occurrence deferred.'); } catch (error) { if (current(pending)) report(error?.message || 'Routine occurrence was not changed. Retry to reconcile the same operation.'); } };
       const complete = element('button', 'Done'); complete.type = 'button'; complete.disabled = !writable(); complete.addEventListener('click', () => void act('complete'), { signal });
       const defer = element('button', 'Later today'); defer.type = 'button'; defer.disabled = !writable(); defer.addEventListener('click', () => void act('defer', new Date(Date.now() + 3 * 3600000).toISOString()), { signal });
-      const source = element('button', 'Open source'); source.type = 'button'; source.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, sourceReferenceId: item.sourceReferenceId } }); }, { signal });
-      actions.append(complete, defer, source); card.append(actions); parent.append(card);
+      actions.append(complete, defer);
+      if (nonBlank(item.topicId)) {
+        const topic = element('button', 'Open Topic'); topic.type = 'button';
+        topic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId } }); }, { signal });
+        actions.append(topic);
+      }
+      card.append(actions); parent.append(card);
     }
   }
 
