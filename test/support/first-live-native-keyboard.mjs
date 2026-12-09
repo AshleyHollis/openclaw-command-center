@@ -167,12 +167,15 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   };
   const returnFromChat = async () => {
     const returnLink = await resolveNativeManageTopicsLink(page, press);
+    const inPagesMenu = await returnLink.evaluate(link => link.closest('.sidebar-pages-menu') !== null);
+    const expectedFocus = inPagesMenu
+      ? page.locator('openclaw-app-sidebar:visible button[data-rail-more]:visible').first()
+      : returnLink;
     await press(returnLink);
     await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
-    // Native sidebar navigation retains its invoker; it does not call the
-    // plugin view's optional focus() hook. Verify that contract, then traverse
-    // into the mounted page without a programmatic focus correction.
-    await requireExactFocus(page, returnLink, 'Native return must retain visible focus on its exact navigation link');
+    // A pinned link stays available. A link in Pages returns focus to its
+    // owning control because the menu closes during navigation.
+    await requireExactFocus(page, expectedFocus, 'Native return must retain visible focus on its owning navigation control');
     await tabTo(button('Refresh Topics'));
     await requireExactFocus(page, button('Refresh Topics'), 'The mounted Topics page must remain keyboard reachable');
     await openNotes();

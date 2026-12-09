@@ -6,46 +6,72 @@ import { nativeScaleHistorySampleOffsets, nativeScaleHistorySourceStart } from '
 
 // Locator orchestration only; the real-host roster-only diagnostic exercises
 // the same helper against the actual native sidebar and authenticated host.
-function navigation({ pinned = false, failure } = {}) {
+function navigation({ collapsed = false, inSessions = false, failure } = {}) {
   const events = [];
-  let visible = pinned;
-  const sessions = {
-    isVisible: async () => visible,
-    click: async () => { assert.equal(visible, true); events.push('sessions'); }
+  let visible = inSessions && !collapsed;
+  let menuOpen = false;
+  const expand = {
+    isVisible: async () => collapsed,
+    click: async () => { events.push('expand'); visible = inSessions; }
   };
   const roster = { waitFor: async () => events.push('roster-ready') };
-  const sidebar = { locator: () => ({ isVisible: async () => false }), getByRole(role, options) {
-    assert.equal(options.exact, true);
-    if (role === 'link' && options.name === 'Sessions') return sessions;
-    assert.equal(role, 'button');
-    assert.equal(options.name, 'Edit pinned items');
-    return { click: async () => { events.push('menu'); if (failure) throw failure; visible = true; } };
-  } };
-  const page = { locator(selector) {
-    if (selector === 'openclaw-app-sidebar') return sidebar;
-    assert.equal(selector, 'openclaw-sessions-page');
-    return roster;
-  } };
+  const sidebar = {
+    locator(selector) {
+      assert.equal(selector, '.sidebar-session-toolbar');
+      return { getByRole(role, { name }) {
+        assert.equal(role, 'button');
+        assert.match('Filter & sort · Active', name);
+        return {
+          isVisible: async () => visible,
+          click: async () => {
+            assert.equal(visible, true);
+            events.push('menu');
+            if (failure) throw failure;
+            menuOpen = true;
+          }
+        };
+      } };
+    },
+    getByRole(role, options) {
+      assert.deepEqual([role, options], ['button', { name: 'Sessions', exact: true }]);
+      return { click: async () => { events.push('sessions-view'); visible = true; } };
+    }
+  };
+  const page = {
+    locator(selector) {
+      if (selector === 'openclaw-app-sidebar') return sidebar;
+      assert.equal(selector, 'openclaw-sessions-page');
+      return roster;
+    },
+    getByRole(role, options) {
+      if (role === 'button') {
+        assert.deepEqual(options, { name: 'Expand sidebar', exact: true });
+        return expand;
+      }
+      assert.deepEqual([role, options], ['link', { name: 'View all sessions', exact: true }]);
+      return { click: async () => { assert.equal(menuOpen, true); events.push('sessions-link'); } };
+    }
+  };
   return { page, roster, events };
 }
 
-test('unpinned Sessions uses the native menu before opening the roster', async () => {
-  const state = navigation();
+test('opens the sidebar and switches to the native Sessions toolbar before opening the roster', async () => {
+  const state = navigation({ collapsed: true });
   assert.equal(await openNativeSessionRoster(state.page), state.roster);
-  assert.deepEqual(state.events, ['menu', 'sessions', 'roster-ready']);
+  assert.deepEqual(state.events, ['expand', 'sessions-view', 'menu', 'sessions-link', 'roster-ready']);
 });
 
-test('pinned Sessions opens directly without editing sidebar preferences', async () => {
-  const state = navigation({ pinned: true });
+test('uses the visible native toolbar when the Sessions view is already open', async () => {
+  const state = navigation({ inSessions: true });
   await openNativeSessionRoster(state.page);
-  assert.deepEqual(state.events, ['sessions', 'roster-ready']);
+  assert.deepEqual(state.events, ['menu', 'sessions-link', 'roster-ready']);
 });
 
 test('unavailable native menu fails without a route or permission bypass', async () => {
   const failure = new Error('Fictional native menu unavailable');
   const state = navigation({ failure });
   await assert.rejects(openNativeSessionRoster(state.page), error => error === failure);
-  assert.deepEqual(state.events, ['menu']);
+  assert.deepEqual(state.events, ['sessions-view', 'menu']);
 });
 
 test('retains every observed scale Note page when responses race ahead of UI assertions', () => {

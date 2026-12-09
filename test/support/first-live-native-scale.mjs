@@ -81,22 +81,18 @@ export function rememberNativeScaleNotePage(pages, input, value) {
 
 export async function openNativeSessionRoster(page) {
   const sidebar = page.locator('openclaw-app-sidebar');
-  let sessions = sidebar.getByRole('link', { name: 'Sessions', exact: true });
-  const nativeConversations = sidebar.locator('.topic-sidebar details[aria-label="All native conversations"]');
-  // Native sidebar preferences need not pin Sessions. Open the host's own
-  // overflow menu without changing preferences or bypassing its navigation.
-  if (!await sessions.isVisible()) {
-    if (await nativeConversations.isVisible()) {
-      if (!await nativeConversations.evaluate(disclosure => disclosure.open)) {
-        await nativeConversations.locator('summary').first().click();
-      }
-      await nativeConversations.locator('button.sidebar-session-sort:not(.sidebar-session-catalog-grouping):visible').first().click();
-      sessions = page.getByRole('link', { name: 'View all sessions', exact: true });
-    } else {
-      await sidebar.getByRole('button', { name: 'Edit pinned items', exact: true }).click();
-    }
+  const filter = sidebar.locator('.sidebar-session-toolbar')
+    .getByRole('button', { name: /^Filter & sort · / });
+  const expand = page.getByRole('button', { name: 'Expand sidebar', exact: true });
+  if (await expand.isVisible()) await expand.click();
+  // The rail switches to the host's Sessions view, whose toolbar owns the
+  // roster link. The delegated conversation list only owns list rendering.
+  if (!await filter.isVisible()) {
+    const sessionsView = sidebar.getByRole('button', { name: 'Sessions', exact: true });
+    await sessionsView.click();
   }
-  await sessions.click();
+  await filter.click();
+  await page.getByRole('link', { name: 'View all sessions', exact: true }).click();
   const roster = page.locator('openclaw-sessions-page');
   await roster.waitFor();
   return roster;
@@ -178,19 +174,10 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(firstCatalog.nextOffset, 50);
   onProgress('notes-next-click');
   started = now();
-  await ready(async () => await contentHandle.evaluate(node => {
-    const next = [...node.getRootNode().querySelectorAll('nav[aria-label="Root file pages"] button')]
-      .find(button => button.textContent === 'Next files' && !button.disabled);
-    if (!next) return false;
-    next.click();
-    return true;
-  }));
+  const filePages = nativePage.getByRole('navigation', { name: 'Root file pages', exact: true });
+  await filePages.getByRole('button', { name: 'Next files', exact: true }).click({ timeout: 30_000 });
   await ready(async () => observed().notePages?.get(50)?.value?.offset === 50);
-  await ready(async () => await contentHandle.evaluate(node => {
-    const pager = node.getRootNode().querySelector('nav[aria-label="Root file pages"]');
-    const range = pager?.querySelector('[role="status"]')?.textContent?.match(/^Files 51–100 of (\d+)\.$/u);
-    return Number(range?.[1]) >= 100;
-  }));
+  await filePages.getByRole('status').filter({ hasText: /^Files 51–100 of \d+\.$/u }).waitFor({ timeout: 30_000 });
   onProgress('notes-next-rendered');
   observations.noteNextPageMs = now() - started;
   assertNotePage(observed().notePages.get(50).value, 50);
