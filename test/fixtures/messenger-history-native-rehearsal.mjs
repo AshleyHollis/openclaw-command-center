@@ -33,7 +33,7 @@ if (operator === 'seed') {
   const workspace = path.join(state, 'workspace');
   await mkdir(workspace);
   await writeFile(configFile, JSON.stringify({
-    agents: { defaults: { workspace, heartbeat: { every: '0m' } } },
+    agents: { defaults: { workspace } },
     gateway: { mode: 'local', bind: 'loopback', port, auth: Object.fromEntries([['mode', 'token'], ['token', randomBytes(32).toString('hex')]]),
       controlUi: { enabled: true } },
     channels: {}, cron: { enabled: false },
