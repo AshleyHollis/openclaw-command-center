@@ -108,7 +108,11 @@ export async function exerciseCitationFromNativeChat({ page, nativePage, chatPan
     await unlink(note.file);
     await activateCitation();
     await nativePage.getByText(/exact evidence source is no longer available in this Topic/u).waitFor({ timeout: 20_000 });
-    assert.equal(await nativePage.getByRole('region', { name: 'Note content', exact: true }).isVisible(), false);
+    const reader = nativePage.getByRole('region', { name: 'Note content', exact: true });
+    for (const region of await reader.all()) {
+      assert.equal((await region.textContent()).trim(), '', 'An empty desktop reader shell must not display stale Note content.');
+    }
+    assert.equal(await nativePage.getByRole('button', { name: 'Copy citation', exact: true }).isVisible(), false);
     await returnToDraft();
     await onStage('citation-unavailable-source-refused');
   } finally { await writeFile(note.file, note.noteText); }
