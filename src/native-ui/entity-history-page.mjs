@@ -32,11 +32,13 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
   const refresh = button('Refresh history');
   const claims = element('section');
   claims.setAttribute('aria-label', 'Protected claims');
+  const work = element('section');
+  work.setAttribute('aria-label', 'Related work');
   const original = element('section');
   original.setAttribute('aria-label', 'Original citation');
   original.tabIndex = -1;
   original.style.overflowWrap = 'anywhere';
-  container.replaceChildren(element('h1', 'Entity history'), choiceLabel, refresh, status, claims, list, more, original);
+  container.replaceChildren(element('h1', 'Entity history'), choiceLabel, refresh, status, claims, work, list, more, original);
 
   let viewGeneration = 0;
   let originalGeneration = 0;
@@ -103,6 +105,7 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
     if (!append) {
       list.replaceChildren();
       claims.replaceChildren();
+      work.replaceChildren();
     }
     if (!entity) {
       status.textContent = 'No entities are available.';
@@ -116,12 +119,21 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
       if (!current(generation)) return;
       list.append(...page.rows.map(render));
       renderClaims(page.claims);
+      work.replaceChildren();
+      if (page.relatedWork?.length) {
+        const list = element('ul');
+        for (const item of page.relatedWork) {
+          list.append(element('li', item.title + ' · ' + item.state + (item.dueAt ? ' · ' + item.dueAt : '')));
+        }
+        work.append(element('h2', 'Related work'), list);
+      }
       cursor = page.cursor;
       status.textContent = list.childElementCount ? '' : 'No authorized history is available.';
     } catch {
       if (!current(generation)) return;
       list.replaceChildren();
       claims.replaceChildren();
+      work.replaceChildren();
       status.textContent = 'History is unavailable. Refresh to try again.';
     } finally {
       if (current(generation)) {
@@ -139,4 +151,70 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
   active.addEventListener('abort', () => container.replaceChildren(), { once: true });
   void load();
   return () => lifetime.abort();
+}
+
+export function mountNativeEntityHistory(container, context) {
+  const host = context.host;
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, context.signal, host.signal]);
+  const document = container.ownerDocument;
+  let presented = context.presented;
+  let generation = 0;
+  let unmount;
+  const readable = () => !signal.aborted && presented && host.connection.connected && host.connection.canRead;
+  async function render() {
+    const onPage = ++generation;
+    unmount?.();
+    unmount = undefined;
+    container.replaceChildren();
+    if (!readable()) return;
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    status.textContent = 'Loading Entity history…';
+    container.append(status);
+    const current = () => readable() && onPage === generation;
+    try {
+      const response = await host.request('command-center.v1.entity-history.list', { schemaVersion: 1 });
+      if (!current()) return;
+      const result = response?.result ?? response;
+      if (!result?.configured) {
+        status.textContent = 'Entity history has no approved sources.';
+        return;
+      }
+      unmount = mountEntityHistory(container, {
+        entities: result.entities, signal,
+        read: async input => {
+          if (!current()) throw new Error('Entity history is unavailable.');
+          const response = await host.request('command-center.v1.entity-history.read', { schemaVersion: 1, ...input });
+          if (!current()) throw new Error('Entity history is unavailable.');
+          return response?.result ?? response;
+        }
+      });
+    } catch {
+      if (current()) status.textContent = 'Entity history is unavailable.';
+    }
+  }
+  let connected = readable();
+  const unsubscribe = host.subscribe(() => {
+    const next = readable();
+    if (connected !== next) {
+      connected = next;
+      void render();
+    }
+  });
+  void render();
+  return {
+    update(next) {
+      if (presented === next.presented) return;
+      presented = next.presented;
+      connected = readable();
+      void render();
+    },
+    dispose() {
+      lifetime.abort();
+      unsubscribe();
+      unmount?.();
+      container.replaceChildren();
+    }
+  };
 }

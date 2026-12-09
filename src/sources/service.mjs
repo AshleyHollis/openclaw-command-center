@@ -1,4 +1,5 @@
 import { gzipSync } from 'node:zlib';
+import { createEntityHistoryOwner } from './entity-history-owner.mjs';
 import { readBoundEntityHistory } from './entity-history.mjs';
 import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -75,6 +76,8 @@ export class AuthoritativeSourceService {
     this.migration = options.migration;
     this.attentionService = options.attentionService ?? null;
     this.defaults = options;
+    this.entityHistory = createEntityHistoryOwner({ config: options.api?.pluginConfig?.entityHistorySource,
+      prepareOriginal: source => this.prepareNotesRecall(source), getOpenLoop: loopId => this.metadata.getOpenLoop?.(loopId) });
     this.coordinator = options.coordinator ?? createMutationCoordinator({ metadata: this.metadata });
     this.topicServices = new Map();
     this.activity = options.activity ?? createActivityService({ metadata: this.metadata });
@@ -296,7 +299,18 @@ export class AuthoritativeSourceService {
   historiesList(input, runtime) { return this.readImportedHistory('list', input, runtime); }
   historiesRead(input, runtime) { return this.readImportedHistory('read', input, runtime); }
   historiesAttachmentRead(input, runtime) { return this.readImportedHistory('attachmentRead', input, runtime); }
+  entityHistoryList(runtime) {
+    return this.entityHistory.list(this.entityHistoryRuntime(runtime));
+  }
+  entityHistoryRuntime(runtime) {
+    return { ...runtime, assertCurrent: () => {
+      if (this.closed || typeof runtime?.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+        throw sourceError('unauthenticated', 'Current Entity history read authority is required.');
+      }
+    } };
+  }
   entityHistoryRead(input, runtime) {
+    if (runtime?.readKnowledge) return this.entityHistory.read(input, this.entityHistoryRuntime(runtime));
     const assertCurrent = () => {
       if (this.closed || typeof runtime?.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
         throw sourceError('unauthenticated', 'Current Entity history read authority is required.');

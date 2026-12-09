@@ -49,7 +49,7 @@ function hasExactEvidence(result, binding, entity) {
       item.sha256 === binding.evidenceSha256 && item.start_line === binding.startLine && item.end_line === binding.endLine);
 }
 
-export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, prepareOriginal }) {
+export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, prepareOriginal, listRelatedWork }) {
   if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'claimScope'])) throw historyError();
   const entity = identityKey(input?.entity);
   const opening = input.originalId !== undefined;
@@ -126,12 +126,13 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
     })).sort(compareRows);
     const rows = admitted.map(({ claim: _protectedClaim, ...row }) => row);
     const claims = input.claimScope === undefined ? undefined : projectAuthorizedEntityClaims(admitted, input.claimScope);
-    const snapshot = digest([entity, rows, claims]);
+    const related = listRelatedWork?.(visible.map(({ binding }) => binding));
+    const snapshot = digest([entity, rows, claims, related]);
     if (input.cursor && input.cursor.snapshot !== snapshot) {
       throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
     }
     const next = offset + limit;
-    return { schemaVersion: 1, rows: rows.slice(offset, next), ...(claims === undefined ? {} : { claims }),
+    return { schemaVersion: 1, rows: rows.slice(offset, next), ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
       cursor: next < rows.length ? { snapshot, offset: next } : null };
   } finally {
     for (const { lease } of leases) lease.close();

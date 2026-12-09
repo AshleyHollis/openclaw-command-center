@@ -16,6 +16,16 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "entityHistorySource": {
+        "type": "object",
+        "description": "Read-only administrator-approved Entity history bindings. The exact catalog is digest-pinned and cannot be supplied by UI callers.",
+        "additionalProperties": false,
+        "required": ["root", "expectedSha256"],
+        "properties": {
+          "root": { "type": "string", "minLength": 1 },
+          "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      },
       "nativeHistorySource": {
         "type": "object",
         "description": "Independently pinned preserved native JSONL inventory for read-only history. Never restores or imports Sessions during startup.",

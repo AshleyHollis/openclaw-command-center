@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { registerEntityHistoryBridge } from '../src/bridge/entity-history.mjs';
+import { createEntityHistoryOwner } from '../src/sources/entity-history-owner.mjs';
+
+const digest = content => createHash('sha256').update(content).digest('hex');
+
+test('configured catalog and gateway reader recheck exact evidence and independent work', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-entity-bridge-'));
+  const topicId = 'fictional-topic';
+  const text = 'Fictional proof';
+  const entity = { kind: 'company', agentId: 'main', vaultId: 'vault', recordId: 'company' };
+  const binding = { id: 'binding', topicId, referenceId: 'note-ref', path: 'proof.md', kind: 'quote',
+    date: '2026-01-01', label: 'Fictional quote', recordId: 'claim', recordHash: digest('claim'),
+    evidenceSha256: digest(text), startLine: 1, endLine: 1 };
+  const bytes = JSON.stringify({ schemaVersion: 1, entries: [{ entity, label: 'Fictional company', bindings: [binding],
+    relatedWork: [{ bindingId: 'binding', loopId: 'work-a', stableSubjectId: 'exact-a' },
+      { bindingId: 'binding', loopId: 'work-b', stableSubjectId: 'exact-b' }] }] });
+  const file = join(root, 'entity-history.json');
+  const refs = new Map([
+    ['work-a', { loopId: 'work-a', stableSubjectId: 'exact-a', title: 'Waiting for quote', state: 'waiting', topicId }],
+    ['work-b', { loopId: 'work-b', stableSubjectId: 'exact-b', title: 'Foreign Topic work', state: 'waiting', topicId: 'other' }]
+  ]);
+  await writeFile(file, bytes);
+  const owner = createEntityHistoryOwner({
+    config: { root, expectedSha256: digest(bytes) }, getOpenLoop: id => refs.get(id),
+    prepareOriginal: async source => {
+      assert.deepEqual(source, { topicId, referenceId: 'note-ref', path: 'proof.md', observedRevision: 'sha256:' + digest(text) });
+      return { note: { text }, assertCurrent() {}, close() {} };
+    }
+  });
+  const methods = new Map();
+  const client = { connId: 'fixture', connect: { role: 'operator', scopes: ['operator.read'] } };
+  let authority = true;
+  let revokeOnRecord = false;
+  const nativeCalls = [];
+  registerEntityHistoryBridge({ registerGatewayMethod(method, handler, options) {
+    assert.deepEqual(options, { scope: 'operator.read', gatewayMethodDispatchMethods: ['plugins.sessionAction'] });
+    methods.set(method, handler);
+  } }, { entityHistoryList: owner.list, entityHistoryRead: owner.read }, async (method, params) => {
+    assert.equal(method, 'plugins.sessionAction');
+    assert.equal(params.agentId, 'main');
+    nativeCalls.push(params.actionId);
+    if (params.actionId === 'status') return { ok: true, result: { vault: 'vault' } };
+    assert.equal(params.actionId, 'record');
+    if (revokeOnRecord) authority = false;
+    return { ok: true, result: { record: { id: 'claim', hash: binding.recordHash }, evidence: [{ sha256: digest(text), start_line: 1, end_line: 1 }] } };
+  });
+  const call = async (method, params) => {
+    let reply;
+    await methods.get('command-center.v1.entity-history.' + method)({ client, context: {}, req: { id: 'fixture' },
+      params: { schemaVersion: 1, ...params }, hasCurrentClientAuthority: () => authority,
+      respond: (ok, result, error) => { reply = ok ? result : error; } });
+    return reply;
+  };
+  try {
+    assert.deepEqual((await call('list')).result.entities, [{ entity, label: 'Fictional company' }]);
+    const page = (await call('read', { entity })).result;
+    assert.deepEqual(page.rows.map(row => row.id), ['binding']);
+    assert.deepEqual(page.relatedWork.map(({ loopId, state }) => [loopId, state]), [['work-a', 'waiting']]);
+    refs.get('work-a').state = 'resolved';
+    assert.equal((await call('read', { entity })).result.relatedWork[0].state, 'resolved');
+    assert.equal((await call('read', { entity, originalId: 'binding' })).result.text, text);
+    assert.deepEqual(nativeCalls.slice(0, 3), ['status', 'record', 'status']);
+    assert.equal((await call('read', { entity, topicId })).code, 'invalid-request');
+    revokeOnRecord = true;
+    assert.equal((await call('read', { entity })).code, 'unauthenticated');
+    assert.equal((await call('list')).code, 'unauthenticated');
+    authority = true;
+    await writeFile(file, bytes + ' ');
+    assert.equal((await call('list')).code, 'capability-unavailable');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
