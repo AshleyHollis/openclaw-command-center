@@ -278,7 +278,7 @@ export async function openNativeTopicFiles({ page, fixture, onStage } = {}) {
 export async function swapNativeTopicFilesWithChat({ page, nativeChat, docked = false }) {
   if (docked) {
     const position = nativeChat.locator('[data-region-header="side"]').getByRole('button', { name: 'Panel position', exact: true });
-    const menu = nativeChat.locator('.side-panel-position-menu:visible');
+    const menu = page.locator('.side-panel-position-menu:visible');
     try {
       await position.click({ timeout: 10_000 });
       await menu.getByRole('menuitem', { name: /^Swap /u }).click({ timeout: 10_000 });
