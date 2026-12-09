@@ -652,15 +652,18 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
             continue;
           }
           const range = entry.from && entry.through ? (entry.from === entry.through ? ' · ' + entry.from : ' · ' + entry.from + ' to ' + entry.through) : '';
+          const retained = entry.retainedSearch;
+          const retainedRange = retained ? ' · Retained search ' + retained.from
+            + (retained.from === retained.through ? '' : ' to ' + retained.through) + ' (UTC)' : '';
           const count = entry.visibleCount + (entry.visibleCount === 1 ? ' accessible link' : ' accessible links');
           sources.append(element('li', label + ' · ' + (entry.visibleCount ? count + range : 'No accessible links') +
             (entry.limited ? filter?.source ? ' · More linked originals can be checked'
               : ' · Choose this source to browse more' : '') +
-            (entry.partialProviderWindow ? ' · Only part of the provider search is retained' : '')));
+            retainedRange + (entry.partialProviderWindow ? ' · Only part of the provider search is retained' : '')));
         }
         coverage.append(element('h2', 'Source coverage'), sources, element('p', filter?.source
-          ? 'Counts and dates describe the current source window.'
-          : 'Counts and dates describe the accessible links in this view. Other history may exist.'));
+          ? 'Link counts and link dates describe the current source window.'
+          : 'Link counts and link dates describe this view. Other history may exist.'));
       }
       work.replaceChildren();
       function renderWork(heading, items) {

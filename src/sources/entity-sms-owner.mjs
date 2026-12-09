@@ -310,6 +310,10 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
             sms: { entityId: binding.entityId, sourceId: message.sourceId, messageId: message.messageId, associationRevision: binding.revision }
           })),
           limited: messages.length > sourceOffset + limit,
+          retainedSearch: {
+            from: new Date(snapshot.window.startTime).toISOString().slice(0, 10),
+            through: new Date(snapshot.window.endTime).toISOString().slice(0, 10)
+          },
           partialProviderWindow: snapshot.window.offset > 0 || snapshot.window.pageLimitReached
         };
       };

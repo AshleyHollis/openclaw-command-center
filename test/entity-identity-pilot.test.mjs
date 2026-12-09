@@ -658,14 +658,23 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const smsRead = { schemaVersion: 1, ...smsReceipt, sourceId, messageId };
   assert.deepEqual(await call(appliedSms), smsReceipt);
   assert.deepEqual(await call(smsRead, readSms), { original: { timestamp: messageAt, direction: 'received', address: incoming.address, text: smsText } });
+  await retainSms({ ...retained, query: { ...retained.query, startTime: Date.parse('2026-12-04T00:00:00Z') } });
+  const retainedSearch = { from: '2026-12-04', through: '2026-12-06' };
   const smsHistory = await call({ schemaVersion: 1, entityId: person.entityId }, readHistory);
   assert.deepEqual(smsHistory.rows.filter(row => row.sms).map(row => row.sms), [{ ...smsReceipt, sourceId, messageId }]);
   assert.deepEqual(smsHistory.coverage.find(entry => entry.source === 'sms'),
-    { source: 'sms', scope: 'confirmed-links', visibleCount: 1, from: '2026-12-06', through: '2026-12-06', partialProviderWindow: true });
+    { source: 'sms', scope: 'confirmed-links', visibleCount: 1, from: '2026-12-06', through: '2026-12-06', retainedSearch, partialProviderWindow: true });
   const noMessages = await call({ schemaVersion: 1, entityId: person.entityId,
     filter: { kind: 'message', until: '2026-12-05' } }, readHistory);
   assert.deepEqual(noMessages.coverage.find(entry => entry.source === 'sms'),
-    { source: 'sms', scope: 'confirmed-links', visibleCount: 0, from: null, through: null, partialProviderWindow: true });
+    { source: 'sms', scope: 'confirmed-links', visibleCount: 0, from: null, through: null, retainedSearch, partialProviderWindow: true });
+  await retainSms({ ...retained, query: { ...retained.query, offset: 200 }, payload: { ...retained.payload, count: 1, messages: [incoming] } });
+  const lastRetainedPage = await call({ schemaVersion: 1, entityId: person.entityId }, readHistory);
+  assert.deepEqual(lastRetainedPage.coverage.find(entry => entry.source === 'sms'), {
+    source: 'sms', scope: 'confirmed-links', visibleCount: 1, from: '2026-12-06', through: '2026-12-06',
+    retainedSearch: { from: '2026-12-06', through: '2026-12-06' }, partialProviderWindow: true
+  });
+  await retainSms();
   const correctedSms = await call({ ...smsIntent, logicalOperationId: 'correct-exact-sms', entityId: established.entityId,
     entityRevision: 2, expectedRevision: 1 });
   assert.deepEqual(correctedSms, { entityId: established.entityId, associationRevision: 2 });

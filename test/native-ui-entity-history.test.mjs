@@ -410,7 +410,8 @@ test('reviewed retained SMS keeps its exact intent on retry and opens only the l
         return { original: { timestamp, direction: 'received', address: '+12025550101', text: 'Fictional exact SMS body.' } };
       }
       return { rows: attempts.length < 2 ? [] : [{ kind: 'message', id: 'fictional-sms', label: 'Received SMS', date: '2026-12-06', sms }],
-        coverage: [{ source: 'sms', scope: 'confirmed-links', visibleCount: attempts.length < 2 ? 0 : 1, partialProviderWindow: true },
+        coverage: [{ source: 'sms', scope: 'confirmed-links', visibleCount: attempts.length < 2 ? 0 : 1,
+          retainedSearch: { from: '2026-12-04', through: '2026-12-06' }, partialProviderWindow: true },
           { source: 'messenger', scope: 'unknown', reason: 'not-configured' },
           { source: 'email', scope: 'confirmed-links', visibleCount: 2, from: '2026-12-02', through: '2026-12-04' }], cursor: null };
     }
@@ -432,7 +433,7 @@ test('reviewed retained SMS keeps its exact intent on retry and opens only the l
       entityId, entityRevision: 3, ...ids, messageRevision, expectedRevision: null });
     assert.match(container.textContent, /SMS link confirmed/u);
     assert.match(container.textContent, /SMS · 1 accessible link/u);
-    assert.match(container.textContent, /Only part of the provider search is retained/u);
+    assert.match(container.textContent, /Retained search 2026-12-04 to 2026-12-06 \(UTC\) \u00b7 Only part of the provider search is retained/u);
     assert.match(container.textContent, /Messenger · Source not configured/u);
     assert.match(container.textContent, /Retained email and quote Notes · 2 accessible links · 2026-12-02 to 2026-12-04/u);
     click('Open original');

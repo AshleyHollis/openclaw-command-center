@@ -342,7 +342,8 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
           && (!kind || kind === binding.kind) && (!since || binding.date >= since) && (!until || binding.date && binding.date <= until))
           .map(({ binding }) => binding)
       ], filedDocuments?.limited),
-      sms ? { ...confirmedCoverage('sms', sms.rows, sms.limited), ...(sms.partialProviderWindow ? { partialProviderWindow: true } : {}) }
+      sms ? { ...confirmedCoverage('sms', sms.rows, sms.limited), retainedSearch: sms.retainedSearch,
+        ...(sms.partialProviderWindow ? { partialProviderWindow: true } : {}) }
         : { source: 'sms', scope: 'unknown', reason: prepareSmsHistory ? 'source-unavailable' : 'not-configured' },
       emailHistory ? confirmedCoverage('email', emailRows, emailHistory.truncated) : { source: 'email', scope: 'unknown' }
     ].filter(entry => includesSource(entry.source)) : undefined;
