@@ -610,6 +610,10 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
         assert.equal(matches[0].status, 'todo');
         assert.equal(String(matches[0].runId ?? '').trim(), '', 'Tracking must never dispatch a run.');
         assert.deepEqual(matches[0].metadata?.attempts ?? [], []);
+        const savedInput = JSON.parse(matches[0].notes);
+        assert.deepEqual(savedInput.source, trackRequest.params.input.source, 'Tracking must retain the authorized Conversation source.');
+        assert.equal(String(matches[0].sessionKey ?? '').trim(), '', 'Source evidence must leave the native execution Session available for explicit Start.');
+        assert.equal(matches[0].execution, undefined, 'Tracking must not create native execution state.');
         assert.equal(await nativePage.getByRole('button', { name: 'Review native human request', exact: true }).count(), 0);
         await review.getByRole('button', { name: 'Open native card', exact: true }).click();
         const nativeCard = page.locator('#workboard-card-detail-drawer');
