@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import { boundedGraphText, createGraphMailboxTransport, graphResourceId, mailboxGraphRoot } from './graph-mailbox-transport.mjs';
 import { SourceServiceError } from '../sources/errors.mjs';
+import { revisionForBytes } from '../sources/reference.mjs';
 
 const provider = 'microsoft-graph';
 const operationHeader = 'x-command-center-delivery';
+const maxAttachmentBytes = 2 * 1024 * 1024;
+const fileAttachment = '#microsoft.graph.fileAttachment';
 const hash = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const address = value => typeof value === 'string' ? value.toLowerCase() : '';
 const textBody = value => typeof value === 'string' ? value.replace(/\r\n/gu, '\n') : null;
 export const outlookMailboxGrantRevision = grant => hash([provider, grant.principalId, grant.id, grant.mailboxId]);
-const canSendKind = draft => draft.provider === provider && draft.kind === 'supplier-email' && !draft.attachments.length;
+const canSendKind = draft => draft.provider === provider && draft.kind === 'supplier-email' &&
+  draft.attachments.every(item => /^sha256:[a-f0-9]{64}$/u.test(item.revision) && !/[\/\\\x00-\x1f\x7f]/u.test(item.name));
 
 function hasMarker(item, marker) {
   const headers = Array.isArray(item?.internetMessageHeaders) ? item.internetMessageHeaders.filter(header =>
@@ -20,7 +24,7 @@ function sentProof(item, intent, marker) {
   const { draft } = intent;
   if (!graphResourceId(item?.id, 300) || !boundedGraphText(item.changeKey, 300) ||
       !boundedGraphText(item.internetMessageId, 500) || !/^<[^\s<>]+>$/u.test(item.internetMessageId) ||
-      item.isDraft !== false || item.hasAttachments !== false || item.subject !== draft.subject ||
+      item.isDraft !== false || item.hasAttachments !== Boolean(draft.attachments.length) || item.subject !== draft.subject ||
       !Array.isArray(item.toRecipients) || item.toRecipients.length !== 1 ||
       address(item.toRecipients[0]?.emailAddress?.address) !== address(draft.recipient) ||
       item.ccRecipients?.length !== 0 || item.bccRecipients?.length !== 0 ||
@@ -30,8 +34,29 @@ function sentProof(item, intent, marker) {
     internetMessageId: item.internetMessageId };
 }
 
+async function verifySentAttachments(mailbox, messageUrl, approved) {
+  const attachments = new URL(`${messageUrl.pathname}/attachments`, mailboxGraphRoot);
+  attachments.search = new URLSearchParams({ '$select': 'id,name,isInline', '$top': '8' });
+  const page = await mailbox.get(attachments);
+  if (!Array.isArray(page?.value) || page.value.length !== approved.length || page['@odata.nextLink']) return false;
+  const expected = approved.map(item => JSON.stringify([item.name, item.revision])).sort();
+  const observed = [];
+  let remaining = maxAttachmentBytes;
+  for (const file of page.value) {
+    if (!graphResourceId(file?.id, 500) || ![fileAttachment, 'microsoft.graph.fileAttachment'].includes(file['@odata.type']) ||
+        file.isInline !== false || typeof file.name !== 'string') return false;
+    const download = new URL(`${attachments.pathname}/${encodeURIComponent(file.id)}/$value`, mailboxGraphRoot);
+    const bytes = await mailbox.getBytes(download, remaining);
+    if (!Buffer.isBuffer(bytes) || bytes.length > remaining) return false;
+    remaining -= bytes.length;
+    observed.push(JSON.stringify([file.name, revisionForBytes(bytes)]));
+  }
+  return JSON.stringify(observed.sort()) === JSON.stringify(expected);
+}
+
 /** The local send owner claims the operation once. Recovery reads only Sent Items. */
-export function createGraphSupplierProvider({ getBindings, transport = createGraphMailboxTransport() }) {
+export function createGraphSupplierProvider({ getBindings, transport = createGraphMailboxTransport(), readAttachment }) {
+  const eligible = draft => canSendKind(draft) && (!draft.attachments.length || typeof readAttachment === 'function');
   function grants(principalId, topicId) {
     return (getBindings() ?? []).filter(grant => grant.principalId === principalId && grant.topicIds.includes(topicId));
   }
@@ -41,7 +66,7 @@ export function createGraphSupplierProvider({ getBindings, transport = createGra
     return matches[0];
   }
   function authorize(intent, action) {
-    if (!canSendKind(intent.draft)) return false;
+    if (!eligible(intent.draft)) return false;
     const binding = bindingFor(intent.draft, intent.principalId, action);
     return Boolean(binding && intent.draft.mailboxGrant === outlookMailboxGrantRevision(binding));
   }
@@ -74,36 +99,68 @@ export function createGraphSupplierProvider({ getBindings, transport = createGra
     exact.search = new URLSearchParams({ '$select': 'id,changeKey,internetMessageId,sentDateTime,isDraft,subject,toRecipients,ccRecipients,bccRecipients,body,hasAttachments,internetMessageHeaders' });
     const item = await mailbox.get(exact);
     if (item?.id !== matched.id || item.changeKey !== matched.changeKey) return null;
-    return sentProof(item, intent, marker);
+    const proof = sentProof(item, intent, marker);
+    if (!proof || !draft.attachments.length) return proof;
+    if (!await verifySentAttachments(mailbox, exact, draft.attachments)) return null;
+    const after = await mailbox.get(exact);
+    return after?.id === item.id && after.changeKey === item.changeKey ? proof : null;
+  }
+  async function reconcile(intent, current) {
+    const { binding, assertCurrent, marker } = operation(intent, 'reconcile', current);
+    const mailbox = await transport.mailbox(binding, { current: assertCurrent });
+    const result = await readSent(mailbox, intent, marker);
+    assertCurrent();
+    return result;
+  }
+  async function prepareAttachments(intent, current) {
+    const attachments = [];
+    let remaining = maxAttachmentBytes;
+    for (const item of intent.draft.attachments) {
+      let bytes;
+      try { bytes = await readAttachment(intent.draft.topicId, item, remaining); }
+      catch (error) {
+        throw new SourceServiceError('not-applied', error?.code === 'invalid-request'
+          ? 'Keep Outlook attachments at 2 MiB total or less.' : 'A reviewed Topic attachment changed or could not be read. Select it again.');
+      }
+      current();
+      if (!Buffer.isBuffer(bytes) || revisionForBytes(bytes) !== item.revision) {
+        throw new SourceServiceError('not-applied', 'A reviewed Topic attachment changed. Select it again.');
+      }
+      if (bytes.length > remaining) throw new SourceServiceError('not-applied', 'Keep Outlook attachments at 2 MiB total or less.');
+      remaining -= bytes.length;
+      attachments.push({ '@odata.type': fileAttachment, name: item.name, contentType: 'application/octet-stream',
+        contentBytes: bytes.toString('base64') });
+    }
+    return attachments;
   }
   return {
     accounts(principalId, topicId) {
       return grants(principalId, topicId).filter(grant => grant.allowSend === true).map(grant => ({ id: grant.id, name: grant.name }));
     },
     bindReview(draft, principalId) {
-      if (!canSendKind(draft)) return draft;
+      if (!eligible(draft)) return draft;
       const binding = bindingFor(draft, principalId, 'send');
       return binding ? { ...draft, mailboxGrant: outlookMailboxGrantRevision(binding) } : draft;
     },
     authorize,
-    async dispatch(intent, beforeEffect, current) {
-      const { binding, assertCurrent, marker } = operation(intent, 'send', beforeEffect);
+    async prepare(intent, current) {
+      const { binding, assertCurrent, marker } = operation(intent, 'send', current);
       const mailbox = await transport.mailbox(binding, { current: assertCurrent });
+      const attachments = await prepareAttachments(intent, assertCurrent);
+      return { mailbox, marker, attachments };
+    },
+    async dispatch(intent, beforeEffect, current, { mailbox, marker, attachments }) {
+      beforeEffect();
       await mailbox.send({ message: {
         subject: intent.draft.subject, body: { contentType: 'Text', content: intent.draft.body },
         toRecipients: [{ emailAddress: { address: intent.draft.recipient } }],
+        ...(attachments.length ? { attachments } : {}),
         internetMessageHeaders: [{ name: operationHeader, value: marker }]
       } });
       // The submission has succeeded. Follow-up reads only need the current
       // grant, since the send window or Topic revision can now have changed.
-      return this.reconcile(intent, current);
+      return reconcile(intent, current);
     },
-    async reconcile(intent, current) {
-      const { binding, assertCurrent, marker } = operation(intent, 'reconcile', current);
-      const mailbox = await transport.mailbox(binding, { current: assertCurrent });
-      const result = await readSent(mailbox, intent, marker);
-      assertCurrent();
-      return result;
-    }
+    reconcile
   };
 }

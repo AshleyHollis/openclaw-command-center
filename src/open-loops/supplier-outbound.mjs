@@ -136,11 +136,12 @@ export function createSupplierOutbound({ metadata, provider, clock = () => new D
     async send(operation, authority) {
       const { intent, current } = identify(operation, authority);
       if (intent.draft.appointment && typeof provider.callAppointment !== 'function') fail('outbound-provider-unavailable', 'This provider has no appointment calling capability.');
+      const recorded = metadata.readSupplierOutbound(intent, current, { allowMissing: true });
+      if (recorded) return recorded;
       if (intent.draft.quote) {
-        const recorded = metadata.readSupplierOutbound(intent, current, { allowMissing: true });
-        if (recorded) return recorded;
         await assertQuoteCurrent(intent, provider, current);
       }
+      const prepared = provider.prepare ? await provider.prepare(intent, current) : undefined;
       const clockTime = instant(clock(), 'Current time');
       const claim = metadata.claimSupplierOutbound(intent, clockTime, current);
       if (!claim.dispatch) return claim.result;
@@ -157,7 +158,7 @@ export function createSupplierOutbound({ metadata, provider, clock = () => new D
             return slot;
           }
         });
-        return provider.dispatch(intent, beforeEffect, current);
+        return provider.dispatch(intent, beforeEffect, current, prepared);
       });
     },
     async reconcile(operation, authority) {

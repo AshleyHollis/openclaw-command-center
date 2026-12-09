@@ -159,7 +159,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     if (!operatorId) throw new SourceServiceError('unauthenticated', `Authenticated operator identity is required for ${action}.`);
     return operatorId;
   };
-  const outbound = supplierProvider ?? createGraphSupplierProvider({ getBindings: () => api.pluginConfig?.outlookMailboxes, transport: graphOutboundTransport });
+  const outbound = supplierProvider ?? createGraphSupplierProvider({
+    getBindings: () => api.pluginConfig?.outlookMailboxes, transport: graphOutboundTransport,
+    readAttachment: (topicId, attachment, maxBytes) => sourceService.readOutboundAttachment({
+      topicId, referenceId: attachment.referenceId, revision: attachment.revision, maxBytes
+    })
+  });
   const providerReady = typeof outbound?.authorize === 'function' && typeof outbound?.dispatch === 'function' && typeof outbound?.reconcile === 'function';
   const canUseSupplierProvider = (approval, action = 'send') => providerReady &&
     (!approval?.draft.quote || typeof outbound.readQuote === 'function') &&

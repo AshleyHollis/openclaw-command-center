@@ -55,6 +55,8 @@ jobs:
               node --test test/plugin-artifact.test.mjs test/note-folder-identity-migration.test.mjs \
                 test/historical-backfill-operator.test.mjs test/historical-backfill.test.mjs \
                 test/historical-backfill-store.test.mjs test/reconcile-cli.test.mjs
+              node --test test/graph-supplier-provider.test.mjs test/supplier-outbound.test.mjs
+              node --test --test-name-pattern="selected-source plugin route composes the descriptor-backed document owner" test/plugin-integration.test.mjs
               node scripts/package-candidate.mjs --output /output/artifact
             '
           # Container output is private to its UID until the child has exited.

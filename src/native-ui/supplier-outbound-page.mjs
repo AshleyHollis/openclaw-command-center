@@ -181,7 +181,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       if (readable()) accept(response?.result ?? response);
     } catch (error) {
       if (readable()) {
-        onError?.();
+        onError?.(error);
         status.textContent = host.redact(error.message);
       }
     } finally { busy = false; if (!lifetime.aborted) sync(); }
@@ -207,25 +207,34 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
         if (result.review.feeCents !== undefined) status.textContent += ` Quoted fee ${money(result.review.feeCents)}.`;
       }
       status.focus();
-    }, () => { state = 'unknown'; });
+    }, error => {
+      if (error.code !== 'not-applied') state = 'unknown';
+    });
   }
 
-  function addAttachment() {
+  function addAttachment(selection) {
     const group = node('fieldset');
     group.append(node('legend', 'Attachment'));
     const name = field('Attachment name');
     const reference = field('Attachment reference');
     const revision = field('Attachment revision');
     const row = { name: name.input, reference: reference.input, revision: revision.input };
+    if (selection?.sourceReference) {
+      row.name.value = selection.path.split('/').at(-1);
+      row.reference.value = selection.sourceReference.referenceId;
+      row.revision.value = selection.revision;
+    }
     entryFields.push(row);
     group.append(name.wrapper, reference.wrapper, revision.wrapper, button('Remove attachment', () => {
       entryFields.splice(entryFields.indexOf(row), 1);
       group.remove();
       add.disabled = entryFields.length >= 8;
+      syncTopicFiles();
       add.focus();
     }));
     attachments.append(group);
     add.disabled = entryFields.length >= 8;
+    syncTopicFiles();
     name.input.focus();
   }
 
@@ -238,6 +247,47 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   });
   preview.append(summary, approve, reconcile, revise);
   const add = button('Add attachment', addAttachment);
+  const filePicker = node('details');
+  const topicFiles = node('select');
+  const fileStatus = node('p');
+  fileStatus.setAttribute('role', 'status');
+  let fileRows = [];
+  let fileCursor;
+  let nextFileOffset = null;
+  const filePage = button('Load Topic files', () => loadTopicFiles(0));
+  const moreFiles = button('Next file page', () => loadTopicFiles(nextFileOffset));
+  const selectFile = button('Add selected Topic file', () => {
+    if (topicFiles.value === '' || entryFields.length >= 8) return;
+    const file = fileRows[Number(topicFiles.value)];
+    if (entryFields.some(row => row.reference.value === file.sourceReference.referenceId)) {
+      fileStatus.textContent = 'This Topic file is already selected.';
+      return;
+    }
+    fileStatus.textContent = '';
+    addAttachment(file);
+  });
+  function syncTopicFiles() {
+    moreFiles.disabled = nextFileOffset === null;
+    selectFile.disabled = topicFiles.value === '' || !fileRows.length || entryFields.length >= 8;
+  }
+  function loadTopicFiles(offset) {
+    if (!readable() || !Number.isSafeInteger(offset)) return;
+    void run('command-center.v1.notes.browse', { topicId: props.topicId, includeDocuments: true, offset, limit: 50,
+      ...(offset ? { cursor: fileCursor } : {}) }, result => {
+      fileRows = result.notes.filter(file => typeof file.sourceReference?.referenceId === 'string' && /^sha256:[a-f0-9]{64}$/u.test(file.revision));
+      fileCursor = result.cursor;
+      nextFileOffset = result.hasMore ? result.nextOffset : null;
+      const prompt = node('option', 'Choose a Topic file'); prompt.value = '';
+      topicFiles.replaceChildren(prompt, ...fileRows.map((file, index) => {
+        const item = node('option', file.path); item.value = String(index); return item;
+      }));
+      fileStatus.textContent = fileRows.length ? '' : 'No verified Topic file is available on this page.';
+      syncTopicFiles();
+    });
+  }
+  filePicker.append(node('summary', 'Choose Topic files'), filePage, label('Verified Topic file', topicFiles), selectFile, moreFiles, fileStatus);
+  listen(topicFiles, 'change', syncTopicFiles);
+  syncTopicFiles();
   const review = node('button', 'Review exact request');
   review.type = 'submit';
   listen(form, 'submit', event => {
@@ -257,15 +307,12 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       providerAvailable = result.providerAvailable;
       renderApproval(result.approval);
       state = 'reviewed';
-      status.textContent = providerAvailable ? 'Review the exact request before approving it.'
-        : result.approval.draft.provider === 'microsoft-graph' && result.approval.draft.attachments.length
-          ? 'This Outlook sender supports text-only requests. Return to the draft to change the attachments.'
-          : 'This exact request has no authorized supplier provider.';
+      status.textContent = providerAvailable ? 'Review the exact request before approving it.' : 'This exact request has no authorized supplier provider.';
       queueMicrotask(() => { if (readable()) (approve.disabled ? revise : approve).focus(); });
     });
   });
   form.append(label('Request type', kind), provider.wrapper, account.wrapper, accountChoices, recipient.wrapper, subject.wrapper, label('Message body', body),
-    after.wrapper, before.wrapper, followUp.wrapper, quote, appointment, attachments, add, review);
+    after.wrapper, before.wrapper, followUp.wrapper, quote, appointment, attachments, filePicker, add, review);
   const page = node('section');
   page.className = 'cc-cooking cc-outbound';
   const stylesheet = node('link');
@@ -282,6 +329,12 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       entryFields.length = 0;
       attachments.replaceChildren();
       add.disabled = false;
+      fileRows = [];
+      nextFileOffset = null;
+      fileCursor = undefined;
+      topicFiles.replaceChildren();
+      fileStatus.textContent = '';
+      syncTopicFiles();
       renderApproval(null);
       state = 'editing';
       booked = false;

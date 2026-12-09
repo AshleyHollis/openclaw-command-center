@@ -273,6 +273,21 @@ export class AuthoritativeSourceService {
       sourceReference: note.sourceReference
     };
   }
+  async readOutboundAttachment({ topicId, referenceId, revision, maxBytes }) {
+    const reference = this.getTopicSourceReference({ topicId, referenceId });
+    const folders = this.listTopicSourceReferences(topicId).filter(source => source.sourceSystem === 'obsidian' && source.sourceKind === 'note_folder');
+    if (folders.length !== 1 || reference.sourceSystem !== 'obsidian' || !['note', 'document'].includes(reference.sourceKind) ||
+        reference.observedRevision !== revision) {
+      throw sourceError('conflict', 'The reviewed attachment is unavailable or has changed.');
+    }
+    const root = effectiveSourceLocator(this.metadata, folders[0]);
+    const location = effectiveSourceLocator(this.metadata, reference);
+    const prefix = `${String(root).replace(/\/+$/u, '')}/`;
+    if (!root || !location?.startsWith(prefix)) throw sourceError('source-recovery', 'The attachment moved outside its Topic folder.');
+    const note = await this.notesRead({ schemaVersion: 1, topicId, referenceId, path: location.slice(prefix.length),
+      sourceKind: reference.sourceKind, observedRevision: revision, observe: false, returnBytes: true, maxBytes });
+    return note.bytes;
+  }
   async guardedNoteMutation(input, operationKind, method, { reconcileOnly = false, recoveryChecked = false } = {}) {
     const service = this.requireTopicService(input, { write: !reconcileOnly, requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');

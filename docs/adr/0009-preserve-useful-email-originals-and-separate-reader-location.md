@@ -85,3 +85,12 @@ An incoming reply can link to the same Waiting item when Outlook provides the
 exact `In-Reply-To` identity and the sender matches the original recipient.
 The Topic, operator and mailbox grant must match the sent receipt. The operator
 can review that relationship before recording the reply.
+
+Supplier Requests can include files selected from the current Topic's active
+Note folder. Review records the attachment name, exact Source Reference and
+SHA-256 revision. The source owner reads and verifies the approved bytes from
+that folder before the delivery owner claims the operation. The combined raw
+file limit is 2 MiB. Missing, changed or oversized files stop the send before
+submission. Verified Sent Items evidence includes matching names and byte
+revisions for every file. The journal keeps identities and revisions. File
+bytes stay in memory during submission and verification.

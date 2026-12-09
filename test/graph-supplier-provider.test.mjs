@@ -10,6 +10,7 @@ import { createGraphSupplierProvider, outlookMailboxGrantRevision } from '../src
 import { createSupplierOutbound, reviewSupplierOutbound } from '../src/open-loops/supplier-outbound.mjs';
 import { createTopicMailbox } from '../src/open-loops/topic-mailbox.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { revisionForBytes } from '../src/sources/reference.mjs';
 
 const principalId = 'fictional-operator';
 const topicId = 'fictional-supplier-topic';
@@ -24,12 +25,13 @@ const initial = { topicId, expectedTopicRevision: 0, kind: 'supplier-email', pro
   recipient: 'supplier@example.test', subject: 'Fictional pump quote request', body: 'Please quote the fictional replacement pump.',
   sendAfter, sendBefore, reviewAt, attachments: [] };
 
-function fixture() {
+function fixture(readAttachment) {
   let sentItem;
   let visible = [];
   let dispatches = 0;
   let grants = [grant];
   let checkAccount = () => {};
+  let sentBytes;
   const inbox = { id: 'FictionalReply', changeKey: 'ReplyV1', parentFolderId: 'InboxFixture',
     receivedDateTime: '2026-10-06T05:00:00Z', lastModifiedDateTime: '2026-10-06T05:10:00Z', subject: 'Update on the pump quote',
     from: { emailAddress: { address: initial.recipient } }, body: { contentType: 'text', content: 'We are preparing your quote.' },
@@ -48,20 +50,28 @@ function fixture() {
       assert.equal(message.internetMessageHeaders.length, 1);
       assert.equal(message.internetMessageHeaders[0].name, 'x-command-center-delivery');
       sentItem = { id: 'FictionalSent', changeKey: 'FixtureV1', internetMessageId: internetId, sentDateTime: acceptedAt,
-        ...message, isDraft: false, hasAttachments: false, ccRecipients: [], bccRecipients: [] };
+        ...message, isDraft: false, hasAttachments: Boolean(message.attachments?.length), ccRecipients: [], bccRecipients: [] };
+      sentBytes = message.attachments?.map(item => Buffer.from(item.contentBytes, 'base64')) ?? [];
       throw new Error('Fictional provider accepted the send before the response was lost.');
     }
     assert.equal(request.method, 'GET');
     if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalReply') return Response.json(inbox);
     if (url.pathname === '/v1.0/me/mailFolders/sentitems/messages/FictionalSent') return Response.json(visible[0]);
+    if (url.pathname.endsWith('/FictionalSent/attachments')) return Response.json({ value: (visible[0]?.attachments ?? []).map((item, index) =>
+      ({ '@odata.type': item['@odata.type'], id: `Attachment${index}`, name: item.name, isInline: false })) });
+    if (url.pathname.endsWith('/$value')) {
+      const [id] = url.pathname.split('/').slice(-2);
+      return new Response(sentBytes[Number(id.slice('Attachment'.length))]);
+    }
     assert.equal(url.pathname, '/v1.0/me/mailFolders/sentitems/messages');
     assert.match(url.searchParams.get('$filter'), /sentDateTime ge/);
     assert.ok(url.searchParams.get('$filter').includes(initial.subject));
     return Response.json({ value: visible });
   } };
-  const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options) });
+  const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options), readAttachment });
   return { provider, reader: createGraphMailboxReader(options), grantReader: () => grants,
     dispatches: () => dispatches, chooseSent: choose => { visible = choose(sentItem); },
+    setSentBytes: value => { sentBytes = value; },
     setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; } };
 }
 
@@ -72,7 +82,7 @@ function operation(fixture, draft = initial) {
 
 async function database(fn) {
   const dir = await mkdtemp(path.join(tmpdir(), 'life-graph-send-'));
-  const open = () => openCommandCenterMetadataService({ stateDir: dir });
+  const open = () => openCommandCenterMetadataService({ stateDir: dir, capabilities: { notes: true } });
   let metadata = open();
   try {
     metadata.createTopic({ topicId, name: 'Fictional supplier', paraCategory: 'project', lifecycle: 'active' });
@@ -131,7 +141,43 @@ test('denies a reassigned Outlook account and a send grant revoked during delega
   await assert.rejects(workflow.send(input, authority), { code: 'outbound-authority-revoked' });
   graph.setGrants([grant]);
   graph.checkAccount(() => graph.setGrants([{ ...grant, allowSend: false }]));
-  assert.equal((await workflow.send(input, authority)).status, 'unknown');
+  await assert.rejects(workflow.send(input, authority), { code: 'outbound-authority-revoked' });
   assert.equal(graph.dispatches(), 0);
   assert.deepEqual(store().listOpenLoops(), []);
+}));
+
+test('rejects a changed attachment before submission and recovers only a byte-matching sent copy', () => database(async (store, reopen) => {
+  const original = Buffer.from([0, 10, 255, 131, 0, 200]);
+  const revision = revisionForBytes(original);
+  const attachment = { referenceId: 'fictional-pump-file', name: 'Example pump manual.pdf', revision };
+  store().createSourceReference({ version: 1, referenceId: attachment.referenceId, topicId, sourceKind: 'document',
+    sourceSystem: 'obsidian', externalSourceId: 'fictional-pump-source', observedRevision: revision });
+  let currentBytes = Buffer.from('Fictional changed file.');
+  const graph = fixture(async (topic, item, sizeLimit) => {
+    assert.equal(topic, topicId);
+    assert.deepEqual(item, attachment);
+    assert.equal(sizeLimit, 2 * 1024 * 1024);
+    return currentBytes;
+  });
+  const workflow = () => createSupplierOutbound({ metadata: store(), provider: graph.provider, clock: () => acceptedAt });
+  const authority = action => ({ principalId, isCurrent: intent => graph.provider.authorize(intent, action) });
+  const { input, approved } = operation(graph, { ...initial, attachments: [attachment] });
+  await assert.rejects(workflow().send(input, authority('send')), { code: 'not-applied' });
+  assert.equal(graph.dispatches(), 0);
+  assert.equal(store().getOperation(approved.operationId), null);
+
+  currentBytes = original;
+  assert.equal((await workflow().send(input, authority('send'))).status, 'unknown');
+  graph.chooseSent(item => {
+    assert.deepEqual(Buffer.from(item.attachments[0].contentBytes, 'base64'), original);
+    assert.equal(item.attachments[0].name, attachment.name);
+    return [item];
+  });
+  assert.doesNotMatch(JSON.stringify(store().getOperation(approved.operationId)), new RegExp(original.toString('base64')));
+  reopen();
+  graph.setSentBytes([Buffer.from('Wrong bytes with the same name')]);
+  assert.equal((await workflow().reconcile(input, authority('reconcile'))).status, 'unknown');
+  graph.setSentBytes([original]);
+  assert.equal((await workflow().reconcile(input, authority('reconcile'))).status, 'applied');
+  assert.equal(graph.dispatches(), 1);
 }));

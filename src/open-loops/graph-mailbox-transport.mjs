@@ -21,7 +21,7 @@ async function readAccessToken(filename) {
   } finally { await file.close(); }
 }
 
-async function boundedJson(response) {
+async function boundedBody(response, limit) {
   if (!response.body) return unavailableGraphMailbox();
   const reader = response.body.getReader();
   const buffers = [];
@@ -31,24 +31,24 @@ async function boundedJson(response) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > 512 * 1024) {
+      if (size > limit) {
         await reader.cancel();
         return unavailableGraphMailbox();
       }
       buffers.push(value);
     }
-    return JSON.parse(Buffer.concat(buffers).toString('utf8'));
+    return Buffer.concat(buffers, size);
   } finally { reader.releaseLock(); }
 }
 
 export function createGraphMailboxTransport({ fetchGraph = globalThis.fetch, loadAccessToken = readAccessToken } = {}) {
-  async function request(url, credential, signal, body) {
+  async function request(url, credential, signal, { body, byteLimit } = {}) {
     if (url.origin !== 'https://graph.microsoft.com' || !url.pathname.startsWith('/v1.0/')) return unavailableGraphMailbox();
     try {
       const response = await fetchGraph(url, {
         method: body ? 'POST' : 'GET', redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)].filter(Boolean)),
-        headers: { authorization: `Bearer ${credential}`, accept: 'application/json',
+        headers: { authorization: `Bearer ${credential}`, accept: byteLimit === undefined ? 'application/json' : '*/*',
           prefer: 'IdType="ImmutableId", outlook.body-content-type="text"', ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {})
       });
@@ -58,7 +58,9 @@ export function createGraphMailboxTransport({ fetchGraph = globalThis.fetch, loa
       }
       if (response.status === 404) return null;
       if (!response.ok) return unavailableGraphMailbox();
-      return await boundedJson(response);
+      if (byteLimit !== undefined) return await boundedBody(response, byteLimit);
+      const data = await boundedBody(response, 512 * 1024);
+      return JSON.parse(data.toString('utf8'));
     } catch {
       signal?.throwIfAborted();
       return unavailableGraphMailbox();
@@ -79,7 +81,8 @@ export function createGraphMailboxTransport({ fetchGraph = globalThis.fetch, loa
       }
       return {
         get(url) { current(); return request(url, credential, signal); },
-        send(body) { current(); return request(new URL('me/sendMail', mailboxGraphRoot), credential, signal, JSON.stringify(body)); }
+        getBytes(url, byteLimit) { current(); return request(url, credential, signal, { byteLimit }); },
+        send(body) { current(); return request(new URL('me/sendMail', mailboxGraphRoot), credential, signal, { body: JSON.stringify(body) }); }
       };
     }
   };

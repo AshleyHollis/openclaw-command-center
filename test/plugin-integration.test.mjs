@@ -195,6 +195,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           response.end(JSON.stringify(result ? { ok: true, result } : { ok: false, error: 'Fictional attachment is unavailable.' }));
           return;
         }
+        if (method === 'command-center.v1.notes.browse' && params.topicId === topicId) {
+          assert.equal(params.includeDocuments, true);
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify({ result: { notes: [
+            { path: 'Manuals/Fictional pump.pdf', revision: `sha256:${'a'.repeat(64)}`, sourceReference: { referenceId: 'fictional-source-pump' } },
+            { path: 'Unverified.pdf', revision: 'unverified', sourceReference: { referenceId: 'fictional-unverified' } }
+          ], hasMore: false } }));
+          return;
+        }
         const result = await host.authenticatedGatewayRequest(method, params);
         if (method === 'command-center.v1.finance-plan.save' && planSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
@@ -245,6 +254,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     page.setDefaultTimeout(12000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor();
+    await page.getByText('Choose Topic files', { exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Load Topic files' }).click();
+    await page.getByLabel('Verified Topic file').selectOption({ label: 'Manuals/Fictional pump.pdf' });
+    assert.equal(await page.getByRole('option', { name: 'Unverified.pdf', exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Add selected Topic file' }).click();
+    assert.equal(await page.getByLabel('Attachment name').inputValue(), 'Fictional pump.pdf');
+    assert.equal(await page.getByLabel('Attachment reference').inputValue(), 'fictional-source-pump');
+    assert.equal(await page.getByLabel('Attachment revision').inputValue(), `sha256:${'a'.repeat(64)}`);
+    await page.getByRole('button', { name: 'Remove attachment' }).click();
     await page.getByText('Incoming email', { exact: true }).press('Enter');
     await page.getByLabel('Mailbox', { exact: true }).selectOption(outlookGrant.id, { timeout: 5000 }).catch(async error => {
       throw new Error(`Mailbox scope did not load. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
@@ -1189,6 +1207,11 @@ test('selected-source plugin route composes the descriptor-backed document owner
     const documentText = 'Invoice: INV-REAL-OWNER-1\nPayee: Fictional Tiler\nPurpose: laundry floor preparation\nAmount due: AUD 910.00\nDue: 2026-10-08T03:00:00.000Z';
     const created = await service.sourceService.notesCreate({ schemaVersion: 1, topicId: 'topic-real-selected-document', path: 'fictional-invoice.txt', content: Buffer.from(documentText, 'utf8'), sourceKind: 'document', logicalOperationId: randomUUID() });
     const reference = created.value.note.sourceReference;
+    const attachment = { topicId: 'topic-real-selected-document', referenceId: reference.referenceId, revision: reference.observedRevision };
+    const expectedBytes = Buffer.from(documentText, 'utf8');
+    assert.deepEqual(await service.sourceService.readOutboundAttachment({ ...attachment, maxBytes: expectedBytes.length }), expectedBytes);
+    await assert.rejects(service.sourceService.readOutboundAttachment({ ...attachment, maxBytes: expectedBytes.length - 1 }));
+    await assert.rejects(service.sourceService.readOutboundAttachment({ ...attachment, revision: `sha256:${'0'.repeat(64)}`, maxBytes: 1024 }));
     const input = { schemaVersion: 1, logicalOperationId: randomUUID(), authenticatedOperatorId: 'fictional-operator', authorization: { sourceSystem: reference.sourceSystem, sourceKind: 'document', resourceId: reference.referenceId }, baselineThrough: '2026-09-01T00:00:00.000Z', selections: [{ topicId: 'topic-real-selected-document', path: 'fictional-invoice.txt', occurredAt: '2026-09-20T00:00:00.000Z', observedAt: '2026-09-20T00:01:00.000Z' }] };
     const ingested = await service.openLoopsIngestSelected(input);
     assert.equal(ingested.results[0].loop.amount, 91000); assert.equal(gateway.jobs.size, 1);
@@ -1196,6 +1219,7 @@ test('selected-source plugin route composes the descriptor-backed document owner
     const restartedHost = fakePublishedApi(stateDir, { gateway, fileAccess }); plugin.register(restartedHost.api); service = restartedHost.services[0]; await service.start();
     assert.equal(service.openLoopsGet({ loopId }).loop.amount, 91000);
     await rm(path.join(vault, 'fictional-invoice.txt'));
+    await assert.rejects(service.sourceService.readOutboundAttachment({ ...attachment, maxBytes: 1024 }));
     const unavailable = await service.openLoopsIngestSelected({ ...input, logicalOperationId: randomUUID(), selections: [{ ...input.selections[0], observedAt: '2026-09-21T00:01:00.000Z' }] });
     assert.equal(unavailable.freshness.status, 'unavailable'); assert.equal(service.openLoopsGet({ loopId }).loop.state, 'confirmed'); assert.equal(gateway.jobs.size, 1);
   } finally {
