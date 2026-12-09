@@ -12,7 +12,7 @@ function comparablePeriod(month, offset, day) {
   return { from: dateStamp(start), through: dateStamp(end) };
 }
 
-function coversWindow(intervals, { from, through }) {
+export function coversFinanceWindow(intervals, { from, through }) {
   let next = from;
   for (const interval of intervals) {
     if (interval.from > next) return false;
@@ -41,7 +41,7 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     }
     intervals.set(accountId, [...coverage].sort((a, b) => a.from.localeCompare(b.from)));
   }
-  const allCovered = periods.map(period => intervals.size > 0 && [...intervals.values()].every(coverage => coversWindow(coverage, period)));
+  const allCovered = periods.map(period => intervals.size > 0 && [...intervals.values()].every(coverage => coversFinanceWindow(coverage, period)));
   if (!allCovered.every(Boolean)) return { status: 'partial', periods: periods.map((period, i) => ({ ...period, covered: allCovered[i] })), categories: [] };
 
   const seen = new Map();
@@ -52,7 +52,7 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     parseDate(row.date);
     if (!row.id || !Number.isSafeInteger(row.amountCents) || !['expense', 'refund', 'other', 'unclassified'].includes(row.kind)) throw new TypeError('Invalid transaction');
     const key = JSON.stringify([row.accountId, row.id]);
-    const signature = JSON.stringify([row.date, row.kind, row.amountCents, row.category ?? null, row.description]);
+    const signature = JSON.stringify([row.date, row.kind, row.amountCents, row.category ?? null, row.description, row.recurringPayee ?? null]);
     if (seen.has(key)) {
       if (seen.get(key) !== signature) return { status: 'conflict', periods, categories: [] };
       continue;

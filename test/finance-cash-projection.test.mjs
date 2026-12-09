@@ -34,3 +34,18 @@ test('identifies funded and blocked goals and clamps calendar dates without shif
   assert.equal(funded.fundedOn, '2028-01-31');
   assert.ok(funded.timeline.every(entry => entry.goalCents === 100));
 });
+
+test('applies monthly and annual cancellations only on their first avoidable dates and preserves the expected plan', () => {
+  const expected = projectFinanceCash(assumptions);
+  const music = { date: '2026-11-08', cents: 7_500 };
+  const annual = { date: '2027-04-01', cents: 42_000, annual: true };
+  const withMusic = projectFinanceCash({ ...assumptions, cancellations: [music] });
+  const both = projectFinanceCash({ ...assumptions, cancellations: [music, annual] });
+  assert.equal(expected.fundedOn, '2027-08-20');
+  assert.equal(withMusic.fundedOn, '2027-07-20');
+  assert.equal(both.fundedOn, '2027-06-20');
+  assert.deepEqual(both.timeline[0], expected.timeline[0]);
+  assert.equal(both.timeline.find(point => point.date === '2026-11-08').goalCents, 187_500);
+  assert.equal(both.timeline.filter(point => point.date.endsWith('-04-01')).length, 5);
+  assert.equal(projectFinanceCash({ ...assumptions, cancellations: [{ ...annual, date: '2026-10-19' }] }).fundedOn, expected.fundedOn);
+});

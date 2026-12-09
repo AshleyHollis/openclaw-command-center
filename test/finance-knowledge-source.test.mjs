@@ -68,6 +68,28 @@ test('suggests recent fixed monthly charges and keeps their original evidence', 
   assert.deepEqual(inferFinanceRecurringCharges([...recurring, row('oct', '2026-10-09', 1800)], { through: '2026-10-20' }), []);
 });
 
+test('distinguishes annual timing, missing coverage, processor ambiguity and duplicate statement sources', () => {
+  const row = (date, description, accountId = 'bank') => ({ id: `${date}:${description}`, date, description, accountId, amountCents: -12_000, kind: 'expense' });
+  const annual = ['2025-10-08', '2026-10-09'].map(date => row(date, 'Example annual'));
+  const monthly = ['2026-08-05', '2026-09-06', '2026-10-05'];
+  const duplicates = ['bank', 'processor'].flatMap(account => monthly.map(date => row(date, 'Example duplicate', account)));
+  const processor = monthly.map(date => row(date, 'PAYPAL *123'));
+  const coverage = [{ from: '2025-10-01', through: '2026-10-20' }];
+  const accounts = ['bank', 'processor'].map(accountId => ({ accountId, coverage }));
+  const report = inferFinanceRecurringCharges([...annual, ...duplicates, ...processor], { accounts, through: '2026-10-20' });
+  assert.deepEqual(report.filter(item => !item.blocked).map(item => [item.name, item.annual, item.nextAvoidableOn, item.yearlyCents]),
+    [['Example annual', true, '2027-10-09', 12_000]]);
+  assert.equal(report.filter(item => item.name === 'Example duplicate' && item.blocked).length, 2);
+  assert.match(report.find(item => item.name === 'PAYPAL *123').blocked, /processor/);
+  assert.deepEqual(inferFinanceRecurringCharges(annual, { accounts: [{ accountId: 'bank', coverage: [{ from: '2026-07-01', through: '2026-10-20' }] }], through: '2026-10-20' }), []);
+  const renamed = monthly.map((date, index) => row(date, index ? 'Example new name' : 'Example old name'));
+  assert.deepEqual(inferFinanceRecurringCharges(renamed, { accounts, through: '2026-10-20' }), []);
+  const reviewed = renamed.map(entry => ({ ...entry, recurringPayee: 'Example service', sourceReference: entry.id }));
+  const [suggestion] = inferFinanceRecurringCharges(reviewed, { accounts, through: '2026-10-20' });
+  assert.equal(suggestion.name, 'Example service');
+  assert.deepEqual(suggestion.evidence.map(item => item.sourceReference), renamed.map(entry => entry.id));
+});
+
 test('parses ANZ posting dates and preserves distinct identical transactions and original row references', () => {
   const line = '09/10/2026,-12.34,"Café Example, North",,,,,';
   const rows = parseFinanceCsv(`${line}\r\n${line}\r\n10/10/2026,15.00,Example refund,,,,,`, locator);

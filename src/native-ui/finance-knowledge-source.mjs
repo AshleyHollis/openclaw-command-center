@@ -104,5 +104,5 @@ export function projectFinanceSpending({ month, through, sources }) {
     return { ...spending, status: 'conflict', categories: [], recurring: [] };
   }
   const usableCoverage = spending.status === 'ready' || spending.status === 'needs-classification';
-  return { ...spending, recurring: usableCoverage ? inferFinanceRecurringCharges(transactions, { through: spending.periods[0].through }) : [] };
+  return { ...spending, recurring: usableCoverage ? inferFinanceRecurringCharges(transactions, { through, accounts }) : [] };
 }

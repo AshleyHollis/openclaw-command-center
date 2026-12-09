@@ -2,7 +2,7 @@ import { parseFinanceDate } from './finance-csv.mjs';
 
 export const cashProjectionMonths = 60;
 
-function monthFrom(date, offset) {
+export function financeMonthFrom(date, offset) {
   const month = new Date(date.getTime());
   const day = month.getUTCDate();
   month.setUTCDate(1);
@@ -12,25 +12,35 @@ function monthFrom(date, offset) {
 }
 
 /** Project end-of-day available cash and transfers to a single savings goal in whole cents. */
-export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bills = [], purchase }) {
+export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bills = [], purchase, cancellations = [] }) {
   const start = parseFinanceDate(asOf);
-  const horizon = monthFrom(start, cashProjectionMonths);
-  const firstYear = monthFrom(start, 12);
+  const horizon = financeMonthFrom(start, cashProjectionMonths);
+  const firstYear = financeMonthFrom(start, 12);
   const changes = new Map();
   const onDate = date => {
-    if (!changes.has(date)) changes.set(date, { cash: 0, monthly: false });
+    if (!changes.has(date)) changes.set(date, { cash: 0, avoided: 0, monthly: false });
     return changes.get(date);
   };
   onDate(asOf);
-  for (let month = 1; month <= cashProjectionMonths; month += 1) onDate(monthFrom(start, month)).monthly = true;
+  for (let month = 1; month <= cashProjectionMonths; month += 1) onDate(financeMonthFrom(start, month)).monthly = true;
   for (const bill of purchase ? [...bills, purchase] : bills) {
     if (!bill.date) continue;
     const first = parseFinanceDate(bill.date);
     for (let occurrence = 0; ; occurrence += 1) {
-      const date = monthFrom(first, 12 * occurrence);
+      const date = financeMonthFrom(first, 12 * occurrence);
       if (date > horizon) break;
       if (date >= asOf) onDate(date).cash -= bill.cents;
       if (!bill.annual) break;
+    }
+  }
+  for (const cancellation of cancellations) {
+    if (!cancellation.date || cancellation.date < asOf) continue;
+    const first = parseFinanceDate(cancellation.date);
+    const frequency = cancellation.annual ? 12 : 1;
+    for (let offset = 0; offset <= cashProjectionMonths; offset += frequency) {
+      const date = financeMonthFrom(first, offset);
+      if (date > horizon) break;
+      onDate(date).avoided += cancellation.cents;
     }
   }
 
@@ -40,9 +50,10 @@ export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bi
   let low = { date: asOf, cashCents };
   const timeline = [];
   for (const [date, change] of [...changes].sort(([left], [right]) => left.localeCompare(right))) {
-    availableCents += change.cash + (change.monthly ? monthlyCashCents : 0);
-    if (change.monthly && goal && !fundedOn) {
-      const contribution = Math.min(Math.max(availableCents, 0), goal.monthlyCents, goal.targetCents - goalCents);
+    availableCents += change.cash + change.avoided + (change.monthly ? monthlyCashCents : 0);
+    if ((change.monthly || change.avoided) && goal && !fundedOn) {
+      const planned = (change.monthly ? goal.monthlyCents : 0) + change.avoided;
+      const contribution = Math.min(Math.max(availableCents, 0), planned, goal.targetCents - goalCents);
       availableCents -= contribution;
       goalCents += contribution;
       if (goalCents >= goal.targetCents) fundedOn = date;

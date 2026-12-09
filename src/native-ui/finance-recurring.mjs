@@ -1,12 +1,18 @@
+import { parseFinanceDate } from './finance-csv.mjs';
+import { financeMonthFrom } from './finance-cash-projection.mjs';
+import { coversFinanceWindow } from './finance-spending.mjs';
+
 const monthNumber = date => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
 const dayOfMonth = date => Number(date.slice(8));
+const processor = /^(?:paypal|stripe|square|apple\.com\/bill|google pay)(?:[\s*.-]*\d+)?$/iu;
 
 /** Suggest stable recurring charges without inferring what the merchant sold. */
-export function inferFinanceRecurringCharges(transactions, { through }) {
+export function inferFinanceRecurringCharges(transactions, { through, accounts }) {
   const groups = new Map();
+  const coverage = accounts && new Map(accounts.map(({ accountId, coverage }) => [accountId, [...coverage].sort((left, right) => left.from.localeCompare(right.from))]));
   for (const row of transactions) {
     if (row.kind !== 'expense' || row.date > through || !row.description) continue;
-    const merchant = row.description.trim().replace(/\s+/gu, ' ');
+    const merchant = (row.recurringPayee || row.description).trim().replace(/\s+/gu, ' ');
     if (!merchant) continue;
     const key = JSON.stringify([row.accountId, merchant.toLowerCase()]);
     if (!groups.has(key)) groups.set(key, new Map());
@@ -14,19 +20,38 @@ export function inferFinanceRecurringCharges(transactions, { through }) {
   }
 
   const result = [];
-  for (const charges of groups.values()) {
+  for (const [id, charges] of groups) {
     const ordered = [...charges.values()].sort((a, b) => a.date.localeCompare(b.date));
     const latest = ordered.at(-1);
-    const recent = ordered.slice(-3);
-    if (recent.length < 3 || !recent.every(row => Math.abs(row.amountCents) === Math.abs(latest.amountCents))) continue;
-    const daySpread = Math.max(...recent.map(row => dayOfMonth(row.date))) - Math.min(...recent.map(row => dayOfMonth(row.date)));
-    const consecutive = recent.every((row, index) => monthNumber(row.date) === monthNumber(latest.date) - (2 - index));
-    const coveredMonths = monthNumber(through) - monthNumber(latest.date);
-    const possibleMissedCharge = coveredMonths === 1 && dayOfMonth(through) > Math.max(...recent.map(row => dayOfMonth(row.date))) + 5;
-    if (daySpread > 5 || !consecutive || coveredMonths > 1 || possibleMissedCharge || latest.amountCents === 0) continue;
-
-    result.push({ name: latest.merchant, monthlyCents: Math.abs(latest.amountCents), lastSeen: latest.date,
-      evidence: recent.map(({ date, sourceReference }) => ({ date, sourceReference })) });
+    const cents = Math.abs(latest.amountCents);
+    if (!cents) continue;
+    for (const interval of [1, 12]) {
+      const count = interval === 1 ? 3 : 2;
+      const recent = ordered.slice(-count);
+      if (recent.length < count || recent.some(row => Math.abs(row.amountCents) !== cents)) continue;
+      const spread = Math.max(...recent.map(row => dayOfMonth(row.date))) - Math.min(...recent.map(row => dayOfMonth(row.date)));
+      const consecutive = recent.every((row, index) => monthNumber(row.date) === monthNumber(latest.date) - (count - 1 - index) * interval);
+      if (!consecutive || spread > 5 || (coverage && !coversFinanceWindow(coverage.get(latest.accountId) ?? [], { from: recent[0].date, through }))) continue;
+      const next = financeMonthFrom(parseFinanceDate(latest.date), interval);
+      const grace = parseFinanceDate(next);
+      grace.setUTCDate(grace.getUTCDate() + 5);
+      if (through > grace.toISOString().slice(0, 10)) continue;
+      const blocked = processor.test(latest.merchant) ? 'Identify the subscription behind this payment processor before previewing cancellation.' : undefined;
+      result.push({ id, name: latest.merchant, accountId: latest.accountId, cents, annual: interval === 12, yearlyCents: cents * (12 / interval),
+        monthlyCents: Math.round(cents / interval), nextAvoidableOn: next > through ? next : null, lastSeen: latest.date, blocked,
+        evidence: recent.map(({ date, sourceReference }) => ({ date, sourceReference })) });
+      break;
+    }
   }
-  return result.sort((a, b) => b.monthlyCents - a.monthlyCents || a.name.localeCompare(b.name));
+  const probableCopies = new Map();
+  for (const resultRow of result) {
+    const key = JSON.stringify([resultRow.name.toLowerCase(), resultRow.cents, resultRow.annual, resultRow.lastSeen]);
+    if (!probableCopies.has(key)) probableCopies.set(key, []);
+    probableCopies.get(key).push(resultRow);
+  }
+  for (const copies of probableCopies.values()) {
+    if (copies.length < 2) continue;
+    for (const copy of copies) copy.blocked = 'A matching charge appears in another account. Check whether the sources describe one payment.';
+  }
+  return result.sort((a, b) => Number(Boolean(a.blocked)) - Number(Boolean(b.blocked)) || b.yearlyCents - a.yearlyCents || a.name.localeCompare(b.name));
 }

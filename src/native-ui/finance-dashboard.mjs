@@ -2,28 +2,8 @@ const dollars = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'A
 export const formatFinanceMoney = cents => dollars.format(cents / 100);
 const money = formatFinanceMoney;
 
-export function savingsDuration({ targetCents, savedCents, monthlyCents }, changesCents = 0) {
-  const remaining = targetCents - savedCents;
-  const contribution = monthlyCents + changesCents;
-  if (remaining <= 0) return 0;
-  return contribution > 0 ? remaining / contribution : null;
-}
-
-function describeDuration(months) {
-  if (months === null) return 'No projected funding date';
-  if (months === 0) return 'Goal funded';
-  return `${new Intl.NumberFormat('en-AU', { maximumFractionDigits: 1 }).format(months)} months`;
-}
-
-function forecastDifference(expected, scenario) {
-  if (expected === null || scenario === null || scenario === expected) return '';
-  const days = Math.round(Math.abs(expected - scenario) * 30.436875);
-  if (days === 0) return 'Less than a day of difference';
-  return `About ${days} ${days === 1 ? 'day' : 'days'} ${scenario < expected ? 'sooner' : 'later'}`;
-}
-
 /** Mount a Finance view from an already authorized report. Scenario controls are local. */
-export function mountFinanceDashboard(container, report, { openSource, embedded = false }) {
+export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange, openProjection }) {
   const document = container.ownerDocument;
   const events = new AbortController();
   const listen = (node, type, callback) => node.addEventListener(type, callback, { signal: events.signal });
@@ -100,30 +80,49 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   else sourceList.append(element('p', 'No category comparison is available.'));
 
   const forecast = element('section');
-  const forecastHeading = element('h2', 'Savings forecast');
+  const forecastHeading = element('h2', 'Savings Review');
   const goal = element('p', report.goal ? `${report.goal.name} · ${money(report.goal.savedCents)} of ${money(report.goal.targetCents)} saved` : 'Enter a savings goal to estimate a funding date.');
-  const expected = report.goal ? savingsDuration(report.goal) : null;
-  const baseline = report.goal ? element('p', `Expected: ${describeDuration(expected)}`) : null;
   const scenario = element('p');
   scenario.setAttribute('role', 'status');
+  const showProjection = element('button', 'Show cash projection');
+  showProjection.type = 'button';
+  if (openProjection) listen(showProjection, 'click', openProjection);
   const opportunities = element('fieldset');
   opportunities.append(element('legend', 'Preview cancellations'));
   const controls = [];
   function updateScenario() {
-    const savings = controls.reduce((sum, { input, monthlyCents }) => sum + (input.checked ? monthlyCents : 0), 0);
-    if (!report.goal) { scenario.textContent = `${money(savings)} freed up per month`; return; }
-    const duration = savingsDuration(report.goal, savings);
-    const difference = forecastDifference(expected, duration);
-    scenario.textContent = [`What-if: ${describeDuration(duration)}`, difference, `${money(savings)} freed up per month`].filter(Boolean).join(' · ');
+    const selected = controls.filter(({ input }) => input.checked && !input.disabled).map(({ date, opportunity }) => ({
+      id: opportunity.id, name: opportunity.name, date: date.value > (opportunity.lastSeen ?? '') ? date.value : '',
+      cents: opportunity.cents, annual: opportunity.annual
+    }));
+    onCancellationChange(selected);
+    const yearly = selected.reduce((sum, item) => sum + item.cents * (item.annual ? 1 : 12), 0);
+    scenario.textContent = selected.length ? `${money(yearly)} estimated per year.` : '';
+    showProjection.hidden = !selected.length;
   }
   for (const opportunity of report.opportunities) {
     const label = element('label');
     const input = element('input');
     input.type = 'checkbox';
-    controls.push({ input, monthlyCents: opportunity.monthlyCents });
+    input.disabled = Boolean(opportunity.blocked);
+    const selected = cancellations.get(opportunity.id);
+    input.checked = Boolean(selected && !input.disabled);
+    const date = element('input');
+    date.type = 'date';
+    date.min = opportunity.lastSeen ?? '';
+    date.value = selected?.date ?? opportunity.nextAvoidableOn ?? '';
+    controls.push({ input, date, opportunity });
     listen(input, 'change', updateScenario);
-    label.append(input, element('span', opportunity.name), element('strong', `${money(opportunity.monthlyCents)} / month`));
+    const rate = opportunity.annual ? `${money(opportunity.cents)} / year` : `${money(opportunity.monthlyCents)} / month`;
+    label.append(input, element('span', opportunity.name), element('strong', rate));
     opportunities.append(label);
+    if (opportunity.blocked) opportunities.append(element('p', opportunity.blocked));
+    if (!opportunity.blocked) {
+      const first = element('label', `First avoidable charge for ${opportunity.name}`);
+      first.append(date);
+      listen(date, 'input', updateScenario);
+      opportunities.append(first);
+    }
     if (opportunity.lastSeen) {
       const note = element('p', `Possible recurring charge · last seen ${opportunity.lastSeen}`);
       opportunities.append(note);
@@ -144,9 +143,10 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
       }
     }
   }
+  if (!controls.length) opportunities.append(element('p', 'No recurring charges match the selected statement coverage and classifications.'));
   forecast.append(forecastHeading, goal);
-  if (baseline) forecast.append(baseline);
   forecast.append(opportunities, scenario);
+  if (openProjection) forecast.append(showProjection);
   updateScenario();
   grid.append(spending, forecast);
   if (!embedded) page.append(heading);

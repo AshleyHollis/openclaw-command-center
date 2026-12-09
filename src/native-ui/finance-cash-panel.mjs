@@ -1,7 +1,8 @@
 import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
+import { parseFinanceDate } from './finance-csv.mjs';
 
-export function mountFinanceCashPanel(doc, { readGoal, signal }) {
+export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal }) {
   const node = (tag, text) => {
     const element = doc.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -60,6 +61,7 @@ export function mountFinanceCashPanel(doc, { readGoal, signal }) {
 
   function describe(label, projection, upper, goal) {
     const row = node('section');
+    row.setAttribute('aria-label', label);
     const date = projection.fundedOn;
     const upperDate = upper.fundedOn;
     const funding = date ? (upperDate === date ? date : upperDate ? `${date} to ${upperDate}` : `${date} at the entered amount. No funding date at the upper estimate.`)
@@ -112,6 +114,20 @@ export function mountFinanceCashPanel(doc, { readGoal, signal }) {
           projectFinanceCash({ ...inputs, bills: upperBills, purchase: option }), goal));
       }
     }
+    const selected = readCancellations();
+    const dated = selected.filter(charge => charge.date && charge.date >= start && charge.date <= expected.horizon);
+    const previews = dated.map(charge => [`Cancel ${charge.name}`, [charge]]);
+    if (dated.length > 1) previews.push(['Cancel selected subscriptions', dated]);
+    for (const [label, cancellations] of previews) {
+      const projection = projectFinanceCash({ ...inputs, bills: expectedBills, cancellations });
+      const preview = describe(label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations }), goal);
+      if (expected.fundedOn && projection.fundedOn && projection.fundedOn < expected.fundedOn) {
+        const days = (parseFinanceDate(expected.fundedOn) - parseFinanceDate(projection.fundedOn)) / 86_400_000;
+        preview.append(node('p', `${days} ${days === 1 ? 'day' : 'days'} sooner than the expected plan`));
+      }
+      rows.push(preview);
+    }
+    if (dated.length < selected.length) rows.push(node('p', 'Enter a first avoidable charge within the projection for each selected subscription.'));
     if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
     if (later.input.value > expected.horizon) rows.push(node('p', `The later purchase falls after ${expected.horizon}.`));
     summary.replaceChildren(...rows);
@@ -139,10 +155,12 @@ export function mountFinanceCashPanel(doc, { readGoal, signal }) {
 
   const panel = node('section');
   panel.className = 'cc-finance-cash';
-  panel.append(node('h2', 'Cash projection'), node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions.'),
+  const heading = node('h2', 'Cash projection');
+  heading.tabIndex = -1;
+  panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
     asOf.label, available.label, monthly.label, entries, add, node('h3', 'Compare an optional purchase'), purchase.label, later.label, result);
   panel.addEventListener('input', render, { signal });
   add.addEventListener('click', addBill, { signal });
   render();
-  return { panel, render };
+  return { panel, render, focus: () => heading.focus() };
 }

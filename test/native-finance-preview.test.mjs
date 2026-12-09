@@ -5,7 +5,6 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { parseFinanceCsv } from '../src/native-ui/finance-csv.mjs';
 import { compareFinanceSpending } from '../src/native-ui/finance-spending.mjs';
-import { savingsDuration } from '../src/native-ui/finance-dashboard.mjs';
 
 const accountId = 'fictional-account';
 const transaction = (id, date, category, amountCents, kind = 'expense') => ({
@@ -27,7 +26,10 @@ const report = {
   coverage: 'Fictional exports cover 1–20 October.',
   goal: { name: 'Workshop upgrade', savedCents: 180_000, targetCents: 600_000, monthlyCents: 42_000 },
   spending: compareFinanceSpending(comparison),
-  opportunities: [{ name: 'Example Music', monthlyCents: 3_000 }, { name: 'Example Reading', monthlyCents: 1_200 }]
+  opportunities: [
+    { id: 'music', name: 'Example Music', cents: 3_000, monthlyCents: 3_000, nextAvoidableOn: '2026-11-08', lastSeen: '2026-10-08' },
+    { id: 'reading', name: 'Example Reading', cents: 14_400, annual: true, nextAvoidableOn: '2027-05-01', lastSeen: '2026-05-01' }
+  ]
 };
 
 test('monthly comparison requires equivalent coverage and keeps deduplication scoped to an account', () => {
@@ -51,6 +53,7 @@ test('monthly comparison requires equivalent coverage and keeps deduplication sc
   assert.deepEqual(incomplete.periods.map(period => period.covered), [false, true, true, true]);
   assert.deepEqual(incomplete.categories, []);
   assert.equal(compareFinanceSpending({ ...independent, transactions: [...independent.transactions, { ...repeated[0], amountCents: 5 }] }).status, 'conflict');
+  assert.equal(compareFinanceSpending({ ...independent, transactions: [...independent.transactions, { ...repeated[0], recurringPayee: 'Example corrected payee' }] }).status, 'conflict');
   const shortMonth = compareFinanceSpending({ month: '2026-03', through: '2026-03-31', accounts: [{ accountId, coverage: [{ from: '2025-12-01', through: '2026-03-31' }] }], transactions: [] });
   assert.deepEqual(shortMonth.periods.map(period => period.through), ['2026-03-28', '2026-02-28', '2026-01-28', '2025-12-28']);
 });
@@ -69,13 +72,6 @@ test('normalized CSV preserves exact cents, escaped evidence and unclassified ro
   assert.equal(result.categories[0].currentCents, 5304);
   assert.throws(() => parseFinanceCsv(csv.replace('4.25', '4.251'), 'fictional-export-r3'), /two decimal places/);
   assert.throws(() => parseFinanceCsv(csv + '\n"', 'fictional-export-r3'), /Unterminated/);
-});
-
-test('funding duration handles no contribution and funded goals', () => {
-  assert.equal(savingsDuration(report.goal), 10);
-  assert.equal(savingsDuration({ ...report.goal, monthlyCents: 0 }), null);
-  assert.equal(savingsDuration({ ...report.goal, savedCents: report.goal.targetCents, monthlyCents: 0 }), 0);
-  assert.ok(savingsDuration(report.goal, 3000) < 10);
 });
 
 test('Finance preview links evidence and compares independent scenarios at desktop and phone widths', async () => {
@@ -99,7 +95,9 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await page.evaluate(async fixture => {
       const { mountFinanceDashboard } = await import('/finance-dashboard.mjs');
       window.sources = [];
-      window.view = mountFinanceDashboard(document.querySelector('main'), fixture, { openSource: source => window.sources.push(source) });
+      window.view = mountFinanceDashboard(document.querySelector('main'), fixture, {
+        openSource: source => window.sources.push(source), onCancellationChange: selected => { window.cancellations = selected; }
+      });
     }, report);
     const household = page.getByRole('button', { name: /Household/ });
     assert.equal(await household.getAttribute('aria-pressed'), 'true');
@@ -110,10 +108,11 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2']);
     const music = page.getByRole('checkbox', { name: /Example Music/ });
     await music.press('Space');
-    assert.match(await page.getByRole('status').textContent(), /What-if: 9\.3 months/);
+    assert.match(await page.getByRole('status').textContent(), /\$360\.00 estimated per year/);
     await page.getByRole('checkbox', { name: /Example Reading/ }).check();
-    assert.match(await page.getByRole('status').textContent(), /What-if: 9\.1 months/);
-    assert.equal(await page.getByText('Expected: 10 months').count(), 1);
+    assert.match(await page.getByRole('status').textContent(), /\$504\.00 estimated per year/);
+    await page.getByLabel('First avoidable charge for Example Reading').fill('2027-06-01');
+    assert.deepEqual(await page.evaluate(() => window.cancellations.map(item => item.date)), ['2026-11-08', '2027-06-01']);
     if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT });
     await page.setViewportSize({ width: 320, height: 720 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);

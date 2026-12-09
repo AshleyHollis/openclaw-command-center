@@ -96,6 +96,7 @@ export function parseFinanceCsv(text, sourceReference) {
       id, accountId, kind,
       date, amountCents: amountInCents(get('amount')),
       description: get('description'), category: get('category') || undefined, direction: get('direction') || undefined,
+      recurringPayee: get('payee') || undefined,
       sourceReference: { export: sourceReference, record: index + 1 }
     };
   });

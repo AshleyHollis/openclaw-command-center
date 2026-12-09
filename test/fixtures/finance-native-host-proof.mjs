@@ -170,7 +170,10 @@ try {
   const exportBytes = Buffer.from([
     '16/10/2026,-124.00,Example Supply Co,,,,,',
     ...['07','08','09'].map(month => `14/${month}/2026,-83.00,Example Supply Co,,,,,`),
-    ...['07','08','09','10'].map(month => `08/${month}/2026,-30.00,Example Music,,,,,`),
+    ...['07','08'].map(month => `08/${month}/2026,-75.00,Example Music archive,,,,,`),
+    ...['09','10'].map(month => `08/${month}/2026,-75.00,Example Music,,,,,`),
+    '17/10/2025,-120.00,Example annual membership,,,,,',
+    '17/10/2026,-120.00,Example annual membership,,,,,',
     ...Array.from({ length: 1700 }, () => '14/10/2026,1.00,Example transfer,,,,,')
   ].join('\n'));
   const parts = [];
@@ -188,18 +191,21 @@ try {
   catch { throw new Error('Knowledge picker did not find the CSV: ' + (await page.locator('[data-finance-source-status]').textContent())); }
   await page.getByRole('button', { name: 'Read selected CSV' }).click();
   await page.getByLabel('ANZ account label').fill('fictional-account');
-  await page.getByLabel('Statement from', { exact: true }).fill('2026-07-01');
+  await page.getByLabel('Statement from', { exact: true }).fill('2025-10-01');
   await page.getByLabel('Statement through', { exact: true }).fill('2026-10-20');
   await page.getByRole('button', { name: 'Add statement' }).click();
-  await page.getByText('1708 unclassified transactions are excluded from this comparison.').waitFor();
+  await page.getByText('1709 unclassified transactions are excluded from this comparison.').waitFor();
   const group = page.getByLabel('Transaction group');
-  for (const [description, classification, category] of [
-    ['Example Supply Co', 'expense', 'Household'], ['Example Music', 'expense', 'Entertainment'], ['Example transfer', 'other', null]
+  for (const [description, classification, category, payee] of [
+    ['Example Supply Co', 'expense', 'Household'], ['Example Music', 'expense', 'Entertainment'],
+    ['Example Music archive', 'expense', 'Entertainment', 'Example Music'],
+    ['Example annual membership', 'expense', 'Memberships'], ['Example transfer', 'other', null]
   ]) {
     const direction = classification === 'expense' ? 'debit' : 'credit';
     await group.selectOption({ label: `${description} · fictional-account · ${direction}` });
     await page.getByLabel('Classification', { exact: true }).selectOption(classification);
     if (category) await page.getByLabel('Spending category').fill(category);
+    if (payee) await page.getByLabel('Recurring payee (optional)').fill(payee);
     await page.getByRole('button', { name: 'Apply classification' }).click();
   }
   await page.getByRole('button', { name: /Household.*41\.00/ }).waitFor();
@@ -209,7 +215,10 @@ try {
   await page.getByLabel('Expected monthly saving (AUD)').fill('420');
   await page.getByRole('checkbox', { name: /Example Music/ }).check();
   const status = await page.getByRole('status').allTextContents();
-  if (!status.some(line => line.includes('What-if: 9.3 months'))) throw new Error('Forecast did not update in installed Control UI');
+  if (!status.some(line => line.includes('$900.00 estimated per year'))) throw new Error('Savings Review did not update in installed Control UI');
+  await page.getByRole('checkbox', { name: /Example annual membership/ }).check();
+  await page.getByRole('button', { name: 'Show cash projection' }).click();
+  if (!(await page.getByRole('heading', { name: 'Cash projection', exact: true }).evaluate(node => node === document.activeElement))) throw new Error('Savings Review did not focus the cash projection');
   await page.getByLabel('Projection start', { exact: true }).fill('2026-10-20');
   await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1000');
   await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('500');
@@ -223,12 +232,17 @@ try {
   await bill.getByLabel('Due date').fill('2026-11-11');
   await page.getByLabel('Optional purchase (AUD)').fill('800');
   await page.getByLabel('Later purchase date').fill('2027-02-03');
-  await page.getByText('Lowest first-year cash $300.00 on 2026-11-11', { exact: true }).waitFor();
-  await page.getByText('Lowest first-year cash -$500.00 on 2026-11-11', { exact: true }).waitFor();
-  await page.getByText('Lowest first-year cash -$260.00 on 2027-02-03', { exact: true }).waitFor();
-  await page.getByText('Goal funding · 2027-08-20', { exact: true }).waitFor();
+  const projection = name => page.getByRole('region', { name, exact: true });
+  await projection('Expected plan').getByText('Lowest first-year cash $300.00 on 2026-11-11', { exact: true }).waitFor();
+  await projection('Buy now').getByText('Lowest first-year cash -$500.00 on 2026-11-11', { exact: true }).waitFor();
+  await projection('Buy later').getByText('Lowest first-year cash -$260.00 on 2027-02-03', { exact: true }).waitFor();
+  await projection('Cancel Example Music').getByText('Goal funding · 2027-07-20', { exact: true }).waitFor();
+  await projection('Cancel Example Music').getByText('31 days sooner than the expected plan').waitFor();
+  await page.getByRole('heading', { name: 'Cancel selected subscriptions' }).waitFor();
+  await projection('Expected plan').getByText('Goal funding · 2027-08-20', { exact: true }).waitFor();
   await page.getByText('Goal funding · 2027-09-20', { exact: true }).first().waitFor();
   await page.getByText('Goal funding · 2027-09-20 to 2027-10-20', { exact: true }).waitFor();
+  await page.getByRole('button', { name: /Household.*41\.00/ }).click();
   await page.getByRole('button', { name: 'Open source for Example Supply Co' }).click();
   const link = page.getByRole('link', { name: 'Open Knowledge source record for CSV row 1' });
   const source = new URL(await link.getAttribute('href'));
@@ -256,6 +270,7 @@ try {
   }
   await page.getByRole('button', { name: /^Remove statement fictional-transactions\.csv/ }).click();
   if (await page.getByRole('button', { name: /Household.*41\.00/ }).count()) throw new Error('Removed statement still contributes spending');
+  if (await page.getByRole('heading', { name: 'Cancel Example Music', exact: true }).count()) throw new Error('Removed statement still contributes cancellation savings');
   await page.getByText('Goal funding · 2027-08-20', { exact: true }).waitFor();
   await page.getByLabel('Knowledge record ID or link').evaluate(input => {
     if (input !== document.activeElement) throw new Error('Removing the last source lost focus');

@@ -63,6 +63,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   const signal = AbortSignal.any([context.signal, lifetime.signal]);
   const sources = [];
   const classifications = new Map();
+  const cancellations = new Map();
   let candidates = [];
   let statement;
   let view;
@@ -132,6 +133,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   kinds.setAttribute('aria-label', 'Classification');
   kindLabel.append(kinds);
   const category = field('text', 'Spending category');
+  const payee = field('text', 'Recurring payee (optional)');
   const reviewStatus = element('p');
   reviewStatus.setAttribute('role', 'status');
   const groupKey = row => JSON.stringify([row.accountId, row.description, row.direction ?? (row.amountCents < 0 ? 'debit' : 'credit')]);
@@ -147,7 +149,12 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     const saved = classifications.get(groups.value);
     kinds.value = saved?.kind ?? 'unclassified';
     category.input.value = saved?.category ?? '';
+    payee.input.value = saved?.recurringPayee ?? '';
+    updateClassificationControls();
+  }
+  function updateClassificationControls() {
     category.input.disabled = ['other', 'unclassified'].includes(kinds.value);
+    payee.input.disabled = kinds.value !== 'expense';
   }
   function refreshGroups() {
     const selected = groups.value;
@@ -165,15 +172,16 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   const classify = element('button', 'Apply classification');
   classify.type = 'button';
   listen(groups, 'change', updateClassificationFields);
-  listen(kinds, 'change', () => { category.input.disabled = ['other', 'unclassified'].includes(kinds.value); });
+  listen(kinds, 'change', updateClassificationControls);
   listen(classify, 'click', () => {
     if (kinds.value === 'unclassified') classifications.delete(groups.value);
-    else classifications.set(groups.value, { kind: kinds.value, category: category.input.disabled ? '' : category.input.value.trim() });
+    else classifications.set(groups.value, { kind: kinds.value, category: category.input.disabled ? '' : category.input.value.trim(),
+      recurringPayee: payee.input.disabled ? '' : payee.input.value.trim() });
     reviewStatus.textContent = 'Classification updated.';
     refreshGroups();
     render();
   });
-  review.append(element('legend', 'Review transactions'), groupLabel, kindLabel, category.label, classify, reviewStatus);
+  review.append(element('legend', 'Review transactions'), groupLabel, kindLabel, category.label, payee.label, classify, reviewStatus);
   const coverages = element('fieldset');
   coverages.hidden = true;
   const result = element('div');
@@ -193,7 +201,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     return name && amounts.every(Number.isSafeInteger) && amounts[0] > 0
       ? { name, targetCents: amounts[0], savedCents: amounts[1], monthlyCents: amounts[2] } : null;
   }
-  const cashPanel = mountFinanceCashPanel(doc, { readGoal, signal });
+  const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal });
 
   function clearReport() {
     view?.dispose();
@@ -203,10 +211,12 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   function discardSources() {
     sources.length = 0;
     classifications.clear();
+    cancellations.clear();
     reviewStatus.textContent = '';
     refreshGroups();
     imported.replaceChildren();
     clearReport();
+    cashPanel.render();
   }
   function renderSources() {
     imported.replaceChildren(...sources.map(source => {
@@ -235,9 +245,12 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     throw new Error('The Knowledge store changed. Select the source again.');
   }
   function render() {
-    cashPanel.render();
     clearReport();
-    if (!through.input.value || !sources.length) return;
+    if (!through.input.value || !sources.length) {
+      cancellations.clear();
+      cashPanel.render();
+      return;
+    }
     const cut = through.input.value;
     const reviewed = sources.map(source => ({ ...source, records: source.records.map(row => {
       const classification = row.kind === 'unclassified' && classifications.get(groupKey(row));
@@ -246,6 +259,13 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     const spending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
     view = mountFinanceDashboard(result, { coverage: `Statement comparison through ${cut}`, goal: readGoal(), spending, opportunities: spending.recurring }, {
       embedded: true,
+      cancellations,
+      openProjection: cashPanel.focus,
+      onCancellationChange(selected) {
+        cancellations.clear();
+        for (const entry of selected) cancellations.set(entry.id, entry);
+        cashPanel.render();
+      },
       openSource(reference) {
         const url = new URL(pageUrl);
         url.search = new URLSearchParams({ plugin: 'knowledge', id: 'overview', 'p.agent': knowledgeScope.agent, 'p.vault': knowledgeScope.vault, 'p.record': reference.export.id }).toString();
