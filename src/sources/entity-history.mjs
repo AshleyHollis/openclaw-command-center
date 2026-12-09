@@ -5,7 +5,7 @@ import { sourceError } from './errors.mjs';
 const maxBindings = 24;
 const maxPageSize = 12;
 const evidenceKinds = new Set(['message', 'quote', 'invoice', 'receipt']);
-const hiddenSourceErrors = new Set(['source-recovery', 'not-found', 'conflict', 'capability-unavailable', 'ENOENT', 'EACCES']);
+const hiddenSourceErrors = new Set(['source-recovery', 'not-found', 'conflict', 'capability-unavailable', 'ENOENT', 'EACCES', 'unsafe-path']);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 300;
 const closed = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
@@ -22,11 +22,26 @@ function identityKey(entity) {
 
 // Bindings come from the Source Service's trusted provider, never from the
 // caller. A native evidence hash alone cannot create or select a binding.
+function validOriginal(binding, entityKey) {
+  if (binding.sourceKind === 'session') {
+    return binding.kind === 'message' && binding.path === undefined && id(binding.sessionKey)
+      && binding.sessionKey.startsWith('agent:' + entityKey[1] + ':') && id(binding.sessionId) && id(binding.entryId);
+  }
+  return [undefined, 'note', 'document'].includes(binding.sourceKind) && id(binding.path)
+    && binding.sessionKey === undefined && binding.sessionId === undefined && binding.entryId === undefined;
+}
+
+function originalRequest(binding) {
+  const { topicId, referenceId, path, sourceKind, sessionKey, sessionId, entryId } = binding;
+  return { topicId, referenceId, observedRevision: 'sha256:' + binding.evidenceSha256,
+    ...(sourceKind ? { sourceKind } : {}), ...(sourceKind === 'session' ? { sessionKey, sessionId, entryId } : { path }) };
+}
+
 function admitBinding(binding, entityKey) {
   if (!binding || JSON.stringify(identityKey(binding.entity)) !== JSON.stringify(entityKey)
       || !id(binding.id) || !id(binding.recordId) || !sha(binding.recordHash)
       || !sha(binding.evidenceSha256) || !id(binding.topicId) || !id(binding.referenceId)
-      || !id(binding.path) || !evidenceKinds.has(binding.kind)
+      || !validOriginal(binding, entityKey) || !evidenceKinds.has(binding.kind)
       || !Number.isSafeInteger(binding.startLine) || !Number.isSafeInteger(binding.endLine)
       || binding.startLine < 1 || binding.endLine < binding.startLine
       || (binding.date !== null && (typeof binding.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(binding.date)
@@ -49,15 +64,17 @@ function hasExactEvidence(result, binding, entity) {
       item.sha256 === binding.evidenceSha256 && item.start_line === binding.startLine && item.end_line === binding.endLine);
 }
 
-export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, prepareOriginal, listRelatedWork }) {
-  if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'claimScope'])) throw historyError();
+export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, assertKnowledgeCurrent, prepareOriginal, listRelatedWork, retainCatalogVisibility = false }) {
+  if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'workId', 'claimScope'])) throw historyError();
   const entity = identityKey(input?.entity);
   const opening = input.originalId !== undefined;
+  const openingWork = input.workId !== undefined;
   const limit = input.limit ?? maxPageSize;
   const offset = input.cursor?.offset ?? 0;
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize
       || !Number.isInteger(offset) || offset < 0 || offset >= maxBindings
       || (input.cursor !== undefined && (!closed(input.cursor, ['snapshot', 'offset']) || !sha(input.cursor.snapshot) || offset < 1))
+      || (openingWork && (!id(input.workId) || opening || input.cursor !== undefined || input.limit !== undefined || input.claimScope !== undefined))
       || (opening && (!id(input.originalId) || input.cursor !== undefined || input.limit !== undefined || input.claimScope !== undefined))) {
     throw historyError();
   }
@@ -74,6 +91,17 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
   }
 
   const leases = [];
+  const close = () => { for (const { lease } of leases) lease.close(); };
+  const currentlyVisible = () => leases.filter(({ lease }) => {
+    try {
+      lease.assertCurrent();
+      return true;
+    } catch (error) {
+      if (!hiddenSourceErrors.has(error?.code)) throw error;
+      return false;
+    }
+  });
+  let retained = false;
   try {
     for (const binding of bindings) {
       if (opening && binding.id !== input.originalId) continue;
@@ -83,12 +111,10 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
       if (!hasExactEvidence(native, binding, entity)) continue;
       let lease;
       try {
-        lease = await prepareOriginal({
-          topicId: binding.topicId, referenceId: binding.referenceId, path: binding.path,
-          observedRevision: 'sha256:' + binding.evidenceSha256
-        });
-        const bytes = createHash('sha256').update(lease.note.text).digest('hex');
-        if (bytes === binding.evidenceSha256 && binding.endLine <= lease.note.text.split(/\r?\n/u).length) {
+        lease = await prepareOriginal(originalRequest(binding), assertCurrent);
+        const content = lease.note.bytes ?? lease.note.text;
+        const hash = createHash('sha256').update(content).digest('hex');
+        if (hash === binding.evidenceSha256 && (Buffer.isBuffer(content) || binding.endLine <= content.split(/\r?\n/u).length)) {
           leases.push({ binding, lease });
           lease = undefined;
         }
@@ -100,20 +126,31 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
       assertCurrent();
     }
 
-    const visible = leases.filter(({ lease }) => {
-      try {
-        lease.assertCurrent();
-        return true;
-      } catch (error) {
-        if (!hiddenSourceErrors.has(error?.code)) throw error;
-        return false;
+    const verifyOriginals = async () => {
+      for (const evidence of [...leases]) {
+        try { await evidence.lease.verify?.(); }
+        catch (error) {
+          if (!hiddenSourceErrors.has(error?.code)) throw error;
+          evidence.lease.close();
+          leases.splice(leases.indexOf(evidence), 1);
+        }
       }
-    });
+    };
+    if (retainCatalogVisibility) {
+      retained = true;
+      return { isVisible: () => currentlyVisible().length > 0, verifyOriginals, close };
+    }
+    await verifyOriginals();
+    await assertKnowledgeCurrent?.();
+    const visible = currentlyVisible();
     assertCurrent();
     if (opening) {
       const original = visible[0];
       if (!original) throw unavailable();
       const { startLine, endLine } = original.binding;
+      if (Buffer.isBuffer(original.lease.note.bytes)) {
+        return { schemaVersion: 1, document: originalRequest(original.binding) };
+      }
       const text = original.lease.note.text.split(/\r?\n/u).slice(startLine - 1, endLine).join('\n');
       if (Buffer.byteLength(text) > 256 * 1024) throw unavailable();
       return { schemaVersion: 1, text, startLine, endLine };
@@ -127,6 +164,11 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
     const rows = admitted.map(({ claim: _protectedClaim, ...row }) => row);
     const claims = input.claimScope === undefined ? undefined : projectAuthorizedEntityClaims(admitted, input.claimScope);
     const related = listRelatedWork?.(visible.map(({ binding }) => binding));
+    if (openingWork) {
+      const work = related?.find(item => item.loopId === input.workId);
+      if (!work) throw sourceError('not-found', 'The related work is unavailable.');
+      return { schemaVersion: 1, work };
+    }
     const snapshot = digest([entity, rows, claims, related]);
     if (input.cursor && input.cursor.snapshot !== snapshot) {
       throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
@@ -135,6 +177,6 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
     return { schemaVersion: 1, rows: rows.slice(offset, next), ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
       cursor: next < rows.length ? { snapshot, offset: next } : null };
   } finally {
-    for (const { lease } of leases) lease.close();
+    if (!retained) close();
   }
 }

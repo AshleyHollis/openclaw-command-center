@@ -12,7 +12,7 @@ const scope = { purpose: 'contracting', asOf: '2026-12-02' };
 
 test('projection preserves corrections, scoped preference, conflicts, effectiveness, and lineage', () => {
   const office = claim('office');
-  const copy = { ...office, id: 'office-copy', recordId: 'office-copy' };
+  const copy = { ...office, id: 'office-copy', recordId: 'office-copy', claim: { ...office.claim, derivedFromBindingId: office.id } };
   const personal = claim('personal', { slot: 'personal', value: '555-0101' });
   const corrected = claim('correction', { kind: 'correction', targetLineageId: 'office', value: '555-0102', purpose: 'contracting' });
   const preferred = claim('preferred', { kind: 'preference', targetLineageId: 'correction', purpose: 'contracting', value: undefined });
@@ -42,6 +42,9 @@ test('projection preserves corrections, scoped preference, conflicts, effectiven
 
   const otherPurpose = projectAuthorizedEntityClaims(data, { ...scope, purpose: 'personal' });
   assert.equal(value(otherPurpose, 'office').value, '555-0100');
+  assert.equal(value(otherPurpose, 'office').bindingId, office.id);
+  assert.equal(projectAuthorizedEntityClaims([copy], scope).current.length, 0);
+  assert.equal(projectAuthorizedEntityClaims([copy], scope).history[0].derivedFromBindingId, undefined);
   assert.equal(otherPurpose.current.filter(item => item.lineageId === 'office').length, 1);
   assert(!otherPurpose.history.some(item => item.lineageId === 'preferred' || item.lineageId === 'correction'));
   assert.throws(() => projectAuthorizedEntityClaims([office, { ...copy, claim: { ...copy.claim, value: '555-9999' } }], scope),

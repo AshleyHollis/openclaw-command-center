@@ -27,7 +27,7 @@ function parseCatalog(bytes) {
         || !Array.isArray(entry.relatedWork) || entry.relatedWork.length > 12
         || (entry.claimPurpose !== undefined && !text(entry.claimPurpose, 200))) throw unavailable();
     if (entry.bindings.some(binding => !closed(binding, ['id', 'topicId', 'referenceId', 'path', 'kind',
-      'date', 'label', 'recordId', 'recordHash', 'evidenceSha256', 'startLine', 'endLine', 'claim']))) throw unavailable();
+      'date', 'label', 'sourceKind', 'sessionKey', 'sessionId', 'entryId', 'recordId', 'recordHash', 'evidenceSha256', 'startLine', 'endLine', 'claim']))) throw unavailable();
     const bindingIds = new Set(entry.bindings.map(binding => binding.id));
     if (entry.relatedWork.some(work => !closed(work, ['bindingId', 'loopId', 'stableSubjectId'])
         || !bindingIds.has(work.bindingId) || !text(work.loopId) || !text(work.stableSubjectId))

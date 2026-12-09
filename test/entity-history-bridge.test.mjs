@@ -37,6 +37,8 @@ test('configured catalog and gateway reader recheck exact evidence and independe
   const client = { connId: 'fixture', connect: { role: 'operator', scopes: ['operator.read'] } };
   let authority = true;
   let revokeOnRecord = false;
+  let changeSnapshotOnRecord = false;
+  let version = 'version-1';
   const nativeCalls = [];
   registerEntityHistoryBridge({ registerGatewayMethod(method, handler, options) {
     assert.deepEqual(options, { scope: 'operator.read', gatewayMethodDispatchMethods: ['plugins.sessionAction'] });
@@ -45,9 +47,10 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     assert.equal(method, 'plugins.sessionAction');
     assert.equal(params.agentId, 'main');
     nativeCalls.push(params.actionId);
-    if (params.actionId === 'status') return { ok: true, result: { vault: 'vault' } };
+    if (params.actionId === 'status') return { ok: true, result: { vault: 'vault', agent: 'main', scope: 'private', store: 'ready', snapshot: version } };
     assert.equal(params.actionId, 'record');
     if (revokeOnRecord) authority = false;
+    if (changeSnapshotOnRecord) version = 'version-2';
     return { ok: true, result: { record: { id: 'claim', hash: binding.recordHash }, evidence: [{ sha256: digest(text), start_line: 1, end_line: 1 }] } };
   });
   const call = async (method, params) => {
@@ -65,8 +68,15 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     refs.get('work-a').state = 'resolved';
     assert.equal((await call('read', { entity })).result.relatedWork[0].state, 'resolved');
     assert.equal((await call('read', { entity, originalId: 'binding' })).result.text, text);
+    assert.equal((await call('read', { entity, workId: 'work-a' })).result.work.state, 'resolved');
+    assert.equal((await call('read', { entity, workId: 'work-b' })).code, 'not-found');
     assert.deepEqual(nativeCalls.slice(0, 3), ['status', 'record', 'status']);
     assert.equal((await call('read', { entity, topicId })).code, 'invalid-request');
+    changeSnapshotOnRecord = true;
+    assert.equal((await call('list')).code, 'conflict');
+    version = 'version-1';
+    assert.equal((await call('read', { entity })).code, 'conflict');
+    changeSnapshotOnRecord = false;
     revokeOnRecord = true;
     assert.equal((await call('read', { entity })).code, 'unauthenticated');
     assert.equal((await call('list')).code, 'unauthenticated');

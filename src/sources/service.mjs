@@ -1,4 +1,5 @@
 import { gzipSync } from 'node:zlib';
+import { prepareEntityHistoryOriginal } from './entity-originals.mjs';
 import { createEntityHistoryOwner } from './entity-history-owner.mjs';
 import { readBoundEntityHistory } from './entity-history.mjs';
 import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
@@ -77,7 +78,7 @@ export class AuthoritativeSourceService {
     this.attentionService = options.attentionService ?? null;
     this.defaults = options;
     this.entityHistory = createEntityHistoryOwner({ config: options.api?.pluginConfig?.entityHistorySource,
-      prepareOriginal: source => this.prepareNotesRecall(source), getOpenLoop: loopId => this.metadata.getOpenLoop?.(loopId) });
+      prepareOriginal: (source, assertCurrent) => prepareEntityHistoryOriginal(this, source, assertCurrent), getOpenLoop: loopId => this.metadata.getOpenLoop?.(loopId) });
     this.coordinator = options.coordinator ?? createMutationCoordinator({ metadata: this.metadata });
     this.topicServices = new Map();
     this.activity = options.activity ?? createActivityService({ metadata: this.metadata });

@@ -1,7 +1,9 @@
+import { readNativeDocument } from './note-read.mjs';
+
 const categories = { message: 'Message', quote: 'Quote', invoice: 'Invoice', receipt: 'Receipt' };
 
 /** Mount with an owner-authorized entity list and a request-scoped history reader. */
-export function mountEntityHistory(container, { entities, read, claimScope, signal }) {
+export function mountEntityHistory(container, { entities, read, claimScope, signal, refreshCatalog, readDocument }) {
   const document = container.ownerDocument;
   const lifetime = new AbortController();
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
@@ -40,6 +42,12 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
   original.style.overflowWrap = 'anywhere';
   container.replaceChildren(element('h1', 'Entity history'), choiceLabel, refresh, status, claims, work, list, more, original);
 
+  let originalUrl;
+  const clearOriginal = () => {
+    if (originalUrl) URL.revokeObjectURL(originalUrl);
+    originalUrl = undefined;
+    original.replaceChildren();
+  };
   let viewGeneration = 0;
   let originalGeneration = 0;
   let cursor = null;
@@ -57,6 +65,19 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
     try {
       const result = await read({ entity, originalId: row.id });
       if (!current(generation) || opening !== originalGeneration) return;
+      if (result.document) {
+        if (!readDocument) throw new Error('Original document is unavailable.');
+        const { bytes } = await readDocument(result.document);
+        if (!current(generation) || opening !== originalGeneration) return;
+        originalUrl = URL.createObjectURL(bytes);
+        const download = element('a', 'Download original');
+        download.href = originalUrl;
+        download.download = result.document.path.split('/').at(-1);
+        original.replaceChildren(element('h2', row.label), download);
+        status.textContent = '';
+        original.focus();
+        return;
+      }
       const source = element('pre', result.text);
       source.style.whiteSpace = 'pre-wrap';
       const range = result.startLine === result.endLine ? 'Line ' + result.startLine
@@ -69,6 +90,24 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
     }
   }
 
+  async function openWork(item) {
+    const generation = viewGeneration;
+    const opening = ++originalGeneration;
+    const entity = selected();
+    if (!entity || !current(generation)) return;
+    clearOriginal();
+    status.textContent = 'Opening related work…';
+    try {
+      const result = await read({ entity, workId: item.loopId });
+      if (!current(generation) || opening !== originalGeneration) return;
+      original.replaceChildren(element('h2', result.work.title), element('p', result.work.state),
+        ...(result.work.dueAt ? [element('p', 'Due ' + result.work.dueAt)] : []));
+      status.textContent = '';
+      original.focus();
+    } catch {
+      if (current(generation) && opening === originalGeneration) status.textContent = 'The related work is unavailable.';
+    }
+  }
   function render(row) {
     const item = element('li');
     const time = row.date ? element('time', row.date) : element('span', 'Date unknown');
@@ -82,14 +121,31 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
 
   function renderClaims(projection) {
     claims.replaceChildren();
-    if (!projection?.current?.length) return;
+    if (!projection) return;
     const facts = element('ul');
     for (const item of projection.current) {
       const markers = [item.kind === 'correction' ? 'user corrected' : 'source asserted',
         item.preferred ? 'preferred for ' + projection.purpose : '', item.conflicting ? 'conflicting' : ''].filter(Boolean);
       facts.append(element('li', item.field + ' · ' + item.value + ' (' + markers.join(', ') + ')'));
     }
-    claims.append(element('h2', 'Current claims'), facts);
+    if (facts.childElementCount) claims.append(element('h2', 'Current claims'), facts);
+    if (projection.history?.length) {
+      const details = element('details');
+      details.append(element('summary', 'Claim history'));
+      const history = element('ul');
+      const unknownDates = new Set((projection.uncertainty ?? []).map(item => item.lineageId));
+      for (const item of projection.history) {
+        const origin = item.kind === 'correction' ? 'User correction' : item.kind === 'preference' ? 'User preference' : 'Source assertion';
+        const entry = element('li', origin + ' · ' + item.field + (item.value ? ' · ' + item.value : '')
+          + (unknownDates.has(item.lineageId) ? ' · Effective date unknown' : item.from ? ' · Effective ' + item.from : ''));
+        const action = button('Open claim evidence');
+        action.addEventListener('click', () => void open({ id: item.bindingId, label: origin + ' · ' + item.field }), { signal: active });
+        entry.append(' ', action);
+        history.append(entry);
+      }
+      details.append(history);
+      claims.append(details);
+    }
   }
 
   async function load(append = false) {
@@ -123,7 +179,12 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
       if (page.relatedWork?.length) {
         const list = element('ul');
         for (const item of page.relatedWork) {
-          list.append(element('li', item.title + ' · ' + item.state + (item.dueAt ? ' · ' + item.dueAt : '')));
+          const row = element('li', item.title + ' · ' + item.state + (item.dueAt ? ' · ' + item.dueAt : ''));
+          const details = button('Open work');
+          details.setAttribute('aria-label', 'Open work for ' + item.title);
+          details.addEventListener('click', () => void openWork(item), { signal: active });
+          row.append(' ', details);
+          list.append(row);
         }
         work.append(element('h2', 'Related work'), list);
       }
@@ -146,9 +207,9 @@ export function mountEntityHistory(container, { entities, read, claimScope, sign
   }
 
   chooser.addEventListener('change', () => void load(), { signal: active });
-  refresh.addEventListener('click', () => void load(), { signal: active });
+  refresh.addEventListener('click', () => refreshCatalog ? refreshCatalog() : void load(), { signal: active });
   more.addEventListener('click', () => void load(true), { signal: active });
-  active.addEventListener('abort', () => container.replaceChildren(), { once: true });
+  active.addEventListener('abort', () => { clearOriginal(); container.replaceChildren(); }, { once: true });
   void load();
   return () => lifetime.abort();
 }
@@ -164,6 +225,7 @@ export function mountNativeEntityHistory(container, context) {
   const readable = () => !signal.aborted && presented && host.connection.connected && host.connection.canRead;
   async function render() {
     const onPage = ++generation;
+    const expectedConnection = host.connection;
     unmount?.();
     unmount = undefined;
     container.replaceChildren();
@@ -172,7 +234,7 @@ export function mountNativeEntityHistory(container, context) {
     status.setAttribute('role', 'status');
     status.textContent = 'Loading Entity history…';
     container.append(status);
-    const current = () => readable() && onPage === generation;
+    const current = () => readable() && host.connection === expectedConnection && onPage === generation;
     try {
       const response = await host.request('command-center.v1.entity-history.list', { schemaVersion: 1 });
       if (!current()) return;
@@ -182,7 +244,14 @@ export function mountNativeEntityHistory(container, context) {
         return;
       }
       unmount = mountEntityHistory(container, {
-        entities: result.entities, signal,
+        entities: result.entities, signal, refreshCatalog: () => void render(),
+        readDocument: descriptor => readNativeDocument({
+          signal,
+          request: (method, params) => {
+            if (!current()) throw new Error('Entity history is unavailable.');
+            return host.request(method, params);
+          }
+        }, descriptor),
         read: async input => {
           if (!current()) throw new Error('Entity history is unavailable.');
           const response = await host.request('command-center.v1.entity-history.read', { schemaVersion: 1, ...input });
@@ -195,9 +264,11 @@ export function mountNativeEntityHistory(container, context) {
     }
   }
   let connected = readable();
+  let connection = host.connection;
   const unsubscribe = host.subscribe(() => {
     const next = readable();
-    if (connected !== next) {
+    if (connected !== next || connection !== host.connection) {
+      connection = host.connection;
       connected = next;
       void render();
     }

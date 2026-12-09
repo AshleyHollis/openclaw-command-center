@@ -18,9 +18,9 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
     });
   }
 
-  async function readEntry(input, entry, { assertCurrent, readKnowledge }) {
+  async function readEntry(input, entry, { assertCurrent, readKnowledge, assertKnowledgeCurrent }, retainCatalogVisibility = false) {
     return readBoundEntityHistory({
-      input, assertCurrent, readKnowledge, prepareOriginal,
+      input, assertCurrent, readKnowledge, assertKnowledgeCurrent, prepareOriginal, retainCatalogVisibility,
       loadBindings: () => entry?.bindings ?? [],
       listRelatedWork: visible => entry ? relatedWork(entry, visible) : []
     });
@@ -28,20 +28,29 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
 
   return {
     async list(runtime) {
-      const { assertCurrent } = runtime;
-      const entities = [];
-      for (const entry of await catalog.list(assertCurrent)) {
-        const page = await readEntry({ entity: entry.entity, limit: 1 }, entry, runtime);
+      const { assertCurrent, assertKnowledgeCurrent } = runtime;
+      const checks = [];
+      try {
+        for (const entry of await catalog.list(assertCurrent)) {
+          const visibility = await readEntry({ entity: entry.entity, limit: 1 }, entry, runtime, true);
+          checks.push({ entry, visibility });
+          assertCurrent();
+        }
+        for (const { visibility } of checks) await visibility.verifyOriginals();
+        await assertKnowledgeCurrent?.();
         assertCurrent();
-        if (page.rows.length) entities.push({ entity: entry.entity, label: entry.label, ...(entry.claimPurpose ? { claimPurpose: entry.claimPurpose } : {}) });
+        const entities = checks.filter(({ visibility }) => visibility.isVisible())
+          .map(({ entry }) => ({ entity: entry.entity, label: entry.label }));
+        return { schemaVersion: 1, configured: catalog.configured, entities };
+      } finally {
+        for (const { visibility } of checks) visibility.close();
       }
-      return { schemaVersion: 1, configured: catalog.configured, entities };
     },
     async read(input, runtime) {
       if (!catalog.configured) throw unavailable();
       const { assertCurrent } = runtime;
       const entry = await catalog.find(input?.entity, assertCurrent);
-      const claimScope = entry?.claimPurpose && input.originalId === undefined
+      const claimScope = entry?.claimPurpose && input.originalId === undefined && input.workId === undefined
         ? { asOf: new Date().toISOString().slice(0, 10), purpose: entry.claimPurpose }
         : undefined;
       return readEntry({ ...input, ...(claimScope ? { claimScope } : {}) }, entry, runtime);
