@@ -741,6 +741,40 @@ function fictionalSchedulerGateway() {
   } };
 }
 
+test('the registered plugin entry schedules Savings Review through its authenticated native Scheduler', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-native-savings-reminder-'));
+  const gateway = fictionalSchedulerGateway();
+  const host = fakePublishedApi(stateDir, { gateway });
+  const topicId = 'fictional-entry-savings-topic';
+  const seed = openCommandCenterMetadataService({ stateDir });
+  const topic = seed.createTopic({ topicId, paraCategory: 'area', lifecycle: 'active' });
+  seed.close();
+  plugin.register(host.api);
+  const [service] = host.services;
+  const request = async (method, params = {}) => (await host.authenticatedGatewayRequest(`command-center.v1.finance-plan.${method}`,
+    { schemaVersion: 1, topicId, ...params })).result;
+  try {
+    await service.start();
+    const saved = await request('savings-watch-save', { expectedTopicRevision: topic.revision, expectedRevision: 0,
+      logicalOperationId: randomUUID(), input: { action: 'cadence', anchorOn: '2028-05-20', everyDays: 14 } });
+    const unloaded = await request('savings-reminder');
+    assert.equal(unloaded.reminder, null);
+    const scope = { expectedRevision: saved.revision, expectedTopicRevision: topic.revision };
+    const command = { ...scope, logicalOperationId: randomUUID(), input: { action: 'set', timeZone: unloaded.timeZone, expectedConfigRevision: null } };
+    const active = await request('savings-reminder-save', command);
+    assert.equal(active.reminder.enabled, true);
+    assert.deepEqual(await request('savings-reminder-save', command), active);
+    assert.deepEqual(await request('savings-reminder'), active);
+    const paused = await request('savings-reminder-save', { ...scope, logicalOperationId: randomUUID(),
+      input: { action: 'pause', timeZone: unloaded.timeZone, expectedConfigRevision: active.reminder.configRevision } });
+    assert.equal(paused.reminder.enabled, false);
+    assert.equal(gateway.jobs.size, 1);
+  } finally {
+    await service.stop();
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test('recovered inbound tool registration resolves the exact active service owners', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-inbound-owner-'));
   const fileAccess = createHostFileAccessFixture();
