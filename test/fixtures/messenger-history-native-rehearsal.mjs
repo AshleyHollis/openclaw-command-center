@@ -53,6 +53,8 @@ if (operator === 'seed') {
     runtime('metadata/service.mjs'), runtime('migration/preserved-history-batch.mjs'),
     hostImport('session-store-runtime'), hostImport('session-transcript-runtime')
   ]);
+  const { captureRuntimeConfigAsyncReader } = await hostImport('runtime-config-snapshot');
+  await captureRuntimeConfigAsyncReader()();
   const metadata = openCommandCenterMetadataService({ stateDir: state, capabilities: { sessions: true } });
   try {
     if (operator === 'checkpoint') {
