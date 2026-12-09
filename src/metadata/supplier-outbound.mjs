@@ -22,12 +22,20 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
   function assertDispatchBasis(db, draft, clockTime) {
     if (clockTime < draft.sendAfter || clockTime >= draft.sendBefore) fail('outbound-outside-window', 'The approved send window is closed or has not opened.');
     assertTopic(db, draft, true);
+    if (draft.quote?.decisionId && !currentDecision(db, draft)) fail('outbound-decision-stale', 'The linked decision changed before acceptance.');
     for (const attachment of draft.attachments) {
       const ref = db.prepare('SELECT topic_id, source_kind, last_observed_revision FROM source_references WHERE reference_id = ?').get(attachment.referenceId);
       if (!ref || ref.topic_id !== draft.topicId || !['document', 'note'].includes(ref.source_kind) || ref.last_observed_revision !== attachment.revision) {
         fail('outbound-attachment-stale', 'The exact approved attachment changed or is unavailable.');
       }
     }
+  }
+
+  function currentDecision(db, draft) {
+    const decision = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(draft.quote.decisionId));
+    return decision?.topicId === draft.topicId && decision.revision === draft.quote.decisionRevision &&
+      ['response', 'decision'].includes(decision.kind) && ['confirmed', 'decision-needed'].includes(decision.state) &&
+      !decision.attention?.pendingClarificationId ? decision : undefined;
   }
 
   function view(intent, row) {
@@ -46,6 +54,12 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       .get(supplierOutboundKind, intent.principalId, JSON.stringify(intent.draft))) {
       fail('outbound-recovery-required', 'An identical request has an uncertain outcome. Recover it before sending again.');
     }
+    if (intent.draft.quote && db.prepare(`SELECT 1 FROM operation_journal WHERE operation_kind = ? AND state IN ('unknown', 'applied')
+      AND json_extract(result_identity, '$.intent.draft.provider') = ? AND json_extract(result_identity, '$.intent.draft.mailboxBinding') = ?
+      AND json_extract(result_identity, '$.intent.draft.quote.id') = ?`)
+      .get(supplierOutboundKind, intent.draft.provider, intent.draft.mailboxBinding, intent.draft.quote.id)) {
+      fail('outbound-quote-claimed', 'This quote already has a confirmed or uncertain acceptance.');
+    }
     db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'unknown', 'dispatch-claimed', ?, ?, ?)`)
       .run(intent.operationId, intent.operationId, intent.intentDigest, supplierOutboundKind, JSON.stringify({ intent }), clockTime, clockTime);
@@ -59,9 +73,10 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     assertDispatchBasis(db, intent.draft, clockTime);
   });
 
-  service.readSupplierOutbound = (intent, assertCurrent) => inspect(db => {
+  service.readSupplierOutbound = (intent, assertCurrent, { allowMissing = false } = {}) => inspect(db => {
     assertCurrent();
-    return view(intent, existing(db, intent));
+    const row = existing(db, intent);
+    return !row && allowMissing ? null : view(intent, row);
   });
 
   service.inspectSupplierOutbound = ({ topicId, principalId }, assertCurrent) => inspect(db => {
@@ -71,6 +86,29 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       ORDER BY created_at, logical_operation_id LIMIT 1`).get(supplierOutboundKind, principalId, topicId);
     return row ? JSON.parse(row.result_identity).intent : null;
   });
+
+  service.listConfirmedSupplierPurchases = (topicId, assertCurrent) => inspect(db => {
+    assertCurrent();
+    return db.prepare(`SELECT json_extract(result_identity, '$.result.purchase') AS purchase FROM operation_journal
+      WHERE operation_kind = ? AND state = 'applied' AND result_status = 'quote-accepted'
+      AND json_extract(result_identity, '$.intent.draft.topicId') = ? ORDER BY created_at, logical_operation_id`)
+      .all(supplierOutboundKind, topicId).map(row => JSON.parse(row.purchase));
+  });
+
+  function publishQuote(db, intent, receipt, observation, updatedAt) {
+    const { draft } = intent;
+    const { quote } = draft;
+    const decision = quote.decisionId ? currentDecision(db, draft) : undefined;
+    if (decision) {
+      const loop = normalizeLoop({ ...decision, state: 'resolved', attention: { ...decision.attention, actions: [], activated: false },
+        evidenceObservationIds: [...decision.evidenceObservationIds, observation.observationId], revision: decision.revision + 1 });
+      storeLoop(db, loop, decision.revision, { [observation.observationId]: 'resolution' }, updatedAt);
+    }
+    return { receipt, ...(decision ? { loopId: decision.loopId } : {}),
+      decisionStatus: decision ? 'recorded' : quote.decisionId ? 'changed' : 'not-linked',
+      purchase: { id: intent.operationId, title: draft.subject, cents: quote.cents, currency: quote.currency,
+        paymentOn: quote.paymentOn, quoteId: quote.id, quoteRevision: quote.revision, receiptId: receipt.id } };
+  }
 
   service.finishSupplierOutbound = (intent, receipt, assertCurrent) => mutate(null, db => {
     assertCurrent();
@@ -90,10 +128,19 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     const subject = supplierCaseSubject(draft.topicId, system, draft.mailboxBinding, receipt.caseId);
     const observationId = `supplier-send:${createHash('sha256').update(intent.operationId).digest('hex')}`;
     const observation = normalizeObservation({ schemaVersion: 1, observationId,
-      source: { system, kind: 'supplier-dispatch', externalId: receipt.id, version: receipt.version }, type: 'general', occurredAt: receipt.acceptedAt,
+      source: { system, kind: 'supplier-dispatch', externalId: receipt.id, version: receipt.version }, type: draft.quote ? 'quote' : 'general', occurredAt: receipt.acceptedAt,
       observedAt: receipt.acceptedAt, historicalBaseline: false, topicId: draft.topicId,
-      entityRefs: [{ kind: 'supplier-case', id: receipt.caseId }], facts: { summary: draft.subject, status: receipt.outcome, supplierCaseId: receipt.caseId } });
+      entityRefs: [{ kind: 'supplier-case', id: receipt.caseId }], facts: { summary: draft.subject, status: receipt.outcome, supplierCaseId: receipt.caseId,
+        ...(draft.quote ? { quoteId: draft.quote.id, quoteRevision: draft.quote.revision, amount: draft.quote.cents, currency: draft.quote.currency, plannedPaymentOn: draft.quote.paymentOn } : {}) } });
     storeObservation(db, observation);
+    const result = draft.quote ? publishQuote(db, intent, receipt, observation, updatedAt) : publishRequest(db, intent, receipt, observation, subject, updatedAt);
+    db.prepare("UPDATE operation_journal SET state = 'applied', result_status = ?, result_identity = ?, observed_revision = ?, updated_at = ? WHERE logical_operation_id = ?")
+      .run(receipt.outcome, JSON.stringify({ intent, result }), receipt.version, updatedAt, intent.operationId);
+    assertCurrent();
+    return Object.freeze({ status: 'applied', operationId: intent.operationId, ...result });
+  });
+
+  function publishRequest(db, { draft }, receipt, { observationId }, subject, updatedAt) {
     const existingCase = mapLoop(db, db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'response' AND stable_subject_id = ?").get(subject));
     const loop = normalizeLoop(existingCase ? { ...existingCase, evidenceObservationIds: [...existingCase.evidenceObservationIds, observationId], revision: existingCase.revision + 1 }
       : { schemaVersion: 1, loopId: supplierCaseLoopId(subject), kind: 'response', stableSubjectId: subject, topicId: draft.topicId, title: draft.subject,
@@ -101,10 +148,6 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
         attention: { ...(draft.reviewAt ? { reason: 'review-time', whyNow: 'The supplier reply is still outstanding.' } : {}), actions: ['Open evidence', 'Check with supplier'], currentEvidence: true },
         evidenceObservationIds: [observationId], revision: 1 });
     storeLoop(db, loop, existingCase?.revision ?? 0, { [observationId]: existingCase ? 'update' : 'origin' }, updatedAt);
-    const result = { receipt, loopId: loop.loopId };
-    db.prepare("UPDATE operation_journal SET state = 'applied', result_status = ?, result_identity = ?, observed_revision = ?, updated_at = ? WHERE logical_operation_id = ?")
-      .run(receipt.outcome, JSON.stringify({ intent, result }), receipt.version, updatedAt, intent.operationId);
-    assertCurrent();
-    return Object.freeze({ status: 'applied', operationId: intent.operationId, ...result });
-  });
+    return { receipt, loopId: loop.loopId };
+  }
 }

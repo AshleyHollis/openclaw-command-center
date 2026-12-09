@@ -38,6 +38,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
   'command-center.v1.supplier-outbound.inspect',
+  'command-center.v1.supplier-outbound.purchases',
   'command-center.v1.supplier-outbound.review',
   'command-center.v1.open-loops.list',
   'command-center.v1.open-loops.get',
@@ -172,12 +173,20 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  const supplierPurchase = { type: 'object', additionalProperties: false, properties: {
+    id: { type: 'string' }, title: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' }, paymentOn: { type: 'string' },
+    quoteId: { type: 'string' }, quoteRevision: { type: 'string' }, receiptId: { type: 'string' }
+  } };
+  if (method === 'command-center.v1.supplier-outbound.purchases') return { type: 'object', additionalProperties: false,
+    properties: { purchases: { type: 'array', items: supplierPurchase } }, required: ['purchases'] };
   if (method === 'command-center.v1.supplier-outbound.inspect' || method === 'command-center.v1.supplier-outbound.review') {
     const string = { type: 'string' };
     const draft = { type: 'object', additionalProperties: false, properties: {
       topicId: string, expectedTopicRevision: { type: 'integer' }, kind: string, provider: string, mailboxBinding: string,
       recipient: string, subject: string, body: string, sendAfter: string, sendBefore: string, reviewAt: string, allowedOutcome: string,
-      attachments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { referenceId: string, revision: string, name: string } } }
+      attachments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { referenceId: string, revision: string, name: string } } },
+      quote: { type: 'object', additionalProperties: false, properties: { id: string, revision: string, scope: string, terms: string,
+        cents: { type: 'integer' }, currency: string, expiresAt: string, paymentOn: string, decisionId: string, decisionRevision: { type: 'integer' } } }
     } };
     const properties = { providerAvailable: { type: 'boolean' }, approval: { type: ['object', 'null'], additionalProperties: false,
       properties: { operationId: string, intentDigest: string, draft },
@@ -186,9 +195,11 @@ function actionResultSchema(method) {
   }
   if (method === 'command-center.v1.supplier-outbound.act') {
     return { type: 'object', additionalProperties: false, properties: {
-      operationId: { type: 'string' }, status: { enum: ['unknown', 'applied', 'not-applied'] }, loopId: { type: 'string' },
+      operationId: { type: 'string' }, status: { enum: ['unknown', 'applied', 'not-applied'] }, loopId: { type: 'string' }, purchase: supplierPurchase,
+      decisionStatus: { enum: ['recorded', 'changed', 'not-linked'] },
       receipt: { type: 'object', additionalProperties: false, properties: { outcome: { type: 'string' }, id: { type: 'string' },
-        version: { type: 'string' }, caseId: { type: 'string' }, acceptedAt: { type: 'string' } } }
+        version: { type: 'string' }, caseId: { type: 'string' }, acceptedAt: { type: 'string' }, quoteId: { type: 'string' },
+        quoteRevision: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' } } }
     }, required: ['status', 'operationId'] };
   }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
@@ -429,6 +440,7 @@ function actionResultSchema(method) {
   });
 }
 const required = Object.freeze({
+  'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
   'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
@@ -525,6 +537,7 @@ const required = Object.freeze({
   'command-center.v1.open-loops.renovation-decision-revise': ['loopId', 'expectedRevision', 'chosenOption', 'rationale', 'decidedAt']
 });
 const fields = Object.freeze({
+  'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.supplier-outbound.inspect': ['topicId'],
   'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
   'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],

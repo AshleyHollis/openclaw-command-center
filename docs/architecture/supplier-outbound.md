@@ -10,4 +10,6 @@ The receipt and Waiting item publish together. The case identity uses the same p
 
 Supplier Requests opens from the Topic Page. The authenticated review API returns the exact draft and approval digest. The authenticated action API applies or reconciles that digest. Reloading the page retrieves an uncertain draft owned by that operator and Topic. The page offers reconciliation until a definitive result is recorded.
 
+Quote acceptance includes the quote identity, revision, scope, terms, expiry, price and planned payment date in the approval. A supported provider must return the authorized current quote before dispatch and condition the acceptance on the same exact quote revision at its effect boundary. Its receipt must prove that quote and amount. An uncertain result stays outside the expected cash plan. An acknowledged result contributes one planned payment, with the receipt identity visible in Finances. A linked decision advances only if its original revision still matches. The receipt remains available when a competing decision needs review.
+
 The isolated fixture uses a separate SQLite provider store and fictional recipients. The production adapter, confirmation of completed check-ins, and standing permission require separate qualification before activation.

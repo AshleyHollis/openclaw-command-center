@@ -198,3 +198,65 @@ test('reconciles an externally committed send after the dispatch process dies be
   assert.equal(recovered.status, 'applied');
   assert.equal(metadata.listOpenLoops().length, 1);
 }));
+
+const quote = { id: 'fictional-quote-17', revision: 'rev-3', scope: 'Install the fictional replacement pump.', terms: 'Price includes parts, labour and tax.',
+  cents: 80_000, currency: 'AUD', expiresAt: '2026-10-21T00:00:00.000Z', paymentOn: '2026-11-11' };
+
+test('quote acceptance rejects revised terms, reconciles one exact receipt and records one planned payment', () => fixture(async ({ metadata, topic, current, create }) => {
+  const operation = approve({ ...draft, kind: 'quote-acceptance', expectedTopicRevision: topic.revision, quote });
+  let revision = 'rev-4';
+  let sends = 0;
+  let receipt;
+  const owner = create({ async readQuote() { return { ...quote, revision, recipient: draft.recipient }; },
+    async dispatch(intent, check) {
+      check();
+      sends += 1;
+      receipt = { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider, outcome: 'quote-accepted',
+        id: 'fixture-quote-receipt', version: 'fixture-v2', caseId: 'fixture-acceptance-case', acceptedAt, quoteId: quote.id, quoteRevision: quote.revision,
+        cents: quote.cents, currency: quote.currency };
+      throw new Error('Fictional acknowledgement lost');
+    }, reconcile: async () => receipt });
+  await assert.rejects(owner.send(operation, current), { code: 'outbound-quote-revised' });
+  assert.equal(sends, 0);
+  revision = quote.revision;
+  assert.equal((await owner.send(operation, current)).status, 'unknown');
+  assert.equal(sends, 1);
+  assert.deepEqual(metadata.listConfirmedSupplierPurchases(topicId, () => {}), []);
+  await assert.rejects(owner.send(approve(operation.draft, 'fictional-competing-quote'), current), { code: 'outbound-recovery-required' });
+  const write = await owner.reconcile(operation, current);
+  assert.equal(write.status, 'applied');
+  assert.equal(write.purchase.paymentOn, quote.paymentOn);
+  assert.equal(write.purchase.cents, quote.cents);
+  assert.equal(write.receipt.quoteRevision, quote.revision);
+  assert.deepEqual(await owner.reconcile(operation, current), write);
+  assert.deepEqual(metadata.listConfirmedSupplierPurchases(topicId, () => {}), [write.purchase]);
+  await assert.rejects(owner.send(approve({ ...operation.draft, subject: 'Another attempt at the same approved quote' }, 'fictional-another-quote-attempt'), current), { code: 'outbound-quote-claimed' });
+  assert.equal(sends, 1);
+}));
+
+for (const competing of [false, true]) test(`accepted quote ${competing ? 'preserves a competing decision' : 'resolves the exact linked decision'}`, () => fixture(async ({ metadata, topic, current, create }) => {
+  const incoming = metadata.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId: 'fictional-quote-decision', message: {
+    schemaVersion: 1, channel: 'email', topicId, source: { system: 'fictional', externalId: 'fictional-quote', version: 'v1' },
+    occurredAt: acceptedAt, observedAt: acceptedAt, historicalBaseline: false, disposition: 'explicit-request', requestKind: 'review', explicitRequest: true,
+    summary: 'Review the fictional quote.'
+  } }).loop;
+  const approved = approve({ ...draft, kind: 'quote-acceptance', expectedTopicRevision: topic.revision,
+    quote: { ...quote, decisionId: incoming.loopId, decisionRevision: incoming.revision } });
+  const owner = create({ readQuote: async () => ({ ...quote, recipient: draft.recipient }),
+    async dispatch(intent, check) {
+      check();
+      if (competing) metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'fictional-independent-decision', expectedRevision: incoming.revision,
+        loop: { ...incoming, title: 'Different decision recorded by the operator', revision: incoming.revision + 1, state: 'resolved' }, updatedAt: acceptedAt });
+      return { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider, outcome: 'quote-accepted',
+        id: 'fixture-quote-receipt', version: 'fixture-v2', caseId: 'fixture-case', acceptedAt, quoteId: quote.id, quoteRevision: quote.revision,
+        cents: quote.cents, currency: quote.currency };
+    }, reconcile: async () => null });
+  const result = await owner.send(approved, current);
+  const decision = metadata.getOpenLoop(incoming.loopId);
+  assert.equal(result.status, 'applied');
+  assert.equal(decision.state, 'resolved');
+  assert.equal(decision.revision, incoming.revision + 1);
+  assert.equal(result.decisionStatus, competing ? 'changed' : 'recorded');
+  assert.equal(decision.title, competing ? 'Different decision recorded by the operator' : incoming.title);
+  assert.equal(metadata.listConfirmedSupplierPurchases(topicId, () => {}).length, 1);
+}));

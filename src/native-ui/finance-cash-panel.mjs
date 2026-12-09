@@ -29,6 +29,11 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   purchaseStatus.setAttribute('role', 'status');
   purchaseStatus.hidden = true;
   const entries = node('div');
+  const confirmed = node('ul');
+  confirmed.hidden = true;
+  const confirmedStatus = node('p');
+  confirmedStatus.hidden = true;
+  let purchases = [];
   const add = node('button', 'Add a bill or commitment');
   add.type = 'button';
   const bills = [];
@@ -106,6 +111,12 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
       expectedBills.push({ cents, date: due, annual: annual.input.checked });
       upperBills.push({ cents: upper, date: due, annual: annual.input.checked });
     }
+    for (const { title, cents, paymentOn } of purchases) {
+      if (paymentOn < start) { unresolved.push(`${title} · planned date is before the projection start`); continue; }
+      const commitment = { cents, date: paymentOn };
+      expectedBills.push(commitment);
+      upperBills.push(commitment);
+    }
     const inputs = { asOf: start, cashCents, monthlyCashCents, goal };
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
@@ -163,13 +174,21 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
   const heading = node('h2', 'Cash projection');
   heading.tabIndex = -1;
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
-    asOf.label, available.label, monthly.label, entries, add, node('h3', 'Compare an optional purchase'), purchaseStatus, purchaseSource, purchase.label, later.label, result);
+    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, add, node('h3', 'Compare an optional purchase'), purchaseStatus, purchaseSource, purchase.label, later.label, result);
   panel.addEventListener('input', render, { signal });
   add.addEventListener('click', addBill, { signal });
   purchase.input.addEventListener('input', () => { purchaseSource.hidden = true; purchaseSource.replaceChildren(); }, { signal });
   render();
   return {
     panel, render, focus: () => heading.focus(),
+    setConfirmedPurchases(next, note = '') {
+      purchases = next;
+      confirmedStatus.textContent = note;
+      confirmedStatus.hidden = !note;
+      confirmed.replaceChildren(...purchases.map(purchase => node('li', `${purchase.title} · Planned payment ${money(purchase.cents)} on ${purchase.paymentOn} · Quote receipt ${purchase.receiptId}`)));
+      confirmed.hidden = !purchases.length;
+      render();
+    },
     checkPreview(message, pending = false) {
       purchase.input.disabled = pending;
       purchaseStatus.hidden = !message;

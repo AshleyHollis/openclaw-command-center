@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 
 export const supplierOutboundKind = 'supplier-outbound.v1';
-const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created' };
-const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome'];
+const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created', 'quote-acceptance': 'quote-accepted' };
+const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote'];
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 function value(input, name, max, verbatim = false) {
@@ -13,6 +13,22 @@ function value(input, name, max, verbatim = false) {
 function instant(input, name) {
   if (typeof input !== 'string' || !Number.isFinite(Date.parse(input))) fail('outbound-invalid', `${name} requires a date and time.`);
   return new Date(input).toISOString();
+}
+
+function normalizeQuote(quote) {
+  const fields = ['id', 'revision', 'scope', 'terms', 'cents', 'currency', 'expiresAt', 'paymentOn', 'decisionId', 'decisionRevision'];
+  if (!quote || typeof quote !== 'object' || Array.isArray(quote) || Object.keys(quote).some(key => !fields.includes(key)) ||
+      !Number.isSafeInteger(quote.cents) || quote.cents < 1 || quote.currency !== 'AUD' ||
+      typeof quote.paymentOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(quote.paymentOn) ||
+      instant(quote.paymentOn, 'Planned payment').slice(0, 10) !== quote.paymentOn) {
+    fail('outbound-invalid', 'Use the exact quote, AUD amount and planned payment date.');
+  }
+  const linked = quote.decisionId !== undefined || quote.decisionRevision !== undefined;
+  if (linked && (!Number.isSafeInteger(quote.decisionRevision) || quote.decisionRevision < 1)) fail('outbound-invalid', 'Select the exact linked decision revision.');
+  return Object.freeze({ id: value(quote.id, 'Quote identity', 300), revision: value(quote.revision, 'Quote revision', 300),
+    scope: value(quote.scope, 'Quoted work', 3000, true), terms: value(quote.terms, 'Quote terms', 6000, true), cents: quote.cents, currency: quote.currency,
+    expiresAt: instant(quote.expiresAt, 'Quote expiry'), paymentOn: quote.paymentOn,
+    ...(linked ? { decisionId: value(quote.decisionId, 'Linked decision', 300), decisionRevision: quote.decisionRevision } : {}) });
 }
 
 function normalizeDraft(input) {
@@ -26,6 +42,10 @@ function normalizeDraft(input) {
     sendAfter: instant(input.sendAfter, 'Earliest send'), sendBefore: instant(input.sendBefore, 'Latest send'),
     ...(input.reviewAt === undefined ? {} : { reviewAt: instant(input.reviewAt, 'Follow-up time') }), allowedOutcome: outcomes[input.kind]
   };
+  if (draft.kind === 'quote-acceptance') {
+    draft.quote = normalizeQuote(input.quote);
+    if (draft.sendBefore > draft.quote.expiresAt) fail('outbound-invalid', 'The send window must end by the quote expiry.');
+  } else if (input.quote !== undefined) fail('outbound-invalid', 'Quote terms require a quote acceptance request.');
   if (draft.sendAfter >= draft.sendBefore || draft.reviewAt && draft.reviewAt < draft.sendAfter || /[\r\n]/u.test(draft.subject) ||
       (draft.kind === 'supplier-email' && !/^[^\s@,;<>]+@[^\s@,;<>]+$/u.test(draft.recipient))) {
     fail('outbound-invalid', 'Review one recipient, subject and valid time window.');
@@ -55,8 +75,21 @@ function checkedReceipt(intent, response) {
   if (response.outcome !== intent.draft.allowedOutcome) return null;
   const acceptedAt = instant(response.acceptedAt, 'Provider receipt time');
   if (acceptedAt < intent.draft.sendAfter || acceptedAt >= intent.draft.sendBefore) return null;
+  const quote = intent.draft.quote;
+  if (quote && (response.quoteId !== quote.id || response.quoteRevision !== quote.revision || response.cents !== quote.cents || response.currency !== quote.currency)) return null;
   return Object.freeze({ outcome: response.outcome, id: value(response.id, 'Provider receipt', 300), version: value(response.version, 'Provider version', 300),
-    caseId: value(response.caseId, 'Supplier case', 300), acceptedAt });
+    caseId: value(response.caseId, 'Supplier case', 300), acceptedAt, ...(quote ? { quoteId: quote.id, quoteRevision: quote.revision, cents: quote.cents, currency: quote.currency } : {}) });
+}
+
+async function assertQuoteCurrent(intent, provider, current) {
+  const quote = intent.draft.quote;
+  if (typeof provider.readQuote !== 'function') fail('outbound-provider-unavailable', 'This provider cannot verify the exact quote.');
+  const received = await provider.readQuote(intent);
+  current();
+  if (!received || received.recipient !== intent.draft.recipient ||
+      ['id', 'revision', 'scope', 'terms', 'cents', 'currency', 'expiresAt'].some(key => received[key] !== quote[key])) {
+    fail('outbound-quote-revised', 'The supplier quote changed. Review the current terms before accepting.');
+  }
 }
 
 export function createSupplierOutbound({ metadata, provider, clock = () => new Date().toISOString() }) {
@@ -83,6 +116,11 @@ export function createSupplierOutbound({ metadata, provider, clock = () => new D
   return Object.freeze({
     async send(operation, authority) {
       const { intent, current } = identify(operation, authority);
+      if (intent.draft.quote) {
+        const recorded = metadata.readSupplierOutbound(intent, current, { allowMissing: true });
+        if (recorded) return recorded;
+        await assertQuoteCurrent(intent, provider, current);
+      }
       const clockTime = instant(clock(), 'Current time');
       const claim = metadata.claimSupplierOutbound(intent, clockTime, current);
       if (!claim.dispatch) return claim.result;

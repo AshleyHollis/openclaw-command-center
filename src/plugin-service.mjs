@@ -580,11 +580,15 @@ export function createMetadataService(api, { supplierProvider } = {}) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
       return { providerAvailable: supplierProviderAvailable, approval: publicApproval(metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current)) };
     },
+    supplierOutboundPurchases(input, runtime) {
+      const { metadata, current } = supplierContext(runtime, input.topicId);
+      return { purchases: metadata.listConfirmedSupplierPurchases(input.topicId, current) };
+    },
     supplierOutboundReview(input, runtime) {
       const { principalId, topic } = supplierContext(runtime, input.input?.topicId);
       if (input.input.expectedTopicRevision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Open it again before reviewing this request.');
       const approval = reviewSupplierOutbound(input.input, { principalId, logicalOperationId: input.logicalOperationId });
-      return { providerAvailable: supplierProviderAvailable, approval: publicApproval(approval) };
+      return { providerAvailable: supplierProviderAvailable && (!approval.draft.quote || typeof supplierProvider.readQuote === 'function'), approval: publicApproval(approval) };
     },
     async supplierOutboundAct(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.input?.topicId);

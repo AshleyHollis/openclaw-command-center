@@ -49,30 +49,39 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const host = fakePublishedApi(stateDir);
   const receipts = new Map();
   const sent = [];
+  const later = new Date(Date.now() + 3 * 86_400_000);
+  const expiresAt = new Date(later.getTime() - later.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  const paymentOn = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+  const quote = { id: 'fixture-quote', revision: 'fixture-q3', scope: 'Install the fictional pump.', terms: 'Price includes parts and tax.', cents: 80_000, currency: 'AUD' };
   const supplierProvider = {
     authorize: intent => intent.principalId === 'fictional-operator' && intent.draft.provider === 'fictional-provider' && intent.draft.mailboxBinding === 'fictional-account',
+    readQuote: intent => ({ ...quote, recipient: 'fictional-support-queue', expiresAt: new Date(expiresAt).toISOString() }),
     dispatch(intent, current) {
       current();
       sent.push(intent);
       receipts.set(intent.operationId, { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider,
-        outcome: intent.draft.allowedOutcome, id: 'fictional-ticket-7', version: 'fixture-v1', caseId: 'fictional-case-7', acceptedAt: new Date().toISOString() });
+        outcome: intent.draft.allowedOutcome, id: intent.draft.quote ? 'fictional-acceptance-8' : 'fictional-ticket-7', version: 'fixture-v1', caseId: 'fictional-case-7', acceptedAt: new Date().toISOString(),
+        ...(intent.draft.quote ? { quoteId: quote.id, quoteRevision: quote.revision, cents: quote.cents, currency: quote.currency } : {}) });
       throw new Error('Fictional provider response lost');
     },
     reconcile: intent => receipts.get(intent.operationId)
   };
   const service = createMetadataService(host.api, { supplierProvider });
-  const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css']);
+  const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
+    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
+    'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs']);
   const server = createServer(async (request, response) => {
     try {
-      if (request.url === '/') {
+      if (request.url === '/' || request.url === '/?finance') {
         response.setHeader('content-type', 'text/html');
         response.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module">
           import { mountLinkedSupplierOutbound } from '/supplier-outbound-page.mjs';
+          import { mountLinkedFinanceTopicPage } from '/finance-topic-page.mjs';
           const host={connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(){}},async request(method,params){
             const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
             const body=await response.json(); if(!response.ok)throw new Error(body.message); return body;
           }};
-          mountLinkedSupplierOutbound(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},signal:new AbortController().signal});
+          (location.search ? mountLinkedFinanceTopicPage : mountLinkedSupplierOutbound)(document.querySelector('main'),{host,props:{topicId:${JSON.stringify(topicId)}},signal:new AbortController().signal});
         </script></html>`);
         return;
       }
@@ -127,6 +136,33 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const loops = (await host.authenticatedGatewayRequest('command-center.v1.open-loops.list', { schemaVersion: 1 })).result;
     assert.equal(loops.items?.[0]?.state ?? loops.loops?.[0]?.state, 'waiting');
     if (process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT });
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByLabel('Request type').selectOption('quote-acceptance');
+    await page.getByLabel('Provider', { exact: true }).fill('fictional-provider');
+    await page.getByLabel('Provider account', { exact: true }).fill('fictional-account');
+    await page.getByLabel('Recipient', { exact: true }).fill('fictional-support-queue');
+    await page.getByLabel('Subject', { exact: true }).fill('Fictional pump replacement');
+    await page.getByLabel('Message body', { exact: true }).fill('I accept the exact fictional quote reviewed.');
+    await page.getByLabel('Quote identifier').fill(quote.id);
+    await page.getByLabel('Quote revision').fill(quote.revision);
+    await page.getByLabel('Quoted work').fill(quote.scope);
+    await page.getByLabel('Quote terms').fill(quote.terms);
+    await page.getByLabel('Quote amount (AUD)').fill('800');
+    await page.getByLabel('Quote expiry').fill(expiresAt);
+    await page.getByLabel('Planned payment date', { exact: true }).fill(paymentOn);
+    await page.getByRole('button', { name: 'Review exact request' }).click();
+    await page.getByRole('heading', { name: `Quote ${quote.id} · revision ${quote.revision}` }).waitFor();
+    await page.getByText(`Planned payment ${paymentOn} · $800.00`, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Approve and send' }).click();
+    await page.getByRole('button', { name: 'Reconcile provider result' }).click();
+    await page.getByText(/Quote accepted · fictional-acceptance-8/).waitFor();
+    await page.goto(`http://127.0.0.1:${server.address().port}/?finance`);
+    await page.getByText(new RegExp(`Planned payment \\$800\\.00 on ${paymentOn}`)).waitFor();
+    await page.getByLabel('Projection start', { exact: true }).fill(new Date().toISOString().slice(0, 10));
+    await page.getByLabel('Available cash (AUD)', { exact: true }).fill('1000');
+    await page.getByLabel('Monthly cash after regular income and costs (AUD)', { exact: true }).fill('0');
+    await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText(`Lowest first-year cash $200.00 on ${paymentOn}`, { exact: true }).waitFor();
+    assert.equal(sent.length, 2);
     await service.stop();
     const productionHost = fakePublishedApi(stateDir);
     plugin.register(productionHost.api);

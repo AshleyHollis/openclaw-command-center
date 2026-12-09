@@ -1,4 +1,5 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
+import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 
 const methods = { inspect: 'command-center.v1.supplier-outbound.inspect', review: 'command-center.v1.supplier-outbound.review', act: 'command-center.v1.supplier-outbound.act' };
 
@@ -39,7 +40,8 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     return { wrapper: label(text, input), input };
   };
   const kind = node('select');
-  for (const [id, name] of [['supplier-email', 'Supplier email'], ['support-request', 'Support ticket']]) {
+  const requestLabels = { 'supplier-email': 'Supplier email', 'support-request': 'Support ticket', 'quote-acceptance': 'Accept quote' };
+  for (const [id, name] of Object.entries(requestLabels)) {
     const option = node('option', name);
     option.value = id;
     kind.append(option);
@@ -55,6 +57,32 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const before = field('Latest send', 'datetime-local');
   const followUp = field('Follow-up time (optional)', 'datetime-local');
   followUp.input.required = false;
+  const quote = node('fieldset');
+  const quoteId = field('Quote identifier');
+  const quoteRevision = field('Quote revision');
+  const quoteScope = field('Quoted work');
+  const terms = node('textarea');
+  terms.required = true;
+  const quoteAmount = field('Quote amount (AUD)', 'number');
+  quoteAmount.input.step = '0.01';
+  quoteAmount.input.min = '0.01';
+  const expiry = field('Quote expiry', 'datetime-local');
+  const payment = field('Planned payment date', 'date');
+  const decision = field('Linked decision ID (optional)');
+  const decisionRevision = field('Linked decision revision (optional)', 'number');
+  decision.input.required = decisionRevision.input.required = false;
+  decisionRevision.input.min = '1';
+  quote.append(node('legend', 'Quote terms'), quoteId.wrapper, quoteRevision.wrapper, quoteScope.wrapper, label('Quote terms', terms),
+    quoteAmount.wrapper, expiry.wrapper, payment.wrapper, decision.wrapper, decisionRevision.wrapper);
+  const quoteFields = [quoteId.input, quoteRevision.input, quoteScope.input, terms, quoteAmount.input, expiry.input, payment.input, decision.input, decisionRevision.input];
+  function selectKind() {
+    quote.hidden = kind.value !== 'quote-acceptance';
+    for (const input of quoteFields) input.disabled = quote.hidden;
+    if (!quote.hidden) decisionRevision.input.required = !!decision.input.value;
+  }
+  selectKind();
+  listen(kind, 'change', selectKind);
+  listen(decision.input, 'input', selectKind);
   const now = Date.now();
   after.input.value = localDate(new Date(now));
   before.input.value = localDate(new Date(now + 86_400_000));
@@ -93,16 +121,23 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     const draft = next.draft;
     const list = node('dl');
     for (const [name, value] of [
-      ['Request', draft.kind === 'supplier-email' ? 'Supplier email' : 'Support ticket'], ['Provider', draft.provider],
+      ['Request', requestLabels[draft.kind]], ['Provider', draft.provider],
       ['Provider account', draft.mailboxBinding], ['Recipient', draft.recipient], ['Subject', draft.subject],
       ['Earliest send', new Date(draft.sendAfter).toLocaleString('en-AU')], ['Latest send', new Date(draft.sendBefore).toLocaleString('en-AU')],
       ['Follow-up', draft.reviewAt ? new Date(draft.reviewAt).toLocaleString('en-AU') : 'None scheduled'],
-      ['Allowed outcome', draft.allowedOutcome === 'sent' ? 'Send one email' : 'Create one support ticket']
+      ['Allowed outcome', { sent: 'Send one email', 'ticket-created': 'Create one support ticket', 'quote-accepted': 'Accept the exact supplier quote' }[draft.allowedOutcome]]
     ]) list.append(node('dt', name), node('dd', value));
     summary.append(node('h2', 'Review exact supplier request'), list, node('h3', 'Message body'), node('pre', draft.body), node('h3', 'Attachments'));
     const files = node('ul');
     for (const item of draft.attachments) files.append(node('li', `${item.name} · ${item.referenceId} · ${item.revision}`));
     summary.append(draft.attachments.length ? files : node('p', 'No attachments selected.'));
+    if (draft.quote) {
+      const approved = draft.quote;
+      summary.append(node('h3', `Quote ${approved.id} · revision ${approved.revision}`), node('p', approved.scope), node('pre', approved.terms),
+        node('p', `${money(approved.cents)} · Expires ${new Date(approved.expiresAt).toLocaleString('en-AU')}`),
+        node('p', `Planned payment ${approved.paymentOn} · ${money(approved.cents)}`));
+      if (approved.decisionId) summary.append(node('p', `Linked decision ${approved.decisionId} · revision ${approved.decisionRevision}`));
+    }
   }
 
   async function run(method, payload, accept, onError) {
@@ -125,8 +160,10 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     status.textContent = action === 'reconcile' ? 'Checking the original provider result…' : 'Submitting the approved request…';
     void run(methods.act, { action, input: approval.draft, logicalOperationId: approval.operationId, previewDigest: approval.intentDigest }, result => {
       state = result.status;
-      status.textContent = state === 'applied' ? `${result.receipt.outcome === 'sent' ? 'Email sent' : 'Support ticket created'} · ${result.receipt.id}`
+      status.textContent = state === 'applied' ? `${{ sent: 'Email sent', 'ticket-created': 'Support ticket created', 'quote-accepted': 'Quote accepted' }[result.receipt.outcome]} · ${result.receipt.id}`
         : state === 'not-applied' ? 'The provider confirmed that the request was not applied.' : 'Outcome uncertain. Check the provider result before sending again.';
+      if (result.purchase) status.textContent += ` · ${money(result.purchase.cents)} planned for ${result.purchase.paymentOn} in Finances.`;
+      if (result.decisionStatus === 'changed') status.textContent += ' The linked decision changed and needs review.';
       status.focus();
     }, () => { state = 'unknown'; });
   }
@@ -165,6 +202,9 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       sendAfter: new Date(after.input.value).toISOString(), sendBefore: new Date(before.input.value).toISOString(),
       ...(followUp.input.value ? { reviewAt: new Date(followUp.input.value).toISOString() } : {}),
       attachments: entryFields.map(row => ({ referenceId: row.reference.value, name: row.name.value, revision: row.revision.value })) };
+    if (kind.value === 'quote-acceptance') input.quote = { id: quoteId.input.value, revision: quoteRevision.input.value, scope: quoteScope.input.value,
+      terms: terms.value, cents: Math.round(quoteAmount.input.valueAsNumber * 100), currency: 'AUD', expiresAt: new Date(expiry.input.value).toISOString(),
+      paymentOn: payment.input.value, ...(decision.input.value ? { decisionId: decision.input.value, decisionRevision: decisionRevision.input.valueAsNumber } : {}) };
     void run(methods.review, { logicalOperationId: crypto.randomUUID(), input }, result => {
       providerAvailable = result.providerAvailable;
       renderApproval(result.approval);
@@ -174,7 +214,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     });
   });
   form.append(label('Request type', kind), provider.wrapper, account.wrapper, recipient.wrapper, subject.wrapper, label('Message body', body),
-    after.wrapper, before.wrapper, followUp.wrapper, attachments, add, review);
+    after.wrapper, before.wrapper, followUp.wrapper, quote, attachments, add, review);
   const page = node('section');
   page.className = 'cc-cooking cc-outbound';
   const stylesheet = node('link');
@@ -186,6 +226,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const unsubscribe = host.subscribe(() => {
     if (!readable()) {
       form.reset();
+      selectKind();
       entryFields.length = 0;
       attachments.replaceChildren();
       add.disabled = false;

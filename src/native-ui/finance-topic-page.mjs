@@ -306,6 +306,7 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
     attachments.replaceChildren();
     discardSources();
     cashPanel.clearPreview();
+    cashPanel.setConfirmedPurchases([], 'Confirmed purchase plans are unavailable.');
     read.disabled = true;
     status.textContent = 'Connect with read access to open the selected Knowledge source.';
   });
@@ -317,6 +318,10 @@ export function mountFinanceTopicPage(container, context, { topicName, returnToT
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), record.label, inspect, attachmentLabel, read, coverages, status, imported,
     review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result, sourceLink, savings);
   container.replaceChildren(page);
+  void host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId: context.props.topicId }).then(response => {
+    const result = response?.result ?? response;
+    if (!signal.aborted && host.connection.connected && host.connection.canRead && Array.isArray(result?.purchases)) cashPanel.setConfirmedPurchases(result.purchases);
+  }).catch(() => { if (!signal.aborted) cashPanel.setConfirmedPurchases([], 'Confirmed purchase plans are unavailable.'); });
   if (purchasePreview) {
     cashPanel.checkPreview('Checking the selected purchase source…', true);
     void verifyTopicPurchasePreview(host, signal, purchasePreview).then(preview => {
