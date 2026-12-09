@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
-import { build } from '../../src/build.mjs';
+import { build, readBuiltReceipt } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, parseHostDescriptor, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
@@ -14,7 +14,7 @@ for (const explicit of [false, true]) {
   const mode = explicit ? 'explicit model stays pinned' : 'inherited model follows the target agent default';
   test(`Topic Conversation ${mode}`, { timeout: 360_000 }, async ({ signal }) => {
     const descriptor = parseHostDescriptor();
-    const buildReceipt = await build();
+    const buildReceipt = await (process.env.COMMAND_CENTER_SEALED_CANDIDATE === '1' ? readBuiltReceipt() : build());
     await withIsolatedWorld(async (world) => {
       const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
       config.models.providers.fixture.models.push(
