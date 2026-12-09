@@ -377,6 +377,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   listen(attachments, 'change', clearStatement);
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
   const searchForm = element('form');
+  searchForm.className = 'cc-finance-statement-search';
   searchForm.setAttribute('role', 'search');
   searchForm.setAttribute('aria-label', 'Find statement records');
   const searchTerm = field('search', 'Search Knowledge for statements');
