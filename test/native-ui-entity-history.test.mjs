@@ -621,6 +621,7 @@ test('retained SMS can be kept separate from the selected Entity and withdrawn a
       entityId: entity.entityId, entityRevision: 2, sourceId, messageId, messageRevision, expectedRevision: null });
     click('Review link');
     assert.equal(button('Confirm SMS link').disabled, true);
+    assert.match(container.textContent, /This SMS is kept separate from Fictional person/u);
     click('Withdraw keep-separate decision');
     await tick();
     assert.equal(attempts[2].expectedRevision, 1);

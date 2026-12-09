@@ -223,8 +223,9 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
             const reviewing = () => live() && reviewed === intent;
             const confirm = button('Confirm SMS link');
             confirm.disabled = Boolean(item.keptSeparate);
-            review.replaceChildren(element('p', (associationRevision ? 'Replace the existing SMS link with ' : 'Link the selected SMS to ')
-              + entity.label + '. ' + description), ...(item.excerpt ? [element('p', item.excerpt)] : []), confirm);
+            const summary = item.keptSeparate ? 'This SMS is kept separate from ' + entity.label + '.'
+              : (associationRevision ? 'Replace the existing SMS link with ' : 'Link the selected SMS to ') + entity.label + '.';
+            review.replaceChildren(element('p', summary + ' ' + description), ...(item.excerpt ? [element('p', item.excerpt)] : []), confirm);
             if (item.canKeepSeparate && reviewSms.request) {
               const change = button(item.keptSeparate ? 'Withdraw keep-separate decision' : 'Keep separate from ' + entity.label);
               let protectionIntent;
