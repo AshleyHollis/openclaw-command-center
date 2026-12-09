@@ -27,6 +27,6 @@ jobs:
           dependencies="$RUNNER_TEMP/safety-dependencies"
           node scripts/prepare-ci-build-dependencies.mjs "$dependencies"
           npm ci --prefix "$dependencies" --include=dev --ignore-scripts --no-audit --no-fund
-          ln -s "$dependencies/node_modules" node_modules
+          mv "$dependencies/node_modules" node_modules
       - run: node --test test/safety.test.mjs
       - run: npm run check
