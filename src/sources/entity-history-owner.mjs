@@ -457,7 +457,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     const { assertCurrent } = runtime;
     const members = new Set(Array.isArray(entityId) ? entityId : [entityId]);
     const list = () => {
-      const candidates = metadata.listEntityEmailHistory(entityId, query);
+      const candidates = metadata.listEntityEmailHistory(entityId, { ...query, includeQuoteContext: true });
       const window = query.sourceOffset === undefined ? candidates : candidates.slice(0, Math.max(0, query.limit - 1));
       return { items: window.filter(item => !metadata.isEntitySlotUnresolved(slots.email(item))),
         limited: query.limit > 0 && candidates.length === query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
@@ -510,11 +510,13 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
               throw error;
             }
             if (!isDeepStrictEqual(readAcceptedEmailNote(metadata, item), note)) return [];
-            const email = item.quoteId ? { entityId: item.entityId, quoteId: item.quoteId, quoteRevision: item.revision }
+            const email = item.quoteId ? { entityId: item.entityId, quoteId: item.quoteId, quoteRevision: item.revision,
+              ...(item.quoteContext ? { quoteContext: true } : {}) }
               : { entityId: item.entityId, sourceExternalId: item.sourceExternalId, sourceVersion: item.sourceVersion };
             const id = createHash('sha256').update(JSON.stringify(email)).digest('hex');
+            const label = item.label ?? note.path.split('/').at(-1)?.replace(/\.md$/iu, '').slice(0, 200) ?? 'Outlook email';
             return [{ id: 'email:' + id, email, kind: item.kind, date: item.date, documentRevision: item.documentRevision,
-              label: item.label ?? note.path.split('/').at(-1)?.replace(/\.md$/iu, '').slice(0, 200) ?? 'Outlook email' }];
+              label: item.quoteContext ? label.slice(0, 182) + ' · Confirmed quote' : label }];
           });
         }
       };
@@ -675,13 +677,14 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     },
     async readEmail(input, runtime) {
       const { assertCurrent, assertKnowledgeCurrent, signal } = runtime;
-      const { quoteId, attachmentId, byteOffset = 0 } = input;
+      const { quoteId, quoteContext, attachmentId, byteOffset = 0 } = input;
       const byQuote = quoteId !== undefined;
       if (!emailKey(input.entityId, 300)
         || (byQuote ? !emailKey(quoteId, 300) || input.sourceExternalId !== undefined || input.sourceVersion !== undefined
           : !emailKey(input.sourceExternalId, 500) || !emailKey(input.sourceVersion, 300))
         || (attachmentId !== undefined && (byQuote || !isGraphReadId(attachmentId)))
         || (input.quoteRevision !== undefined && (!byQuote || !Number.isSafeInteger(input.quoteRevision) || input.quoteRevision < 1))
+        || (quoteContext !== undefined && (quoteContext !== true || !byQuote || input.quoteRevision === undefined || input.byteOffset !== undefined))
         || (input.byteOffset !== undefined && !(byQuote || attachmentId))
         || ((attachmentId || input.byteOffset !== undefined) && (input.includeOriginal || input.includeAttachments))
         || !Number.isSafeInteger(byteOffset) || byteOffset < 0
@@ -738,7 +741,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
             ...(!byQuote && matched ? { outcomeId: outcome.outcomeId, noteRevision: note.observedRevision } : {}) };
         }
         return { retainedNote: { text: lease.note.text },
-          ...(byQuote ? { quote: { quoteId, quoteRevision: binding.quoteRevision, date: binding.quoteDate } } : {}),
+          ...(byQuote && !quoteContext ? { quote: { quoteId, quoteRevision: binding.quoteRevision, date: binding.quoteDate } } : {}),
           ...(input.includeOriginal ? { original: stillExact && original || { status: 'unavailable' } } : {}),
           ...(input.includeAttachments ? { attachments: stillExact && files || { status: 'unavailable' } } : {}) };
       } finally {

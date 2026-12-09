@@ -679,13 +679,29 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     ORDER BY from_day DESC, affiliation_id LIMIT ?
   `).all(historyMembers(entityId), historyMembers(entityId), limit));
 
-  service.listEntityEmailHistory = (entityId, { kind, since, until, limit, currentWork, sourceOffset = 0 }) => inspect(db => db.prepare(`WITH history AS (
+  const emailSentDay = alias => `SELECT CASE WHEN COUNT(*) = 1 AND MIN(firstDay) = MAX(lastDay) THEN MAX(lastDay) END
+    FROM (${emailReaderGraphAnchors(`email_reader_locator_prefix(${alias}.sourceExternalId, ${alias}.sourceVersion)`)})`;
+  const emailSlotResolved = (alias, role) => `NOT EXISTS (SELECT 1 FROM entity_separation_allocations AS slot
+    WHERE slot.target_kind = 'source-role' AND slot.target_role = '${role}' AND slot.target_revision = ${alias}.revision
+      AND slot.target_id = entity_email_slot_id(${alias}.sourceExternalId, ${alias}.sourceVersion, ${alias}.quoteId))`;
+  const quoteContextRows = `UNION ALL
+    SELECT 'message', (${emailSentDay('witness')}), quoteId, revision, sourceExternalId, sourceVersion,
+      outcomeId, NULL, entityId, NULL, 1
+    FROM (
+      SELECT quote.*, row_number() OVER (PARTITION BY sourceExternalId, sourceVersion ORDER BY quoteId) AS witnessOrder
+      FROM history AS quote WHERE quote.kind = 'quote' AND ${emailSlotResolved('quote', 'document-issuer')}
+        AND NOT EXISTS (SELECT 1 FROM history AS sender
+          WHERE sender.kind = 'message' AND sender.sourceExternalId = quote.sourceExternalId
+            AND sender.sourceVersion = quote.sourceVersion AND ${emailSlotResolved('sender', 'sender')})
+    ) AS witness WHERE witnessOrder = 1`;
+
+  service.listEntityEmailHistory = (entityId, { kind, since, until, limit, currentWork, sourceOffset = 0, includeQuoteContext = false }) => inspect(db => db.prepare(`WITH history AS (
     SELECT 'message' AS kind, (
       SELECT CASE WHEN COUNT(*) = 1 AND MIN(firstDay) = MAX(lastDay) THEN MAX(lastDay) END
       FROM (${emailReaderGraphAnchors('email_reader_locator_prefix(sender.source_external_id, sender.source_version)')})
     ) AS date, NULL AS quoteId, sender.revision AS revision,
       sender.source_external_id AS sourceExternalId, sender.source_version AS sourceVersion, sender.outcome_id AS outcomeId,
-      NULL AS label, sender.entity_id AS entityId, NULL AS documentRevision
+      NULL AS label, sender.entity_id AS entityId, NULL AS documentRevision${includeQuoteContext ? ', 0 AS quoteContext' : ''}
     FROM entity_email_sender_revisions AS sender
     WHERE sender.entity_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM entity_email_sender_revisions AS newer
       WHERE newer.source_external_id = sender.source_external_id AND newer.source_version = sender.source_version AND newer.revision > sender.revision)
@@ -694,12 +710,12 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
       AND json_extract(observation.facts_json, '$.sourceVersion') = sender.source_version)` : ''}
     UNION ALL
     SELECT 'quote', quote.quote_day, quote.quote_id, quote.revision, quote.source_external_id, quote.source_version,
-      quote.outcome_id, quote.attachment_name, quote.company_id, quote.attachment_hash
+      quote.outcome_id, quote.attachment_name, quote.company_id, quote.attachment_hash${includeQuoteContext ? ', 0' : ''}
     FROM entity_quote_issuer_revisions AS quote
     WHERE quote.company_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM entity_quote_issuer_revisions AS newer
       WHERE newer.quote_id = quote.quote_id AND newer.revision > quote.revision)
   )
-  SELECT * FROM history
+  SELECT * FROM (SELECT * FROM history ${includeQuoteContext ? quoteContextRows : ''})
   WHERE (? IS NULL OR kind = ?) AND (? IS NULL OR date >= ?) AND (? IS NULL OR date <= ?)
   ORDER BY date DESC, quoteId, sourceExternalId, sourceVersion LIMIT ? OFFSET ?`)
     .all(historyMembers(entityId), ...(currentWork ? [currentWork.workId ?? null, currentWork.workId ?? null] : []),

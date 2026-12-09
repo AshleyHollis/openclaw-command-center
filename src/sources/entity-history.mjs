@@ -102,7 +102,7 @@ function groupNativeFiledCopies(rows) {
 }
 
 function groupQuoteCopies(emailRows, filedRows, listQuoteCopies) {
-  const quotes = emailRows.filter(row => row.email.quoteId);
+  const quotes = emailRows.filter(row => row.kind === 'quote' && row.email.quoteId);
   const filedQuotes = filedRows.filter(row => row.kind === 'quote');
   const decisions = listQuoteCopies && quotes.length && filedQuotes.length
     ? listQuoteCopies(filedQuotes.map(row => row.filedDocument.referenceId)) : [];

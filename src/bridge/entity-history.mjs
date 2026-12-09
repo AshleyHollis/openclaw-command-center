@@ -43,7 +43,7 @@ export function validateEntityHistoryReadParams(params, method) {
     : method === reviewEmailMethod ? ['schemaVersion', 'topicId', 'referenceId', 'path', 'observedRevision',
       'includeOriginal', 'attachmentId', 'byteOffset']
     : method === emailMethod ? ['schemaVersion', 'entityId', 'sourceExternalId', 'sourceVersion', 'includeOriginal',
-      'quoteId', 'quoteRevision', 'attachmentId', 'byteOffset', 'includeAttachments']
+      'quoteId', 'quoteRevision', 'quoteContext', 'attachmentId', 'byteOffset', 'includeAttachments']
       : ['schemaVersion', 'entity', 'entityId', 'limit', 'cursor', 'originalId', 'workId', 'filter'];
   if (!params || params.schemaVersion !== 1 || Array.isArray(params)
     || Object.keys(params).some(key => !allowed.includes(key))) {

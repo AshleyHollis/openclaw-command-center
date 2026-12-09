@@ -60,8 +60,9 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
       }
       assert.equal(path[route.length], 'attachments');
       if (path.length === route.length + 1) return Response.json({ value: [file, { ...file, id: 'same-filename-different-id' }] });
-      assert.equal(path[route.length + 1], 'fictional-quote%2B%2Ffile');
-      return serveAttachment();
+      const attachmentId = decodeURIComponent(path[route.length + 1]);
+      assert.ok([file.id, 'same-filename-different-id'].includes(attachmentId));
+      return serveAttachment(attachmentId);
     }
   });
   let handle, readEmail, reviewEmail, listHistory, readHistory, lookupEntity, readMessenger, reviewDocument, readDocument, listSms, readSms, reviewContact;
@@ -394,13 +395,21 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.ok(catalogue.entities.some(item => item.label === 'Fictional replacement' && item.entityId === established.entityId));
   const historyInput = { schemaVersion: 1, entityId: established.entityId };
   const history = await call(historyInput, readHistory);
+  const businessEmail = { entityId: established.entityId, quoteId: issued.quoteId, quoteRevision: 1, quoteContext: true };
   assert.deepEqual(history.coverage.find(entry => entry.source === 'email'), {
-    source: 'email', scope: 'confirmed-links', visibleCount: 1, from: quote.quoteDate, through: quote.quoteDate
+    source: 'email', scope: 'confirmed-links', visibleCount: 2, from: quote.quoteDate, through: sentDate
   });
   assert.deepEqual(history.rows.map(({ kind, date, email }) => ({ kind, date, email })), [{
+    kind: 'message', date: sentDate, email: businessEmail
+  }, {
     kind: 'quote', date: '2026-12-02', email: { entityId: established.entityId, quoteId: issued.quoteId, quoteRevision: 1 }
   }]);
-  assert.deepEqual((await call({ ...historyInput, filter: { since: '2026-12-03' } }, readHistory)).rows, []);
+  assert.deepEqual((await call({ ...historyInput, filter: { source: 'email', kind: 'message', since: sentDate } }, readHistory)).rows, [history.rows[0]]);
+  const businessRead = { schemaVersion: 1, ...businessEmail, includeOriginal: true };
+  assert.deepEqual(await call(businessRead, readEmail), available);
+  assert.equal((await call({ ...businessRead, includeOriginal: false, byteOffset: 0 }, readEmail)).code, 'invalid-request');
+  assert.equal((await call({ ...businessRead, entityId: person.entityId }, readEmail)).code, 'not-found');
+  assert.equal(metadata.getEmailSenderAssociation(evidence).entityId, person.entityId);
   assert.deepEqual((await call({ ...historyInput, entityId: person.entityId }, readHistory)).rows.map(({ kind, date }) => ({ kind, date })),
     [{ kind: 'message', date: sentDate }]);
   noteLeaseCurrent = false;
@@ -412,6 +421,9 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   });
   noteLeaseCurrent = true;
   noteLeaseError = 'unavailable';
+  serveGraph = () => Response.json({ ...message, id: 'fictional-wrong-message' });
+  assert.deepEqual(await call(businessRead, readEmail), retainedOnly);
+  serveGraph = () => Response.json(message);
   const quoteContext = await call({ ...quoteRead, includeOriginal: true }, readEmail);
   assert.equal(quoteContext.original.text, message.body.content);
   assert.equal(quoteContext.quote.date, quote.quoteDate);
@@ -441,9 +453,12 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal(correctedQuote.quoteId, issued.quoteId);
   assert.equal(correctedQuote.quoteRevision, 2);
   assert.equal((await call(quoteRead, readEmail)).code, 'not-found');
+  assert.equal((await call(businessRead, readEmail)).code, 'not-found');
   assert.deepEqual((await call(historyInput, readHistory)).rows, []);
-  assert.deepEqual((await call({ ...historyInput, entityId: nextCompany.entityId }, readHistory)).rows[0].email,
-    { entityId: nextCompany.entityId, quoteId: issued.quoteId, quoteRevision: 2 });
+  assert.deepEqual((await call({ ...historyInput, entityId: nextCompany.entityId }, readHistory)).rows.map(row => row.email), [
+    { ...businessEmail, entityId: nextCompany.entityId, quoteRevision: 2 },
+    { entityId: nextCompany.entityId, quoteId: issued.quoteId, quoteRevision: 2 }
+  ]);
   assert.equal((await call({ ...quoteRead, entityId: nextCompany.entityId, quoteRevision: 1 }, readEmail)).code, 'not-found');
   metadata.close();
   metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
@@ -905,7 +920,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const candidate = { filedDocument: exactCopy, label: copyReference.path, date: '2026-12-03' };
   const beforeCopy = await call(withCopy, readHistory);
   assert.equal(beforeCopy.rows.filter(row => row.kind === 'quote').length, 2);
-  assert.deepEqual(beforeCopy.rows.find(row => row.email?.quoteId === selectedPair.quoteId).copyCandidates, [candidate]);
+  assert.deepEqual(beforeCopy.rows.find(row => row.kind === 'quote' && row.email?.quoteId === selectedPair.quoteId).copyCandidates, [candidate]);
   assert.equal((await call({ ...selectedPair, referenceId: 'filed-quote' })).code, 'conflict');
   const attachmentFixture = serveAttachment;
   serveAttachment = () => {
@@ -925,18 +940,18 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal((await call({ ...pair, quoteRevision: 1 })).code, 'conflict');
   const afterCopy = await call(withCopy, readHistory);
   assert.equal(afterCopy.rows.filter(row => row.kind === 'quote').length, 1);
-  const groupedQuote = afterCopy.rows.find(row => row.email?.quoteId === pair.quoteId);
+  const groupedQuote = afterCopy.rows.find(row => row.kind === 'quote' && row.email?.quoteId === pair.quoteId);
   assert.deepEqual(groupedQuote.filedCopies, [{ ...candidate, groupingId: group.groupingId }]);
   assert.deepEqual(await call({ schemaVersion: 1, ...groupedQuote.filedCopies[0].filedDocument }, readDocument),
     { document: { ...copyReference, sourceKind: 'document' } });
   assert.equal((await call({ schemaVersion: 1, ...groupedQuote.email, byteOffset: 0 }, readEmail)).attachment.status, 'available');
   assert.equal(afterCopy.coverage.find(entry => entry.source === 'filed-documents').visibleCount, 1);
-  assert.equal(afterCopy.coverage.find(entry => entry.source === 'email').visibleCount, 1);
+  assert.equal(afterCopy.coverage.find(entry => entry.source === 'email').visibleCount, 2);
   const byFiledDate = await call({ ...withCopy, filter: { since: '2026-12-03', kind: 'quote' } }, readHistory);
   assert.deepEqual(byFiledDate.rows.map(row => row.filedDocument), [exactCopy]);
   copyReference.removed = true;
   const afterWithdrawal = await call(withCopy, readHistory);
-  assert.equal(afterWithdrawal.rows.find(row => row.email?.quoteId === pair.quoteId).filedCopies, undefined);
+  assert.equal(afterWithdrawal.rows.find(row => row.kind === 'quote' && row.email?.quoteId === pair.quoteId).filedCopies, undefined);
   const separate = { ...pair, logicalOperationId: 'fixture-separate-quote-copy', decision: 'separate', expectedGroupingId: group.groupingId };
   const separated = await call(separate);
   assert.equal(separated.decision, 'separate');
@@ -1131,6 +1146,27 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
     assert.equal(page.cursor, null);
     assert.equal(originalIds.size, source === 'email' ? 50 : 51, source);
   }
+  const personal = await call({ ...sender, sourceExternalId: suggestionSource.sourceExternalId,
+    noteRevision: suggestionNote.observedRevision, logicalOperationId: 'fixture-confirm-personal-sender' });
+  assert.equal(personal.entityId, person.entityId);
+  serveGraph = () => Response.json(message);
+  serveAttachment = attachmentId => Response.json({ ...file, id: attachmentId, contentBytes: bytes.toString('base64') });
+  const otherQuote = { ...quote, attachmentId: 'same-filename-different-id', logicalOperationId: 'fixture-confirm-second-quote',
+    entityId: nextCompany.entityId, entityRevision: 1 };
+  const secondQuote = await call(otherQuote);
+  assert.equal(secondQuote.quoteRevision, 1);
+  const companyMessages = { ...withCopy, filter: { source: 'email', kind: 'message' } };
+  const companyEmailRows = (await call(companyMessages, readHistory)).rows;
+  assert.equal(companyEmailRows.length, 1, 'two independent confirmations do not duplicate a message');
+  assert.equal(companyEmailRows[0].email.quoteContext, true);
+  assert.deepEqual(await call({ schemaVersion: 1, ...companyEmailRows[0].email, includeOriginal: true }, readEmail), available);
+  assert.equal(metadata.getEmailSenderAssociation(suggestionSource).entityId, person.entityId);
+  assert.equal((await call({ ...otherQuote, quoteId: secondQuote.quoteId, expectedRevision: 1, entityId: established.entityId,
+    entityRevision: 3, logicalOperationId: 'fixture-correct-second-quote' })).quoteRevision, 2);
+  const companySenderRows = (await call({ ...companyMessages, entityId: established.entityId }, readHistory)).rows;
+  assert.deepEqual(companySenderRows.map(row => row.email), [{
+    entityId: established.entityId, sourceExternalId: original.sourceExternalId, sourceVersion: original.sourceVersion
+  }]);
   client.connect.scopes = ['operator.read'];
   assert.equal((await call(relink)).code, 'unauthenticated');
 });

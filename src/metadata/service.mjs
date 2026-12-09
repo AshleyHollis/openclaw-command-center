@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { isNoteFolderIdentity } from '../sources/note-folder-identity-format.mjs';
+import { entityReviewSlots } from '../sources/entity-review-slots.mjs';
 import {
   COMMAND_CENTER_SCHEMA_VERSION,
   SCHEMA_NINE_COMMAND_CENTER_VERSION,
@@ -801,6 +802,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   const operating = evaluateOperatingMode({ core: opened.core, capabilities: normalizedCapabilities });
   let database = opened.database;
   database?.function('email_reader_locator_prefix', { deterministic: true, directOnly: true }, emailReaderLocatorOperationPrefix);
+  database?.function('entity_email_slot_id', { deterministic: true, directOnly: true },
+    (sourceExternalId, sourceVersion, quoteId) => entityReviewSlots.email({ sourceExternalId, sourceVersion, quoteId }).id);
   let closed = false;
   let projectionService;
 
