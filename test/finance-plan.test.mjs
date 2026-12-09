@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,6 +48,30 @@ test('Cash Plan commits one private revision and exact receipt in SQLite', async
       assert.throws(() => store.saveFinancePlan({ ...expected, input: { ...expected.input, monthlyCents: 3 } }, current), { code: 'conflict' });
       assert.throws(() => store.saveFinancePlan({ ...later, expectedRevision: 2, expectedTopicRevision: 99, logicalOperationId: randomUUID() }, current), { code: 'conflict' });
       assert.throws(() => store.saveFinancePlan({ ...later, input: { ...later.input, cancellation: {} } }, current), { code: 'invalid-request' });
+
+      const interrupted = { ...later, expectedRevision: 2, logicalOperationId: randomUUID(),
+        input: { ...later.input, monthlyCents: 55_000 } };
+      const metadataModule = new URL('../src/metadata/service.mjs', import.meta.url);
+      const child = spawn(process.execPath, ['--input-type=module', '-e', `
+        import { openCommandCenterMetadataService } from ${JSON.stringify(metadataModule.href)};
+        import { writeSync } from 'node:fs';
+        const store = openCommandCenterMetadataService({ stateDir: process.argv[1] });
+        store.saveFinancePlan(JSON.parse(process.argv[2]), () => {});
+        writeSync(1, 'committed');
+        process.kill(process.pid, 'SIGKILL');
+      `, stateDir, JSON.stringify(interrupted)], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let output = '';
+      let errors = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+      child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+      const stopped = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code, signal) => resolve({ code, signal }));
+      });
+      assert.equal(output, 'committed', errors);
+      assert.ok(process.platform === 'win32' ? stopped.code === 1 : stopped.signal === 'SIGKILL', JSON.stringify(stopped));
+      assert.equal(store.saveFinancePlan(interrupted, current).revision, 3);
+      assert.equal(store.getFinancePlan(owner, current).plan.monthlyCents, 55_000);
     } finally { editor.close(); }
   } finally {
     store.close();
