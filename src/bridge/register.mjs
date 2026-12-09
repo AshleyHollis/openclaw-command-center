@@ -300,6 +300,13 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
         const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') ? authenticatedOperatorId : null;
         let runtime = {};
+        if (method === 'command-center.v1.dashboard.get' && authenticatedOperatorId &&
+            client?.connect?.role === 'operator' &&
+            client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin') &&
+            client?.connId && typeof context.getClientConnIds === 'function') {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId === authenticatedOperatorId) runtime = { financePlanAuthority: authority };
+        }
         if (method.startsWith('command-center.v1.finance-plan.')) {
           const write = WRITE_METHODS.includes(method);
           const scopes = client?.connect?.scopes ?? [];
@@ -368,7 +375,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const assertHistoryRead = method.startsWith('command-center.v1.histories.') || ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method) ? captureHistoryReadAuthority({ client, context, signal }) : null;
         if (assertHistoryRead) runtime = { assertCurrent: assertHistoryRead };
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
-          runtime = { gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
+          runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
         if (method === 'command-center.v1.open-loops.interpret-clarification') {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });

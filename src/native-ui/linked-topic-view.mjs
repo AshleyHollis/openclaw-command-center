@@ -29,7 +29,8 @@ export function mountLinkedTopicView(container, context, { label, mount }) {
   void open(context);
   return {
     update(next) {
-      const changed = next.props?.topicId !== context.props?.topicId || next.presented !== context.presented || next.signal !== context.signal;
+      const changed = next.props?.topicId !== context.props?.topicId || next.props?.section !== context.props?.section ||
+        next.presented !== context.presented || next.signal !== context.signal;
       context = next;
       if (changed) void open(next);
     },

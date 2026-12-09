@@ -188,6 +188,14 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       throw error;
     }
   }
+  function savingsToday(instant = new Date()) {
+    const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
+    try {
+      const formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+      const { year, month, day } = Object.fromEntries(formatter.formatToParts(instant).map(part => [part.type, part.value]));
+      return `${year}-${month}-${day}`;
+    } catch { return instant.toISOString().slice(0, 10); }
+  }
   function topicMailbox(topicId, runtime) {
     requireOperational();
     const metadata = metadataService;
@@ -620,13 +628,19 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     topicReviewSnooze() { return refuseDeferred('analysis'); },
     topicReviewCheckpoint() { return refuseDeferred('analysis'); },
     topicReviewApply() { return refuseDeferred('analysis'); },
-    async dashboardGet(input = {}) {
+    async dashboardGet(input = {}, runtime) {
       requireOperational();
       if (!dashboardService) return unavailable('dashboard');
       try { await sourceService?.refreshReminderAttention?.(); } catch { /* unavailable scheduler rows are omitted */ }
       const request = { ...input };
       delete request.requestId;
-      return dashboardService.get(request);
+      const dashboard = await dashboardService.get(request);
+      if (!runtime?.financePlanAuthority) return dashboard;
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => {
+        const today = savingsToday(new Date(dashboard.serverTime));
+        const dates = metadata.listSavingsReviewDates({ topicIds: dashboard.topics.map(topic => topic.topicId), principalId }, assertCurrent);
+        return { ...dashboard, savingsReviews: dates.map(date => ({ ...date, due: date.dueOn <= today })) };
+      });
     },
     mailboxBindings({ topicId }, runtime) { return topicMailbox(topicId, runtime).bindings(); },
     mailboxList({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).list(input); },
@@ -659,8 +673,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       }, assertCurrent));
     },
     financeSavingsWatch({ topicId }, runtime) {
-      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
-        metadata.getSavingsWatch({ topicId, principalId }, assertCurrent));
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => ({
+        ...metadata.getSavingsWatch({ topicId, principalId }, assertCurrent), today: savingsToday()
+      }));
     },
     financeSavingsWatchSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({

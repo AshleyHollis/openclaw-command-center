@@ -709,6 +709,26 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
   }
 
+  function renderSavingsReviews(parent, dashboard, pending) {
+    const topics = new Map((dashboard.topics ?? []).map(topic => [topic.topicId, topic.name]));
+    const reviews = (dashboard.savingsReviews ?? []).filter(review => topics.has(review.topicId) &&
+      (pageMode === 'planner' ? !topicFilter || review.topicId === topicFilter : review.due));
+    if (!reviews.length) return;
+    const section = element('section'); section.className = 'cc-module'; section.dataset.savingsReviews = '';
+    const list = element('ul');
+    for (const review of reviews) {
+      const row = element('li');
+      const open = element('button', `Review savings for ${topics.get(review.topicId)}`); open.type = 'button';
+      open.addEventListener('click', () => {
+        if (current(pending)) host.navigation.openPage({ id: 'finances', params: { topicId: review.topicId, section: 'savings' } });
+      }, { signal });
+      row.append(open, element('p', `${review.due ? 'Review due' : 'Next review'} ${review.dueOn}`));
+      list.append(row);
+    }
+    section.append(element('h2', 'Savings reviews'), list);
+    parent.append(section);
+  }
+
   function applyDashboardPreferences(parent) {
     const sections = new Map([...parent.querySelectorAll('[data-dashboard-section]')].map(node => [node.dataset.dashboardSection, node]));
     for (const key of dashboardPreferences.rightOrder) {
@@ -1419,6 +1439,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           const clear = element('button', 'Show all Topics'); clear.type = 'button'; clear.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner' }); }, { signal }); filter.append(clear); focus.append(filter);
         }
         workspace.append(focus); if (pageMode === 'dashboard') workspace.append(dashboards); content.append(workspace);
+        renderSavingsReviews(focus, dashboard, pending);
         if (pageMode === 'dashboard') renderRoutineOccurrences(focus, dashboard, pending);
         if (cards.length) focus.append(element('h2', 'Needs Attention'));
         for (const card of cards) {
@@ -1431,7 +1452,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
         if (pageMode === 'dashboard') { renderActivity(Array.isArray(dashboard?.activity?.records) ? dashboard.activity.records : [], pending, dashboards); applyDashboardPreferences(dashboards); }
         const coverageKnown = Array.isArray(dashboard.intakeCoverage) && dashboard.intakeCoverage.length > 0;
-        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id]')) { const empty = element('h2', 'No actionable items remain'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
+        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id],[data-savings-reviews]')) { const empty = element('h2', 'No actionable items remain'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
         restoreTransientUiState(removedLoopId);
         report([message || (cards.length || dashboard.openLoops?.attentionTotal ? 'Review the current Attention items and open loops.' : coverageKnown ? 'No current Attention items. Intake coverage is shown in Dashboards.' : 'No items are shown, but intake coverage is unknown. Do not treat this as a complete inbox.'), inventoryWarning].filter(Boolean).join(' ')); return;
       }

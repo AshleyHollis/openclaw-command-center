@@ -4,7 +4,7 @@ import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewD
 const identity = ({ agent, vault, recordId, sha256 }) => JSON.stringify([agent, vault, recordId, sha256]);
 const result = response => response.result ?? response;
 
-export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today, onPreview, onStatus }) {
+export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today: localDay, onPreview, onStatus }) {
   const reader = createTopicKnowledgeReader(host, signal);
   const pageUrl = doc.defaultView.location.href;
   const node = (tag, content) => {
@@ -18,7 +18,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const form = node('fieldset');
   const first = node('input');
   first.type = 'date';
-  first.value = today;
+  first.value = localDay;
   const interval = node('input');
   interval.type = 'number';
   interval.min = '1';
@@ -42,6 +42,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const upcoming = node('div');
   upcoming.append(node('h3', 'Coming up across watched sources'), timely);
   let revision;
+  let today = localDay;
   let cadence;
   let pending;
   let selected;
@@ -131,6 +132,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       if (!owned(run)) return;
       revision = saved.revision;
       cadence = saved.cadence;
+      today = saved.today ?? localDay;
       first.value = cadence?.anchorOn ?? today;
       interval.value = String(cadence?.everyDays ?? 30);
       entries = saved.sources.map(source => ({ source }));

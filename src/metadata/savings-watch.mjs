@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parseFinanceDate } from '../native-ui/finance-csv.mjs';
+import { savedSavingsReviewDue } from '../native-ui/savings-comparison.mjs';
 
 export const savingsWatchCheckpoint = 'savings-watch.checkpoint.v1';
 export const savingsWatchReceipt = 'savings-watch.save.v1';
@@ -48,6 +49,19 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
     const settings = checkpoint(operation(db, checkpointId(principalId, topicId)));
     assertCurrent();
     return settings;
+  });
+  service.listSavingsReviewDates = ({ topicIds, principalId }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const find = db.prepare(`SELECT operation_kind, result_identity, observed_revision FROM operation_journal
+      WHERE logical_operation_id = ? AND EXISTS (SELECT 1 FROM topics WHERE topic_id = ? AND lifecycle = 'active' AND para_category <> 'archive')`);
+    const dates = [];
+    for (const topicId of topicIds) {
+      const { cadence } = checkpoint(find.get(checkpointId(principalId, topicId), topicId));
+      const dueOn = savedSavingsReviewDue(cadence);
+      if (dueOn) dates.push({ topicId, dueOn });
+    }
+    assertCurrent();
+    return dates.sort((left, right) => left.dueOn.localeCompare(right.dueOn) || left.topicId.localeCompare(right.topicId));
   });
   service.saveSavingsWatch = (request, assertCurrent) => {
     let input;

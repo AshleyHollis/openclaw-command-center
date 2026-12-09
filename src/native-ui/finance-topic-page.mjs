@@ -436,6 +436,10 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
     ...(subscriptionControls ? [subscriptionControls.area] : []), sourceLink, savings);
   container.replaceChildren(page);
+  if (context.props.section === 'savings') {
+    savings.open = true;
+    savings.querySelector('summary').focus();
+  }
   void host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId: context.props.topicId }).then(response => {
     const result = response?.result ?? response;
     if (!signal.aborted && host.connection.connected && host.connection.canRead && Array.isArray(result?.purchases)) cashPanel.setConfirmedPurchases(result.purchases);

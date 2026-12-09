@@ -234,6 +234,7 @@ function actionResultSchema(method) {
     if (method.endsWith('.savings-watch')) {
       return { type: 'object', additionalProperties: false, properties: {
         revision: { type: 'integer', minimum: 0 },
+        today: string,
         sources: { type: 'array', items: { type: 'object', additionalProperties: false,
           properties: { recordId: string, sha256: string, agent: string, vault: string }, required: ['recordId', 'sha256', 'agent', 'vault'] } },
         cadence: { type: ['object', 'null'], additionalProperties: false,
@@ -468,6 +469,8 @@ function actionResultSchema(method) {
     briefings: Object.freeze({ type: 'array' }),
     briefingHistory: Object.freeze({ type: 'array' }),
     routineOccurrences: Object.freeze({ type: 'array' }),
+    savingsReviews: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false,
+      properties: { topicId: { type: 'string' }, dueOn: { type: 'string' }, due: { type: 'boolean' } }, required: ['topicId', 'dueOn', 'due'] }) }),
     topicIds: Object.freeze({ type: 'array' })
   };
   if (method === 'command-center.v1.sessions.assign-topic') return Object.freeze({
@@ -526,7 +529,7 @@ function actionResultSchema(method) {
     : method.endsWith('activity.get')
     ? ['schemaVersion', 'record']
     : method.endsWith('dashboard.get')
-    ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings']
+    ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings', 'savingsReviews']
     : method.endsWith('analysis.read')
     ? ['status', 'analysisId', 'observedRevision']
     : ['schemaVersion', 'status', 'requestId', 'logicalOperationId', 'value', 'note', 'sourceReference', 'job', 'results', 'activity', 'episode', 'attempt', 'navigation', 'approval'];

@@ -45,6 +45,9 @@ test('commits private watch and cadence settings atomically and retains exact re
     assert.throws(() => store.saveSavingsWatch(command(2, { action: 'reviewed', reviewedOn: '2028-02-28' }), assertCurrent), { code: 'not-applied' });
     assert.equal(store.saveSavingsWatch(command(2, { action: 'reviewed', reviewedOn: '2028-02-29' }), assertCurrent).revision, 3);
     assert.equal(savedSavingsReviewDue(read().cadence), '2028-03-14');
+    const projection = { topicIds: [topic.topicId, 'fictional-missing-topic'], principalId: owner.principalId };
+    assert.deepEqual(store.listSavingsReviewDates(projection, assertCurrent), [{ topicId: topic.topicId, dueOn: '2028-03-14' }]);
+    assert.deepEqual(store.listSavingsReviewDates({ ...projection, principalId: 'fictional-other' }, assertCurrent), []);
     assert.deepEqual(read().sources, [source]);
     assert.throws(() => store.saveSavingsWatch(command(3, { action: 'unwatch', source: { ...source, sha256: 'b'.repeat(64) } }), assertCurrent),
       { code: 'not-applied' });
@@ -55,6 +58,7 @@ test('commits private watch and cadence settings atomically and retains exact re
       { code: 'not-applied' });
     store.saveSavingsWatch(command(8, { action: 'pause' }), assertCurrent);
     assert.equal(read().cadence, null);
+    assert.deepEqual(store.listSavingsReviewDates(projection, assertCurrent), []);
     assert.equal(read().sources.length, 6);
     store.saveSavingsWatch(command(9, { action: 'unwatch', source }), assertCurrent);
     assert.equal(read().sources.length, 5);

@@ -157,20 +157,21 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           import { mountLinkedSupplierOutbound } from '/supplier-outbound-page.mjs';
           import { mountLinkedFinanceTopicPage } from '/finance-topic-page.mjs';
           import { mountLinkedCookingTopicPage } from '/cooking-topic-page.mjs';
-          import { mountPlannerPage } from '/attention-page.mjs';
+          import { mountAttentionPage, mountPlannerPage } from '/attention-page.mjs';
           const query = new URLSearchParams(location.search);
           const signal=new AbortController().signal;
           const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(target){
-            if (target.id === 'planner') location.href = '/?planner';
+            if (target.id === 'planner') location.href = '/?planner&' + new URLSearchParams(target.params);
             if (['finances', 'cooking'].includes(target.id)) location.href = '/?' + (target.id === 'finances' ? 'finance' : 'cooking') + '&' + new URLSearchParams(target.params);
           }},async request(method,params){
             const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
             const body=await response.json(); if(!response.ok)throw Object.assign(new Error(body.message), {code:body.code}); return body;
           }};
-          const mount=query.has('planner') ? mountPlannerPage : query.has('finance') ? mountLinkedFinanceTopicPage :
+          const mount=query.has('planner') ? mountPlannerPage : query.has('dashboard') ? mountAttentionPage : query.has('finance') ? mountLinkedFinanceTopicPage :
             query.has('cooking') ? mountLinkedCookingTopicPage : mountLinkedSupplierOutbound;
-          mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? ${JSON.stringify(topicId)},
-            shoppingPlanId:query.get('shoppingPlanId')},presented:true,signal});
+          const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
+          mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? linkedTopic,
+            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section')},presented:true,signal});
         </script></html>`);
         return;
       }
@@ -503,23 +504,43 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Retry saving review settings' }).click();
     await savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}` }).waitFor();
     assert.deepEqual(watchSaves[0], watchSaves[1]);
-    await savings.getByLabel('First review').fill(localDay(0));
+    const reviewDay = new Date().toISOString().slice(0, 10);
+    const nextReviewDay = new Date(Date.parse(`${reviewDay}T00:00:00Z`) + 14 * 86_400_000).toISOString().slice(0, 10);
+    await savings.getByLabel('First review').fill(reviewDay);
     await savings.getByLabel('Days between reviews').fill('14');
     await savings.getByRole('button', { name: 'Save review cadence' }).click();
-    await savings.getByText(`Review due ${localDay(0)} · Every 14 days`, { exact: true }).waitFor();
+    await savings.getByText(`Review due ${reviewDay} · Every 14 days`, { exact: true }).waitFor();
+    const savingsDashboard = { schemaVersion: 1, activityOffset: 0, activityLimit: 20 };
+    const readSavingsDashboard = options => host.authenticatedGatewayRequest('command-center.v1.dashboard.get', savingsDashboard, options);
+    assert.deepEqual((await readSavingsDashboard()).result.savingsReviews, [{ topicId, dueOn: reviewDay, due: true }]);
+    assert.deepEqual((await readSavingsDashboard({ profileId: 'fictional-other-operator' })).result.savingsReviews, []);
+    assert.equal((await readSavingsDashboard({ profileId: null })).result.savingsReviews, undefined);
     await page.reload();
     await summary.getByText(/Review due · 1 coming up/).waitFor();
-    await summary.press('Enter');
+    const portal = `http://127.0.0.1:${server.address().port}`;
+    await page.goto(`${portal}/?planner&topicId=${financeTopicId}`);
+    await page.getByRole('heading', { name: 'Planner for Fictional Home', exact: true }).waitFor();
+    const savingsAgenda = page.locator('[data-savings-reviews]');
+    assert.equal(await savingsAgenda.count(), 0);
+    await page.goto(`${portal}/?planner&topicId=${topicId}`);
+    await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor();
+    await page.goto(`${portal}/?dashboard`);
+    await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor();
+    await savingsAgenda.getByRole('button', { name: 'Review savings for Fictional supplier panel', exact: true }).press('Enter');
+    await savings.getByRole('button', { name: 'Mark review complete today' }).waitFor();
+    assert.equal(await summary.evaluate(node => node === document.activeElement), true);
     await savings.getByRole('button', { name: 'Review fictional-savings.json' }).click();
     await savings.getByText('$4.50 estimated saving', { exact: true }).waitFor();
     await savings.getByRole('button', { name: 'Mark review complete today' }).click();
-    await savings.getByText(`Next review ${localDay(14)} · Every 14 days`, { exact: true }).waitFor();
+    await savings.getByText(`Next review ${nextReviewDay} · Every 14 days`, { exact: true }).waitFor();
+    await page.goto(`${portal}/?planner&topicId=${topicId}`);
+    await savingsAgenda.getByText(`Next review ${nextReviewDay}`, { exact: true }).waitFor();
+    await savingsAgenda.getByRole('button').press('Enter');
     await savings.getByRole('button', { name: 'Pause periodic review' }).click();
     await savings.getByText('No periodic review scheduled.', { exact: true }).waitFor();
     await summary.getByText(/1 coming up/).waitFor();
     statements.set('fictional-savings-record', savingsSource(400));
     await page.reload();
-    await summary.press('Enter');
     await savings.getByText('fictional-savings-record · Saved version unavailable').waitFor();
     assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
     await savings.getByRole('button', { name: 'Stop watching fictional-savings-record' }).click();
@@ -663,7 +684,7 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
   };
   return {
     api, declarations, descriptors, routes, methods, services, lifecycles, sessionCatalogs, candidates, tools,
-    async authenticatedGatewayRequest(name, params) {
+    async authenticatedGatewayRequest(name, params, { profileId = 'fictional-operator' } = {}) {
       const handler = methods.get(name);
       if (!handler) throw new Error(`Missing fake Gateway method ${name}`);
       currentBindingAvailable = true;
@@ -671,7 +692,7 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       // Open-loop tests inject their Scheduler adapter directly because this
       // focused host does not emulate OpenClaw's AsyncLocalStorage-backed
       // Gateway dispatch scope. Other native routes retain their client grant.
-      const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId: 'fictional-operator' },
+      const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
         ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
       try {
         await handler({ req: { id: 'fictional-request' }, params, client, context: { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []) }, respond(ok, result, error) { response = { ok, result, error }; } });
