@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { RELEASE_FIXTURE_COUNTS, RELEASE_MEASUREMENTS } from '../../src/performance-baseline.mjs';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
-import { observeBrowserResponse, hasSuccessfulBrowserResponse } from '../../src/browser-evidence.mjs';
 import { requestAuthenticatedGateway, readAuthenticatedHistory, createGatewayDeviceIdentity } from './real-host-runtime.mjs';
 import { assertNativeScaleSourcesUnchanged, readNativeLegacyBootstrap } from './first-live-native-bootstrap.mjs';
 
@@ -122,13 +121,12 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('large-note-read');
   started = now();
   const content = nativePage.getByRole('region', { name: 'Note content', exact: true });
-  const contentHandle = await content.elementHandle();
-  assert.ok(contentHandle, 'Note content must be mounted before reading');
+  await content.waitFor({ state: 'attached' });
   await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).click();
   onProgress('large-note-clicked');
   let renderedNote;
   await ready(async () => {
-    renderedNote = await contentHandle.evaluate(node => {
+    renderedNote = await content.evaluate(node => {
       const root = node.getRootNode();
       return {
         textLength: node.textContent?.length,
@@ -138,15 +136,15 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
         footer: root.querySelector('.reader-footer')?.textContent ?? null,
       };
     });
-    return renderedNote.textLength === 8_388_609;
+    return renderedNote.viewerLength === RELEASE_FIXTURE_COUNTS.largeNoteBytes;
   });
   onProgress('large-note-rendered');
   observations.largeNoteReadMs = now() - started;
   assert.deepEqual(renderedNote, {
-    textLength: 8_388_609,
+    textLength: 0,
     draftCount: 0,
     viewerCount: 1,
-    viewerLength: 8_388_609,
+    viewerLength: RELEASE_FIXTURE_COUNTS.largeNoteBytes,
     footer: 'Read-only · Edit Notes in your external Note application.',
   });
 
@@ -170,7 +168,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(firstCatalog.nextOffset, 50);
   onProgress('notes-next-click');
   started = now();
-  await ready(async () => await contentHandle.evaluate(node => {
+  await ready(async () => await content.evaluate(node => {
     const next = [...node.getRootNode().querySelectorAll('nav[aria-label="Root file pages"] button')]
       .find(button => button.textContent === 'Next files' && !button.disabled);
     if (!next) return false;
@@ -178,7 +176,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
     return true;
   }));
   await ready(async () => observed().notePages?.get(50)?.value?.offset === 50);
-  await ready(async () => await contentHandle.evaluate(node => {
+  await ready(async () => await content.evaluate(node => {
     const pager = node.getRootNode().querySelector('nav[aria-label="Root file pages"]');
     const range = pager?.querySelector('[role="status"]')?.textContent?.match(/^Files 51–100 of (\d+)\.$/u);
     return Number(range?.[1]) >= 100;
@@ -204,53 +202,32 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
 
   await openTopicDetails(nativePage);
   onProgress('conversation-create');
-  const creationResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).origin === new URL(world.gateway.url).origin
-    && new URL(response.url()).pathname === '/plugins/command-center/api/topic/actions'
-    && response.request().postDataJSON()?.action === 'conversations.create', { timeout: 30_000 }), () => {});
-  await contentHandle.evaluate((node, value) => {
-    const form = [...node.getRootNode().querySelectorAll('form')]
-      .find(candidate => candidate.querySelector('h2')?.textContent === 'New Conversation');
-    const input = form?.querySelector('label input[type="text"]');
-    if (!input) throw new Error('Conversation label is unavailable');
-    input.value = value;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  }, conversationLabel);
+  await nativePage.getByRole('textbox', { name: 'Conversation label', exact: true }).fill(conversationLabel);
   started = now();
-  await contentHandle.evaluate(node => {
-    const form = [...node.getRootNode().querySelectorAll('form')]
-      .find(candidate => candidate.querySelector('h2')?.textContent === 'New Conversation');
-    const submit = form?.querySelector('button[type="submit"]');
-    if (!submit || submit.textContent !== 'Create Conversation') throw new Error('Create Conversation is unavailable');
-    submit.click();
-  });
-  const response = await creationResponse;
-  assert.equal(hasSuccessfulBrowserResponse(response), true);
-  const input = response.value.request().postDataJSON();
+  await nativePage.getByRole('button', { name: 'Create Conversation', exact: true }).click();
+  await ready(() => Boolean(observed().creation));
+  const { input, receipt } = observed().creation;
   assert.equal(input.topicId, fixture.topicId);
   assert.equal(input.label, conversationLabel);
-  const requestHeaders = response.value.request().headers();
-  assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-  assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-  const receipt = await response.value.json();
+  assert.equal(input.isPrimary, false);
   assert.equal(receipt.status, 'applied');
   assert.equal(receipt.logicalOperationId, input.logicalOperationId);
-  assert.equal(receipt.result.topicId, fixture.topicId);
-  assert.equal(receipt.result.action, 'conversations.create');
-  assert.equal(typeof receipt.result.referenceId, 'string');
+  const source = receipt.result?.value?.sourceReference;
+  assert.equal(source?.topicId, fixture.topicId);
+  assert.equal(typeof source.referenceId, 'string');
   onProgress('conversation-open');
   // Successful creation already calls the verified onCreated navigation.
   // The retained button is a recovery action; clicking it while that route is
   // detaching the plugin page makes Playwright wait on a duplicate handoff.
   try {
     await waitForConsecutiveReadiness(async () => {
-      return observed().navigation?.input?.referenceId === receipt.result.referenceId
+      return observed().navigation?.input?.referenceId === source.referenceId
         && typeof observed().navigation?.value?.sessionKey === 'string';
     }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
   } catch (error) {
     const navigation = observed().navigation;
     onProgress(`conversation-navigation-unavailable:${JSON.stringify({ observed: Boolean(navigation),
-      referenceMatches: navigation?.input?.referenceId === receipt.result.referenceId,
+      referenceMatches: navigation?.input?.referenceId === source.referenceId,
       expectedSessionId: typeof navigation?.input?.expectedSessionId === 'string',
       sessionKey: typeof navigation?.value?.sessionKey === 'string', valueKeys: Object.keys(navigation?.value ?? {}) })}`);
     throw error;
@@ -258,7 +235,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   const resolved = observed().navigation;
   const target = { sessionKey: resolved.value.sessionKey, sessionId: resolved.input.expectedSessionId };
   assert.equal(resolved.input.topicId, fixture.topicId);
-  assert.equal(resolved.input.referenceId, receipt.result.referenceId);
+  assert.equal(resolved.input.referenceId, source.referenceId);
   assert.deepEqual(Object.keys(resolved.value), ['sessionKey']);
   const chat = page.locator('openclaw-chat-pane.chat-pane-cache__pane--visible');
   try {
@@ -281,7 +258,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.notEqual(target.sessionId, fixture.sessionId);
   const catalog = await request(world, signal, 'sessions.browse', { topicId: fixture.topicId, includeClosed: false });
   assert.equal(catalog.conversations.length, 101);
-  assert.equal(catalog.conversations.find(row => row.referenceId === receipt.result.referenceId)?.sessionId, target.sessionId);
+  assert.equal(catalog.conversations.find(row => row.referenceId === source.referenceId)?.sessionId, target.sessionId);
   assert.equal(catalog.conversations.find(row => row.isPrimary)?.sessionId, fixture.sessionId);
 
   onProgress('chat-send');

@@ -1019,7 +1019,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         socket.onMessage((payload) => {
           server.send(payload);
           let message; try { message = JSON.parse(String(payload)); } catch { return; }
-          if (message?.type === 'req' && (['command-center.v1.topics.list', 'command-center.v1.topics.get', 'command-center.v1.notes.read', 'command-center.v1.sessions.resolve-native', ...(scale ? ['command-center.v1.notes.browse', 'command-center.v1.sessions.browse'] : [])].includes(message.method) && message.params?.schemaVersion === 1 || message.method === 'sessions.list') && requests.size < 32) {
+          if (message?.type === 'req' && (['command-center.v1.topics.list', 'command-center.v1.topics.get', 'command-center.v1.notes.read', 'command-center.v1.sessions.resolve-native', ...(scale ? ['command-center.v1.notes.browse', 'command-center.v1.sessions.browse', 'command-center.v1.sessions.create'] : [])].includes(message.method) && message.params?.schemaVersion === 1 || message.method === 'sessions.list') && requests.size < 32) {
             requests.set(message.id, { method: message.method, params: message.params });
             if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(message.method)) progress(`browser-rpc-request:${message.method}`);
           }
@@ -1041,6 +1041,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           if (request.method === 'command-center.v1.notes.read') browserNote = { input: request.params, value };
           if (request.method === 'command-center.v1.sessions.resolve-native') browserNavigation = { input: request.params, value };
           if (scale && request.method === 'command-center.v1.notes.browse') rememberNativeScaleNotePage(scaleResponses.notePages, request.params, value);
+          if (scale && request.method === 'command-center.v1.sessions.create') scaleResponses.creation = { input: request.params, receipt: message.payload };
           if (request.method === 'sessions.list') {
             if (scaleResponses.rosters.length < 256) scaleResponses.rosters.push({ input: request.params, value });
             else scaleResponses.rosterOverflow = true;
