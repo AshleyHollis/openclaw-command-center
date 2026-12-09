@@ -416,7 +416,23 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
           await mkdir(directory, { recursive: true });
           await page.screenshot({ path: path.join(directory, 'attention-exact-bill-phone.png'), fullPage: true });
         }
-        await exactCard.getByRole('button', { name: 'Review source', exact: true }).click();
+        const reviewSource = exactCard.getByRole('button', { name: 'Review source', exact: true });
+        const fictionalEmail = 'https://outlook.office.com/mail/inbox/id/fictional-bill-100';
+        const locator = { sourceExternalId: firstAccepted.observation.source.externalId, sourceVersion: firstAccepted.observation.facts.sourceVersion,
+          messageId: 'fictional-bill-100-reader' };
+        const recordLocator = values => {
+          const metadata = openCommandCenterMetadataService({ stateDir: path.join(world.root, '.openclaw') });
+          try { return metadata.recordEmailReaderLocator({ ...locator, ...values }); }
+          finally { metadata.close(); }
+        };
+        assert.equal(recordLocator({ status: 'available', webLink: fictionalEmail, observedAt: '2026-12-09T00:00:00Z' }).disposition, 'recorded');
+        await reviewSource.click();
+        const email = exactCard.getByRole('link', { name: 'Open exact email in Outlook', exact: true });
+        await email.waitFor({ timeout: 15_000 });
+        assert.equal(await email.getAttribute('href'), fictionalEmail);
+        // The isolated test exercises the actual owner read without navigating to Outlook.
+        assert.equal(recordLocator({ status: 'unavailable', observedAt: '2026-12-09T00:01:00Z' }).disposition, 'updated');
+        await reviewSource.click();
         try {
           await root.getByRole('region', { name: 'Note content', exact: true }).getByRole('heading', { name: 'Fictional BILL-100', exact: true }).waitFor({ timeout: 30_000 });
         } catch (error) {
@@ -436,7 +452,7 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
         await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByRole('heading', { name: 'Bill action', exact: true }).waitFor({ timeout: 60_000 });
         assert.equal(await exactCard.getAttribute('data-open-loop-id'), first.loopId);
-        milestones.push('installed-phone-width-exact-bill-and-source');
+        milestones.push('installed-phone-width-exact-bill-and-source', 'exact-email-unavailable-falls-back-to-authorized-Note');
         await exerciseImmutableLater();
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -567,6 +583,24 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
       await unlink(path.join(topic.folder, 'Bills/BILL-100.md'));
       const independent = await read(second.loopId);
       assert.equal(independent.predecessor, undefined); assert.equal(independent.native.status, 'todo');
+      if (page && process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0') {
+        const secondFocus = new URL(attentionUrl);
+        secondFocus.searchParams.set('p.billAction', second.loopId);
+        await page.goto(secondFocus.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        const article = page.locator('openclaw-plugin-page').locator(`article[data-open-loop-id=${JSON.stringify(second.loopId)}]`);
+        const handle = article.getByRole('button', { name: 'Handled', exact: true });
+        await handle.waitFor({ timeout: 30_000 });
+        const moved = await rpc('workboard.cards.move', { id: second.binding.cardId, status: 'done', expectedUpdatedAt: independent.native.updatedAt });
+        assert.equal(moved.card?.status ?? moved.status, 'done');
+        const afterExternalMove = await nativeCard(second);
+        assert.equal(afterExternalMove.status, 'done');
+        await handle.click();
+        await waitForConsecutiveReadiness(async () => (await read(second.loopId)).outcome === 'handled-observed', host.earlyExit,
+          { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
+        assert.equal((await nativeCard(second)).updatedAt, afterExternalMove.updatedAt, 'The stale browser must not overwrite the other client’s native move.');
+        assert.equal((await state(second.loopId)).loop.paymentState, 'unpaid');
+        milestones.push('native-Done-from-other-client-preserved-by-stale-Handled');
+      }
       await unlink(path.join(topic.folder, 'Bills/BILL-102.md'));
       const unavailable = await rpc('command-center.v1.bill-actions.list', { schemaVersion: 1 });
       assert.equal(unavailable.rows.length, 0); assert.equal(unavailable.coverage, 'partial');
