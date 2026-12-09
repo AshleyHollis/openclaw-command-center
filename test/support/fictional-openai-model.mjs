@@ -145,23 +145,14 @@ function textCompletion({ id, model, text }) {
   ];
 }
 
-// The worker prompt may be followed by a normalized user/context message.
-function inspectWorkboardWorkerPrompt(messages) {
+// The host may add normalized user/context records after the worker prompt.
+function isWorkboardWorkerPrompt(messages) {
   const texts = messages.filter(message => message?.role === 'user').map(message => (
     typeof message.content === 'string' ? message.content
       : Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('\n') : ''
   ));
-  const worker = texts.findLast(text => text.includes('## Worker protocol'));
-  const claimLabel = 'Claim token';
-  const fields = worker?.match(new RegExp(String.raw`## Worker protocol\s+Card id:\s*(\S+)\s+Claim ownerId:\s*[\s\S]+?\s+${claimLabel}:\s*(\S+)`, 'u'));
-  return {
-    claim: fields ? { cardId: fields[1], claimValue: fields[2] } : null,
-    // Evidence contains no user message or claimant values.
-    promptPresent: texts.some(text => text.includes('Work on this OpenClaw Workboard card')),
-    protocolPresent: Boolean(worker),
-    hasCardLabel: worker?.includes('Card id:') ?? false,
-    hasClaimLabel: worker?.includes(claimLabel + ':') ?? false
-  };
+  return texts.some(text => text.includes('Work on this OpenClaw Workboard card:'))
+    && texts.some(text => text.includes('## Worker protocol'));
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
@@ -215,8 +206,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const targetedMatch = serializedMessages.match(/\[fixture:targeted-clarification:([A-Za-z0-9_-]+)\]/u);
     const targeted = targetedMatch ? JSON.parse(Buffer.from(targetedMatch[1], 'base64url').toString('utf8')) : null;
     const recallFixtureTurn = noteRecall && currentUserText(messages).includes('[fixture:notes-recall]');
-    const workerPrompt = completeWorkboardResult ? inspectWorkboardWorkerPrompt(messages) : null;
-    const workerClaim = workerPrompt?.claim ?? null;
+    const workboardWorkerPrompt = completeWorkboardResult ? isWorkboardWorkerPrompt(messages) : false;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
       const result = latestToolResult(messages);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
@@ -327,7 +317,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       else if (step === 1 || step === 3) { const payment = step === 1; const obligation = durableExtraction?.obligations?.find(item => item.obligationId === (payment ? 'real-host-payment' : 'real-host-reply')); action = payment ? 'accounted-capture-payment' : 'accounted-capture-reply'; frames = toolCall({ id, model, name: 'command_center_capture_source_commitment', arguments: { ...obligation, classification: undefined, topicId: retained?.topicId, ...source, sourceReferenceId: retained?.sourceReferenceId, sourcePath: retained?.sourcePath, sourceReferenceVersion: retained?.sourceReferenceVersion } }); }
       else if (step === 2 || step === 4) { const payment = step === 2; const outcome = durableOutcome(payment ? 'real-host-payment' : 'real-host-reply'); const obligation = durableExtraction?.obligations?.find(item => item.obligationId === outcome?.outcomeId); action = payment ? 'accounted-outcome-payment' : 'accounted-outcome-reply'; frames = toolCall({ id, model, name: 'command_center_record_intake_outcome', arguments: { ...source, outcomeId: outcome?.outcomeId, kind: outcome?.kind, status: 'applied', summary: obligation?.title, loopId: accounted.captured?.loopId, recordedAt: payment ? '2026-09-22T04:01:10.000Z' : '2026-09-22T04:01:20.000Z' } }); }
       else { action = 'accounted-receipt'; frames = toolCall({ id, model, name: 'command_center_record_intake_receipt', arguments: { sourceKind: 'email', runId: 'fictional-real-host-resume', checkpoint: 'page-1:fictional-real-host-mixed-message', status: 'healthy-processed', observedAt: '2026-09-22T04:02:00.000Z', lastSuccessfulAt: '2026-09-22T04:02:00.000Z', nextExpectedAt: '2026-09-23T04:02:00.000Z', processedCount: 1, actionableCount: 2, noteCount: 0, scope: { accountBinding: fictionalAccountedEmailBinding, folders: ['inbox'], sinceUtc: '2026-09-21T00:00:00.000Z', beforeUtc: '2026-09-22T00:00:00.000Z', maxMessages: 50, batchKind: 'bounded' }, enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } } }); }
-    } else if (workerClaim) {
+    } else if (workboardWorkerPrompt) {
       const directTool = 'workboard_complete';
       const dispatchTool = 'dispatch_action';
       const direct = tools.has(directTool);
@@ -343,7 +333,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       } else if (direct || (matches.length === 1 && tools.has(dispatchTool))) {
         let input;
         try {
-          input = await completeWorkboardResult(workerClaim.cardId, workerClaim.claimValue);
+          input = await completeWorkboardResult();
           if (!input) throw new Error('Missing fixture result');
         } catch {
           response.writeHead(400);
@@ -388,7 +378,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
-      isolatedClarificationProposal, workboardClaimPresent: Boolean(workerClaim), workboardPromptPresent: workerPrompt?.promptPresent ?? null, workboardProtocolPresent: workerPrompt?.protocolPresent ?? null, workboardCardFieldPresent: workerPrompt?.hasCardLabel ?? null, workboardClaimFieldPresent: workerPrompt?.hasClaimLabel ?? null, workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
+      isolatedClarificationProposal, workboardWorkerPrompt, workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     for (const frame of frames) response.write(`data: ${JSON.stringify(frame)}\n\n`);
     response.end('data: [DONE]\n\n');

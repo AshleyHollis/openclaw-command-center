@@ -460,7 +460,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
     let completeWorkboardResult;
     fictionalModel = await startFictionalOpenAiModel({
       firstTurnFinal: true,
-      ...(reviewResult ? { completeWorkboardResult: (cardId, token) => completeWorkboardResult?.(cardId, token) } : {}),
+      ...(reviewResult ? { completeWorkboardResult: () => completeWorkboardResult?.() } : {}),
       ...(trackOnly ? { firstTurnFinalText: 'Agreed outcome: Prepare the fictional garden plan.\nSteps:\n1. Draft a planting plan.\n2. Compare the fictional budget.\nCompletion criteria: Both documents ready for human review.' } : {})
     });
     const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
@@ -641,8 +641,8 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
           nativeDraftPreserved: true, nativeComposerFocusUsable: true, draftFixture: draft };
         if (reviewResult) {
           const logicalOperationId = randomUUID();
-          completeWorkboardResult = async (cardId, token) => {
-            assert.equal(cardId, trackedCard.id);
+          completeWorkboardResult = async () => {
+            const cardId = trackedCard.id;
             let running;
             await waitForConsecutiveReadiness(async () => {
               const reply = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
@@ -650,7 +650,10 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
               running = (reply?.result ?? reply).cards?.find(card => card.id === cardId);
               return running?.status === 'running' && !!running.runId && !!running.sessionKey;
             }, host.earlyExit, { required: 1, deadlineMs: 20_000, delayMs: 250, signal });
-            return { id: cardId, token, expectedUpdatedAt: running.updatedAt, resultReview: { logicalOperationId },
+            // This run's agent owns the claim. Native completion also checks
+            // its exact authenticated Session and run, without fixture credentials.
+            assert.equal(running.metadata?.claim?.ownerId, trackedCard.agentId);
+            return { id: cardId, expectedUpdatedAt: running.updatedAt, resultReview: { logicalOperationId },
               summary: fictionalReviewSummary, proof: { label: fictionalReviewProof, status: 'passed' } };
           };
           const reviewEvidence = await exerciseInstalledResultReview({
@@ -730,7 +733,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
     finally {
       providerEvidence = Object.freeze({
         ingress: fictionalModel.ingress.slice(0, 8).map(entry => entry),
-        actions: fictionalModel.requests.slice(0, 8).map(entry => ({ action: entry.action, currentRole: entry.currentRole, currentToolResultId: entry.currentToolResultId, currentToolStatus: entry.currentToolStatus, completedCurrentTool: entry.completedCurrentTool, workboardClaimPresent: entry.workboardClaimPresent, workboardPromptPresent: entry.workboardPromptPresent, workboardProtocolPresent: entry.workboardProtocolPresent, workboardCardFieldPresent: entry.workboardCardFieldPresent, workboardClaimFieldPresent: entry.workboardClaimFieldPresent, workboardCatalogMatches: entry.workboardCatalogMatches, transcriptShape: entry.transcriptShape })),
+        actions: fictionalModel.requests.slice(0, 8).map(entry => ({ action: entry.action, currentRole: entry.currentRole, currentToolResultId: entry.currentToolResultId, currentToolStatus: entry.currentToolStatus, completedCurrentTool: entry.completedCurrentTool, workboardWorkerPrompt: entry.workboardWorkerPrompt, workboardCatalogMatches: entry.workboardCatalogMatches, transcriptShape: entry.transcriptShape })),
         tools: fictionalModel.requests.slice(0, 2).map(entry => entry.tools)
       });
       const cleanup = await finalizeAcceptanceJourney({
