@@ -187,8 +187,12 @@ if (operator === 'seed') {
     await waitFor('document.querySelector("section[aria-label=\\"Preserved messages\\"] article") === null && document.querySelector("p[role=status]")?.textContent !== "Loading preserved history…"');
     assert.deepEqual(rpc('histories.list', { schemaVersion: 1 }).histories, []);
     assert.throws(() => rpc('histories.read', { schemaVersion: 1, historyId, offset: 10 }));
+    const native = rpc('chat.history', { sessionKey: 'agent:main:command-center:history:' + historyId, limit: 10 }, false);
+    assert.ok(native.messages.length);
+    assert.ok(native.messages.every(message => JSON.stringify(message).includes('Preserved history reference')));
+    assert.ok(!JSON.stringify(native).includes('Fictional identical historical message.'));
     console.log(JSON.stringify({ renderedMobile390: true, renderedDesktop1280: true, exactProvenanceDisclosure: true,
-      forwardsBackwardsPaging: true, revocationClearedUIAndDeniedGateway: true }));
+      forwardsBackwardsPaging: true, revocationClearedUIAndDeniedGateway: true, nativeSessionHasOnlyOpaqueAnchors: true }));
   } finally { socket?.close(); browser.kill(); }
 } else {
   assert.fail('Unknown isolated rehearsal mode');
