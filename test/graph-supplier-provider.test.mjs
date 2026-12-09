@@ -25,7 +25,7 @@ const initial = { topicId, expectedTopicRevision: 0, kind: 'supplier-email', pro
   recipient: 'supplier@example.test', subject: 'Fictional pump quote request', body: 'Please quote the fictional replacement pump.',
   sendAfter, sendBefore, reviewAt, attachments: [] };
 
-function fixture(readAttachment) {
+function fixture(readAttachment, expected = initial) {
   let sentItem;
   let visible = [];
   let dispatches = 0;
@@ -45,8 +45,8 @@ function fixture(readAttachment) {
       dispatches++;
       const { message } = JSON.parse(request.body);
       assert.deepEqual(message.toRecipients, [{ emailAddress: { address: initial.recipient } }]);
-      assert.equal(message.subject, initial.subject);
-      assert.equal(message.body.content, initial.body);
+      assert.equal(message.subject, expected.subject);
+      assert.equal(message.body.content, expected.body);
       assert.equal(message.internetMessageHeaders.length, 1);
       assert.equal(message.internetMessageHeaders[0].name, 'x-command-center-delivery');
       sentItem = { id: 'FictionalSent', changeKey: 'FixtureV1', internetMessageId: internetId, sentDateTime: acceptedAt,
@@ -65,15 +65,47 @@ function fixture(readAttachment) {
     }
     assert.equal(url.pathname, '/v1.0/me/mailFolders/sentitems/messages');
     assert.match(url.searchParams.get('$filter'), /sentDateTime ge/);
-    assert.ok(url.searchParams.get('$filter').includes(initial.subject));
+    assert.ok(url.searchParams.get('$filter').includes(expected.subject));
     return Response.json({ value: visible });
   } };
-  const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options), readAttachment });
-  return { provider, reader: createGraphMailboxReader(options), grantReader: () => grants,
+  const reader = createGraphMailboxReader(options);
+  const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options), readAttachment, mailboxReader: reader });
+  return { provider, reader, grantReader: () => grants, updateInbox: fields => Object.assign(inbox, fields),
     dispatches: () => dispatches, chooseSent: choose => { visible = choose(sentItem); },
     setSentBytes: value => { sentBytes = value; },
     setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; } };
 }
+
+test('sends an acceptance email only for the reviewed Outlook quote and waits for the supplier', () => database(async (store, reopen) => {
+  const quoteEmail = { scope: { accountBinding: grant.id, folders: ['InboxFixture'], sinceUtc: '2026-10-04T00:00:00Z',
+    beforeUtc: '2026-10-06T00:00:00Z', maxMessages: 5, batchKind: 'canary' }, externalId: 'FictionalReply',
+    version: 'QuoteV1', reference: 'EX-42', expiresAt: sendBefore };
+  const draft = { ...initial, subject: 'Acceptance of fictional quote EX-42', body: 'I accept quote EX-42 for AUD $360.00. Please confirm the next steps.', quoteEmail };
+  const graph = fixture(undefined, draft);
+  graph.updateInbox({ changeKey: 'QuoteV1', receivedDateTime: '2026-10-04T15:00:00Z', subject: 'Fictional quote EX-42',
+    body: { contentType: 'text', content: 'The quoted amount is AUD $360.00.' } });
+  const { approved, input } = operation(graph, draft);
+  const workflow = () => createSupplierOutbound({ metadata: store(), provider: graph.provider, clock: () => acceptedAt });
+  const authority = action => ({ principalId, isCurrent: intent => graph.provider.authorize(intent, action) });
+  await graph.provider.verifyQuoteEmail(approved, () => {});
+  graph.updateInbox({ changeKey: 'QuoteV2' });
+  await assert.rejects(workflow().send(input, authority('send')), { code: 'not-applied' });
+  assert.equal(graph.dispatches(), 0);
+  assert.equal(store().getOperation(approved.operationId), null);
+  graph.updateInbox({ changeKey: 'QuoteV1', subject: 'Fictional quote EX-421' });
+  await assert.rejects(graph.provider.verifyQuoteEmail(approved, () => {}), { code: 'not-applied' });
+  graph.updateInbox({ subject: 'Fictional quote EX-42' });
+  assert.equal((await workflow().send(input, authority('send'))).status, 'unknown');
+  reopen();
+  const duplicate = operation(graph, { ...draft, subject: 'Revised email for the same exact quote' });
+  await assert.rejects(workflow().send(duplicate.input, authority('send')), { code: 'outbound-quote-claimed' });
+  graph.chooseSent(item => [item]);
+  const result = await workflow().reconcile(input, authority('reconcile'));
+  assert.equal(result.receipt.outcome, 'sent');
+  assert.equal(store().getOpenLoop(result.loopId).state, 'waiting');
+  assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), []);
+  assert.equal(graph.dispatches(), 1);
+}));
 
 function operation(fixture, draft = initial) {
   const approved = reviewSupplierOutbound(fixture.provider.bindReview(draft, principalId), { principalId, logicalOperationId: randomUUID() });

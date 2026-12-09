@@ -292,6 +292,9 @@ function actionResultSchema(method) {
       attachments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { referenceId: string, revision: string, name: string } } },
       quote: { type: 'object', additionalProperties: false, properties: { id: string, revision: string, scope: string, terms: string,
         cents: { type: 'integer' }, currency: string, expiresAt: string, paymentOn: string, decisionId: string, decisionRevision: { type: 'integer' } } },
+      quoteEmail: { type: 'object', additionalProperties: false, properties: { externalId: string, version: string, reference: string, expiresAt: string,
+        scope: { type: 'object', additionalProperties: false, properties: { accountBinding: string, folders: { type: 'array', items: string },
+          sinceUtc: string, beforeUtc: string, maxMessages: { type: 'integer' }, batchKind: string } } } },
       appointment: { type: 'object', additionalProperties: false, properties: { requestId: string, type: string, slotFrom: string, slotTo: string,
         maxFeeCents: { type: 'integer' }, disclosures: { type: 'array', items: string } } }
     } };

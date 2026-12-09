@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { appointmentIntroduction, appointmentReview, checkedAppointmentSlot, normalizeAppointmentGrant } from './appointment-call.mjs';
+import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
 
 export const supplierOutboundKind = 'supplier-outbound.v1';
 const outcomes = { 'supplier-email': 'sent', 'support-request': 'ticket-created', 'quote-acceptance': 'quote-accepted', 'appointment-call': 'appointment-booked' };
-const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'mailboxGrant', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote', 'appointment'];
+const fields = ['topicId', 'expectedTopicRevision', 'kind', 'provider', 'mailboxBinding', 'mailboxGrant', 'recipient', 'subject', 'body', 'attachments', 'sendAfter', 'sendBefore', 'reviewAt', 'allowedOutcome', 'quote', 'quoteEmail', 'appointment'];
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 function value(input, name, max, verbatim = false) {
@@ -32,6 +33,24 @@ function normalizeQuote(quote) {
     ...(linked ? { decisionId: value(quote.decisionId, 'Linked decision', 300), decisionRevision: quote.decisionRevision } : {}) });
 }
 
+function normalizeQuoteEmail(input, draft) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 5 ||
+      draft.kind !== 'supplier-email' || draft.provider !== 'microsoft-graph') {
+    fail('outbound-invalid', 'Select one reviewed Outlook quote for this email.');
+  }
+  const scope = parseGraphMailboxSelection(input.scope);
+  const expiresAt = instant(input.expiresAt, 'Quote expiry');
+  const reference = value(input.reference, 'Supplier quote reference', 300);
+  if (scope.accountBinding !== draft.mailboxBinding || expiresAt < draft.sendBefore) {
+    fail('outbound-invalid', 'Use the original Outlook account and end the send window by the quote expiry.');
+  }
+  if (/[\x00-\x1f\x7f]/u.test(reference) || !draft.body.includes(reference)) {
+    fail('outbound-invalid', 'Include the exact quote reference in the acceptance email.');
+  }
+  return Object.freeze({ scope, externalId: value(input.externalId, 'Original quote message', 500),
+    version: value(input.version, 'Original quote message revision', 300), reference, expiresAt });
+}
+
 function normalizeDraft(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !fields.includes(key))) fail('outbound-invalid', 'Select the exact outbound draft to review.');
   if (!Object.hasOwn(outcomes, input.kind) || input.allowedOutcome !== undefined && input.allowedOutcome !== outcomes[input.kind] ||
@@ -51,6 +70,7 @@ function normalizeDraft(input) {
     draft.quote = normalizeQuote(input.quote);
     if (draft.sendBefore > draft.quote.expiresAt) fail('outbound-invalid', 'The send window must end by the quote expiry.');
   } else if (input.quote !== undefined) fail('outbound-invalid', 'Quote terms require a quote acceptance request.');
+  if (input.quoteEmail !== undefined) draft.quoteEmail = normalizeQuoteEmail(input.quoteEmail, draft);
   if (draft.kind === 'appointment-call') draft.appointment = normalizeAppointmentGrant(input.appointment);
   else if (input.appointment !== undefined) fail('outbound-invalid', 'Appointment terms require an appointment call request.');
   if (draft.sendAfter >= draft.sendBefore || draft.reviewAt && draft.reviewAt < draft.sendAfter || /[\r\n]/u.test(draft.subject) ||

@@ -71,6 +71,12 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       .get(supplierOutboundKind, intent.draft.provider, intent.draft.mailboxBinding, intent.draft.quote.id)) {
       fail('outbound-quote-claimed', 'This quote already has a confirmed or uncertain acceptance.');
     }
+    if (intent.draft.quoteEmail && db.prepare(`SELECT 1 FROM operation_journal WHERE operation_kind = ? AND state IN ('unknown', 'applied')
+      AND json_extract(result_identity, '$.intent.draft.mailboxGrant') = ?
+      AND json_extract(result_identity, '$.intent.draft.quoteEmail.externalId') = ?`)
+      .get(supplierOutboundKind, intent.draft.mailboxGrant, intent.draft.quoteEmail.externalId)) {
+      fail('outbound-quote-claimed', 'An acceptance email already has a sent or uncertain result for this Outlook quote.');
+    }
     if (intent.draft.appointment && db.prepare(`SELECT 1 FROM operation_journal WHERE operation_kind = ? AND state IN ('unknown', 'applied')
       AND json_extract(result_identity, '$.intent.draft.provider') = ? AND json_extract(result_identity, '$.intent.draft.mailboxBinding') = ?
       AND json_extract(result_identity, '$.intent.draft.appointment.requestId') = ?`)

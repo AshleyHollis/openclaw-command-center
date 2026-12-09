@@ -4,7 +4,7 @@ const method = action => `command-center.v1.mailbox.${action}`;
 const result = response => response.result ?? response;
 const utcDay = time => new Date(time).toISOString().slice(0, 10);
 
-export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
+export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQuote }) {
   const node = (tag, text) => {
     const element = doc.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -66,7 +66,21 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
   amount.step = '0.01';
   const quoteFields = node('div');
   const deadline = input('datetime-local');
-  quoteFields.append(field('Quoted amount (AUD, optional)', amount), field('Decision deadline (optional)', deadline));
+  const quoteReference = input('text', true);
+  quoteReference.maxLength = 300;
+  quoteFields.append(field('Quoted amount (AUD, optional)', amount), field('Original quote deadline (optional)', deadline));
+  const prepare = button('Prepare Outlook acceptance email', () => {
+    if (!reviewed || !reviewedOriginal || !searchScope || !quoteReference.reportValidity() || !amount.reportValidity()) return;
+    const time = new Date(deadline.value).getTime();
+    if (!Number.isFinite(time) || time <= Date.now()) {
+      status.textContent = 'Enter the future expiry from the original quote before preparing an acceptance.';
+      deadline.focus();
+      return;
+    }
+    onPrepareQuote({ scope: searchScope, ...reviewed.message, reference: quoteReference.value.trim(), expiresAt: new Date(time).toISOString() },
+      { ...reviewedOriginal, amountCents: amount.value ? Math.round(amount.valueAsNumber * 100) : null });
+  });
+  if (onPrepareQuote) quoteFields.append(field('Quote number for the acceptance email', quoteReference), prepare);
   const confirmation = input('text', true);
   confirmation.maxLength = 300;
   const startsAt = input('datetime-local', true);
@@ -84,6 +98,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
   let messageRows = [];
   let searchScope;
   let reviewed;
+  let reviewedOriginal;
   let pending;
   let busy = false;
   let generation = 0;
@@ -116,6 +131,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     const message = { externalId: row.externalId, version: row.version };
     void run('review', { scope: searchScope, message }, value => {
       reviewed = { message, reviewDigest: value.reviewDigest, topicRevision: value.topicRevision };
+      reviewedOriginal = { sender: value.sender, subject: value.subject };
       linkRequest.checked = Boolean(value.matchedRequest);
       matchedSubject.textContent = value.matchedRequest?.subject ?? '';
       heading.textContent = value.subject;
@@ -169,12 +185,13 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
 
   function clearPreview() {
     reviewed = undefined;
+    reviewedOriginal = undefined;
     heading.textContent = details.textContent = excerpt.textContent = '';
     original.removeAttribute('href');
     matchedSubject.textContent = '';
     linkRequest.checked = false;
     outcome.value = 'activity';
-    caseId.value = amount.value = deadline.value = confirmation.value = startsAt.value = endsAt.value = '';
+    caseId.value = amount.value = deadline.value = quoteReference.value = confirmation.value = startsAt.value = endsAt.value = '';
     sync();
   }
   function clearSelection() {
@@ -195,7 +212,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     search.disabled = !mailbox.value || !folder.value;
     review.disabled = !messages.value || !searchScope;
     preview.hidden = !reviewed && !pending;
-    for (const control of [outcome, caseId, linkRequest, amount, deadline, confirmation, startsAt, endsAt]) control.disabled = busy || Boolean(pending) || !writable();
+    for (const control of [outcome, caseId, linkRequest, amount, deadline, quoteReference, prepare, confirmation, startsAt, endsAt]) control.disabled = busy || Boolean(pending) || !writable();
     const hasCase = ['support-waiting', 'quote'].includes(outcome.value);
     matchedSubject.hidden = linkRequestField.hidden = !hasCase || !matchedSubject.textContent;
     caseField.hidden = !hasCase || linkRequest.checked;

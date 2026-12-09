@@ -278,6 +278,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Review selected message', exact: true }).press('Enter');
     await page.getByText('Case EX-1 is awaiting a replacement part.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('link', { name: 'Open reviewed message in Outlook' }).getAttribute('href'), outlookMessage.webLink);
+    await page.getByLabel('Outcome for this email').selectOption('quote');
+    await page.getByLabel('Original quote deadline (optional)').fill(expiresAt);
+    await page.getByLabel('Quoted amount (AUD, optional)').fill('360');
+    await page.getByLabel('Quote number for the acceptance email').fill('EX-1');
+    await page.getByRole('button', { name: 'Prepare Outlook acceptance email' }).click();
+    assert.equal(await page.getByLabel('Recipient', { exact: true }).inputValue(), 'shop@example.test');
+    assert.equal(await page.getByLabel('Provider account', { exact: true }).inputValue(), outlookGrant.id);
+    assert.match(await page.getByLabel('Message body', { exact: true }).inputValue(), /EX-1.*360\.00.*confirm/);
+    await page.getByRole('button', { name: 'Remove quote from email draft' }).click();
     await page.getByLabel('Outcome for this email').selectOption('support-waiting');
     await page.getByLabel('Supplier case reference from the message').fill('EX-1');
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');

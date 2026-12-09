@@ -161,7 +161,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     return operatorId;
   };
   const outbound = supplierProvider ?? createGraphSupplierProvider({
-    getBindings: () => api.pluginConfig?.outlookMailboxes, transport: graphOutboundTransport,
+    getBindings: () => api.pluginConfig?.outlookMailboxes, transport: graphOutboundTransport, mailboxReader,
     readAttachment: (topicId, attachment, maxBytes) => sourceService.readOutboundAttachment({
       topicId, referenceId: attachment.referenceId, revision: attachment.revision, maxBytes
     })
@@ -756,13 +756,20 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const { metadata, current } = supplierContext(runtime, input.topicId);
       return { purchases: metadata.listConfirmedSupplierPurchases(input.topicId, current) };
     },
-    supplierOutboundReview(input, runtime) {
-      const { principalId, topic } = supplierContext(runtime, input.input?.topicId);
+    async supplierOutboundReview(input, runtime) {
+      const { metadata, principalId, topic, current } = supplierContext(runtime, input.input?.topicId);
       if (input.input.expectedTopicRevision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Open it again before reviewing this request.');
       const identity = { principalId, logicalOperationId: input.logicalOperationId };
       const draft = reviewSupplierOutbound(input.input, identity).draft;
       const approval = reviewSupplierOutbound(outbound.bindReview?.(draft, principalId) ?? draft, identity);
-      return { providerAvailable: canUseSupplierProvider(approval), approval: publicApproval(approval) };
+      const providerAvailable = canUseSupplierProvider(approval);
+      if (draft.quoteEmail && providerAvailable) {
+        await outbound.verifyQuoteEmail?.(approval, () => {
+          current();
+          if (metadata.getTopic(topic.topicId)?.revision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Review the quote again.');
+        });
+      }
+      return { providerAvailable, approval: publicApproval(approval) };
     },
     async supplierOutboundAct(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.input?.topicId);

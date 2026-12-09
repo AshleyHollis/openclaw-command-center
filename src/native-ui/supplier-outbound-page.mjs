@@ -49,6 +49,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   }
   const provider = field('Provider');
   const account = field('Provider account');
+  let quoteEmail;
   const accountChoices = node('datalist');
   accountChoices.id = 'cc-outlook-sending-accounts';
   account.input.setAttribute('list', accountChoices.id);
@@ -100,7 +101,11 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     if (!quote.hidden) decisionRevision.input.required = !!decision.input.value;
   }
   selectKind();
-  listen(kind, 'change', selectKind);
+  listen(kind, 'change', () => {
+    if (kind.value !== 'supplier-email' && quoteEmail) clearQuoteEmail();
+    selectKind();
+    sync();
+  });
   listen(decision.input, 'input', selectKind);
   const now = Date.now();
   after.input.value = localDate(new Date(now));
@@ -108,6 +113,9 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const attachments = node('div');
   const entryFields = [];
   const form = node('form');
+  const quoteEmailDetails = node('p');
+  const quoteEmailPanel = node('div');
+  quoteEmailPanel.append(quoteEmailDetails, button('Remove quote from email draft', () => { clearQuoteEmail(); sync(); }));
   const preview = node('section');
   preview.setAttribute('aria-label', 'Reviewed supplier request');
   const status = node('p');
@@ -125,6 +133,8 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     const editing = state === 'editing';
     form.hidden = !editing || !readable();
     form.inert = busy || !readable();
+    quoteEmailPanel.hidden = !quoteEmail;
+    provider.input.readOnly = account.input.readOnly = recipient.input.readOnly = Boolean(quoteEmail);
     preview.hidden = !approval || editing || !readable();
     approve.textContent = approval?.draft.appointment ? 'Approve and call' : 'Approve and send';
     approve.disabled = busy || !writable() || !providerAvailable || state !== 'reviewed';
@@ -154,6 +164,10 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     const files = node('ul');
     for (const item of draft.attachments) files.append(node('li', `${item.name} · ${item.referenceId} · ${item.revision}`));
     summary.append(draft.attachments.length ? files : node('p', 'No attachments selected.'));
+    if (draft.quoteEmail) {
+      summary.append(node('h3', `Outlook quote ${draft.quoteEmail.reference}`),
+        node('p', `Expires ${new Date(draft.quoteEmail.expiresAt).toLocaleString('en-AU')}. The sent email opens a Waiting item for the supplier’s confirmation.`));
+    }
     if (draft.quote) {
       const approved = draft.quote;
       summary.append(node('h3', `Quote ${approved.id} · revision ${approved.revision}`), node('p', approved.scope), node('pre', approved.terms),
@@ -192,7 +206,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     status.textContent = action === 'reconcile' ? 'Checking the original provider result…' : 'Submitting the approved request…';
     void run(methods.act, { action, input: approval.draft, logicalOperationId: approval.operationId, previewDigest: approval.intentDigest }, result => {
       state = result.status;
-      status.textContent = state === 'applied' ? `${{ sent: 'Email sent', 'ticket-created': 'Support ticket created', 'quote-accepted': 'Quote accepted',
+      status.textContent = state === 'applied' ? `${{ sent: approval.draft.quoteEmail ? 'Acceptance email sent · Waiting for supplier confirmation' : 'Email sent', 'ticket-created': 'Support ticket created', 'quote-accepted': 'Quote accepted',
         'appointment-booked': 'Appointment confirmed' }[result.receipt.outcome]} · ${result.receipt.id}`
         : state === 'not-applied' ? 'The provider confirmed that the request was not applied.' : 'Outcome uncertain. Check the provider result before sending again.';
       if (result.purchase) status.textContent += ` · ${money(result.purchase.cents)} planned for ${result.purchase.paymentOn} in Finances.`;
@@ -300,6 +314,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     if (kind.value === 'quote-acceptance') input.quote = { id: quoteId.input.value, revision: quoteRevision.input.value, scope: quoteScope.input.value,
       terms: terms.value, cents: Math.round(quoteAmount.input.valueAsNumber * 100), currency: 'AUD', expiresAt: new Date(expiry.input.value).toISOString(),
       paymentOn: payment.input.value, ...(decision.input.value ? { decisionId: decision.input.value, decisionRevision: decisionRevision.input.valueAsNumber } : {}) };
+    if (quoteEmail) input.quoteEmail = quoteEmail;
     if (kind.value === 'appointment-call') input.appointment = { requestId: bookingRequest.input.value, type: appointmentType.input.value,
       slotFrom: new Date(slotFrom.input.value).toISOString(), slotTo: new Date(slotTo.input.value).toISOString(),
       maxFeeCents: Math.round(maximum.input.valueAsNumber * 100), disclosures: disclosure.value.split(/\r?\n/u).map(line => line.trim()).filter(Boolean) };
@@ -311,7 +326,32 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       queueMicrotask(() => { if (readable()) (approve.disabled ? revise : approve).focus(); });
     });
   });
-  form.append(label('Request type', kind), provider.wrapper, account.wrapper, accountChoices, recipient.wrapper, subject.wrapper, label('Message body', body),
+  function clearQuoteEmail() {
+    quoteEmail = undefined;
+    subject.input.value = body.value = '';
+  }
+  function prepareQuoteEmail(original, message) {
+    if (!writable() || busy || state !== 'editing') return;
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+$/u.test(message.sender ?? '') || !original.reference) {
+      status.textContent = 'The reviewed quote needs a supplier email address and a quote number.';
+      return;
+    }
+    quoteEmail = original;
+    kind.value = 'supplier-email';
+    selectKind();
+    provider.input.value = 'microsoft-graph';
+    account.input.value = original.scope.accountBinding;
+    recipient.input.value = message.sender;
+    subject.input.value = `Acceptance of quote ${original.reference}`.slice(0, 300);
+    body.value = `I accept quote ${original.reference}${message.amountCents !== null ? ` for ${money(message.amountCents)} AUD` : ''}. Please confirm the accepted quote and next steps.`;
+    after.input.value = localDate(new Date());
+    before.input.value = localDate(new Date(Math.min(Date.now() + 86_400_000, Date.parse(original.expiresAt))));
+    quoteEmailDetails.textContent = `Acceptance email for quote ${original.reference}. Edit the message to include the exact terms before approving it.`;
+    status.textContent = 'Acceptance email prepared. Review the message and send window.';
+    sync();
+    body.focus();
+  }
+  form.append(label('Request type', kind), quoteEmailPanel, provider.wrapper, account.wrapper, accountChoices, recipient.wrapper, subject.wrapper, label('Message body', body),
     after.wrapper, before.wrapper, followUp.wrapper, quote, appointment, attachments, filePicker, add, review);
   const page = node('section');
   page.className = 'cc-cooking cc-outbound';
@@ -319,12 +359,13 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   stylesheet.rel = 'stylesheet';
   stylesheet.href = new URL('./cooking.css', import.meta.url).href;
   page.append(stylesheet, button('Back to Topic', returnToTopic), node('h1', `Supplier Requests · ${topicName}`),
-    mountTopicMailboxPanel(doc, { host, signal: lifetime, topicId: props.topicId }), status, planner, form, preview);
+    mountTopicMailboxPanel(doc, { host, signal: lifetime, topicId: props.topicId, onPrepareQuote: prepareQuoteEmail }), status, planner, form, preview);
   container.replaceChildren(page);
   sync();
   const unsubscribe = host.subscribe(() => {
     if (!readable()) {
       form.reset();
+      quoteEmail = undefined;
       selectKind();
       entryFields.length = 0;
       attachments.replaceChildren();

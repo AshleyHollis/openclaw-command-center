@@ -55,7 +55,7 @@ async function verifySentAttachments(mailbox, messageUrl, approved) {
 }
 
 /** The local send owner claims the operation once. Recovery reads only Sent Items. */
-export function createGraphSupplierProvider({ getBindings, transport = createGraphMailboxTransport(), readAttachment }) {
+export function createGraphSupplierProvider({ getBindings, transport = createGraphMailboxTransport(), readAttachment, mailboxReader }) {
   const eligible = draft => canSendKind(draft) && (!draft.attachments.length || typeof readAttachment === 'function');
   function grants(principalId, topicId) {
     return (getBindings() ?? []).filter(grant => grant.principalId === principalId && grant.topicIds.includes(topicId));
@@ -133,6 +133,23 @@ export function createGraphSupplierProvider({ getBindings, transport = createGra
     }
     return attachments;
   }
+  async function verifyQuoteEmail(intent, binding, assertCurrent) {
+    const original = intent.draft.quoteEmail;
+    if (!original) return;
+    let record;
+    try {
+      record = await mailboxReader?.readExact(binding, original.scope, { externalId: original.externalId, version: original.version }, { current: assertCurrent });
+    } catch (error) {
+      assertCurrent();
+      if (error?.code !== 'conflict') throw error;
+    }
+    assertCurrent();
+    const reference = new RegExp(`(?<![\\p{L}\\p{N}])${RegExp.escape(original.reference)}(?![\\p{L}\\p{N}])`, 'u');
+    if (!record || record.version !== original.version || record.externalId !== original.externalId ||
+        address(record.sender) !== address(intent.draft.recipient) || !reference.test(`${record.summary ?? ''}\n${record.excerpt ?? ''}`)) {
+      throw new SourceServiceError('not-applied', 'The original Outlook quote, its reference, or its sender could not be verified. Review the original again.');
+    }
+  }
   return {
     accounts(principalId, topicId) {
       return grants(principalId, topicId).filter(grant => grant.allowSend === true).map(grant => ({ id: grant.id, name: grant.name }));
@@ -143,10 +160,15 @@ export function createGraphSupplierProvider({ getBindings, transport = createGra
       return binding ? { ...draft, mailboxGrant: outlookMailboxGrantRevision(binding) } : draft;
     },
     authorize,
+    async verifyQuoteEmail(intent, current) {
+      const { binding, assertCurrent } = operation(intent, 'send', current);
+      await verifyQuoteEmail(intent, binding, assertCurrent);
+    },
     async prepare(intent, current) {
       const { binding, assertCurrent, marker } = operation(intent, 'send', current);
       const mailbox = await transport.mailbox(binding, { current: assertCurrent });
       const attachments = await prepareAttachments(intent, assertCurrent);
+      await verifyQuoteEmail(intent, binding, assertCurrent);
       return { mailbox, marker, attachments };
     },
     async dispatch(intent, beforeEffect, current, { mailbox, marker, attachments }) {
