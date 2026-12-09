@@ -6,7 +6,7 @@ import { RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS 
 import { createScaleMeasurementIdentity, selectedScaleMeasurement, validateScaleQualificationLog } from '../scripts/validate-scale-qualification-log.mjs';
 import canonical from '../src/compatibility-tuple.json' with { type: 'json' };
 
-const baselineText = await readFile(new URL('./fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8');
+const baselineText = (await readFile(new URL('./fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8')).replace(/\r\n/gu, '\n');
 const hash = `sha256:${'a'.repeat(64)}`;
 const expected = { schemaVersion: 1, hostVersion: '2026.10.3', hostReceipt: { schemaVersion: 2, commit: 'a'.repeat(40),
   sourceDigest: hash, executableDigest: hash, contractDigest: hash, packageDigest: hash, runtimeDigest: hash },

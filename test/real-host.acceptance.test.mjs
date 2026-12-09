@@ -10,6 +10,8 @@ import 'playwright-core';
 import NodeWebSocket from 'ws';
 import { fetchWithRuntimeDispatcher as fetch } from 'openclaw/plugin-sdk/runtime-fetch';
 import { finalizeAcceptanceJourney } from '../src/acceptance-finalization.mjs';
+import { createScaleMeasurementIdentity } from '../scripts/validate-scale-qualification-log.mjs';
+import compatibility from '../src/compatibility-tuple.json' with { type: 'json' };
 import { assertAcceptanceReportPassed, createAcceptanceReport, RELEASE_ROW_IDS, runAcceptanceRows } from '../src/acceptance-report.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../src/browser-evidence.mjs';
 import { build, assertBuiltDigest, readBuiltReceipt } from '../src/build.mjs';
@@ -2535,6 +2537,18 @@ test('mounts the built plugin through the isolated authenticated external tab', 
       throw error;
     }
     await scanSealedCandidateSafety(buildReceipt);
+    if (scale) {
+      evidence = { ...evidence, measurementIdentity: createScaleMeasurementIdentity({
+        schemaVersion: 1,
+        hostVersion: compatibility.host.range.slice(1),
+        hostReceipt: { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...descriptor.integrity },
+        buildDigest: buildReceipt.digest,
+        browser: evidence.browser,
+        viewport: evidence.viewport,
+        fixtureIdentity: RELEASE_FIXTURE_IDENTITY,
+        fixtureCounts: evidence.fixtureCounts
+      }) };
+    }
     scanPublicEvidence([JSON.stringify(evidence)]);
     let capturedBaseline;
     if (capturePerformanceBaseline) {
