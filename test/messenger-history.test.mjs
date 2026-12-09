@@ -90,7 +90,8 @@ test('archive admission retains oversized originals behind one thread anchor and
     text: 'Fictional message ' + ordinal,
     ...(ordinal === 0 ? { media: [{ uri: './media/./fictional-receipt.txt' }, { uri: 'media/../fictional-receipt.txt' }] } : {})
   }));
-  const part = JSON.stringify({ threadName: 'Fictional Builder', participants: ['Fictional Builder'], messages });
+  const participants = Array.from({ length: 250 }, (_, ordinal) => 'Fictional participant ' + ordinal);
+  const part = JSON.stringify({ threadName: 'Fictional Builder', participants, messages });
   assert.ok(Buffer.byteLength(part) > 1024 * 1024);
   await writeFile(path.join(exportRoot, member), part);
   const manifest = JSON.stringify({ schemaVersion: 1, format: 'encrypted', snapshotSha256: hash('archive fixture'),
@@ -108,6 +109,7 @@ test('archive admission retains oversized originals behind one thread anchor and
   const [first, second] = owner.originalIds(0, 2);
   assert.equal(owner.original(second).__openclaw.senderName, 'Sender unavailable');
   assert.deepEqual(owner.original(first).__openclaw.importedMessengerHistoryV1.original, messages[0]);
+  assert.deepEqual(owner.original(first).__openclaw.importedMessengerHistoryV1.participants, participants);
   assert.deepEqual(owner.original(owner.originalIds(13999, 1)[0]).__openclaw.importedMessengerHistoryV1.original, messages.at(-1));
   const uri = './media/./fictional-receipt.txt';
   assert.equal(owner.describeMedia(uri), null);

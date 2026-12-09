@@ -137,7 +137,9 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
       if (!object(part) || !Array.isArray(part.participants) || !Array.isArray(part.messages)
         || (accounts ? part.thread_path !== manifest.threadKey : file.path !== manifest.threadKey)) fail('messenger-history-source-invalid');
       const participants = part.participants.map(person => accounts ? person?.name : person);
-      if (participants.length > 100 || (!archiveThread && participants.some(name => !isText(name, 200)))) fail('messenger-history-source-invalid');
+      if (archiveThread
+        ? participants.length > 512 || Buffer.byteLength(JSON.stringify(participants)) > 32 * 1024
+        : participants.length > 100 || participants.some(name => !isText(name, 200))) fail('messenger-history-source-invalid');
       const partTitle = accounts ? part.title : part.threadName;
       sourceMessageCount += part.messages.length;
       if ((!archiveThread && (!isText(partTitle, 200) || (title !== undefined && title !== partTitle)))

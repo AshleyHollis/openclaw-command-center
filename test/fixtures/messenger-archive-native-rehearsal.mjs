@@ -35,7 +35,8 @@ async function makeFictionalArchive(root) {
       const threadKey = accounts ? 'inbox/fictional-thread-' + thread : 'fictional-encrypted.json';
       const member = accounts ? 'messages/' + threadKey + '/message_1.json' : threadKey;
       const title = accounts ? 'Fictional account thread ' + thread : 'Fictional encrypted thread';
-      const part = { participants: accounts ? [{ name: 'Fictional sender' }] : ['Fictional sender'],
+      const roster = Array.from({ length: thread === 0 ? 250 : 1 }, (_, ordinal) => 'Fictional participant ' + ordinal);
+      const part = { participants: accounts ? roster.map(name => ({ name })) : roster,
         ...(accounts ? { title, thread_path: threadKey } : { threadName: title }),
         messages: Array.from({ length: accounts ? 2 : 14_000 }, (_, ordinal) => {
           const timestamp = 1767225600000 + ordinal;

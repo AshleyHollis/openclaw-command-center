@@ -246,6 +246,9 @@ def prepare_source(source, output):
                 or not isinstance(part.get("messages"), list) or not isinstance(part.get(title), str)
                 or not all(isinstance(row, dict) for row in part["messages"])):
             reject("invalid-message-part")
+        participant_names = [person.get("name") if isinstance(person, dict) else None for person in part["participants"]] if accounts else part["participants"]
+        if len(participant_names) > 512 or len(json.dumps(participant_names, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 32 * 1024:
+            reject("participant-admission-limit")
         if accounts and part.get("thread_path") != match[1]:
             reject("thread-locator-mismatch")
         if name.casefold().startswith("manifests/") or name.casefold() == "manifests":
