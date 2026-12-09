@@ -293,7 +293,6 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
   signal?.addEventListener('abort', abortBrowser, { once: true });
   let failure;
   let result;
-  let expectedAdmissionFailure = false;
   const openPage = async () => {
     managedBrowser = await withDeadline('native compatibility browser launch', () => launchManagedBrowser({ headless: true, timeout: 60_000 }), 60_000, signal);
     const page = await managedBrowser.browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -306,7 +305,6 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
     const gatewayRead = async (method, params = { schemaVersion: 1 }) => unwrap(await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, signal }));
     if (kind === 'plugin-api') {
       result = await observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, gatewayRead, openPage });
-      expectedAdmissionFailure = host.diagnostics.category === 'plugin-not-found';
     } else {
     await waitForConsecutiveReadiness(async probeSignal => {
       const bootstrap = await fetchJsonWithDeadline(`${world.gateway.url}${runtimeCapability.bootstrap.path}`, {
@@ -407,7 +405,15 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
       closeBrowser: cleanupSignal => closeManagedBrowser(managedBrowser, cleanupSignal),
       stopHost: async () => { if (host) { await stopPinnedHost(host.child); await host.outputDrained; } },
       assertBrowserTraffic: () => guard.assertClean(),
-      assertHostTraffic: () => { if (host) { host.diagnostics.guard.assertClean(); assertNoFatalHostOutput(host.diagnostics, { expectedPluginNotFound: expectedAdmissionFailure }); if (host.diagnostics.cleanupError) throw host.diagnostics.cleanupError; } },
+      assertHostTraffic: () => {
+        if (!host) return;
+        host.diagnostics.guard.assertClean();
+        // A completed API refusal can report the absent plugin while the host drains output.
+        const expectedPluginNotFound = kind === 'plugin-api' && result?.activationRejected === true
+          && result.mutationRejected === true && host.diagnostics.fatalCategories?.includes('plugin-not-found') === true;
+        assertNoFatalHostOutput(host.diagnostics, { expectedPluginNotFound });
+        if (host.diagnostics.cleanupError) throw host.diagnostics.cleanupError;
+      },
       assertChildTraffic: () => assertRecordedChildTraffic(world),
       assertBuildDigest: () => assertBuiltDigest(buildReceipt),
       onProgress: onFinalization

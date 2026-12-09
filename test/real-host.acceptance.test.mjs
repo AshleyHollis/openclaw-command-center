@@ -2596,6 +2596,11 @@ test('mounts the built plugin through the isolated authenticated external tab', 
         signal.throwIfAborted();
         return { repository: true, generated: true, capturedOutput: true };
       }
+    }).catch(error => {
+      const scenario = prerequisitesOnly ? 'native-release-prerequisites' : 'native-release';
+      const diagnostic = JSON.stringify({ schemaVersion: 1, scenario, errors: boundedAcceptanceErrors(error) });
+      testContext.diagnostic(`acceptance-native-release-failure=${diagnostic}`);
+      throw error;
     });
     if (prerequisitesOnly) {
       scanPublicEvidence([JSON.stringify(nativeResult)]);
