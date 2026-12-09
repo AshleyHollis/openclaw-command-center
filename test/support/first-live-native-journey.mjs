@@ -547,9 +547,14 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
       await page.goto(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }), { waitUntil: 'domcontentloaded', timeout: 30_000 });
       const nativePage = page.locator('openclaw-plugin-page');
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
-      await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
-      await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
-      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
+      const openTopicChat = () => nativePage.getByRole('button', { name: 'Open ' + fixture.name + ' in Chat', exact: true }).click({ timeout: 30_000 });
+      if (trackOnly) {
+        await openTopicChat();
+      } else {
+        await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
+        await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
+        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
+      }
       const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await chatPane.waitFor({ timeout: 30_000 });
       await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
@@ -612,8 +617,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
         // Conversation still owns its unsent draft and a usable composer.
         await manageTopics();
         await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
-        await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click();
-        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).click();
+        await openTopicChat();
         await chatPane.waitFor({ state: 'visible', timeout: 30_000 });
         await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
         assert.equal(await composer.inputValue(), draft, 'Tracking and native card navigation must preserve the unsent Conversation draft.');

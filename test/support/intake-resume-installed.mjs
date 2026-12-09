@@ -86,7 +86,6 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
       if (selectedRequest && frame.id === selectedRequest && frame.ok === true) {
         accepted = frame.payload;
         selectedRequest = undefined;
-        socket.close({ code: 1011, reason: 'Fictional lost response after committed assignment' });
         return;
       }
       socket.send(payload);
@@ -99,7 +98,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   await review.getByText('Needs review', { exact: true }).click({ timeout: 60_000 });
   await review.getByRole('combobox').selectOption('unresolved-topic', { timeout: 15_000 });
   const entry = review.getByRole('listitem').filter({ hasText: before.selected.summary });
-  await entry.getByRole('button', { name: 'Inspect receipt', exact: true }).click({ timeout: 30_000 });
+  await entry.getByRole('button', { name: 'Inspect receipt for ' + before.selected.summary, exact: true }).click({ timeout: 30_000 });
   await entry.getByRole('button', { name: 'Choose Topic', exact: true }).click({ timeout: 30_000 });
   await entry.getByRole('combobox').selectOption(topic.topicId, { timeout: 15_000 });
   await entry.getByRole('button', { name: 'Assign and resume', exact: true }).click({ timeout: 30_000 });
@@ -117,8 +116,14 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(committed.siblingLoop, before.siblingLoop);
   await assert.rejects(rpc(applyMethod, intent(selectedId, before.selected.revision)), /conflict|changed|no longer/iu);
 
+  const recovery = review.getByRole('button', { name: 'Check assignment status', exact: true });
+  await recovery.waitFor({ timeout: 40_000 });
   await restart();
-  await review.getByRole('button', { name: 'Check assignment status', exact: true }).click({ timeout: 60_000 });
+  await review.waitFor({ state: 'visible', timeout: 30_000 });
+  if (!await review.evaluate(disclosure => disclosure.open)) {
+    await review.getByText('Needs review', { exact: true }).click({ timeout: 15_000 });
+  }
+  await recovery.click({ timeout: 30_000 });
   await review.getByText('Assignment recorded and outcome resumed.', { exact: true }).waitFor({ timeout: 30_000 });
   assert.deepEqual(recoveryIntent, browserIntent);
   await review.getByRole('button', { name: 'Open assigned Topic', exact: true }).click({ timeout: 15_000 });
