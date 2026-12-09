@@ -146,7 +146,8 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
   await assert.rejects(mailbox().record({ ...confirmed, outcome: record.outcome }), { code: 'conflict' });
   assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), []);
   assert.deepEqual(store().listConfirmedSupplierPurchases(finance.topicId, () => {}), [{ id: approved.operationId, title: draft.subject,
-    cents: 36_000, currency: 'AUD', paymentOn: '2026-10-21', quoteId: 'EX-42', quoteRevision: 'QuoteV1', receiptId: first.observationId }]);
+    cents: 36_000, currency: 'AUD', paymentOn: '2026-10-21', quoteId: 'EX-42', quoteRevision: 'QuoteV1', receiptId: first.observationId,
+    sourceLoopId: result.loopId, sourceTopicId: topicId }]);
   assert.equal(graph.dispatches(), 1);
 }));
 

@@ -24,7 +24,7 @@ import { createCapacityReviewService } from './open-loops/capacity-review.mjs';
 import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
 import { createSupplierOutbound, reviewSupplierOutbound } from './open-loops/supplier-outbound.mjs';
 import { createGraphMailboxReader } from './open-loops/graph-mailbox-reader.mjs';
-import { createGraphSupplierProvider } from './open-loops/graph-supplier-provider.mjs';
+import { createGraphSupplierProvider, outlookMailboxGrantRevision } from './open-loops/graph-supplier-provider.mjs';
 import { createTopicMailbox } from './open-loops/topic-mailbox.mjs';
 import { scopedMailboxReaderIdentity } from './open-loops/email-reader-locator.mjs';
 import { savingsReviewReminder } from './open-loops/savings-review-reminder.mjs';
@@ -57,7 +57,9 @@ function publicOpenLoopEvidence(observation, metadata, mailboxGrants = []) {
     ? metadata.getEmailReaderLocator?.(observation.source.externalId, observation.facts.sourceVersion)
     : null;
   if (observation.source.kind === 'email' && observation.facts.mailboxSystem === 'microsoft-graph') {
-    const matching = mailboxGrants.filter(grant => grant.id === observation.facts.mailboxBinding && grant.topicIds.includes(observation.topicId));
+    const quoteConfirmation = observation.source.system.startsWith('outlook-quote:');
+    const matching = mailboxGrants.filter(grant => grant.topicIds.includes(observation.topicId) &&
+      (quoteConfirmation ? observation.source.system === `outlook-quote:${outlookMailboxGrantRevision(grant)}` : grant.id === observation.facts.mailboxBinding));
     emailReader = matching.flatMap(grant => grant.folders.map(folder => metadata.getEmailReaderLocator(
       scopedMailboxReaderIdentity(grant.mailboxId, folder.id, observation.source), observation.source.version
     ))).filter(Boolean).sort((left, right) => right.observedAt.localeCompare(left.observedAt))[0];

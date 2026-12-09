@@ -706,6 +706,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
     await page.reload();
     await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
+    await page.getByText('Review supplier confirmation', { exact: true }).press('Enter');
+    const supplierConfirmation = page.getByRole('link', { name: 'Open supplier confirmation in Outlook', exact: true });
+    await supplierConfirmation.waitFor();
+    assert.equal(await supplierConfirmation.getAttribute('href'), outlookQuoteReply.webLink);
+    await page.getByText('Review supplier confirmation', { exact: true }).press('Enter');
+    outlookGrant.topicIds.length = 0;
+    await page.getByText('Review supplier confirmation', { exact: true }).press('Enter');
+    await page.getByText('The original Outlook reply is unavailable.', { exact: true }).waitFor();
+    assert.equal(await supplierConfirmation.count(), 0);
+    outlookGrant.topicIds.push(topicId);
     await service.stop();
     const productionHost = fakePublishedApi(stateDir);
     plugin.register(productionHost.api);

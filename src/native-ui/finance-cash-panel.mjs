@@ -1,8 +1,9 @@
 import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
+import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 
-export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal, draft, updateDraft }) {
+export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, signal, draft, updateDraft }) {
   const node = (tag, text) => {
     const element = doc.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -261,6 +262,43 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
     render();
   }
   setDraft(draft);
+  function purchaseRow(purchase) {
+    const item = node('li', `${purchase.title} · Planned payment ${money(purchase.cents)} on ${purchase.paymentOn}`);
+    if (!purchase.sourceLoopId) {
+      item.append(` · Quote receipt ${purchase.receiptId}`);
+      return item;
+    }
+    const disclosure = node('details');
+    const evidence = node('p');
+    evidence.setAttribute('role', 'status');
+    disclosure.append(node('summary', 'Review supplier confirmation'), evidence);
+    let generation = 0;
+    disclosure.addEventListener('toggle', async () => {
+      const opening = ++generation;
+      const active = () => opening === generation && !signal.aborted && disclosure.isConnected && disclosure.open &&
+        host.connection.connected && host.connection.canRead;
+      evidence.replaceChildren();
+      if (!active()) return;
+      evidence.textContent = 'Checking the reviewed Outlook reply…';
+      try {
+        const response = await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId: purchase.sourceLoopId });
+        if (!active()) return;
+        const detail = response.result ?? response;
+        const verified = detail.loop?.loopId === purchase.sourceLoopId && detail.loop.topicId === purchase.sourceTopicId
+          && detail.evidence?.find(row => row.observationId === purchase.receiptId && row.topicId === purchase.sourceTopicId);
+        if (verified?.originalEmailStatus !== 'available') throw new Error('No authorized original reply');
+        const link = node('a', 'Open supplier confirmation in Outlook');
+        link.href = validatedOutlookWebLink(verified.originalEmailUrl);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        evidence.replaceChildren(link);
+      } catch {
+        if (active()) evidence.textContent = 'The original Outlook reply is unavailable.';
+      }
+    }, { signal });
+    item.append(disclosure);
+    return item;
+  }
   return {
     panel, render, readDraft, setDraft, focus: () => heading.focus(),
     placePlanActions(...actions) { compareHeading.before(...actions); },
@@ -295,7 +333,7 @@ export function mountFinanceCashPanel(doc, { readGoal, readCancellations, signal
       purchases = next;
       confirmedStatus.textContent = note;
       confirmedStatus.hidden = !note;
-      confirmed.replaceChildren(...purchases.map(purchase => node('li', `${purchase.title} · Planned payment ${money(purchase.cents)} on ${purchase.paymentOn} · Quote receipt ${purchase.receiptId}`)));
+      confirmed.replaceChildren(...purchases.map(purchaseRow));
       confirmed.hidden = !purchases.length;
       render();
     },

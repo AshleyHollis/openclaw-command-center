@@ -112,11 +112,16 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
 
   service.listConfirmedSupplierPurchases = (topicId, assertCurrent) => inspect(db => {
     assertCurrent();
-    return db.prepare(`SELECT json_extract(result_identity, '$.result.purchase') AS purchase FROM operation_journal
+    return db.prepare(`SELECT json_extract(result_identity, '$.result.purchase') AS purchase, result_status,
+      json_extract(result_identity, '$.result.loopId') AS sourceLoopId,
+      json_extract(result_identity, '$.intent.draft.topicId') AS sourceTopicId FROM operation_journal
       WHERE operation_kind = ? AND state = 'applied' AND result_status IN ('quote-accepted', 'quote-confirmed')
       AND coalesce(json_extract(result_identity, '$.confirmation.financeTopicId'), json_extract(result_identity, '$.intent.draft.topicId')) = ?
       ORDER BY created_at, logical_operation_id`)
-      .all(supplierOutboundKind, topicId).map(row => JSON.parse(row.purchase));
+      .all(supplierOutboundKind, topicId).map(row => ({
+        ...JSON.parse(row.purchase),
+        ...(row.result_status === 'quote-confirmed' && row.sourceLoopId ? { sourceLoopId: row.sourceLoopId, sourceTopicId: row.sourceTopicId } : {})
+      }));
   });
 
   service.findOutlookSupplierReply = ({ topicId, principalId, mailboxGrant, inReplyTo, sender }, assertCurrent) => inspect(db => {

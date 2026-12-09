@@ -282,7 +282,8 @@ function actionResultSchema(method) {
   }
   const supplierPurchase = { type: 'object', additionalProperties: false, properties: {
     id: { type: 'string' }, title: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' }, paymentOn: { type: 'string' },
-    quoteId: { type: 'string' }, quoteRevision: { type: 'string' }, receiptId: { type: 'string' }
+    quoteId: { type: 'string' }, quoteRevision: { type: 'string' }, receiptId: { type: 'string' },
+    sourceLoopId: { type: 'string' }, sourceTopicId: { type: 'string' }
   } };
   if (method === 'command-center.v1.supplier-outbound.purchases') return { type: 'object', additionalProperties: false,
     properties: { purchases: { type: 'array', items: supplierPurchase } }, required: ['purchases'] };

@@ -177,7 +177,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     if (planControls) planControls.edited();
     else plan?.update(capture(cash));
   };
-  const cashPanel = mountFinanceCashPanel(doc, { readGoal, readCancellations: () => [...cancellations.values()], signal,
+  const cashPanel = mountFinanceCashPanel(doc, { host, readGoal, readCancellations: () => [...cancellations.values()], signal,
     draft: plan?.draft?.cash, updateDraft: updatePlan });
   if (Number.isSafeInteger(topicRevision)) {
     billControls = mountFinanceBillControls(doc, { host, signal, topicId: context.props.topicId, draft: plan?.draft,
