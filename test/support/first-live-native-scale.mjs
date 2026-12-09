@@ -80,15 +80,11 @@ export function rememberNativeScaleNotePage(pages, input, value) {
 }
 
 export async function openNativeSessionRoster(page) {
-  const sidebar = page.locator('openclaw-app-sidebar:visible').first();
-  const sessions = sidebar.getByRole('link', { name: 'Sessions', exact: true });
-  if (await sessions.isVisible()) {
-    await sessions.click({ timeout: 10_000 });
-  } else {
-    const ownerMenu = sidebar.locator('.sidebar-agent-card__main, .sidebar-workspace-header__main').filter({ visible: true }).first();
-    await ownerMenu.click({ timeout: 10_000 });
-    await page.getByRole('menuitem', { name: 'Show all', exact: true }).click({ timeout: 10_000 });
-  }
+  // The native route is stable even when the account has no pinned Sessions
+  // link or multi-identity menu. The independent page transition below is
+  // measured through the actual native pagination controls.
+  const destination = new URL('/sessions', page.url());
+  await page.goto(destination.href, { waitUntil: 'domcontentloaded', timeout: 15_000 });
   await page.waitForURL(url => url.pathname.endsWith('/sessions'), { timeout: 10_000 });
   const roster = page.locator('openclaw-sessions-page');
   await roster.waitFor({ timeout: 10_000 });
@@ -307,7 +303,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('native-roster');
   const roster = await openNativeSessionRoster(page);
   onProgress('native-roster-open');
-  await roster.getByPlaceholder('Filter by key, agent, label, kind…', { exact: true }).fill('Fictional Native Scale', { timeout: 10_000 });
+  await roster.getByRole('searchbox', { name: 'Search sessions…', exact: true }).or(roster.getByPlaceholder('Search sessions…', { exact: true })).fill('Fictional Native Scale', { timeout: 10_000 });
   await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
   const rosterRows = new Map();
   while (true) {
