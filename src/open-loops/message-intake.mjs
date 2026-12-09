@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { normalizeLoop, normalizeObservation } from './contracts.mjs';
+import { confirmedAppointmentSubject, newConfirmedAppointment } from './confirmed-appointment.mjs';
 
 const dispositions = new Set(['informational', 'explicit-request', 'potential-obligation', 'confirmed-obligation', 'source-reminder']);
 const requestKinds = new Set(['none', 'reply', 'payment', 'review', 'form', 'confirm-appointment']);
@@ -51,13 +52,23 @@ export const supplierCaseLoopId = subject => `open-loop:${stableId(['response', 
 
 function supplierEvent(value) {
   if (value.supplierEvent === undefined) return undefined;
-  const input = closed(value.supplierEvent, new Set(['kind', 'caseId', 'appointmentAt']), 'supplier event');
+  const input = closed(value.supplierEvent, new Set(['kind', 'caseId', 'appointmentAt', 'plannerSlot']), 'supplier event');
   if (value.channel !== 'email' || !supplierKinds.has(input.kind) || !value.topicId) fail('Supplier evidence requires a Topic and email source');
   if (input.kind === 'quote' ? !['none', 'review'].includes(value.requestKind) : value.requestKind !== 'none') fail('Supplier evidence has an unsupported request kind');
-  if (input.kind !== 'appointment-confirmed' && input.appointmentAt !== undefined) fail('Appointment timing requires a confirmed appointment event');
+  if (input.kind !== 'appointment-confirmed' && (input.appointmentAt !== undefined || input.plannerSlot !== undefined)) fail('Appointment timing requires a confirmed appointment event');
   if (input.kind === 'appointment-confirmed' && !value.appointmentId) fail('A confirmed appointment requires its exact appointment identity');
+  const appointmentAt = input.kind === 'appointment-confirmed' ? timestamp(input.appointmentAt, 'appointmentAt') : undefined;
+  let plannerSlot;
+  if (input.plannerSlot !== undefined) {
+    const slot = closed(input.plannerSlot, new Set(['sender', 'endsAt']), 'reviewed Planner appointment');
+    const sender = text(slot.sender, 'appointment sender').toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+$/u.test(sender)) fail('Use the sender of the reviewed appointment message');
+    const endsAt = slot.endsAt === null ? null : new Date(timestamp(slot.endsAt, 'appointmentEndsAt')).toISOString();
+    if (endsAt && Date.parse(endsAt) <= Date.parse(appointmentAt)) fail('The appointment end must follow the start');
+    plannerSlot = Object.freeze({ sender, endsAt });
+  }
   return Object.freeze({ kind: input.kind, caseId: text(input.caseId, 'supplier case identity'),
-    ...(input.kind === 'appointment-confirmed' ? { appointmentAt: timestamp(input.appointmentAt, 'appointmentAt') } : {}) });
+    ...(appointmentAt ? { appointmentAt } : {}), ...(plannerSlot ? { plannerSlot } : {}) });
 }
 
 export function normalizeMessageIntake(input) {
@@ -122,6 +133,8 @@ function subjectFor(value) {
 export function planMessageIntake(input) {
   const value = normalizeMessageIntake(input);
   const supplier = value.supplierEvent;
+  const plannerSlot = supplier?.plannerSlot;
+  const startsAt = plannerSlot ? new Date(supplier.appointmentAt).toISOString() : undefined;
   const observationId = `message-observation:${stableId([value.source.system, value.channel, value.source.externalId, value.source.version,
     ...(value.mailboxBinding ? [value.mailboxBinding] : [])])}`;
   const facts = {
@@ -133,6 +146,8 @@ export function planMessageIntake(input) {
     ...(value.mailboxBinding ? { mailboxBinding: value.mailboxBinding, mailboxSystem: value.mailboxSystem } : {}),
     ...(value.supportingNote ? { sourceReferenceId: value.supportingNote.referenceId, sourcePath: value.supportingNote.path, sourceReferenceVersion: value.supportingNote.revision } : {}),
     ...(supplier && value.deadlineAt ? { dueAt: value.deadlineAt } : {}),
+    ...(plannerSlot ? { eventKind: 'appointment-confirmed', appointmentConfirmationId: value.appointmentId, dueAt: startsAt,
+      ...(plannerSlot.endsAt ? { appointmentEndsAt: plannerSlot.endsAt } : {}) } : {}),
     ...Object.fromEntries(['payee', 'purpose', 'amount', 'currency', 'dueAt', 'deadlineAt', 'authorityId', 'invoiceId', 'accountId', 'obligationId', 'conversationId', 'appointmentId'].flatMap(field => value[field] === undefined ? [] : [[field, value[field]]])),
     attachmentIds: value.attachmentIds,
     evidenceSelectors: value.evidenceSelectors
@@ -156,6 +171,11 @@ export function planMessageIntake(input) {
     facts
   });
   const waiting = supplier?.kind === 'support-waiting';
+  if (plannerSlot && !value.historicalBaseline) {
+    const stableSubjectId = confirmedAppointmentSubject([value.source.system, plannerSlot.sender], value.appointmentId);
+    const loop = newConfirmedAppointment({ stableSubjectId, topicId: value.topicId, title: value.summary, startsAt, observationId });
+    return Object.freeze({ schemaVersion: 1, observation, loop });
+  }
   if (value.disposition === 'informational' && !waiting) return Object.freeze({ schemaVersion: 1, observation, loop: null });
 
   const subject = subjectFor(value);

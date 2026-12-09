@@ -44,6 +44,7 @@ export function createScopedMailboxIntake({ mailbox, metadata }) {
         if (association.kind === 'appointment-confirmed') {
           input.appointmentId = association.appointmentId;
           input.supplierEvent.appointmentAt = association.appointmentAt;
+          if (association.plannerSlot) input.supplierEvent.plannerSlot = association.plannerSlot;
         }
         if (quoteDecision && association.deadlineAt !== undefined) input.deadlineAt = association.deadlineAt;
         if (association.kind === 'quote' && association.amount !== undefined) {

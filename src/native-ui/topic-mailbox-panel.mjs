@@ -53,7 +53,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
   heading.tabIndex = -1;
   const details = node('p');
   const outcome = node('select');
-  outcome.append(option('activity', 'Record as reference'), option('support-waiting', 'Track in Waiting'), option('quote', 'Review a quote'));
+  outcome.append(option('activity', 'Record as reference'), option('support-waiting', 'Track in Waiting'), option('quote', 'Review a quote'),
+    option('appointment-confirmed', 'Record a confirmed appointment'));
   const caseId = input('text', true);
   caseId.maxLength = 300;
   const caseField = field('Supplier case reference from the message', caseId);
@@ -63,6 +64,17 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
   const quoteFields = node('div');
   const deadline = input('datetime-local');
   quoteFields.append(field('Quoted amount (AUD, optional)', amount), field('Decision deadline (optional)', deadline));
+  const confirmation = input('text', true);
+  confirmation.maxLength = 300;
+  const startsAt = input('datetime-local', true);
+  const endsAt = input('datetime-local');
+  const appointmentFields = node('div');
+  appointmentFields.append(field('Booking confirmation reference', confirmation), field('Confirmed start (local time)', startsAt),
+    field('Confirmed end (local time, optional)', endsAt));
+  const planner = button('Open appointment in Planner', () => {
+    if (readable()) host.navigation.openPage({ id: 'planner', params: { topicId } });
+  });
+  planner.hidden = true;
 
   const searchFields = node('fieldset');
   let bindingRows = [];
@@ -114,12 +126,23 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     if (record.disabled) return;
     if (!pending) {
       const kind = outcome.value;
-      if (kind !== 'activity' && !caseId.reportValidity() || kind === 'quote' && !amount.reportValidity()) return;
-      const decision = { kind, ...(kind !== 'activity' ? { caseId: caseId.value } : {}) };
+      const hasCase = kind === 'quote' || kind === 'support-waiting';
+      if (hasCase && !caseId.reportValidity() || kind === 'quote' && !amount.reportValidity()) return;
+      const decision = { kind, ...(hasCase ? { caseId: caseId.value } : {}) };
       if (kind === 'quote') Object.assign(decision, {
         amount: amount.value ? Math.round(amount.valueAsNumber * 100) : null,
         deadlineAt: deadline.value ? new Date(deadline.value).toISOString() : null
       });
+      if (kind === 'appointment-confirmed') {
+        if (!confirmation.reportValidity() || !startsAt.reportValidity() || !endsAt.reportValidity()) return;
+        if (endsAt.value && new Date(endsAt.value) <= new Date(startsAt.value)) {
+          status.textContent = 'Enter a confirmed end after the appointment start.';
+          endsAt.focus();
+          return;
+        }
+        Object.assign(decision, { confirmationId: confirmation.value, startsAt: new Date(startsAt.value).toISOString(),
+          endsAt: endsAt.value ? new Date(endsAt.value).toISOString() : null });
+      }
       pending = { scope: searchScope, ...reviewed, outcome: decision, logicalOperationId: crypto.randomUUID() };
     }
     const { logicalOperationId, ...payload } = pending;
@@ -128,6 +151,11 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
       status.textContent = saved.disposition === 'duplicate' ? 'This exact message outcome was already recorded.'
         : saved.state === 'waiting' ? 'Support update recorded in Waiting.'
           : saved.state === 'decision-needed' ? 'Quote recorded for review in Attention.' : 'Message recorded as evidence.';
+      if (saved.appointment) {
+        status.textContent = saved.appointment.hasConflict ? 'Appointment time differs. The saved time is still in Planner.'
+          : `Confirmed appointment in Planner · ${new Date(saved.appointment.startsAt).toLocaleString()}`;
+        planner.hidden = false;
+      }
       clearPreview();
       queueMicrotask(() => { if (readable()) review.focus(); });
     }, logicalOperationId);
@@ -139,7 +167,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     heading.textContent = details.textContent = excerpt.textContent = '';
     original.removeAttribute('href');
     outcome.value = 'activity';
-    caseId.value = amount.value = deadline.value = '';
+    caseId.value = amount.value = deadline.value = confirmation.value = startsAt.value = endsAt.value = '';
     sync();
   }
   function clearSelection() {
@@ -160,9 +188,10 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
     search.disabled = !mailbox.value || !folder.value;
     review.disabled = !messages.value || !searchScope;
     preview.hidden = !reviewed && !pending;
-    for (const control of [outcome, caseId, amount, deadline]) control.disabled = busy || Boolean(pending) || !writable();
-    caseField.hidden = outcome.value === 'activity';
+    for (const control of [outcome, caseId, amount, deadline, confirmation, startsAt, endsAt]) control.disabled = busy || Boolean(pending) || !writable();
+    caseField.hidden = !['support-waiting', 'quote'].includes(outcome.value);
     quoteFields.hidden = outcome.value !== 'quote';
+    appointmentFields.hidden = outcome.value !== 'appointment-confirmed';
     record.disabled = busy || (!reviewed && !pending) || !writable();
     record.textContent = pending ? 'Retry recording outcome' : 'Record reviewed outcome';
     reload.disabled = !readable() || busy || Boolean(pending);
@@ -202,8 +231,8 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
 
   searchFields.append(node('legend', 'Outlook scope'), field('Mailbox', mailbox), field('Folder', folder),
     field('From date (UTC)', from), field('Through date (UTC)', through), search, field('Message', messages), review);
-  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), caseField, quoteFields, record);
-  root.append(node('summary', 'Incoming email'), status, reload, searchFields, preview);
+  preview.append(heading, details, original, excerpt, field('Outcome for this email', outcome), caseField, quoteFields, appointmentFields, record);
+  root.append(node('summary', 'Incoming email'), status, planner, reload, searchFields, preview);
   listen(root, 'toggle', () => { if (root.open && !initialized && readable()) load(); });
   listen(mailbox, 'change', showFolders);
   for (const field of [folder, from, through]) listen(field, 'change', clearSelection);
@@ -215,6 +244,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId }) {
       busy = initialized = false;
       bindingRows = [];
       pending = undefined;
+      planner.hidden = true;
       mailbox.replaceChildren();
       folder.replaceChildren();
       clearSelection();

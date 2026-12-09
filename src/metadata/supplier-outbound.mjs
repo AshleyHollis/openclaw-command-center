@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { normalizeLoop, normalizeObservation } from '../open-loops/contracts.mjs';
 import { supplierCaseLoopId, supplierCaseSubject, supplierMailboxNamespace } from '../open-loops/message-intake.mjs';
 import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
-import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
+import { confirmedAppointmentSubject, newConfirmedAppointment } from '../open-loops/confirmed-appointment.mjs';
 
 export function installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop }) {
   function existing(db, intent) {
@@ -155,13 +155,12 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
 
   function publishAppointment(db, { draft }, receipt, { observationId }, system, updatedAt) {
     const { booking } = receipt;
-    const stableSubjectId = `appointment:${createHash('sha256').update(JSON.stringify([system, booking.id])).digest('hex')}`;
+    const stableSubjectId = confirmedAppointmentSubject(system, booking.id);
     const existing = mapLoop(db, db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId));
     if (existing && (existing.topicId !== draft.topicId || existing.dueAt !== booking.startsAt)) fail('outbound-booking-conflict', 'The same booking has conflicting Topic or time evidence.');
-    const loop = normalizeLoop(existing ? { ...existing, evidenceObservationIds: [...existing.evidenceObservationIds, observationId], revision: existing.revision + 1 }
-      : { schemaVersion: 1, loopId: `open-loop:${stableSubjectId}`, kind: 'general', stableSubjectId, topicId: draft.topicId,
-        title: draft.subject, state: 'confirmed', dueAt: booking.startsAt, expectedEvent: confirmedAppointmentEvent,
-        attention: { actions: [], currentEvidence: true }, evidenceObservationIds: [observationId], revision: 1 });
+    const loop = existing
+      ? normalizeLoop({ ...existing, evidenceObservationIds: [...existing.evidenceObservationIds, observationId], revision: existing.revision + 1 })
+      : newConfirmedAppointment({ stableSubjectId, topicId: draft.topicId, title: draft.subject, startsAt: booking.startsAt, observationId });
     storeLoop(db, loop, existing?.revision ?? 0, { [observationId]: existing ? 'update' : 'origin' }, updatedAt);
     return { receipt, loopId: loop.loopId };
   }

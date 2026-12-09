@@ -116,7 +116,7 @@ function compactOpenLoop(projected, metadata) {
   });
 }
 
-function openLoopProjection(metadata, serverTime) {
+function openLoopProjection(metadata, serverTime, timeZone) {
   if (typeof metadata?.getQuietAttentionInbox !== 'function') return Object.freeze({ total: 0, attentionTotal: 0, highlighted: Object.freeze([]), stageReviewTotal: 0, stageReviews: Object.freeze([]), comingUpTotal: 0, comingUp: Object.freeze([]), waitingTotal: 0, waiting: Object.freeze([]), suggestedTotal: 0, suggested: Object.freeze([]), deferredTotal: 0, deferred: Object.freeze([]), reconciliationTotal: 0, reconciliation: Object.freeze([]) });
   const inbox = metadata.getQuietAttentionInbox({ now: serverTime });
   const rawStageReviews = typeof metadata.projectActiveRenovationStagePrerequisites === 'function' ? metadata.projectActiveRenovationStagePrerequisites() : [];
@@ -127,7 +127,7 @@ function openLoopProjection(metadata, serverTime) {
   const ordinary = attention.filter(item => item.reason !== 'evidence-conflict').slice(0, HIGHLIGHTED_OPEN_LOOP_LIMIT);
   const highlighted = [...conflicts, ...ordinary].filter((item, index, values) => values.findIndex(candidate => candidate.loop.loopId === item.loop.loopId) === index).map(item => compactOpenLoop(item, metadata));
   const total = Object.values(inbox).reduce((sum, values) => sum + values.length, 0);
-  const workspace = projectCapacityWorkspace(metadata.listOpenLoops(), { now: serverTime });
+  const workspace = projectCapacityWorkspace(metadata.listOpenLoops(), { now: serverTime, timeZone });
   const compactList = values => Object.freeze(values.map(loop => compactOpenLoop({ loop }, metadata)));
   const capacityWorkspace = Object.freeze({
     today: Object.freeze({
@@ -369,7 +369,7 @@ export async function projectDashboard({ sourceService, attentionService, metada
   }
   comingUp.sort((left, right) => left.dueAt.localeCompare(right.dueAt) || left.context.localeCompare(right.context));
   const activity = await activityPage({ sourceService, attentionService, metadata, offset: activityOffset, limit: activityLimit, navigationResolver });
-  const openLoops = openLoopProjection(metadata, new Date(serverTimeMs).toISOString());
+  const openLoops = openLoopProjection(metadata, new Date(serverTimeMs).toISOString(), timeZone);
   const settings = typeof notificationSettings === 'function' ? await notificationSettings() : notificationSettings;
   const visibleAttention = Object.freeze(active.filter((episode) => {
     const dueAtMs = dateMs(episode.evidence?.dueAt ?? episode.evidenceFacts?.dueAt);

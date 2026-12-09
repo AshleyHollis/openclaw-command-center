@@ -60,3 +60,13 @@ to a private delegated access-token file. The OAuth client supplies
 preview. Rotate the file through that client independently of Command Center.
 The Mailbox performs reads only when the operator browses or reviews a
 selected message. [Microsoft Graph delegated access](https://learn.microsoft.com/en-us/graph/auth-v2-user)
+
+A reviewed booking email enters Planner after the operator records its
+confirmation reference and confirmed start. The end is optional. The mailbox
+namespace, message sender and booking reference identify the same appointment
+across confirmations. Repeated evidence leaves one Planner entry. A conflicting
+time remains visible as evidence and requires an explicit correction before an
+accepted start changes. An earlier confirmation can still be recorded after the
+correction without raising the same conflict again. Planner groups accepted
+starts under the configured local day. Correcting an appointment with no
+existing Reminder changes the Planner entry only.

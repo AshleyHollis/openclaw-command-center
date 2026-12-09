@@ -4,6 +4,7 @@ import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopR
 import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target.mjs';
 import { supportingNoteOperationId } from '../open-loops/supporting-note-annotation.mjs';
 import { projectQuietInbox } from '../open-loops/quiet-attention.mjs';
+import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
 import { installSupplierOutbound } from './supplier-outbound.mjs';
 import { emailReaderLocatorOperationId, scopedMailboxReaderIdentity } from '../open-loops/email-reader-locator.mjs';
 import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
@@ -199,6 +200,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     if (!loop || !(operationKind.startsWith('decision-') || operationKind === 'payment-status')) return undefined;
     const referenceId = openLoopReminderReferenceId(loop.loopId);
     const row = db.prepare('SELECT * FROM source_references WHERE reference_id = ?').get(referenceId);
+    if (!row && loop.expectedEvent === confirmedAppointmentEvent && operationKind === 'decision-correct-date') return undefined;
     const sourceReference = row ? { referenceId: row.reference_id, topicId: row.topic_id, sourceSystem: row.source_system,
       sourceKind: row.source_kind, externalSourceId: row.external_source_id } : null;
     const base = { schemaVersion: 1, logicalOperationId: openLoopReminderOperationId(logicalOperationId),

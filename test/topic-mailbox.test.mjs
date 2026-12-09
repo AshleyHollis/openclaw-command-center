@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { createGraphMailboxReader } from '../src/open-loops/graph-mailbox-reader
 import { createTopicMailbox } from '../src/open-loops/topic-mailbox.mjs';
 import { scopedMailboxReaderIdentity } from '../src/open-loops/email-reader-locator.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { projectCapacityWorkspace } from '../src/open-loops/capacity-workspace.mjs';
 
 const topicId = 'fictional-supplier-topic';
 const principalId = 'fictional-operator';
@@ -103,6 +105,73 @@ test('fences scoped intake, records its exact original with one SQLite receipt a
     await assert.rejects(mailbox().record({ ...record, outcome: { kind: 'activity' } }), { code: 'conflict' });
     assert.deepEqual(metadata.getOpenLoop(saved.loopId).evidenceObservationIds, [saved.observationId]);
     assert.doesNotMatch(JSON.stringify(evidence), /Fictional quote for \$82\.50/);
+  } finally {
+    metadata.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('keeps one confirmed appointment across Outlook retries and records conflicting timing as evidence', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'life-topic-appointment-'));
+  const open = () => openCommandCenterMetadataService({ stateDir: dir });
+  let metadata = open();
+  try {
+    metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
+    const graph = fixture();
+    const mailbox = () => createTopicMailbox({ reader: graph.reader, getBindings: () => [binding], metadata, topicId, principalId, current() {} });
+    const booking = { kind: 'appointment-confirmed', confirmationId: 'Fictional booking 18',
+      startsAt: '2026-10-19T23:00:00Z', endsAt: '2026-10-20T00:00:00Z' };
+    async function reviewMail(record, outcome) {
+      graph.replace(record);
+      const selected = { scope, message: { externalId: record.id, version: record.changeKey } };
+      const { reviewDigest, topicRevision } = await mailbox().review(selected);
+      return { ...selected, reviewDigest, topicRevision, outcome };
+    }
+    const slotOffered = await reviewMail({ ...message, id: 'Appointment_offer' }, { kind: 'activity' });
+    const offered = await mailbox().record(slotOffered);
+    assert.equal(offered.appointment, undefined);
+    assert.deepEqual(metadata.listOpenLoops(), []);
+    const confirmed = await reviewMail({ ...message, id: 'Appointment_confirmation', subject: 'Fictional treatment booking',
+      body: { contentType: 'text', content: 'Fictional booking 18 is confirmed.' } }, booking);
+    const first = await mailbox().record(confirmed);
+    assert.deepEqual(first.appointment, { startsAt: '2026-10-19T23:00:00.000Z', hasConflict: false });
+    metadata.close();
+    metadata = open();
+    assert.equal((await mailbox().record(confirmed)).disposition, 'duplicate');
+    const repeat = await reviewMail({ ...message, id: 'Repeated_confirmation', subject: 'Repeated confirmation' }, { ...booking, endsAt: null });
+    assert.equal((await mailbox().record(repeat)).loopId, first.loopId);
+    const competingEnd = await reviewMail({ ...message, id: 'Conflicting_end' }, { ...booking, endsAt: '2026-10-20T01:00:00Z' });
+    assert.equal((await mailbox().record(competingEnd)).appointment.hasConflict, true);
+    const conflicting = await reviewMail({ ...message, id: 'Conflicting_start' }, { ...booking, startsAt: '2026-10-22T23:00:00Z', endsAt: null });
+    const conflict = await mailbox().record(conflicting);
+    assert.equal(conflict.loopId, first.loopId);
+    assert.deepEqual(conflict.appointment, { startsAt: first.appointment.startsAt, hasConflict: true });
+    const loops = metadata.listOpenLoops();
+    assert.equal(loops.length, 1);
+    assert.equal(loops[0].state, 'confirmed');
+    assert.equal(loops[0].attention.reason, 'evidence-conflict');
+    assert.equal(loops[0].evidenceObservationIds.length, 4);
+    assert.equal(metadata.getOpenLoopObservation(first.observationId).facts.appointmentEndsAt, '2026-10-20T00:00:00.000Z');
+    assert.equal(metadata.getOpenLoopObservation(conflict.observationId).facts.dueAt, '2026-10-22T23:00:00.000Z');
+    const today = projectCapacityWorkspace(loops, { now: '2026-10-20T02:00:00Z', timeZone: 'Australia/Brisbane' });
+    assert.equal(today.agenda.length, 1);
+    assert.equal(today.agenda[0].kind, 'appointment');
+    assert.equal(today.today.groups.dueToday[0].loopId, first.loopId);
+    assert.deepEqual(projectCapacityWorkspace(loops, { now: '2026-10-20T15:00:00Z', timeZone: 'Australia/Brisbane' }).agenda, []);
+    const correction = { schemaVersion: 1, logicalOperationId: randomUUID(), loopId: first.loopId, expectedRevision: loops[0].revision,
+      decision: 'correct-date', actorId: principalId, updatedAt: '2026-10-09T10:00:00Z', rationale: 'Checked the revised fictional confirmation.' };
+    assert.throws(() => metadata.recordOpenLoopDecision({ ...correction, dueDate: '2026-10-23', dueTimeZone: 'Australia/Brisbane' }),
+      { code: 'open-loop-action-invalid' });
+    const corrected = metadata.recordOpenLoopDecision({ ...correction, dueAt: '2026-10-22T23:00:00.000Z' });
+    assert.equal(corrected.loop.loopId, first.loopId);
+    assert.equal(corrected.loop.dueAt, '2026-10-22T23:00:00.000Z');
+    assert.equal(corrected.loop.attention.reason, undefined);
+    assert.equal(corrected.followUpIntent, undefined);
+    const delayed = await reviewMail({ ...message, id: 'Delayed_confirmation' }, booking);
+    const final = await mailbox().record(delayed);
+    assert.equal(final.loopId, first.loopId);
+    assert.deepEqual(final.appointment, { startsAt: '2026-10-22T23:00:00.000Z', hasConflict: false });
+    assert.equal(metadata.listOpenLoops().length, 1);
   } finally {
     metadata.close();
     await rm(dir, { recursive: true, force: true });

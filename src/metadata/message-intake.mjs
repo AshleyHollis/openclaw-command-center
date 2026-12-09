@@ -1,4 +1,5 @@
 import { planMessageIntake } from '../open-loops/message-intake.mjs';
+import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
 
 export function installMessageIntake(service, { ErrorType }) {
   const fail = (code, message = code) => { throw new ErrorType(code, message); };
@@ -58,6 +59,25 @@ export function installMessageIntake(service, { ErrorType }) {
       revision: existing.revision + 1
     };
   };
+  function reconcileAppointment(existing, candidate, observation) {
+    if (existing.topicId !== candidate.topicId || existing.expectedEvent !== confirmedAppointmentEvent) {
+      fail('conflict', 'That appointment confirmation already belongs to another record.');
+    }
+    const evidence = existing.evidenceObservationIds.map(id => service.getOpenLoopObservation(id)).filter(Boolean);
+    const oldEnds = evidence.map(item => item.facts)
+      .filter(facts => facts?.dueAt === existing.dueAt && facts.appointmentEndsAt).map(facts => facts.appointmentEndsAt);
+    const newEnd = observation.facts.appointmentEndsAt;
+    const conflict = existing.dueAt !== candidate.dueAt || Boolean(newEnd && oldEnds.length && !oldEnds.includes(newEnd));
+    const earlierThanCorrection = evidence.some(item => item.source.kind === 'user-decision' && item.facts.decision === 'correct-date' &&
+      Date.parse(item.occurredAt) >= Date.parse(observation.occurredAt));
+    const attention = conflict && !earlierThanCorrection && existing.state === 'confirmed' ? {
+      ...existing.attention, reason: 'evidence-conflict',
+      whyNow: 'A reviewed email gives a different appointment time. Check both confirmations before changing the booking.',
+      actions: ['Open evidence'], activated: true, currentEvidence: true
+    } : existing.attention;
+    return { conflict, loop: { ...existing, attention,
+      evidenceObservationIds: [...new Set([...existing.evidenceObservationIds, observation.observationId])], revision: existing.revision + 1 } };
+  }
 
   service.ingestIncomingMessage = (input, fence) => {
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['schemaVersion', 'logicalOperationId', 'message'].includes(key)) || input.schemaVersion !== 1 || typeof input.logicalOperationId !== 'string' || input.logicalOperationId.trim() === '' || input.logicalOperationId.length > 300) fail('message-intake-invalid');
@@ -73,9 +93,11 @@ export function installMessageIntake(service, { ErrorType }) {
       return Object.freeze({ schemaVersion: 1, disposition: 'informational', observation: changed.observation, loop: null });
     }
     const existing = service.findOpenLoopBySubject(plan.loop.kind, plan.loop.stableSubjectId);
-    const loop = existing ? merge(existing, plan.loop, plan.observation, input.message.disposition) : plan.loop;
+    const appointment = existing && plan.loop.expectedEvent === confirmedAppointmentEvent
+      ? reconcileAppointment(existing, plan.loop, observation) : null;
+    const loop = appointment?.loop ?? (existing ? merge(existing, plan.loop, plan.observation, input.message.disposition) : plan.loop);
     const newObservationId = plan.observation.observationId;
-    const conflict = loop.attention?.reason === 'evidence-conflict';
+    const conflict = appointment?.conflict ?? (loop.attention?.reason === 'evidence-conflict');
     const result = service.applyOpenLoopChange({
       schemaVersion: 1,
       logicalOperationId: rootId,

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { SourceServiceError } from '../sources/errors.mjs';
 import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
 import { createScopedMailboxIntake } from './scoped-mailbox-intake.mjs';
+import { confirmedAppointmentEvent } from './appointment-call.mjs';
 
 const fail = (code, message) => { throw new SourceServiceError(code, message); };
 const invalid = () => fail('invalid-request', 'Review an exact Outlook message and its outcome.');
@@ -33,6 +34,15 @@ function decision(input, topicId) {
     case 'support-waiting':
       object(input, ['kind', 'caseId']);
       return { kind: input.kind, topicId, caseId: idText(input.caseId) };
+    case 'appointment-confirmed': {
+      object(input, ['kind', 'confirmationId', 'startsAt', 'endsAt']);
+      const appointmentAt = toInstant(input.startsAt);
+      const endsAt = input.endsAt === null ? null : toInstant(input.endsAt);
+      if (endsAt && endsAt <= appointmentAt) invalid();
+      const appointmentId = idText(input.confirmationId);
+      return { kind: input.kind, topicId, caseId: appointmentId, appointmentId,
+        appointmentAt, plannerSlot: { endsAt } };
+    }
     case 'quote': {
       object(input, ['kind', 'caseId', 'amount', 'deadlineAt']);
       const details = {};
@@ -130,7 +140,11 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
             if (!record) return null;
             if (previewDigest(principalId, topicId, scope, record) !== reviewDigest) fail('conflict', 'The selected Outlook message changed. Review it again.');
             fence.reader = { mailboxId: binding.mailboxId, folderId: record.folder, webLink: record.webLink };
-            return { ...record, evidenceSelectors: ['message'], accepted };
+            if (accepted?.plannerSlot && !/^[^\s@]+@[^\s@]+$/u.test(record.sender)) {
+              fail('not-applied', 'The original does not identify an appointment sender. Record it as reference evidence instead.');
+            }
+            return { ...record, evidenceSelectors: ['message'], accepted: accepted?.plannerSlot
+              ? { ...accepted, plannerSlot: { ...accepted.plannerSlot, sender: record.sender } } : accepted };
           },
           isCurrent() { assertCurrent(); return true; }
         }
@@ -147,7 +161,9 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       }
       assertCurrent();
       return { disposition: result.disposition, association: result.association, observationId: result.observation.observationId,
-        ...(result.loop ? { loopId: result.loop.loopId, state: result.loop.state } : {}) };
+        ...(result.loop ? { loopId: result.loop.loopId, state: result.loop.state } : {}),
+        ...(result.loop?.expectedEvent === confirmedAppointmentEvent
+          ? { appointment: { startsAt: result.loop.dueAt, hasConflict: result.loop.attention?.reason === 'evidence-conflict' } } : {}) };
     }
   };
 }

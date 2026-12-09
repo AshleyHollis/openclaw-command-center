@@ -12,10 +12,10 @@ const compareScheduled = (left, right) => (firstScheduledAt(left) ?? '9999').loc
 const ready = loop => loop.state === 'confirmed' && loop.expectedEvent !== confirmedAppointmentEvent && !(loop.attention?.dependencies?.length);
 const decisionReasons = new Set(['decision-requested', 'response-requested', 'material-change', 'evidence-conflict', 'activated-blocker']);
 
-function mandatoryGroups(mandatory, today) {
+function mandatoryGroups(mandatory, dates) {
   const groups = { overdue: [], dueToday: [], decisions: [], reviews: [] };
   for (const loop of mandatory) {
-    const due = day(dateOf(loop));
+    const { due, today } = dates(loop);
     if (due && due < today) groups.overdue.push(loop);
     else if (due === today) groups.dueToday.push(loop);
     else if (decisionReasons.has(loop.attention?.reason)) groups.decisions.push(loop);
@@ -24,21 +24,37 @@ function mandatoryGroups(mandatory, today) {
   return Object.freeze(Object.fromEntries(Object.entries(groups).map(([key, values]) => [key, Object.freeze(values)])));
 }
 
-export function projectCapacityWorkspace(input, { now = new Date().toISOString(), reviewLimit = 5, maxEffortMinutes, context, topicId, importance } = {}) {
+export function projectCapacityWorkspace(input, { now = new Date().toISOString(), reviewLimit = 5, maxEffortMinutes, context, topicId, importance, timeZone = 'UTC' } = {}) {
   if (!Array.isArray(input) || !Number.isInteger(reviewLimit) || reviewLimit < 1 || reviewLimit > 25) throw new TypeError('capacity projection input is invalid');
   const loops = input.map(normalizeLoop);
   const today = day(now);
   const nowMs = Date.parse(now);
   if (!Number.isFinite(nowMs)) throw new TypeError('capacity projection now is invalid');
-  const visible = loops.filter(loop => !terminal.has(loop.state) && (loop.expectedEvent !== confirmedAppointmentEvent || day(loop.dueAt) >= today));
+  let formatter;
+  try { formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }); }
+  catch { formatter = null; }
+  const localDay = instant => {
+    if (!instant || !formatter) return day(instant);
+    const { year, month, day: date } = Object.fromEntries(formatter.formatToParts(new Date(instant)).map(part => [part.type, part.value]));
+    return `${year}-${month}-${date}`;
+  };
+  const appointmentToday = localDay(now);
+  const byLoop = new Map(loops.map(loop => [loop.loopId, loop.expectedEvent === confirmedAppointmentEvent
+    ? { due: localDay(loop.dueAt), today: appointmentToday }
+    : { due: day(dateOf(loop)), today }]));
+  const dates = loop => byLoop.get(loop.loopId);
+  const visible = loops.filter(loop => !terminal.has(loop.state) &&
+    (loop.expectedEvent !== confirmedAppointmentEvent || dates(loop).due >= appointmentToday));
   const mandatory = visible.filter(loop => {
-    const due = dateOf(loop); const review = loop.reviewAt;
-    return due && day(due) <= today || review && Date.parse(review) <= nowMs || decisionReasons.has(loop.attention?.reason);
+    const { due, today } = dates(loop);
+    const review = loop.reviewAt;
+    return due && due <= today || review && Date.parse(review) <= nowMs || decisionReasons.has(loop.attention?.reason);
   }).sort(compareScheduled);
   const plannedToday = visible.filter(loop => day(loop.attention?.plannedAt) === today && !mandatory.some(item => item.loopId === loop.loopId)).sort(compare);
   const upcoming = visible.filter(loop => {
-    const due = dateOf(loop); const review = loop.reviewAt; const planned = loop.attention?.plannedAt;
-    return due && day(due) > today || review && Date.parse(review) > nowMs || planned && day(planned) > today;
+    const date = dates(loop);
+    const review = loop.reviewAt; const planned = loop.attention?.plannedAt;
+    return date.due && date.due > date.today || review && Date.parse(review) > nowMs || planned && day(planned) > today;
   }).sort(compareScheduled);
   const capacity = visible.filter(loop => ready(loop) && !loop.attention?.someday && !mandatory.some(item => item.loopId === loop.loopId) && !loop.attention?.plannedAt && !loop.reviewAt)
     .filter(loop => topicId === undefined || loop.topicId === topicId)
@@ -64,7 +80,7 @@ export function projectCapacityWorkspace(input, { now = new Date().toISOString()
     ...(loop.reviewAt ? [{ kind: 'review', at: loop.reviewAt, loop }] : []),
     ...(loop.attention?.plannedAt ? [{ kind: 'planned', at: loop.attention.plannedAt, loop }] : [])
   ]).sort((left, right) => left.at.localeCompare(right.at) || left.loop.loopId.localeCompare(right.loop.loopId));
-  return Object.freeze({ schemaVersion: 1, now, today: Object.freeze({ mandatory: Object.freeze(mandatory), mandatoryTotal: mandatory.length, groups: mandatoryGroups(mandatory, today), planned: Object.freeze(plannedToday) }), upcoming: Object.freeze(upcoming), capacity: Object.freeze(capacity), waiting: Object.freeze(waiting), review: Object.freeze({ batch: Object.freeze(reviewBatch), remaining: reviewEligible.length - reviewBatch.length, eligibleTotal: reviewEligible.length }), someday: Object.freeze(someday), board, agenda: Object.freeze(agenda) });
+  return Object.freeze({ schemaVersion: 1, now, today: Object.freeze({ mandatory: Object.freeze(mandatory), mandatoryTotal: mandatory.length, groups: mandatoryGroups(mandatory, dates), planned: Object.freeze(plannedToday) }), upcoming: Object.freeze(upcoming), capacity: Object.freeze(capacity), waiting: Object.freeze(waiting), review: Object.freeze({ batch: Object.freeze(reviewBatch), remaining: reviewEligible.length - reviewBatch.length, eligibleTotal: reviewEligible.length }), someday: Object.freeze(someday), board, agenda: Object.freeze(agenda) });
 }
 
 export function planOrganizationChange(loopInput, input) {

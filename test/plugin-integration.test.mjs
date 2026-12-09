@@ -55,9 +55,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     receivedDateTime: '2026-10-05T01:00:00Z', lastModifiedDateTime: '2026-10-05T01:00:00Z', subject: 'Fictional support update',
     body: { contentType: 'text', content: 'Case EX-1 is awaiting a replacement part.' },
     webLink: 'https://outlook.office.com/mail/inbox/id/ExampleMessage', from: { emailAddress: { address: 'shop@example.test' } } };
+  const outlookAppointment = { ...outlookMessage, id: 'ExampleAppointment', subject: 'Fictional email appointment',
+    webLink: 'https://outlook.office.com/mail/inbox/id/ExampleAppointment',
+    body: { contentType: 'text', content: 'Your fictional maintenance visit is confirmed. Booking EX-2.' } };
   const mailboxReader = createGraphMailboxReader({ loadAccessToken: async () => 'demo-seven', async fetchGraph(url) {
     if (url.pathname === '/v1.0/me') return Response.json({ id: outlookGrant.mailboxId });
-    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage] });
+    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage, outlookAppointment] });
+    if (url.pathname.endsWith('/ExampleAppointment')) return Response.json(outlookAppointment);
     return Response.json(outlookMessage);
   } });
   const receipts = new Map();
@@ -264,7 +268,35 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const exactMailboxEvidence = (await host.authenticatedGatewayRequest('command-center.v1.open-loops.get',
       { schemaVersion: 1, loopId: mailboxLoop.loopId })).result.evidence;
     assert.equal(exactMailboxEvidence[0].originalEmailUrl, outlookMessage.webLink);
-    await page.getByText('Incoming email', { exact: true }).press('Enter');
+    await page.getByLabel('Message', { exact: true }).selectOption({ label: 'Fictional email appointment · shop@example.test · 2026-10-05' });
+    await page.getByRole('button', { name: 'Review selected message', exact: true }).press('Enter');
+    await page.getByText('Your fictional maintenance visit is confirmed. Booking EX-2.', { exact: true }).waitFor();
+    await page.getByLabel('Outcome for this email').selectOption('appointment-confirmed');
+    await page.getByLabel('Booking confirmation reference').fill('EX-2');
+    await page.getByLabel('Confirmed start (local time)', { exact: true }).fill(slotLabel(1));
+    await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
+    await page.getByText(/Confirmed appointment in Planner/).waitFor();
+    await page.getByRole('button', { name: 'Open appointment in Planner', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+    await page.getByText(/appointment · Fictional email appointment/).waitFor();
+    await page.getByRole('button', { name: 'Review appointment evidence for Fictional email appointment', exact: true }).press('Enter');
+    const mailboxOriginal = page.getByRole('link', { name: 'Open original email in Outlook', exact: true });
+    await mailboxOriginal.waitFor();
+    assert.equal(await mailboxOriginal.getAttribute('href'), outlookAppointment.webLink);
+    assert.equal(await page.getByText('This evidence has no currently authorized exact reader destination.', { exact: false }).count(), 0);
+    const appointmentAgenda = page.locator('.cc-planner-agenda');
+    await appointmentAgenda.getByText('Correct appointment time', { exact: true }).press('Enter');
+    await appointmentAgenda.getByLabel('Corrected appointment start (local time)', { exact: true }).fill(slotLabel(2));
+    await appointmentAgenda.getByLabel('Rationale', { exact: true }).fill('Confirmed newer fictional timing with the supplier.');
+    await appointmentAgenda.getByRole('button', { name: 'Save action', exact: true }).press('Enter');
+    await page.getByText('The confirmed start was updated in Planner.', { exact: true }).waitFor();
+    const correctedAppointment = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get',
+      { schemaVersion: 1, activityOffset: 0, activityLimit: 10 })).result.openLoops.workspace.agenda
+      .filter(entry => entry.kind === 'appointment' && entry.item.title === outlookAppointment.subject);
+    assert.equal(correctedAppointment.length, 1);
+    assert.equal(correctedAppointment[0].at, new Date(slotLabel(2)).toISOString());
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor();
     await page.getByLabel('Request type').selectOption('support-request');
     await page.getByLabel('Provider', { exact: true }).fill('fictional-provider');
     await page.getByLabel('Provider account', { exact: true }).fill('fictional-account');
@@ -539,12 +571,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Outcome uncertain. Check the provider result before sending again.', { exact: true }).waitFor();
     const dashboardRequest = { schemaVersion: 1, activityOffset: 0, activityLimit: 10 };
     let dashboard = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get', dashboardRequest)).result;
-    assert.equal(dashboard.openLoops.workspace.agenda.filter(item => item.kind === 'appointment').length, 0);
+    const isCalledVisit = entry => entry.kind === 'appointment' && entry.item.title === 'Example maintenance appointment';
+    assert.equal(dashboard.openLoops.workspace.agenda.filter(isCalledVisit).length, 0);
     await page.reload();
     await page.getByRole('button', { name: 'Reconcile provider result' }).click();
     await page.getByText(/Appointment confirmed.*fictional-visit-43/).waitFor();
     dashboard = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get', dashboardRequest)).result;
-    const visits = dashboard.openLoops.workspace.agenda.filter(item => item.kind === 'appointment');
+    const visits = dashboard.openLoops.workspace.agenda.filter(isCalledVisit);
     assert.equal(visits.length, 1);
     assert.equal(visits[0].at, new Date(slotLabel(1)).toISOString());
     const bookingDetail = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.get', { schemaVersion: 1, loopId: visits[0].item.loopId });

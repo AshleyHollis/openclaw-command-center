@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
 
 const decisions = new Set(['confirm', 'defer', 'dismiss', 'resolve', 'correct-date']);
 const paymentStates = new Set(['partially-paid', 'payment-pending', 'paid', 'disputed', 'cancelled', 'uncertain']);
@@ -110,10 +111,14 @@ export function installOpenLoopActions(service, { ErrorType }) {
         }
         if (value.decision === 'defer') return { ...loop, state: 'waiting', reviewAt, attention: { ...(loop.attention ?? {}), reason: 'review-time', whyNow: `${loop.title} reached its accepted review time.`, actions: loop.attention?.actions?.length ? loop.attention.actions : ['Open evidence', 'Choose next review', 'Mark resolved'], activated: false, currentEvidence: true } };
         if (value.decision === 'correct-date') {
+          const appointment = loop.expectedEvent === confirmedAppointmentEvent;
+          if (appointment && dueAt === undefined) fail('open-loop-action-invalid', 'Enter the confirmed appointment date and start time.');
           const { dueAt: _oldAt, dueDate: _oldDate, dueTimeZone: _oldZone, ...withoutTiming } = loop;
+          const { reason: _reason, whyNow: _whyNow, actions: _actions, ...retainedAttention } = loop.attention ?? {};
           return { ...withoutTiming, ...(dueAt === undefined ? { dueDate, dueTimeZone } : { dueAt }),
             state: loop.attention?.pendingClarificationId && loop.state === 'decision-needed' ? 'confirmed' : loop.state,
-            reviewAt: undefined, attention: { ...(loop.attention ?? {}), activated: false, currentEvidence: true } };
+            reviewAt: undefined, attention: { ...(appointment ? { ...retainedAttention, actions: [] } : loop.attention ?? {}),
+              activated: false, currentEvidence: true } };
         }
         if (value.decision === 'dismiss') {
           if (loop.kind === 'payment' && loop.state !== 'suggested') fail('open-loop-payment-status-required');

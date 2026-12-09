@@ -199,7 +199,8 @@ function actionResultSchema(method) {
     if (method.endsWith('.list')) return object({ messages: { type: 'array', items: message }, hasMore: { type: 'boolean' } });
     if (method.endsWith('.review')) return object({ ...entry, webLink: string, excerpt: string, reviewDigest: string,
       topicRevision: { type: 'integer', minimum: 0 } }, [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
-    return object({ disposition: string, association: string, observationId: string, loopId: string, state: string },
+    return object({ disposition: string, association: string, observationId: string, loopId: string, state: string,
+      appointment: object({ startsAt: string, hasConflict: { type: 'boolean' } }) },
       ['disposition', 'association', 'observationId']);
   }
   if (method.startsWith('command-center.v1.finance-plan.')) {
