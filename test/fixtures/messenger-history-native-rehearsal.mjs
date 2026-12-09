@@ -61,7 +61,8 @@ if (operator === 'seed') {
       assert.equal(receipt.verifiedCount, 0);
       const entries = await transcripts.readVisibleSessionTranscriptMessageEntries(receipt.target);
       assert.equal(entries.length, 1);
-      assert.equal(entries[0].message.content, 'Fictional identical historical message.');
+      assert.equal(entries[0].message.content, 'Preserved history reference');
+      assert.equal(entries[0].message.__openclaw?.importedMessengerHistoryV1, undefined);
       assert.equal(sessionStore.getSessionEntry(receipt.target).sendPolicy, 'deny');
       console.log(JSON.stringify({ nativeRowsBeforeResume: 1, checkpointRows: 0 }));
     } else {
@@ -184,10 +185,8 @@ if (operator === 'seed') {
     await rename(source, source + '.withdrawn');
     await click('Refresh History');
     await waitFor('document.querySelector("section[aria-label=\\"Preserved messages\\"] article") === null && document.querySelector("p[role=status]")?.textContent !== "Loading preserved history…"');
-    for (const [method, params] of [
-      ['histories.list', { schemaVersion: 1 }],
-      ['histories.read', { schemaVersion: 1, historyId, offset: 10 }]
-    ]) assert.throws(() => rpc(method, params));
+    assert.deepEqual(rpc('histories.list', { schemaVersion: 1 }).histories, []);
+    assert.throws(() => rpc('histories.read', { schemaVersion: 1, historyId, offset: 10 }));
     console.log(JSON.stringify({ renderedMobile390: true, renderedDesktop1280: true, exactProvenanceDisclosure: true,
       forwardsBackwardsPaging: true, revocationClearedUIAndDeniedGateway: true }));
   } finally { socket?.close(); browser.kill(); }

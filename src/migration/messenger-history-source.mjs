@@ -87,6 +87,17 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
       const file = unique(binding);
       return [file.path, { ...file, bytes }];
     }));
+    if ([...media.values()].reduce((bytes, file) => bytes + file.bytes, 0) > 16 * 1024 * 1024) fail('messenger-history-source-invalid');
+    const mediaSnapshots = new Map();
+    for (const file of media.values()) {
+      try {
+        const before = snapshot(root, file.path);
+        const bytes = await readPreservedSourceFile(root, file.path, file.bytes);
+        if (snapshot(root, file.path) === before && bytes.length === file.bytes && hash(bytes) === file.sha256) {
+          mediaSnapshots.set(file.path, before);
+        }
+      } catch { /* Missing or changed media remains an unavailable original reference. */ }
+    }
     const rows = [];
     let title;
     for (const item of manifest.parts) {
@@ -116,13 +127,16 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
     }
     rows.sort((a, b) => a.time - b.time);
     const entries = [];
+    const originals = new Map();
     for (const { time, text, author, provenance } of rows) {
       const key = hash(JSON.stringify([MESSENGER_HISTORY_KIND, provenance.snapshotSha256, provenance.member, provenance.ordinal]));
       const eventId = 'cc-messenger-history-' + key;
       const idempotencyKey = 'command-center:messenger-history:v1:' + key;
+      // Keep original bytes behind the source reader, including after revocation.
       entries.push({ eventId, parentId: entries.at(-1)?.eventId ?? null, idempotencyKey,
-        message: { role: 'user', content: text, timestamp: time, idempotencyKey,
-          __openclaw: { senderName: author, importedMessengerHistoryV1: provenance } } });
+        message: { role: 'user', content: 'Preserved history reference', timestamp: 946684800000 + entries.length, idempotencyKey } });
+      originals.set(eventId, { role: 'user', content: text, timestamp: time,
+        __openclaw: { senderName: author, importedMessengerHistoryV1: provenance } });
     }
     function assertCurrent() {
       for (const [file, expected] of snapshots) {
@@ -152,10 +166,16 @@ export async function readMessengerHistorySource({ root, expectedManifestSha256 
     function describeMedia(uri) {
       const file = media.get(uri);
       if (!file) return null;
-      try { snapshot(root, file.path); return file; }
+      try { return snapshot(root, file.path) === mediaSnapshots.get(uri) ? file : null; }
       catch { return null; }
     }
-    return { source, assertCurrent, readMedia, describeMedia };
+    function original(eventId) {
+      assertCurrent();
+      const message = originals.get(eventId);
+      if (!message) fail('messenger-history-source-changed');
+      return structuredClone(message);
+    }
+    return { source, assertCurrent, readMedia, describeMedia, original };
   } catch (error) {
     if (typeof error?.code === 'string' && error.code.startsWith('messenger-history-')) throw error;
     fail();

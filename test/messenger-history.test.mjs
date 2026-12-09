@@ -23,7 +23,9 @@ for (const format of ['accounts-center', 'encrypted']) {
     assert.notEqual(first.eventId, second.eventId);
     assert.equal(first.message.content, second.message.content);
     assert.equal(second.parentId, first.eventId);
-    const original = first.message.__openclaw.importedMessengerHistoryV1;
+    assert.deepEqual(Object.keys(first.message), ['role', 'content', 'timestamp', 'idempotencyKey']);
+    assert.equal(first.message.content, 'Preserved history reference');
+    const original = owner.original(first.eventId).__openclaw.importedMessengerHistoryV1;
     assert.deepEqual(original.original, messages[0]);
     assert.equal(original.member, parts[0].path);
     assert.equal(original.memberSha256, parts[0].sha256);
@@ -31,7 +33,9 @@ for (const format of ['accounts-center', 'encrypted']) {
     assert.deepEqual((await owner.readMedia(mediaPath)).bytes, attachmentBytes);
     assert.equal(await owner.readMedia(missingPath), null);
     await writeFile(path.join(sourceOptions.root, mediaPath), 'replacement bytes');
+    assert.equal(owner.describeMedia(mediaPath), null);
     assert.equal(await owner.readMedia(mediaPath), null);
+    assert.equal((await readMessengerHistorySource(sourceOptions)).describeMedia(mediaPath), null);
     const file = path.join(sourceOptions.root, parts[0].path);
     await rename(file, file + '.withdrawn');
     assert.throws(owner.assertCurrent, { code: 'messenger-history-source-unavailable' });

@@ -26,7 +26,13 @@ export async function createPreservedHistoryReader(options) {
   const nativeSourceOptions = structuredClone(options.nativeSourceOptions);
   const messengerSourceOptions = structuredClone(options.messengerSourceOptions);
   if (!sourceOptions && !nativeSourceOptions && !messengerSourceOptions) fail('history-source-conflict');
-  const messenger = messengerSourceOptions ? await readMessengerHistorySource(messengerSourceOptions) : null;
+  let messenger;
+  if (messengerSourceOptions) {
+    try { messenger = await readMessengerHistorySource(messengerSourceOptions); }
+    catch (error) {
+      if (!error?.code?.startsWith('messenger-history-')) throw error;
+    }
+  }
   const inventory = sourceOptions ? await readDiscordPreservationInventory(sourceOptions) : null;
   const nativeInventory = nativeSourceOptions ? await readNativeHistoryInventory(nativeSourceOptions) : null;
   const nativePrepared = new Map(nativeInventory?.histories.map(item => [item.sourceFile.name, item]) ?? []);
@@ -71,7 +77,9 @@ export async function createPreservedHistoryReader(options) {
     const result = await readVerifiedPreservedHistory({ metadata, historyId, prepared: source, sessionStore, transcripts, storePath, config, env, readPage,
       assertCurrent: () => assertOwner(receipt, check) });
     assertOwner(receipt, check);
-    return result;
+    if (receipt.intent.schemaVersion !== 3) return result;
+    return { receipt, entries: result.entries.map(entry => ({ ...entry,
+      message: transcripts.redactSessionTranscriptMessage(messenger.original(entry.entryId), config) })) };
   }
   function descriptor(receipt, source, check) {
     // A display label is presentation only. Read it from the exact verified,
@@ -116,8 +124,12 @@ export async function createPreservedHistoryReader(options) {
           ? nativeInventory && row.intent.sourceInventorySha256 === nativeInventory.sourceInventorySha256
           : inventory && row.intent.sourceManifestSha256 === inventory.bundle.manifestSha256;
         if (row.phase !== 'verified' || !matchesSource || (input.topicId !== undefined && row.intent.topicId !== input.topicId)) continue;
-        const { receipt, source } = selected(row.historyId);
-        histories.push(descriptor(receipt, source, check));
+        try {
+          const { receipt, source } = selected(row.historyId);
+          histories.push(descriptor(receipt, source, check));
+        } catch (error) {
+          if (row.intent.schemaVersion !== 3 || !error?.code?.startsWith('messenger-history-source-')) throw error;
+        }
       }
       authority(check);
       return { schemaVersion: 1, histories };
