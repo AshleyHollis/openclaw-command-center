@@ -7,7 +7,9 @@ import { chromium } from 'playwright';
 import { distRoot, readBuiltReceipt } from '../src/build.mjs';
 
 for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
-  const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1';
+  // Topic Search exercises an opt-in source fixture. The actual release
+  // asset keeps Search disabled and cannot be altered after sealing.
+  const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1' && scenario !== 'Topic Search';
   const files = packaged ? new Set((await readBuiltReceipt()).files.map(file => file.path)) : null;
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional native host</title><style>#mount{height:700px;width:900px}</style><main id="mount"></main></html>'); return; }
