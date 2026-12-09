@@ -1592,6 +1592,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
         if (anchors.length !== (locator.graph === undefined ? 0 : 1)) return null;
         if (locator.graph !== undefined && (!normalizeGraphReaderLocation(locator.graph, locator.status, () => null)
           || !sameGraphAnchor(anchors[0], locator.graph) || anchors[0].firstDay !== anchors[0].lastDay)) return null;
+        const sentDay = anchors[0]?.firstDay;
+        // A same-message folder refresh may omit the accepted send date.
+        if (sentDay && locator.graph.sentDay === undefined) locator.graph = { ...locator.graph, sentDay };
       }
       return Object.freeze(locator);
     } catch { return null; }

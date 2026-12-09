@@ -285,6 +285,12 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   recordLocation('fictional-moved-id', '04');
   assert.deepEqual(await call(readback, readEmail), available);
   const reviewEmailContact = { schemaVersion: 1, entityId: person.entityId, evidence: { sourceKind: 'email', ...evidence } };
+  // The move supplied no day. The previously verified date still binds the original.
+  serveGraph = () => Response.json({ ...message, sentDateTime: '2026-12-02T23:59:59Z',
+    from: { emailAddress: { address: 'Fixture.Sales@Example.Test' } } });
+  assert.equal((await call(reviewEmailContact, reviewContact)).code, 'not-found');
+  assert.deepEqual(await call(readback, readEmail), retainedOnly);
+  assert.equal(metadata.getEmailReaderLocator(source.sourceExternalId, source.sourceVersion).graph.sentDay, sentDate);
   serveGraph = () => Response.json({ ...message, from: { emailAddress: { address: 'Fixture.Sales@Example.Test' } } });
   const emailContact = await call(reviewEmailContact, reviewContact);
   assert.equal(emailContact.contact.value, 'Fixture.Sales@example.test');
@@ -298,6 +304,11 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal(metadata.getOperation(emailAssignment.logicalOperationId), null);
   serveGraph = () => Response.json({ ...message, from: { emailAddress: { address: 'Fixture.Sales@Example.Test' } } });
   assert.equal((await call({ ...emailAssignment, from: '2026-12-04' })).code, 'conflict');
+  serveGraph = () => Response.json({ ...message, sentDateTime: '2026-12-02T23:59:59Z',
+    from: { emailAddress: { address: 'Fixture.Sales@Example.Test' } } });
+  assert.equal((await call(emailAssignment)).code, 'not-found');
+  assert.equal(metadata.getOperation(emailAssignment.logicalOperationId), null);
+  serveGraph = () => Response.json({ ...message, from: { emailAddress: { address: 'Fixture.Sales@Example.Test' } } });
   const emailContactReceipt = await call(emailAssignment);
   assert.equal(emailContactReceipt.assignmentRevision, 1);
   assert.deepEqual(await call(emailAssignment), emailContactReceipt);

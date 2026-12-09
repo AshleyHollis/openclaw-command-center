@@ -238,7 +238,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       account: locator.graph.mailboxId, originalId: locator.graph.immutableMessageId,
       role: 'sender', address: original.sender?.address, timestamp: original.sentAt
     });
-    if (!contact || locator.graph.sentDay && locator.graph.sentDay !== contact.occurredOn) return null;
+    if (!contact) return null;
     const list = () => metadata.listApplicableEntityContactAssignments(contact);
     const candidates = list();
     const [candidate] = candidates;

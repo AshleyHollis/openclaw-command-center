@@ -80,8 +80,10 @@ export function createOutlookGraphReader(config, { request = fetch } = {}) {
         || !Number.isFinite(Date.parse(message.sentDateTime))
         || typeof message.body?.contentType !== 'string' || message.body.contentType.toLowerCase() !== 'text'
         || typeof message.body.content !== 'string') return null;
-      const original = { status: 'available', subject: message.subject,
-        sentAt: new Date(message.sentDateTime).toISOString(), text: message.body.content };
+      const sentAt = new Date(message.sentDateTime).toISOString();
+      const { sentDay } = locator.graph;
+      if (sentDay && sentAt.slice(0, 10) !== sentDay) return null;
+      const original = { status: 'available', subject: message.subject, sentAt, text: message.body.content };
       const from = message.from?.emailAddress;
       if (typeof from?.address === 'string' && from.address.length > 0 && from.address.length <= 320) {
         original.sender = { address: from.address,
