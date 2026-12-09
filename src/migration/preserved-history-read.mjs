@@ -102,7 +102,7 @@ export async function createPreservedHistoryReader(options) {
     const entries = ids.map(entryId => ({
       entryId, message: transcripts.redactSessionTranscriptMessage(messenger.original(entryId), config)
     }));
-    await messenger.prepareMedia(entries.flatMap(entry => entry.message.__openclaw.importedMessengerHistoryV1.attachmentReferences));
+    if (!archiveThread) await messenger.prepareMedia(entries.flatMap(entry => entry.message.__openclaw.importedMessengerHistoryV1.attachmentReferences));
     assertOwner(receipt, check, messenger);
     return entries;
   }
@@ -124,10 +124,12 @@ export async function createPreservedHistoryReader(options) {
   function filesFor(historyId, entry, messenger) {
     const original = entry.message.__openclaw.importedMessengerHistoryV1;
     if (original) return original.attachmentReferences.flatMap(uri => {
-      const file = messenger.describeMedia(uri);
+      const verified = messenger.source.sourceMessageCount === undefined;
+      const file = messenger.describeMedia(uri, { verified });
       if (!file) return [];
       return [{ file, descriptor: { attachmentId: attachmentId(historyId, entry.entryId, uri), filename: file.path.split('/').at(-1),
-        totalBytes: file.bytes, revision: file.sha256, declaredBytes: file.bytes, preservationStatus: 'verified-export-copy' } }];
+        totalBytes: file.bytes, revision: file.sha256, declaredBytes: file.bytes,
+        preservationStatus: verified ? 'verified-export-copy' : 'export-copy-pending-verification' } }];
     });
     if (entry.message.__openclaw.importedNativeHistoryV1) return [];
     const provenance = entry.message.__openclaw.importedHistoryV1;
@@ -186,7 +188,8 @@ export async function createPreservedHistoryReader(options) {
         const message = exported ? { messageId: entry.entryId, author: entry.message.__openclaw.senderName, bot: false,
           timestamp: new Date(entry.message.timestamp).toISOString(), text: entry.message.content,
           detailsJson: JSON.stringify({ ...exported,
-            unavailableAttachments: exported.attachmentReferences.filter(uri => !messenger.describeMedia(uri)) }, null, 2),
+            unavailableAttachments: exported.attachmentReferences.filter(uri => !messenger.describeMedia(uri,
+              { verified: receipt.intent.schemaVersion === 3 })) }, null, 2),
           attachments: filesFor(input.historyId, entry, messenger).map(item => item.descriptor) }
           : native ? { messageId: entry.entryId, author: entry.message.__openclaw.senderName,
           bot: native.rawEntry.type === 'message' && native.rawEntry.message.role !== 'user',

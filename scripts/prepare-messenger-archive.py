@@ -14,8 +14,13 @@ import sys
 import tempfile
 import zipfile
 
-PART_BYTES = 64 * 1024 * 1024
-MEDIA_BYTES = 512 * 1024 * 1024
+PART_BYTES = 4 * 1024 * 1024
+THREAD_BYTES = 16 * 1024 * 1024
+MEDIA_BYTES = 64 * 1024 * 1024
+PARTS_PER_THREAD = 8
+MESSAGES_PER_THREAD = 20_000
+MEDIA_PER_THREAD = 6_000
+THREADS_PER_CATALOGUE = 1_024
 BLOCK_BYTES = 1024 * 1024
 ACCOUNT_PART = re.compile(r"(?:^|/)messages/(.+)/message_([1-9]\d*)\.json$")
 ACCOUNT_MEDIA = ("photos", "videos", "gifs", "audio_files", "files", "sticker", "stickers")
@@ -246,10 +251,15 @@ def prepare_source(source, output):
         if name.casefold().startswith("manifests/") or name.casefold() == "manifests":
             reject("reserved-output-member")
         thread_key = match[1] if accounts else name
-        thread = threads.setdefault(thread_key, {"parts": {}, "media": set()})
+        thread = threads.setdefault(thread_key, {"parts": {}, "media": set(), "bytes": 0, "records": 0})
         ordinal = int(match[2]) if accounts else 1
         if ordinal in thread["parts"]:
             reject("duplicate-message-part")
+        thread["bytes"] += len(data)
+        thread["records"] += len(part["messages"])
+        if (len(thread["parts"]) == PARTS_PER_THREAD or thread["bytes"] > THREAD_BYTES
+                or thread["records"] > MESSAGES_PER_THREAD or len(threads) > THREADS_PER_CATALOGUE):
+            reject("thread-admission-limit")
         staged_parts[name] = write_bytes(root, name, data)
         thread["parts"][ordinal] = staged_parts[name]
         stats["parts"] += 1
@@ -257,7 +267,7 @@ def prepare_source(source, output):
         for row in part["messages"]:
             for literal in media_refs(row, source.format):
                 stats["attachmentReferences"] += 1
-                member = relative_name(literal, dot=not accounts)
+                member = relative_name(literal, dot=True)
                 if not member:
                     stats["unresolvableReferences"] += 1
                 elif member not in source.entries:
@@ -265,6 +275,8 @@ def prepare_source(source, output):
                 elif member in staged_parts or member.casefold().startswith("manifests/") or member.casefold() == "manifests":
                     reject("reserved-output-member")
                 else:
+                    if member not in thread["media"] and len(thread["media"]) == MEDIA_PER_THREAD:
+                        reject("thread-media-limit")
                     if member not in media:
                         media[member] = copy_media(source, root, member)
                     thread["media"].add(member)
@@ -308,6 +320,8 @@ def prepare(accounts, encrypted, output):
         account_rows, account_stats = prepare_source(accounts, staging)
         with encrypted.open("rb") as handle, zipfile.ZipFile(handle) as archive:
             encrypted_rows, encrypted_stats = prepare_source(ZipExport(encrypted, handle, archive), staging)
+        if len(account_rows) + len(encrypted_rows) > THREADS_PER_CATALOGUE:
+            reject("catalogue-thread-limit")
         catalogue = encode({"schemaVersion": 2, "threads": [*account_rows, *encrypted_rows]})
         write_bytes(staging, "messenger-history.json", catalogue)
         output.mkdir(mode=0o700)

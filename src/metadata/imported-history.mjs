@@ -6,8 +6,9 @@ import { messengerArchiveThreadLimit } from '../migration/messenger-history-coll
 export const IMPORTED_HISTORY_OPERATION = 'history.import.v1';
 export const NATIVE_HISTORY_OPERATION = 'history.import.native.v1';
 export const MESSENGER_HISTORY_OPERATION = 'history.import.messenger.v1';
+const MESSENGER_ARCHIVE_OPERATION = 'history.import.messenger.archive.v1';
 const operations = [IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION, MESSENGER_HISTORY_OPERATION];
-export const isImportedHistoryOperation = kind => operations.includes(kind);
+export const isImportedHistoryOperation = kind => operations.includes(kind) || kind === MESSENGER_ARCHIVE_OPERATION;
 const intentKeys = ['schemaVersion', 'sourceManifestSha256', 'trustedPublicKeySha256', 'sourceChannelId', 'sourceDigest', 'expectedCount', 'agentId', 'topicId', 'expectedTopicRevision'];
 const nativeIntentKeys = ['schemaVersion', 'sourceKind', 'sourceInventorySha256', 'originalAgentId', 'originalSessionId', 'sourceFile', 'sourceDigest', 'expectedCount', 'agentId', 'topicId', 'expectedTopicRevision'];
 const messengerIntentKeys = ['schemaVersion', 'sourceKind', 'sourceManifestSha256', 'sourceSnapshotSha256', 'sourceThreadId', 'sourceDigest', 'expectedCount', 'agentId', 'topicId', 'expectedTopicRevision'];
@@ -122,6 +123,33 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
     if (intent.schemaVersion < 3) return service.assertImportedHistoryCapacity([logicalOperationId]);
     if (rows.filter(row => row.intent.schemaVersion >= 3).length >= messengerArchiveThreadLimit) fail('history-reservation-conflict');
   }
+  // The outer receipt pins the approved manifest and destination before any
+  // thread can be dispatched. Resuming may only visit untouched children of it.
+  function messengerArchivePlan(db, input, assertCurrent, admit) {
+    assertAuthority(assertCurrent);
+    if (!input || Object.keys(input).sort().join(',') !== 'agentId,logicalOperationId,manifestSha256,scopeSha256'
+        || !isCanonicalUuid(input.logicalOperationId) || !/^[a-z0-9_-]{1,64}$/u.test(input.agentId)
+        || ![input.manifestSha256, input.scopeSha256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value))) fail();
+    const { logicalOperationId, agentId, manifestSha256, scopeSha256 } = input;
+    const intent = { agentId, manifestSha256, scopeSha256 };
+    const intentDigest = hash(intent);
+    assertChildClaim(db, { logicalOperationId, operationKind: MESSENGER_ARCHIVE_OPERATION, intentDigest });
+    const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
+    if (existing) {
+      const payload = JSON.stringify(intent);
+      if (existing.operation_kind !== MESSENGER_ARCHIVE_OPERATION || existing.intent_digest !== intentDigest) fail('intent-mismatch');
+      if (existing.state !== 'applied' || existing.result_status !== 'admitted' || existing.result_identity !== payload) fail('history-receipt-invalid');
+      return true;
+    }
+    if (!admit) return false;
+    const now = new Date().toISOString();
+    assertAuthority(assertCurrent);
+    db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'applied', 'admitted', ?, '1', ?, ?)`).run(logicalOperationId, logicalOperationId, intentDigest, MESSENGER_ARCHIVE_OPERATION, JSON.stringify(intent), now, now);
+    return true;
+  }
+  service.inspectMessengerArchive = (intent, assertCurrent) => inspect(db => messengerArchivePlan(db, intent, assertCurrent, false));
+  service.admitMessengerArchive = (intent, assertCurrent) => mutate('sessions', db => messengerArchivePlan(db, intent, assertCurrent, true));
   // Validation/identity only: planned Topics may not exist yet. Actual reservation
   // still enforces their original active revision inside its write transaction.
   service.inspectImportedHistory = (input, assertCurrent) => inspect(db => {

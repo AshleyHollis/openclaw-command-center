@@ -67,6 +67,7 @@ export function mountHistoryPage(container, context) {
     for (const file of message.attachments) {
       if (file.preservationStatus === 'declared-representation-unverified') article.append(element('p',
         `Preserved export copy: ${file.totalBytes} bytes; source declared ${file.declaredBytes} bytes. The declared original representation is unverified.`));
+      if (file.preservationStatus === 'export-copy-pending-verification') article.append(element('p', 'Attachment bytes are verified when downloaded.'));
       const control = button(`Download ${file.filename}`);
       control.addEventListener('click', () => void download(message, file), { signal }); article.append(control);
     }

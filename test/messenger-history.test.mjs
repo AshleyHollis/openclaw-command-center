@@ -110,6 +110,8 @@ test('archive admission retains oversized originals behind one thread anchor and
   assert.deepEqual(owner.original(first).__openclaw.importedMessengerHistoryV1.original, messages[0]);
   assert.deepEqual(owner.original(owner.originalIds(13999, 1)[0]).__openclaw.importedMessengerHistoryV1.original, messages.at(-1));
   const uri = './media/./fictional-receipt.txt';
+  assert.equal(owner.describeMedia(uri), null);
+  assert.equal(owner.describeMedia(uri, { verified: false }).bytes, attachment.length);
   await owner.prepareMedia([uri]);
   assert.equal(owner.describeMedia(uri).sha256, hash(attachment));
   assert.equal(await owner.readMedia('media/../fictional-receipt.txt'), null);
@@ -123,6 +125,18 @@ test('archive admission retains oversized originals behind one thread anchor and
       metadata, sourceOptions, assertCurrent: () => {} };
     assert.deepEqual(await importMessengerPreservation(options), { expectedCount: 14_000, verifiedCount: 0,
       verifiedThreads: 0, totalThreads: 1, phase: 'preflight' });
+    await assert.rejects(importMessengerPreservation({ ...options, mode: 'resume' }), { code: 'history-reservation-missing' });
+    assert.deepEqual(metadata.listImportedHistories(), []);
+    const archiveIntent = { logicalOperationId: options.logicalOperationId, agentId: options.agentId,
+      manifestSha256: hash(catalog), scopeSha256: hash(JSON.stringify(root)) };
+    assert.equal(metadata.admitMessengerArchive(archiveIntent, options.assertCurrent), true);
+    assert.equal(metadata.inspectMessengerArchive(archiveIntent, options.assertCurrent), true);
+    const changed = catalog + '\n';
+    await writeFile(path.join(root, 'messenger-history.json'), changed);
+    const changedOptions = { ...options, sourceOptions: { ...sourceOptions, expectedManifestSha256: hash(changed) } };
+    for (const mode of ['preflight', 'execute', 'resume', 'verify']) {
+      await assert.rejects(importMessengerPreservation({ ...changedOptions, mode }), { code: 'intent-mismatch' });
+    }
     assert.deepEqual(metadata.listImportedHistories(), []);
   } finally { metadata.close(); }
 });

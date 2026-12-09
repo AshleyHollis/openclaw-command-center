@@ -105,6 +105,13 @@ export async function importMessengerPreservation(options) {
   }
   check();
   const collection = await openMessengerHistoryCollection(options.sourceOptions);
+  if (collection.archive) {
+    const assertArchive = () => { check(); collection.assertCurrent(); };
+    const archiveIntent = { logicalOperationId, agentId, manifestSha256: options.sourceOptions.expectedManifestSha256,
+      scopeSha256: createHash('sha256').update(JSON.stringify(options.sourceOptions.root)).digest('hex') };
+    if (mode === 'execute') options.metadata.admitMessengerArchive(archiveIntent, assertArchive);
+    else if (!options.metadata.inspectMessengerArchive(archiveIntent, assertArchive) && mode !== 'preflight') fail('history-reservation-missing');
+  }
   const archiveReport = { totalThreads: collection.manifests.length, verifiedThreads: 0, expectedCount: 0, verifiedCount: 0 };
   const prior = new Map(options.metadata.listImportedHistories().map(receipt => [receipt.logicalOperationId, receipt.phase]));
   for (const sha256 of collection.manifests) {

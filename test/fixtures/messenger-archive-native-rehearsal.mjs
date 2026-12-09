@@ -142,6 +142,7 @@ if (operation === 'seed') {
     if (!authorizedCorpus && first.format === 'encrypted') {
       const [attachment] = page.messages[0].attachments;
       assert.equal(attachment.totalBytes, 43 * 1024 * 1024);
+      assert.equal(attachment.preservationStatus, 'export-copy-pending-verification');
       const offset = attachment.totalBytes - 16;
       const tailChunk = rpc('command-center.v1.histories.attachment-read', { schemaVersion: 1, historyId: item.historyId,
         messageId: firstId, attachmentId: attachment.attachmentId, offset, observedRevision: attachment.revision });
