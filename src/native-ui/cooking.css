@@ -32,3 +32,19 @@
 .cc-outbound textarea { inline-size: min(35rem, 75vw); min-inline-size: 0; max-inline-size: 100%; }
 .cc-outbound pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cc-outbound dd { margin-inline-start: 1rem; margin-block-end: .5rem; }
+
+@media (max-width: 36rem) {
+  .cc-cooking > label,
+  .cc-outbound form > label {
+    display: grid;
+    margin-inline-end: 0;
+    max-inline-size: 100%;
+  }
+
+  .cc-cooking > label > :is(input, select),
+  .cc-outbound form > label > :is(input, select, textarea) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+  }
+}

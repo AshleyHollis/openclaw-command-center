@@ -87,6 +87,19 @@
 .cc-finance-topic input[type="text"] { inline-size: min(20rem, 100%); }
 .cc-finance-topic :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 
+@media (max-width: 36rem) {
+  .cc-finance-topic > label {
+    display: grid;
+    margin-inline-end: 0;
+  }
+
+  .cc-finance-topic > label > :is(input, select) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+  }
+}
+
 .cc-finance-statement-search {
   display: flex;
   flex-wrap: wrap;
