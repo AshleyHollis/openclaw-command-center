@@ -5,6 +5,7 @@ import { isGraphReadId } from '../open-loops/email-reader-locator.mjs';
 import { emailReaderGraphAnchors } from './email-reader-anchors.mjs';
 import { normalizeContactEvidence } from '../sources/entity-contact-evidence.mjs';
 import { entityReviewSlots as slots } from '../sources/entity-review-slots.mjs';
+import { selectSmsProtection } from '../sources/entity-sms-protection.mjs';
 
 const kinds = Object.freeze({ establish: 'entity.establish.v1', relink: 'entity.relink.v1', affiliate: 'entity.affiliate.v1',
   'email-sender': 'entity.email-sender.v1', 'email-company': 'entity.email-company.v1', 'quote-issuer': 'entity.quote-issuer.v1', 'messenger-sender': 'entity.messenger-sender.v1',
@@ -388,9 +389,11 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
   function commitSmsProtection(db, request, proof) {
     const { sourceId, messageId, entityId, entityRevision, messageRevision, expectedRevision, logicalOperationId } = request;
     const active = request.action === 'sms-keep-separate';
-    const [previous] = service.listSmsMatchProtections(sourceId, [messageId], entityId, true);
+    const providerRowKey = proof?.providerRowKey;
+    const previous = selectSmsProtection(service.listSmsMatchProtections(sourceId, [messageId, providerRowKey], entityId, true),
+      { messageId, providerRowKey });
     if (proof?.direction !== 'sent' || proof.sourceId !== sourceId || proof.messageId !== messageId
-      || proof.messageRevision !== messageRevision
+      || proof.messageRevision !== messageRevision || !digestId(providerRowKey)
       || db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(entityId)?.revision !== entityRevision
       || (previous?.revision ?? null) !== expectedRevision || Boolean(previous?.active) === active
       || active && service.getSmsAssociation(request)?.entityId === entityId) {
@@ -398,16 +401,19 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     }
     const protectionRevision = (expectedRevision ?? 0) + 1;
     db.prepare(`INSERT INTO ${protectionTable} (source_id, message_id, entity_id, revision, message_revision, decision_id, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sourceId, messageId, entityId, protectionRevision, messageRevision, logicalOperationId, Number(active));
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sourceId, providerRowKey, entityId, protectionRevision, messageRevision, logicalOperationId, Number(active));
     return Object.freeze({ entityId, protectionRevision, keptSeparate: active });
   }
 
   function commitSms(db, request, proof) {
     const { sourceId, messageId, messageRevision, entityId, entityRevision, expectedRevision } = request;
     const previous = service.getSmsAssociation(request);
+    const providerRowKey = proof?.direction === 'sent' ? proof.providerRowKey : undefined;
+    const protection = selectSmsProtection(service.listSmsMatchProtections(sourceId, [messageId, providerRowKey], entityId, true),
+      { messageId, providerRowKey });
     if (db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(entityId)?.revision !== entityRevision
       || (previous?.revision ?? null) !== expectedRevision || (previous && previous.messageRevision !== messageRevision)
-      || service.listSmsMatchProtections(sourceId, [messageId], entityId).length
+      || protection?.active
       || proof?.sourceId !== sourceId || proof.messageId !== messageId || proof.messageRevision !== messageRevision) {
       fail('conflict', 'The selected SMS original or correspondent changed.');
     }
@@ -549,7 +555,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
       fail('conflict', 'The approved SMS snapshot changed.');
     }
     if (!isDeepStrictEqual(service.listSmsAssociations(request.sourceId, proof.messageIds), proof.previous)
-      || !isDeepStrictEqual(service.listSmsMatchProtections(request.sourceId, proof.messageIds), proof.protections)
+      || !isDeepStrictEqual(service.listSmsMatchProtections(request.sourceId, proof.protectionIds, null, true), proof.protections)
       || proof.assessments.some(({ contact, candidates, authorizations }) => !isDeepStrictEqual(service.listApplicableEntityContactAssignments(contact), candidates)
         || !isDeepStrictEqual(service.listSmsRecipientAuthorizations(contact), authorizations))) {
       fail('conflict', 'A message link or reusable contact changed during matching.');

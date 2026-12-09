@@ -126,9 +126,12 @@ can withdraw the decision against its current revision. Once a message has
 been explicitly linked to that Entity, review and correct the existing link
 before recording the exclusion.
 
-A retained copy of the same native original remains covered even if the
-message revision changes. Another SMS to the same number can qualify
-independently. A competing keep-separate decision for an otherwise verified
+A retained copy of the same provider row remains covered after a correction
+to the timestamp or the sent message contents. Keep its exact public message
+ID and revision for original readback and operation replay. Older exclusions
+stored with only the exact message ID remain effective for that ID until an
+explicit decision for the same scoped provider row replaces them. Another
+SMS to the same number can qualify independently. A competing keep-separate decision for an otherwise verified
 recipient requires review and creates no link or Attention item by itself.
 Matching rechecks the decision inventory in the association transaction.
 Merge review includes exclusions for affected source roles. Separation uses

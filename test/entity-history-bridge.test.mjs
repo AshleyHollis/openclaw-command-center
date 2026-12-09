@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import test from 'node:test';
 import { registerEntityHistoryBridge } from '../src/bridge/entity-history.mjs';
 import { createEntityHistoryOwner } from '../src/sources/entity-history-owner.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { resolveCommandCenterDatabasePath } from '../src/metadata/path.mjs';
 import { createAttentionService } from '../src/attention/service.mjs';
 import { createEntityReviewRequests } from '../src/sources/entity-review-requests.mjs';
 import { entityReviewSlots as slots } from '../src/sources/entity-review-slots.mjs';
@@ -375,7 +377,7 @@ test('separation retains a later SMS only with current recipient evidence for a 
     { id: 3, address: '+12025550102', body: 'Fictional manual follow-up' },
     { id: 4, address: '+12025550101', body: 'Fictional excluded follow-up' }
   ].map(row => ({ ...row, date: date + row.id, dateSent: 0, threadId: 1, type: 2 }));
-  const snapshot = JSON.stringify({ schemaVersion: 1, accountScope: 'fictional-separation-handset',
+  let snapshot = JSON.stringify({ schemaVersion: 1, accountScope: 'fictional-separation-handset',
     query: { startTime: date, endTime: date + 4, limit: 10, offset: 0 },
     payload: { ok: true, count: messages.length, messages } });
   await writeFile(join(root, 'sms-history.json'), snapshot);
@@ -447,6 +449,13 @@ test('separation retains a later SMS only with current recipient evidence for a 
   assert.equal(metadata.getSmsAssociation(blocked), null);
   await confirm(survivor, manual);
   await owner.confirmIdentity({ ...protection, ...sms(manual), logicalOperationId: 'exclude-sms-placement-member' }, runtime);
+  // Seed the earlier on-disk key format to verify that exact legacy exclusions still apply.
+  const fixtureDb = new DatabaseSync(resolveCommandCenterDatabasePath(stateDir));
+  try {
+    const converted = fixtureDb.prepare('UPDATE entity_sms_protection_revisions SET message_id = ? WHERE decision_id = ?')
+      .run(manual.messageId, 'exclude-sms-placement-member');
+    assert.equal(converted.changes, 1);
+  } finally { fixtureDb.close(); }
   const separation = command('preview-separation', { survivor: member(survivor, 1), absorbed: member(absorbed, 1),
     mergeId: merged.mergeId, mergeRevision: merged.mergeRevision });
   const plan = await preview(separation);
@@ -478,14 +487,60 @@ test('separation retains a later SMS only with current recipient evidence for a 
   assert.deepEqual(await owner.confirmIdentity(protection, runtime), blockReceipt);
   assert.deepEqual(await owner.confirmIdentity(matchIntent, runtime), matched);
   assert.equal(metadata.getSmsAssociation(blocked), null);
-  const withdrawal = { ...protection, action: 'sms-withdraw-keep-separate', expectedRevision: 1, logicalOperationId: 'allow-exact-follow-up' };
+  const correctedSnapshot = JSON.parse(snapshot);
+  const correctedRow = correctedSnapshot.payload.messages[3];
+  correctedRow.type = 1;
+  snapshot = JSON.stringify(correctedSnapshot);
+  await writeFile(join(root, 'sms-history.json'), snapshot);
+  owner = makeOwner();
+  const receivedPage = await owner.sms.list({ offset: 0, entityId: absorbed.entityId }, runtime);
+  const received = receivedPage.items.find(item => item.excerpt === blocked.excerpt);
+  assert.equal(received.direction, 'received');
+  assert.equal((await confirm(absorbed, received)).associationRevision, 1);
+
+  correctedRow.type = 2;
+  correctedRow.date = date;
+  snapshot = JSON.stringify(correctedSnapshot);
+  await writeFile(join(root, 'sms-history.json'), snapshot);
+  owner = makeOwner();
+  const correctedPage = await owner.sms.list({ offset: 0, entityId: absorbed.entityId }, runtime);
+  const corrected = correctedPage.items.find(item => item.excerpt === blocked.excerpt);
+  assert.notEqual(corrected.messageId, blocked.messageId);
+  assert.equal(corrected.keptSeparate, true);
+  assert.equal(corrected.protectionRevision, 1);
+  await assert.rejects(confirm(absorbed, corrected), { code: 'conflict' });
+  const correctedMatch = { ...matchIntent, snapshotRevision: correctedPage.snapshotRevision, logicalOperationId: 'match-corrected-sms' };
+  const held = await owner.confirmIdentity(correctedMatch, runtime);
+  assert.equal(held.linked, 0);
+  assert.equal(held.needsReview, 1);
+  assert.equal(metadata.getSmsAssociation(corrected), null);
+  // On restoring the old timestamp, an earlier exact-ID exclusion can coexist with the scoped decision.
+  const legacyDb = new DatabaseSync(resolveCommandCenterDatabasePath(stateDir));
+  try {
+    legacyDb.prepare('INSERT INTO entity_sms_protection_revisions VALUES (?, ?, ?, 1, ?, ?, 1)')
+      .run(blocked.sourceId, blocked.messageId, absorbed.entityId, blocked.messageRevision, 'fictional-legacy-exclusion');
+  } finally { legacyDb.close(); }
+  correctedRow.date = date + 4;
+  snapshot = JSON.stringify(correctedSnapshot);
+  await writeFile(join(root, 'sms-history.json'), snapshot);
+  owner = makeOwner();
+  const restoredPage = await owner.sms.list({ offset: 0, entityId: absorbed.entityId }, runtime);
+  assert.equal(restoredPage.items.find(item => item.messageId === blocked.messageId).keptSeparate, true);
+  const withdrawal = { ...protection, action: 'sms-withdraw-keep-separate',
+    expectedRevision: 1, logicalOperationId: 'allow-exact-follow-up' };
   assert.deepEqual(await owner.confirmIdentity(withdrawal, runtime), {
     entityId: absorbed.entityId, protectionRevision: 2, keptSeparate: false
   });
   assert.deepEqual(await owner.confirmIdentity(protection, runtime), blockReceipt);
-  const afterWithdrawal = await owner.confirmIdentity({ ...matchIntent, logicalOperationId: 'match-allowed-follow-up' }, runtime);
+  const afterWithdrawalPage = await owner.sms.list({ offset: 0, entityId: absorbed.entityId }, runtime);
+  const withdrawn = afterWithdrawalPage.items.find(item => item.messageId === blocked.messageId);
+  assert.equal(withdrawn.keptSeparate, false);
+  assert.equal(withdrawn.protectionRevision, 2);
+  const afterWithdrawal = await owner.confirmIdentity({ ...matchIntent, snapshotRevision: restoredPage.snapshotRevision,
+    logicalOperationId: 'match-allowed-follow-up' }, runtime);
   assert.equal(afterWithdrawal.linked, 1);
   assert.equal(metadata.getSmsAssociation(blocked).entityId, absorbed.entityId);
+  assert.equal(metadata.getSmsAssociation(corrected), null);
   assert.equal((await owner.sms.read({ ...sms(automatic), entityId: absorbed.entityId, associationRevision: 1 }, runtime)).original.text,
     'Fictional automatic follow-up');
   await assert.rejects(owner.sms.read({ ...sms(manual), entityId: survivor.entityId, associationRevision: 1 }, runtime), { code: 'not-found' });

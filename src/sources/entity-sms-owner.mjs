@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isSmsDigest, maxRetainedSmsRows, readEntitySmsSnapshot } from './entity-sms-snapshot.mjs';
+import { selectSmsProtection } from './entity-sms-protection.mjs';
 import { contactObservation } from './entity-contact-evidence.mjs';
 import { matchEntityIdentifiers } from './entity-identifier-matching.mjs';
 import { sourceError } from './errors.mjs';
@@ -39,15 +40,25 @@ function matchRecipients(contact, candidates, protections) {
 
 export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) {
   const prepare = () => readEntitySmsSnapshot(config);
-  const readProtections = (sourceId, messageIds) => {
-    const list = () => metadata.listSmsMatchProtections(sourceId, messageIds);
+  const protectionIdsFor = messages => [...messages].flatMap(({ messageId, providerRowKey, direction }) =>
+    direction === 'sent' ? [messageId, providerRowKey] : [messageId]);
+  const readProtections = (sourceId, messages) => {
+    const protectionIds = protectionIdsFor(messages.values());
+    const list = () => metadata.listSmsMatchProtections(sourceId, protectionIds, null, true);
     const records = list();
     const byMessage = new Map();
-    for (const { messageId, entityId, decisionId } of records) {
-      if (!byMessage.has(messageId)) byMessage.set(messageId, []);
-      byMessage.get(messageId).push({ kind: 'keep-separate', entityId, decisionId });
+    for (const record of records) {
+      if (!byMessage.has(record.messageId)) byMessage.set(record.messageId, []);
+      byMessage.get(record.messageId).push(record);
     }
-    return { records, forMessage: messageId => byMessage.get(messageId) ?? [], assertCurrent() {
+    return { protectionIds, records, forMessage(messageId) {
+      const message = messages.get(messageId);
+      const stable = message?.direction === 'sent' ? byMessage.get(message.providerRowKey) ?? [] : [];
+      const protectedEntities = new Set(stable.map(item => item.entityId));
+      const legacy = (byMessage.get(messageId) ?? []).filter(item => !protectedEntities.has(item.entityId));
+      return [...stable, ...legacy].filter(record => record.active)
+        .map(({ entityId, decisionId }) => ({ kind: 'keep-separate', entityId, decisionId }));
+    }, assertCurrent() {
       if (!isDeepStrictEqual(list(), records)) throw sourceError('conflict', 'The retained SMS identity protection changed.');
     } };
   };
@@ -67,7 +78,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       if (message.messageRevision !== row.messageRevision) throw unavailable();
       messages.set(message.messageId, message);
     }
-    const protections = readProtections(snapshot.sourceId, [...messages.keys()]);
+    const protections = readProtections(snapshot.sourceId, messages);
     return { messages, protections, assertCurrent() { snapshot.assertCurrent(); protections.assertCurrent(); }, close() {} };
   }
 
@@ -123,12 +134,11 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       const linked = new Map(associations(snapshot).map(binding => [binding.messageId, binding]));
       const next = input.offset + 20;
       const page = [...snapshot.messages.values()].sort(ordered).slice(input.offset, next);
-      const protections = link ? new Map(metadata.listSmsMatchProtections(snapshot.sourceId,
-        page.map(message => message.messageId), input.entityId, true).map(record => [record.messageId, record])) : new Map();
+      const protections = link ? metadata.listSmsMatchProtections(snapshot.sourceId, protectionIdsFor(page), input.entityId, true) : [];
       const items = page.map(message => {
         const { sourceId, messageId, messageRevision, timestamp, direction, address, body } = message;
         const binding = linked.get(messageId);
-        const protection = protections.get(messageId);
+        const protection = selectSmsProtection(protections, message);
         return { sourceId, messageId, messageRevision, timestamp, direction, address,
           ...(link && direction === 'sent' ? { canKeepSeparate: binding?.entityId !== link.entityId,
             ...(protection ? { protectionRevision: protection.revision, keptSeparate: Boolean(protection.active) } : {}) } : {}),
@@ -182,7 +192,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       }
       const previous = associations(snapshot);
       const messageIds = [...snapshot.messages.keys()];
-      const protections = readProtections(sourceId, messageIds);
+      const protections = readProtections(sourceId, snapshot.messages);
       const previouslyLinked = new Set(previous.map(binding => binding.messageId));
       const matches = [];
       const establishments = new Map();
@@ -253,7 +263,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       await runtime.assertKnowledgeCurrent();
       return metadata.commitEntityIdentity(intent, {
         ...runtime, smsMatchProof: { sourceId, snapshotRevision, counts, matches, previous, establishments: [...establishments.values()],
-          messageIds, protections: protections.records, assessments: [...applicable.values()] },
+          messageIds, protectionIds: protections.protectionIds, protections: protections.records, assessments: [...applicable.values()] },
         assertCurrent() { runtime.assertCurrent(); snapshot.assertCurrent(); }
       });
     },
@@ -266,9 +276,9 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
       const message = find(snapshot, intent);
       if (message.messageRevision !== intent.messageRevision || !message.address?.trim()) throw unavailable();
       await runtime.assertKnowledgeCurrent();
-      const { sourceId, messageId, messageRevision, direction } = message;
+      const { sourceId, messageId, messageRevision, direction, providerRowKey } = message;
       return metadata.commitEntityIdentity(intent, {
-        ...runtime, smsProof: { sourceId, messageId, messageRevision, direction },
+        ...runtime, smsProof: { sourceId, messageId, messageRevision, direction, providerRowKey },
         assertCurrent() { runtime.assertCurrent(); snapshot.assertCurrent(); }
       });
     },
