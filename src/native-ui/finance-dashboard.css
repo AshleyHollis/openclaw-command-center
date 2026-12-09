@@ -78,7 +78,11 @@
   margin: .25rem .75rem .25rem 0;
 }
 .cc-finance-topic > button, .cc-finance-topic > fieldset button, .cc-finance-topic > ul button { min-block-size: 2.75rem; }
-.cc-finance-topic > fieldset, .cc-finance-topic > fieldset label { min-inline-size: 0; max-inline-size: 100%; }
+.cc-finance-topic > fieldset { min-inline-size: 0; }
+.cc-finance-topic > fieldset label:has(select) {
+  grid-template-columns: minmax(0, 1fr);
+  max-inline-size: calc(100% - .75rem);
+}
 .cc-finance-topic input, .cc-finance-topic select { max-inline-size: 100%; }
 .cc-finance-topic input[type="text"] { inline-size: min(20rem, 100%); }
 .cc-finance-topic :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }

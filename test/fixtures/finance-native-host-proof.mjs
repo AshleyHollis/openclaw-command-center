@@ -221,10 +221,19 @@ try {
   const knowledge = await opened;
   await knowledge.getByRole('heading', { name: 'Fictional transaction export', exact: true }).waitFor({ timeout: 15_000 });
   await knowledge.close();
-  if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) await page.locator('.cc-finance-topic').screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT, animations: 'disabled' });
+  if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) {
+    await page.getByRole('heading', { name: 'Spending changes' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT, animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await group.evaluate(select => {
+    if (select.getBoundingClientRect().right > select.closest('fieldset').getBoundingClientRect().right) {
+      throw new Error('Transaction group selector overflows the phone layout');
+    }
+    select.scrollIntoView({ block: 'center' });
+  });
   if (process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT) {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('.cc-finance-topic').screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, animations: 'disabled' });
+    await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, animations: 'disabled' });
   }
   await page.getByRole('button', { name: /^Remove statement fictional-transactions\.csv/ }).click();
   if (await page.getByRole('button', { name: /Household.*41\.00/ }).count()) throw new Error('Removed statement still contributes spending');
