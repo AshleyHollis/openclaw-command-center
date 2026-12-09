@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ADMIN_METHODS, BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
+import { ADMIN_METHODS, BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { invokeBridgeMethod, registerBridgeMethods, registerNativeSessionNavigation, createAuthenticatedCoreGateway, createAuthenticatedNativeGroupCatalog } from '../src/bridge/register.mjs';
 import { randomUUID } from 'node:crypto';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
@@ -521,10 +521,16 @@ test('Intake assignment and reconciliation forward the same authenticated operat
   const inspect = (input, runtime) => {
     runtime.intakeResumeAuthority.assertCurrent();
     received.push([input.authenticatedOperatorId, runtime.intakeResumeAuthority.principalId]);
-    return { schemaVersion: 1, status: 'unknown' };
   };
   registerBridgeMethods({ registerGatewayMethod(method, handler) { handlers.set(method, handler); } }, {
-    intakeResumeApply: inspect, intakeResumeReconcile: inspect
+    intakeResumeApply(input, runtime) {
+      inspect(input, runtime);
+      return { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' };
+    },
+    intakeResumeReconcile(input, runtime) {
+      inspect(input, runtime);
+      return { schemaVersion: 1, status: 'unknown' };
+    }
   });
   const client = { connId: 'fictional-intake-connection', authenticatedUserProfile: { profileId: 'fictional-intake-operator' },
     connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
@@ -540,4 +546,20 @@ test('Intake assignment and reconciliation forward the same authenticated operat
     assert.equal(response[0], true, JSON.stringify(response));
   }
   assert.deepEqual(received, Array.from({ length: 2 }, () => ['fictional-intake-operator', 'fictional-intake-operator']));
+});
+
+test('Intake Gateway returns only exact applied receipts, reconciliations, or bounded refusals', () => {
+  const apply = 'command-center.v1.intake-resume.apply';
+  const reconcile = 'command-center.v1.intake-resume.reconcile';
+  const receipt = { schemaVersion: 1, status: 'applied', topicId: 'fictional-topic', loopId: 'fictional-loop', outcomeId: 'fictional-outcome' };
+  const refusal = { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' };
+  const unknown = { schemaVersion: 1, status: 'unknown' };
+  assert.deepEqual(sanitizeBridgeResult(apply, receipt), receipt);
+  assert.deepEqual(sanitizeBridgeResult(reconcile, receipt), receipt);
+  assert.deepEqual(sanitizeBridgeResult(apply, refusal), refusal);
+  assert.deepEqual(sanitizeBridgeResult(reconcile, unknown), unknown);
+  for (const [method, result] of [[apply, unknown], [reconcile, refusal], [apply, { ...refusal, loopId: receipt.loopId }],
+    [apply, { schemaVersion: 1, status: 'applied' }], [reconcile, { ...unknown, status: 'invented' }]]) {
+    assert.throws(() => sanitizeBridgeResult(method, result), { code: 'source-recovery' });
+  }
 });

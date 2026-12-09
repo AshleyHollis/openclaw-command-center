@@ -994,9 +994,12 @@ export function sanitizeBridgeResult(method, result) {
   if (!contract) throw sourceError('invalid-request', 'Unsupported Command Center bridge method.');
   const resultSchema = contract.resultSchema.properties.result;
   const sanitized = sanitize(result, resultSchema, 'Bridge result');
-  if (method === 'command-center.v1.intake-resume.apply' && sanitized.status === 'not-applied'
-      && !resultSchema.properties.reason.enum.includes(sanitized.reason)) {
-    throw sourceError('source-recovery', 'The Intake rejection reason is unavailable.');
+  if (method.startsWith('command-center.v1.intake-resume.')) {
+    const applied = sanitized.status === 'applied' && sanitized.topicId && sanitized.loopId && sanitized.outcomeId && sanitized.reason === undefined;
+    const unknown = method.endsWith('.reconcile') && sanitized.status === 'unknown' && Object.keys(sanitized).length === 2;
+    const rejected = method.endsWith('.apply') && sanitized.status === 'not-applied' && Object.keys(sanitized).length === 3
+      && resultSchema.properties.reason.enum.includes(sanitized.reason);
+    if (!applied && !unknown && !rejected) throw sourceError('source-recovery', 'The Intake assignment result is unavailable.');
   }
   if (sanitized?.topic !== undefined) sanitized.topic = sanitizeTopic(sanitized.topic, method === 'command-center.v1.topics.get');
   if (sanitized?.activeGroups !== undefined) sanitized.activeGroups = sanitizeGroups(sanitized.activeGroups);
