@@ -12,7 +12,7 @@ const unwrap = (response) => response?.result ?? response;
 const privateAlertRecord = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', { mountTitle, mountActivity, mountCoverage, mountIntakeRows } = {}, intakeResumes = new Map()) {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', { mountTitle, mountActivity, mountCoverage, mountIntakeRows, mountPlannerLanes, mountAttentionReviews } = {}, intakeResumes = new Map()) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -634,6 +634,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let disposeActivity;
   let disposeCoverage;
   let disposeIntakeReview;
+  let disposePlannerLanes;
+  let disposeAttentionReviews;
   async function openActivityTarget(target, pending, button) {
     if (!current(pending) || !readable() || button.disabled) return;
     button.disabled = true;
@@ -1057,12 +1059,19 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const board = element('details'); board.open = true; board.dataset.topicBoard = 'true'; board.append(element('summary', 'Kanban board'));
         const lanes = element('div'); lanes.className = 'cc-planner-board'; lanes.dataset.focusIdentity = 'planner-lanes'; lanes.setAttribute('role', 'region'); lanes.setAttribute('aria-label', 'Kanban lanes — scroll horizontally for more lanes'); lanes.tabIndex = 0;
         board.append(element('p', 'Scroll horizontally to reach all five lanes. Focus the lanes and use the arrow keys.'));
-        for (const [key, label] of [['ready', 'Ready'], ['doing', 'Doing'], ['waiting', 'Waiting'], ['done', 'Done'], ['suggestions', 'Suggestions']]) {
-          const cards = workspace.board?.[key] ?? [];
-          const lane = element('section'); lane.className = 'cc-planner-lane'; lane.dataset.boardLane = key; lane.append(element('h3', `${label} (${cards.length})`));
-          if (!cards.length) lane.append(element('p', `No ${label.toLowerCase()} items.`));
-          for (const card of cards) renderPlanningCard(lane, card, label, true);
-          lanes.append(lane);
+        const laneViews = [['ready', 'Ready'], ['doing', 'Doing'], ['waiting', 'Waiting'], ['done', 'Done'], ['suggestions', 'Suggestions']]
+          .map(([key, label]) => {
+            const cards = openLoopsArray(workspace.board?.[key]);
+            const rows = document.createDocumentFragment();
+            for (const card of cards) renderPlanningCard(rows, card, label, true);
+            return { key, heading: `${label} (${cards.length})`, empty: cards.length ? '' : `No ${label.toLowerCase()} items.`, rows: Array.from(rows.children) };
+          });
+        if (mountPlannerLanes) disposePlannerLanes = mountPlannerLanes(lanes, laneViews);
+        else for (const view of laneViews) {
+          const lane = element('section'); lane.className = 'cc-planner-lane'; lane.dataset.boardLane = view.key;
+          lane.append(element('h3', view.heading));
+          if (view.empty) lane.append(element('p', view.empty));
+          lane.append(...view.rows); lanes.append(lane);
         }
         board.append(lanes);
         primary.append(board);
@@ -1356,6 +1365,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     disposeActivity?.(); disposeActivity = undefined;
     disposeIntakeReview?.(); disposeIntakeReview = undefined;
     disposeCoverage?.(); disposeCoverage = undefined;
+    disposePlannerLanes?.(); disposePlannerLanes = undefined;
+    disposeAttentionReviews?.(); disposeAttentionReviews = undefined;
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedBill = billTarget();
     const scopedAttention = pageMode === 'dashboard' && nonBlank(topicAttentionEpisode) && nonBlank(topicFilter) && !recordId && !attentionRecordId && !focusedBill;
@@ -1483,12 +1494,23 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') renderRoutineOccurrences(focus, dashboard, pending);
         if (pageMode === 'dashboard' && FIRST_LIVE_FEATURES.conversationPlans) planWorkspace = mountConversationPlanWorkspace(dashboards, { host, signal, attentionContainer: focus, current: () => current(pending) });
         const boundBillLoops = pageMode === 'dashboard' ? renderBillActionCards(focus, dashboard.billActions, { host, signal, operations, current: () => current(pending), writable, reload: load, report, bindDraft: (form, row, fields, update) => bindDraft(form, { ...row, revision: row.native.updatedAt }, 'bill-later', fields, pending, update) }) : undefined;
-        if (cards.length) focus.append(element('h2', 'Needs Attention'));
-        for (const card of cards) {
-          const internalRecordId = card.attentionRecordId ?? card.notificationRecordId;
-          if (!nonBlank(internalRecordId)) continue;
-          const button = element('button', `Review ${card.context || 'Attention item'}`); button.type = 'button';
-          button.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'attention', params: { attentionRecord: internalRecordId } }); }, { signal }); focus.append(button);
+        if (cards.length) {
+          const reviews = element('div'); reviews.className = 'cc-attention-reviews';
+          const rows = cards.flatMap(card => {
+            const recordId = card.attentionRecordId ?? card.notificationRecordId;
+            return nonBlank(recordId) ? [{ recordId, label: `Review ${card.context || 'Attention item'}` }] : [];
+          });
+          const open = recordId => { if (current(pending)) host.navigation.openPage({ id: 'attention', params: { attentionRecord: recordId } }); };
+          if (mountAttentionReviews) disposeAttentionReviews = mountAttentionReviews(reviews, rows, open);
+          else {
+            reviews.append(element('h2', 'Needs Attention'));
+            for (const row of rows) {
+              const button = element('button', row.label); button.type = 'button';
+              button.dataset.focusIdentity = `attention:${row.recordId}`;
+              button.addEventListener('click', () => open(row.recordId), { signal }); reviews.append(button);
+            }
+          }
+          focus.append(reviews);
         }
         renderOpenLoops(dashboard.openLoops, pending, { primary: focus, secondary: pageMode === 'planner' ? focus : dashboards, planner: pageMode === 'planner', topicId: pageMode === 'planner' ? topicFilter : undefined, topics: dashboard.topics, inventoryPages, boundBillLoops });
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
@@ -1527,6 +1549,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     disposeActivity?.();
     disposeIntakeReview?.();
     disposeCoverage?.();
+    disposePlannerLanes?.();
+    disposeAttentionReviews?.();
     disposeTitle?.();
     container.inert = false;
     mountRoot.replaceChildren();

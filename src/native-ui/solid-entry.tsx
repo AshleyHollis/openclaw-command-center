@@ -241,7 +241,28 @@ function renderTopicOverview(root: HTMLElement, controls: {
 const mountTopicWorkspace: typeof mountTopicPage = (container, context, state, options) =>
   mountTopicPage(container, context, state, { ...options, renderOverview: renderTopicOverview });
 
-const renderers = { mountTitle, mountActivity, mountCoverage, mountIntakeRows };
+function mountPlannerLanes(container: HTMLElement, lanes: { key: string; heading: string; empty: string; rows: HTMLElement[] }[]) {
+  return render(() => lanes.map(lane => (
+    <section class="cc-planner-lane" data-board-lane={lane.key}>
+      <h3>{lane.heading}</h3>
+      {lane.empty && <p>{lane.empty}</p>}
+      {lane.rows}
+    </section>
+  )), container);
+}
+
+function mountAttentionReviews(container: HTMLElement, rows: { recordId: string; label: string }[], open: (recordId: string) => void) {
+  return render(() => (
+    <>
+      <h2>Needs Attention</h2>
+      {rows.map(row => (
+        <button type="button" data-focus-identity={'attention:' + row.recordId} onClick={() => open(row.recordId)}>{row.label}</button>
+      ))}
+    </>
+  ), container);
+}
+
+const renderers = { mountTitle, mountActivity, mountCoverage, mountIntakeRows, mountPlannerLanes, mountAttentionReviews };
 const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
 const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Parameters<typeof mountAttentionPage>[5]) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
 

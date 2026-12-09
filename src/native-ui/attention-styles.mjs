@@ -42,6 +42,7 @@ export const attentionStyles = `
   .cc-workspace { display:grid; grid-template-columns:minmax(0, 3fr) minmax(19rem, 2fr); gap:clamp(1rem, 2vw, 2rem); align-items:start; }
   .cc-workspace[data-page-mode="planner"] { grid-template-columns:minmax(0, 1fr); }
   .cc-focus, .cc-dashboards { min-width:0; display:grid; gap:1rem; align-content:start; }
+  .cc-attention-reviews { display:contents; }
   .cc-zone-head { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; padding-inline:.2rem; }
   .cc-zone-head h2 { margin:0; font-size:1rem; letter-spacing:.01em; }
   .cc-zone-head p { margin:0; color:var(--cc-muted); font-size:.76rem; }
