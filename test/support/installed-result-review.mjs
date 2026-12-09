@@ -48,10 +48,12 @@ export async function exerciseInstalledResultReview({ world, page, cardUrl, card
   await attention.waitFor({ timeout: 30_000 });
   assert.equal(await attention.count(), 1);
   await attention.click({ timeout: 10_000 });
-  await drawer.getByText(fictionalReviewSummary, { exact: true }).waitFor({ timeout: 30_000 });
+  const review = drawer.getByRole('region', { name: 'Completed result review', exact: true });
+  await review.getByText(fictionalReviewSummary, { exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(new URL(page.url()).searchParams.get('p.cardId'), cardId);
-  await drawer.getByRole('button', { name: 'Mark result reviewed', exact: true }).click({ timeout: 15_000 });
-  await drawer.getByRole('button', { name: 'Mark result reviewed', exact: true }).waitFor({ state: 'hidden', timeout: 30_000 });
+  const markReviewed = review.getByRole('button', { name: 'Mark result reviewed', exact: true });
+  await markReviewed.click({ timeout: 15_000 });
+  await markReviewed.waitFor({ state: 'hidden', timeout: 30_000 });
   const { request: reviewed } = await rpc('workboard.resultReviews.get', lookup);
   assert.equal(reviewed.status, 'reviewed');
   assert.deepEqual(reviewed.result, pending.result);
