@@ -54,7 +54,7 @@ export function requireSelectionScope(selection, scope) {
 }
 
 /** Read the exact original from a caller-scoped Knowledge attachment action. */
-export async function readVerifiedKnowledgeText({ locator, readAttachment, signal }) {
+export async function readVerifiedKnowledgeText({ locator, readAttachment, signal, maxBytes = Infinity }) {
   const { id, path, sha256 } = locator;
   if (!id || !path || !/^[0-9a-f]{64}$/u.test(sha256)) throw new TypeError('Select an exact Knowledge attachment');
 
@@ -69,6 +69,7 @@ export async function readVerifiedKnowledgeText({ locator, readAttachment, signa
         (size !== undefined && size !== chunk.size) || typeof chunk.data !== 'string' || chunk.data.length > 65_536) {
       throw new Error('The selected Knowledge attachment could not be verified');
     }
+    if (chunk.size > maxBytes) throw new Error('The selected Knowledge attachment is too large for this view');
     size = chunk.size;
     const decoded = atob(chunk.data);
     const end = offset + decoded.length;

@@ -1,7 +1,7 @@
 import { createTopicKnowledgeReader, parseKnowledgeSelection, readVerifiedKnowledgeText, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 
 /** Select one versioned attachment in the current Knowledge store. */
-export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabel = 'Knowledge record ID or link', onLoad, onClear }) {
+export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabel = 'Knowledge record ID or link', maxBytes, onLoad, onClear }) {
   const reader = createTopicKnowledgeReader(host, signal);
   const pageUrl = doc.defaultView.location.href;
   const root = doc.createElement('div');
@@ -81,7 +81,7 @@ export function mountTopicAttachmentPicker(doc, { host, signal, kind, recordLabe
     const before = await reader.scope();
     if (!current()) return;
     ensureScope(scope, before);
-    const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal });
+    const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes });
     const after = await reader.scope();
     if (!current()) return;
     ensureScope(before, after);

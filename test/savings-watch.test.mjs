@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { savedSavingsReviewDue } from '../src/native-ui/savings-comparison.mjs';
+
+const assertCurrent = () => {};
+const source = { recordId: 'fictional-savings-source', sha256: 'a'.repeat(64), agent: 'fictional-agent', vault: 'fictional-vault' };
+
+test('commits private watch and cadence settings atomically and retains exact retries after reopening SQLite', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'life-savings-watch-'));
+  const open = () => openCommandCenterMetadataService({ stateDir });
+  let store = open();
+  try {
+    const topic = store.createTopic({ topicId: 'fictional-finances', paraCategory: 'area', lifecycle: 'active' });
+    const owner = { topicId: topic.topicId, principalId: 'fictional-operator' };
+    const read = () => store.getSavingsWatch(owner, assertCurrent);
+    const command = (expectedRevision, input) => ({
+      ...owner, expectedRevision, expectedTopicRevision: topic.revision, logicalOperationId: randomUUID(), input
+    });
+    const watch = command(0, { action: 'watch', source });
+    let checks = 0;
+    assert.throws(() => store.saveSavingsWatch(watch, () => {
+      if (++checks === 2) throw new Error('Fixture authority revoked');
+    }), /revoked/);
+    assert.deepEqual(read(), { revision: 0, sources: [], cadence: null });
+    assert.equal(store.getOperation(watch.logicalOperationId), null);
+    const receipt = store.saveSavingsWatch(watch, assertCurrent);
+    assert.equal(receipt.revision, 1);
+    assert.equal(store.getSavingsWatch({ ...owner, principalId: 'fictional-other' }, assertCurrent).sources.length, 0);
+    assert.doesNotMatch(JSON.stringify(store.listOperations()), /fictional-savings-source/);
+    const cadence = { action: 'cadence', anchorOn: '2028-02-29', everyDays: 14 };
+    assert.throws(() => store.saveSavingsWatch(command(0, cadence), assertCurrent), { code: 'conflict' });
+    assert.throws(() => store.saveSavingsWatch({ ...command(1, cadence), expectedTopicRevision: topic.revision + 1 }, assertCurrent), { code: 'conflict' });
+    assert.throws(() => store.saveSavingsWatch(command(1, { ...cadence, everyDays: 366 }), assertCurrent), { code: 'invalid-request' });
+    assert.equal(store.saveSavingsWatch(command(1, cadence), assertCurrent).revision, 2);
+    assert.equal(savedSavingsReviewDue(read().cadence), '2028-02-29');
+    store.close();
+    store = open();
+    assert.deepEqual(store.saveSavingsWatch(watch, assertCurrent), receipt);
+    assert.throws(() => store.saveSavingsWatch({ ...watch, input: { action: 'unwatch', source } }, assertCurrent), { code: 'conflict' });
+    assert.throws(() => store.saveSavingsWatch(command(2, { action: 'reviewed', reviewedOn: '2028-02-28' }), assertCurrent), { code: 'not-applied' });
+    assert.equal(store.saveSavingsWatch(command(2, { action: 'reviewed', reviewedOn: '2028-02-29' }), assertCurrent).revision, 3);
+    assert.equal(savedSavingsReviewDue(read().cadence), '2028-03-14');
+    assert.deepEqual(read().sources, [source]);
+    assert.throws(() => store.saveSavingsWatch(command(3, { action: 'unwatch', source: { ...source, sha256: 'b'.repeat(64) } }), assertCurrent),
+      { code: 'not-applied' });
+    for (let index = 1; index <= 5; index += 1) {
+      store.saveSavingsWatch(command(2 + index, { action: 'watch', source: { ...source, recordId: `fictional-savings-${index}` } }), assertCurrent);
+    }
+    assert.throws(() => store.saveSavingsWatch(command(8, { action: 'watch', source: { ...source, recordId: 'fictional-extra-source' } }), assertCurrent),
+      { code: 'not-applied' });
+    store.saveSavingsWatch(command(8, { action: 'pause' }), assertCurrent);
+    assert.equal(read().cadence, null);
+    assert.equal(read().sources.length, 6);
+    store.saveSavingsWatch(command(9, { action: 'unwatch', source }), assertCurrent);
+    assert.equal(read().sources.length, 5);
+  } finally {
+    store.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

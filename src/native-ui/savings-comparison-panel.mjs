@@ -1,13 +1,14 @@
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
 import { knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
-import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, savingsReviewTiming } from './savings-comparison.mjs';
+import { comparePolicyOptions, compareWatchedProduct, maxSavingsComparisonBytes, parseSavingsComparisons, savingsReviewTiming } from './savings-comparison.mjs';
+import { mountSavingsWatch } from './savings-watch-controls.mjs';
 
 const timingLabel = { current: 'Current at review date', expired: 'Expired', future: 'Checked after review date', unverified: 'Current availability or expiry unverified' };
 const unitLabel = { ml: 'L', g: 'kg', each: 'item' };
 
 export function mountSavingsComparisonPanel(doc, context) {
-  const { host, signal } = context;
+  const { host, signal, topicId, topicRevision } = context;
   const pageUrl = doc.defaultView.location.href;
   let selected;
   const node = (tag, value) => {
@@ -19,11 +20,13 @@ export function mountSavingsComparisonPanel(doc, context) {
   date.type = 'date';
   const today = new Date();
   date.value = new Date(today.getTime() - today.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  const localDay = date.value;
   const dateLabel = node('label', 'Savings review date');
   dateLabel.append(date);
   const output = node('div');
   const container = node('details');
   container.className = 'cc-savings-comparison';
+  const summary = node('summary', 'Watched deals and insurance renewals');
   const reviews = node('div');
   const products = node('div');
   const policies = node('div');
@@ -100,7 +103,7 @@ export function mountSavingsComparisonPanel(doc, context) {
     if (!selected || !date.value) return;
     const next = savingsReviewTiming(selected.data, date.value);
     reviews.append(source(selected.locator.id, selected.locator.name));
-    if (next.dueOn) reviews.append(node('p', `${next.due ? 'Review due' : 'Next review'} ${next.dueOn}`));
+    if (next.dueOn) reviews.append(node('p', `${next.due ? 'Source review due' : 'Next source review'} ${next.dueOn}`));
     if (next.timely.length) {
       const notice = node('ul');
       for (const event of next.timely) notice.append(node('li', `${event.name} · ${event.date}`));
@@ -110,12 +113,25 @@ export function mountSavingsComparisonPanel(doc, context) {
     if (selected.data.policies.length) policies.append(node('h3', 'Insurance renewals'), ...selected.data.policies.map(policyPanel));
   }
 
+  function show(value) {
+    selected = value;
+    watch?.select(value);
+    render();
+  }
+  const watch = Number.isSafeInteger(topicRevision) ? mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today: localDay,
+    onPreview: show,
+    onStatus(due, count) {
+      const details = [due ? 'Review due' : '', count ? `${count} coming up` : ''].filter(Boolean);
+      summary.textContent = ['Watched deals and insurance renewals', ...details].join(' · ');
+    }
+  }) : null;
   const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'savings', recordLabel: 'Knowledge record for savings comparisons',
-    onLoad({ text, locator, scope }) { selected = { locator, scope, data: parseSavingsComparisons(text) }; render(); },
-    onClear() { selected = undefined; render(); }
+    maxBytes: maxSavingsComparisonBytes,
+    onLoad({ text, locator, scope }) { show({ locator, scope, data: parseSavingsComparisons(text) }); },
+    onClear() { show(); }
   });
   date.addEventListener('change', render, { signal });
   output.append(reviews, products, policies);
-  container.append(node('summary', 'Watched deals and insurance renewals'), picker, dateLabel, output);
+  container.append(summary, ...(watch ? [watch.root] : []), picker, ...(watch ? [watch.watch] : []), dateLabel, output);
   return container;
 }

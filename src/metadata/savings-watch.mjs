@@ -1,0 +1,99 @@
+import { createHash } from 'node:crypto';
+import { parseFinanceDate } from '../native-ui/finance-csv.mjs';
+
+export const savingsWatchCheckpoint = 'savings-watch.checkpoint.v1';
+export const savingsWatchReceipt = 'savings-watch.save.v1';
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const empty = () => ({ revision: 0, sources: [], cadence: null });
+const sameSource = (left, right) => left.agent === right.agent && left.vault === right.vault &&
+  left.recordId === right.recordId && left.sha256 === right.sha256;
+
+function normalize({ action, source, anchorOn, everyDays, reviewedOn, ...rest }) {
+  const invalid = () => { throw new TypeError('Choose a valid watch source or review cadence.'); };
+  const calendarDay = value => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) invalid();
+    parseFinanceDate(value);
+    return value;
+  };
+  if (Object.keys(rest).length) invalid();
+  if (['watch', 'unwatch'].includes(action) && anchorOn === undefined && everyDays === undefined && reviewedOn === undefined) {
+    const bounded = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 160 && !/[\x00-\x1f\x7f]/u.test(value);
+    if (!source || Object.keys(source).length !== 4 || !bounded(source.agent) || !bounded(source.vault) ||
+        typeof source.recordId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(source.recordId) ||
+        typeof source.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(source.sha256)) invalid();
+    return { action, source: { agent: source.agent, vault: source.vault, recordId: source.recordId, sha256: source.sha256 } };
+  }
+  if (source === undefined && reviewedOn === undefined && action === 'cadence' &&
+      Number.isSafeInteger(everyDays) && everyDays >= 1 && everyDays <= 365) {
+    return { action, anchorOn: calendarDay(anchorOn), everyDays };
+  }
+  if (source === undefined && anchorOn === undefined && everyDays === undefined) {
+    if (action === 'reviewed') return { action, reviewedOn: calendarDay(reviewedOn) };
+    if (action === 'pause' && reviewedOn === undefined) return { action };
+  }
+  return invalid();
+}
+
+export function installSavingsWatch(service, { mutate, inspect, fail, operation, insert, activeTopic }) {
+  const checkpointId = (principalId, topicId) => `${savingsWatchCheckpoint}:${digest([principalId, topicId])}`;
+  function checkpoint(row) {
+    if (!row) return empty();
+    if (row.operation_kind !== savingsWatchCheckpoint) fail('conflict', 'Saved Savings Review settings are unavailable.');
+    return { ...JSON.parse(row.result_identity), revision: Number(row.observed_revision) };
+  }
+  service.getSavingsWatch = ({ topicId, principalId }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    activeTopic(db, topicId);
+    const settings = checkpoint(operation(db, checkpointId(principalId, topicId)));
+    assertCurrent();
+    return settings;
+  });
+  service.saveSavingsWatch = (request, assertCurrent) => {
+    let input;
+    try { input = normalize(request.input); }
+    catch { return fail('invalid-request', 'Choose a valid watch source or review cadence.'); }
+    const { topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId } = request;
+    return mutate(null, db => {
+      assertCurrent();
+      const topic = activeTopic(db, topicId);
+      const id = checkpointId(principalId, topicId);
+      const intent = digest([savingsWatchReceipt, id, expectedRevision, expectedTopicRevision, input]);
+      const receipt = operation(db, logicalOperationId);
+      if (receipt) {
+        if (receipt.operation_kind !== savingsWatchReceipt || receipt.intent_digest !== intent) fail('conflict', 'This operation belongs to another change.');
+        return { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at };
+      }
+      if (topic.revision !== expectedTopicRevision) fail('conflict', 'The Topic changed. Reopen Finances before saving.');
+      const row = operation(db, id);
+      const { revision: current, sources, cadence } = checkpoint(row);
+      if (current !== expectedRevision) fail('conflict', 'Saved Savings Review settings changed. Reload before saving.');
+      const next = { sources, cadence };
+      if (input.action === 'watch') {
+        if (sources.some(source => sameSource(source, input.source))) fail('not-applied', 'That version is already watched.');
+        if (sources.length >= 6) fail('not-applied', 'Remove a watched source before adding another.');
+        next.sources = [...sources, input.source];
+      } else if (input.action === 'unwatch') {
+        next.sources = sources.filter(source => !sameSource(source, input.source));
+        if (next.sources.length === sources.length) fail('not-applied', 'That version is already unwatched.');
+      } else if (input.action === 'cadence') {
+        next.cadence = { anchorOn: input.anchorOn, everyDays: input.everyDays, reviewedOn: null };
+      } else if (input.action === 'reviewed') {
+        if (!cadence || input.reviewedOn < cadence.anchorOn || input.reviewedOn <= (cadence.reviewedOn ?? '')) {
+          fail('not-applied', 'This review date does not advance the saved cadence.');
+        }
+        next.cadence = { ...cadence, reviewedOn: input.reviewedOn };
+      } else next.cadence = null;
+      const revision = current + 1;
+      const now = new Date().toISOString();
+      const result = JSON.stringify(next);
+      if (row) {
+        db.prepare('UPDATE operation_journal SET result_identity = ?, observed_revision = ?, updated_at = ? WHERE logical_operation_id = ?')
+          .run(result, String(revision), now, id);
+      } else insert(db, { id, kind: savingsWatchCheckpoint, intent: digest(id), result, revision, now });
+      insert(db, { id: logicalOperationId, kind: savingsWatchReceipt, intent, result: id, revision, now });
+      assertCurrent();
+      return { revision, updatedAt: now };
+    });
+  };
+}

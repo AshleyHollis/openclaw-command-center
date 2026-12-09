@@ -1,0 +1,190 @@
+import { createTopicKnowledgeReader, knowledgeRecordUrl, readVerifiedKnowledgeText, sameKnowledgeScope } from './topic-knowledge.mjs';
+import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewDue, savingsReviewTiming } from './savings-comparison.mjs';
+
+const identity = ({ agent, vault, recordId, sha256 }) => JSON.stringify([agent, vault, recordId, sha256]);
+const result = response => response.result ?? response;
+
+export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today, onPreview, onStatus }) {
+  const reader = createTopicKnowledgeReader(host, signal);
+  const pageUrl = doc.defaultView.location.href;
+  const node = (tag, content) => {
+    const element = doc.createElement(tag);
+    if (content !== undefined) element.textContent = content;
+    return element;
+  };
+  const status = node('p');
+  status.setAttribute('role', 'status');
+  const root = node('div');
+  const form = node('fieldset');
+  const first = node('input');
+  first.type = 'date';
+  first.value = today;
+  const interval = node('input');
+  interval.type = 'number';
+  interval.min = '1';
+  interval.max = '365';
+  interval.step = '1';
+  interval.value = '30';
+  const field = (name, input) => {
+    const label = node('label', name);
+    label.append(input);
+    return label;
+  };
+  const button = (label, run) => {
+    const control = node('button', label);
+    control.type = 'button';
+    control.addEventListener('click', run, { signal });
+    return control;
+  };
+  const settings = node('p');
+  const list = node('ul');
+  const timely = node('ul');
+  const upcoming = node('div');
+  upcoming.append(node('h3', 'Coming up across watched sources'), timely);
+  let revision;
+  let cadence;
+  let pending;
+  let selected;
+  let entries = [];
+  let generation = 0;
+  let busy = false;
+  const readable = () => !signal.aborted && host.connection.connected && host.connection.canRead;
+  const writable = () => readable() && host.connection.canWrite && Number.isSafeInteger(topicRevision);
+  const canChange = () => writable() && Number.isSafeInteger(revision) && !pending && !busy;
+  const owned = run => readable() && run === generation;
+  const reload = button('Refresh watched sources', () => void perform());
+  const watch = button('Watch this attachment', () => change({ action: 'watch', source: selected }));
+  const retry = button('Retry saving review settings', () => void perform(pending));
+  const save = button('Save review cadence', () => {
+    if (!first.reportValidity() || !interval.reportValidity()) return;
+    change({ action: 'cadence', anchorOn: first.value, everyDays: interval.valueAsNumber });
+  });
+  const pause = button('Pause periodic review', () => change({ action: 'pause' }));
+  const done = button('Mark review complete today', () => change({ action: 'reviewed', reviewedOn: today }));
+  first.required = interval.required = true;
+  form.append(node('legend', 'Review cadence'), node('p', 'Finances shows the review date when you open it.'),
+    field('First review', first), field('Days between reviews', interval), save, pause, done);
+  root.append(settings, status, form, reload, retry, list, upcoming);
+
+  function sync() {
+    const dueOn = savedSavingsReviewDue(cadence);
+    const events = entries.flatMap(entry => entry.value ? savingsReviewTiming(entry.value.data, today).timely.map(event => ({ ...event, entry })) : []);
+    events.sort((left, right) => left.date.localeCompare(right.date));
+    onStatus(dueOn && dueOn <= today, events.length);
+    settings.textContent = revision === undefined ? '' : dueOn
+      ? `${dueOn <= today ? 'Review due' : 'Next review'} ${dueOn} · Every ${cadence.everyDays} days`
+      : 'No periodic review scheduled.';
+    watch.hidden = !selected;
+    watch.disabled = !canChange() || !selected || entries.some(entry => identity(entry.source) === identity(selected));
+    form.disabled = !canChange();
+    pause.disabled = !cadence;
+    done.disabled = !dueOn || dueOn > today;
+    reload.disabled = !readable() || busy || Boolean(pending);
+    retry.hidden = !pending;
+    retry.disabled = !writable() || busy;
+    list.replaceChildren(...entries.map(entry => {
+      const item = node('li');
+      const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));
+      remove.setAttribute('aria-label', `Stop watching ${entry.value?.locator.name ?? entry.source.recordId}`);
+      remove.disabled = !canChange();
+      if (entry.value) {
+        const view = button(`Review ${entry.value.locator.name}`, () => onPreview(entry.value));
+        item.append(view, remove);
+      } else item.append(node('span', `${entry.source.recordId} · Saved version unavailable`), remove);
+      return item;
+    }));
+    timely.replaceChildren(...events.map(({ entry, date, name }) => {
+      const item = node('li');
+      const link = node('a', `${name} · ${date}`);
+      link.href = knowledgeRecordUrl(pageUrl, entry.value.scope, entry.source.recordId);
+      item.append(link);
+      return item;
+    }));
+    upcoming.hidden = !events.length;
+  }
+
+  async function restore(source, scope) {
+    if (!sameKnowledgeScope(scope, source)) return { source };
+    try {
+      const originals = await reader.attachments(source.recordId, '.json');
+      const locator = originals.find(file => file.sha256 === source.sha256);
+      if (!locator) return { source };
+      const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes: maxSavingsComparisonBytes });
+      return { source, value: { locator, scope, data: parseSavingsComparisons(text) } };
+    } catch { return { source }; }
+  }
+  async function perform(attempt) {
+    if (busy || !readable()) return;
+    const run = ++generation;
+    busy = true;
+    status.textContent = attempt ? 'Saving Savings Review settings…' : 'Checking watched sources…';
+    sync();
+    try {
+      if (attempt) {
+        const receipt = result(await host.request('command-center.v1.finance-plan.savings-watch-save', attempt));
+        if (!owned(run)) return;
+        if (receipt.revision !== attempt.expectedRevision + 1) throw new Error('The review settings receipt could not be verified.');
+        pending = undefined;
+        revision = undefined;
+      }
+      const saved = result(await host.request('command-center.v1.finance-plan.savings-watch', { schemaVersion: 1, topicId }));
+      if (!owned(run)) return;
+      revision = saved.revision;
+      cadence = saved.cadence;
+      first.value = cadence?.anchorOn ?? today;
+      interval.value = String(cadence?.everyDays ?? 30);
+      entries = saved.sources.map(source => ({ source }));
+      if (entries.length) {
+        const scope = await reader.scope().catch(() => null);
+        if (!owned(run)) return;
+        if (scope) {
+          const restored = await Promise.all(saved.sources.map(source => restore(source, scope)));
+          if (!owned(run)) return;
+          const after = await reader.scope().catch(() => null);
+          if (!owned(run)) return;
+          if (sameKnowledgeScope(scope, after)) entries = restored;
+        }
+      }
+      status.textContent = attempt ? 'Savings Review settings saved.' : '';
+    } catch (error) {
+      if (!owned(run)) return;
+      if (['conflict', 'invalid-request', 'not-found', 'not-applied', 'unauthenticated', 'capability-unavailable'].includes(error.code)) {
+        pending = undefined;
+        if (error.code === 'conflict') revision = undefined;
+      }
+      status.textContent = host.redact(error.message || 'Savings Review settings are unavailable.');
+    } finally {
+      if (owned(run)) { busy = false; sync(); }
+    }
+  }
+  function change(input) {
+    if (!canChange()) return;
+    pending = { schemaVersion: 1, topicId, expectedTopicRevision: topicRevision, expectedRevision: revision,
+      logicalOperationId: crypto.randomUUID(), input };
+    void perform(pending);
+  }
+
+  let wasReadable = readable();
+  const unsubscribe = host.subscribe(() => {
+    const active = readable();
+    if (active !== wasReadable) {
+      wasReadable = active;
+      if (active) void perform();
+      else {
+        generation += 1;
+        busy = false;
+        revision = cadence = pending = selected = undefined;
+        entries = [];
+        status.textContent = 'Connect with read access to open watched sources.';
+      }
+    }
+    sync();
+  });
+  signal.addEventListener('abort', unsubscribe, { once: true });
+  sync();
+  void perform();
+  return { root, watch, select(value) {
+    selected = value ? { ...value.scope, recordId: value.locator.id, sha256: value.locator.sha256 } : undefined;
+    sync();
+  } };
+}

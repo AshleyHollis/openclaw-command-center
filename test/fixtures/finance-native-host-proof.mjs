@@ -45,7 +45,7 @@ await Promise.all([
   'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-projection.mjs',
   'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-plan.mjs', 'cooking.css',
   'research-topic-page.mjs', 'research-options.mjs', 'topic-purchase-preview.mjs', 'topic-attachment-picker.mjs',
-  'savings-comparison-panel.mjs', 'savings-comparison.mjs'
+  'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'savings-watch-controls.mjs'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
 import { createFinancePlanDrafts, mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
@@ -429,7 +429,7 @@ try {
   await page.getByRole('button', { name: 'Find savings attachments' }).click();
   await page.getByText('Select a verified savings attachment.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Load savings options' }).click();
-  await page.getByText('Review due 2026-10-20', { exact: true }).waitFor();
+  await page.getByText('Source review due 2026-10-20', { exact: true }).waitFor();
   await page.getByText('$4.50 estimated saving', { exact: true }).waitFor();
   await page.getByLabel('Planned packs for Example soda').fill('5');
   await page.getByText('$7.50 estimated saving', { exact: true }).waitFor();

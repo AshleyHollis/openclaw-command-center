@@ -2,6 +2,7 @@ import { parseFinanceDate } from './finance-csv.mjs';
 
 const dayMillis = 86_400_000;
 const units = new Set(['ml', 'g', 'each']);
+export const maxSavingsComparisonBytes = 256 * 1024;
 
 function text(value) {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError('Use a label for each product, policy and provider.');
@@ -105,4 +106,10 @@ export function savingsReviewTiming({ dueOn, products, policies }, on) {
     .filter(offer => offer.savingCents > 0 && soon(offer.expiresOn, 7)).map(offer => ({ name: `${item.name} · ${offer.provider}`, date: offer.expiresOn })));
   const renewals = policies.filter(policy => soon(policy.renewalOn, 30)).map(policy => ({ name: `${policy.name} renewal`, date: policy.renewalOn }));
   return { dueOn, due: Boolean(dueOn && dueOn <= on), timely: [...offers, ...renewals].sort((left, right) => left.date.localeCompare(right.date)) };
+}
+
+export function savedSavingsReviewDue(cadence) {
+  if (!cadence) return null;
+  if (!cadence.reviewedOn) return cadence.anchorOn;
+  return new Date(parseFinanceDate(cadence.reviewedOn).getTime() + cadence.everyDays * dayMillis).toISOString().slice(0, 10);
 }

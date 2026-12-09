@@ -208,7 +208,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       }
     });
   }
-  const savings = mountSavingsComparisonPanel(doc, { host, signal });
+  const savings = mountSavingsComparisonPanel(doc, { host, signal, topicId: context.props.topicId, topicRevision });
 
   function clearReport() {
     view?.dispose();

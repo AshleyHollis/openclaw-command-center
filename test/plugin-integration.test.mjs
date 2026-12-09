@@ -85,6 +85,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const service = createMetadataService(host.api, { supplierProvider });
   const planSaves = [];
   const reviewSaves = [];
+  const watchSaves = [];
   const statement = rows => {
     const bytes = Buffer.from(['transaction_id,date,account,amount,description,direction,category,kind', ...rows].join('\n'));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -94,11 +95,25 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       `music-${month},2026-${month}-08,fictional-subscriptions,-75.00,Example Music,debit,Entertainment,expense`))],
     ['fictional-music-later', statement(['music-later,2026-11-10,fictional-subscriptions,-82.00,Example Music,debit,Entertainment,expense'])]
   ]);
+  const localDay = offset => {
+    const day = new Date();
+    day.setDate(day.getDate() + offset);
+    return new Date(day.getTime() - day.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  };
+  const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
+  const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
+  const savingsSource = saving => {
+    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, products: [{ ...pack, name: 'Fictional Soda', quantity: 3,
+      usual: { ...offer, provider: 'Usual shop', cents: 800 }, offers: [{ ...offer, cents: saving }] }] }));
+    return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename: 'fictional-savings.json' };
+  };
+  statements.set('fictional-savings-record', savingsSource(650));
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
-    'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
+    'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   const server = createServer(async (request, response) => {
     try {
@@ -125,11 +140,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
           const { actionId, payload } = params;
           const file = statements.get(payload.id);
+          const filename = file?.filename ?? 'fictional-statement.csv';
           let result;
           if (actionId === 'status') result = { store: 'ready', agent: 'fictional-agent', vault: 'fictional-vault' };
           if (actionId === 'record_detail' && file) result = { record: { id: payload.id },
-            sourceFiles: [{ evidence: { verified: true, filename: 'fictional-statement.csv', path: 'fictional-statement.csv', sha256: file.sha256 } }] };
-          if (actionId === 'attachment' && file && payload.sha256 === file.sha256 && payload.path === 'fictional-statement.csv') {
+            sourceFiles: [{ evidence: { verified: true, filename, path: filename, sha256: file.sha256 } }] };
+          if (actionId === 'attachment' && file && payload.sha256 === file.sha256 && payload.path === filename) {
             const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
             result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
               nextOffset: payload.offset + data.length === file.bytes.length ? null : payload.offset + data.length };
@@ -147,6 +163,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'command-center.v1.finance-plan.subscription-save' && reviewSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the subscription review receipt.' }));
+          return;
+        }
+        if (method === 'command-center.v1.finance-plan.savings-watch-save' && watchSaves.push(params) === 1) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the Savings Review settings receipt.' }));
           return;
         }
         response.setHeader('content-type', 'application/json');
@@ -348,6 +369,39 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });
     await page.getByText('Revisit on 2030-01-02.', { exact: true }).waitFor();
     assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
+    const savings = page.locator('details.cc-savings-comparison');
+    const summary = savings.locator('summary');
+    await summary.press('Enter');
+    await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
+    await savings.getByRole('button', { name: 'Find savings attachments' }).click();
+    await savings.getByRole('button', { name: 'Load savings options' }).click();
+    await savings.getByRole('button', { name: 'Watch this attachment' }).click();
+    await savings.getByText('Fixture lost the Savings Review settings receipt.').waitFor();
+    await savings.getByRole('button', { name: 'Retry saving review settings' }).click();
+    await savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}` }).waitFor();
+    assert.deepEqual(watchSaves[0], watchSaves[1]);
+    await savings.getByLabel('First review').fill(localDay(0));
+    await savings.getByLabel('Days between reviews').fill('14');
+    await savings.getByRole('button', { name: 'Save review cadence' }).click();
+    await savings.getByText(`Review due ${localDay(0)} · Every 14 days`, { exact: true }).waitFor();
+    await page.reload();
+    await summary.getByText(/Review due · 1 coming up/).waitFor();
+    await summary.press('Enter');
+    await savings.getByRole('button', { name: 'Review fictional-savings.json' }).click();
+    await savings.getByText('$4.50 estimated saving', { exact: true }).waitFor();
+    await savings.getByRole('button', { name: 'Mark review complete today' }).click();
+    await savings.getByText(`Next review ${localDay(14)} · Every 14 days`, { exact: true }).waitFor();
+    await savings.getByRole('button', { name: 'Pause periodic review' }).click();
+    await savings.getByText('No periodic review scheduled.', { exact: true }).waitFor();
+    await summary.getByText(/1 coming up/).waitFor();
+    statements.set('fictional-savings-record', savingsSource(400));
+    await page.reload();
+    await summary.press('Enter');
+    await savings.getByText('fictional-savings-record · Saved version unavailable').waitFor();
+    assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
+    await savings.getByRole('button', { name: 'Stop watching fictional-savings-record' }).click();
+    await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
+    assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     assert.equal(sent.length, 2);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);

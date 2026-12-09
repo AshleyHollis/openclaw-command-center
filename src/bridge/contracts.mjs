@@ -40,6 +40,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.supplier-outbound.inspect',
   'command-center.v1.finance-plan.get',
   'command-center.v1.finance-plan.bills',
+  'command-center.v1.finance-plan.savings-watch',
   'command-center.v1.finance-plan.subscription-reviews',
   'command-center.v1.supplier-outbound.purchases',
   'command-center.v1.supplier-outbound.review',
@@ -92,6 +93,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.supplier-outbound.act',
   'command-center.v1.finance-plan.save',
+  'command-center.v1.finance-plan.savings-watch-save',
   'command-center.v1.finance-plan.subscription-save',
   'command-center.v1.finance-plan.subscription-observe',
   'command-center.v1.open-loops.intake-selected',
@@ -193,6 +195,15 @@ function actionResultSchema(method) {
     }, required: ['bills', 'truncated'] };
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
+    if (method.endsWith('.savings-watch')) {
+      return { type: 'object', additionalProperties: false, properties: {
+        revision: { type: 'integer', minimum: 0 },
+        sources: { type: 'array', items: { type: 'object', additionalProperties: false,
+          properties: { recordId: string, sha256: string, agent: string, vault: string }, required: ['recordId', 'sha256', 'agent', 'vault'] } },
+        cadence: { type: ['object', 'null'], additionalProperties: false,
+          properties: { anchorOn: string, everyDays: integer, reviewedOn: nullableString }, required: ['anchorOn', 'everyDays', 'reviewedOn'] }
+      }, required: ['revision', 'sources', 'cadence'] };
+    }
     if (method.endsWith('.subscription-reviews')) {
       const boolean = { type: 'boolean' };
       const evidence = { type: 'object', additionalProperties: false, properties: { recordId: string, sha256: string, row: integer },
@@ -496,6 +507,8 @@ const required = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
+  'command-center.v1.finance-plan.savings-watch': ['topicId'],
+  'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
   'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
@@ -599,6 +612,8 @@ const fields = Object.freeze({
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
+  'command-center.v1.finance-plan.savings-watch': ['topicId'],
+  'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
   'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
