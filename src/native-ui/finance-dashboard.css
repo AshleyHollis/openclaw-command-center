@@ -1,0 +1,71 @@
+.cc-finance {
+  box-sizing: border-box;
+  max-inline-size: 78rem;
+  padding: clamp(1rem, 3vw, 2rem);
+  color: CanvasText;
+  background: Canvas;
+  font: 1rem/1.5 system-ui;
+}
+
+.cc-finance h1, .cc-finance h2, .cc-finance h3 { line-height: 1.2; }
+.cc-finance h1, .cc-finance h2 { margin-block: 0 .4rem; }
+.cc-finance-grid { display: grid; gap: 1.25rem; }
+.cc-finance-grid > section {
+  min-inline-size: 0;
+  border: 1px solid GrayText;
+  border-radius: .65rem;
+  padding: 1rem;
+}
+
+.cc-finance-categories, .cc-finance-charges {
+  list-style: none;
+  padding: 0;
+}
+
+.cc-finance-categories button, .cc-finance-charges button {
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  min-block-size: 2.75rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.cc-finance-categories button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .25rem 1rem;
+  inline-size: 100%;
+  text-align: start;
+  padding: .5rem .65rem;
+  border: 1px solid transparent;
+  border-radius: .35rem;
+}
+
+.cc-finance-categories button[aria-pressed="true"] { border-color: Highlight; }
+.cc-finance :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.cc-finance-bar {
+  grid-column: 1 / -1;
+  inline-size: var(--cc-finance-width);
+  block-size: .35rem;
+  border-radius: .2rem;
+  background: Highlight;
+}
+
+.cc-finance-charges li { margin-block: .55rem; }
+.cc-finance-charges li div { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.cc-finance-charges button { padding-inline: .55rem; text-align: start; }
+.cc-finance fieldset { min-inline-size: 0; }
+.cc-finance fieldset label {
+  display: flex;
+  gap: .55rem;
+  align-items: center;
+  flex-wrap: wrap;
+  min-block-size: 2.75rem;
+}
+
+.cc-finance fieldset strong { margin-inline-start: auto; }
+
+@media (min-width: 48rem) {
+  .cc-finance-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); }
+}

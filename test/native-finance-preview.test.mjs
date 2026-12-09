@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { compareFinanceSpending } from '../src/dashboard/finance-spending.mjs';
+import { savingsDuration } from '../src/native-ui/finance-dashboard.mjs';
+
+const accountId = 'fictional-account';
+const transaction = (id, date, category, amountCents, kind = 'expense') => ({
+  id, date, category, amountCents, kind, accountId, description: 'Example Supply Co', sourceReference: `fictional-${id}`
+});
+const comparison = {
+  month: '2026-10', through: '2026-10-20',
+  accounts: [{ accountId, coverage: [{ from: '2026-07-01', through: '2026-10-20' }] }],
+  transactions: [
+    transaction('charge-r2', '2026-10-16', 'Household', 12_400),
+    transaction('transport', '2026-10-13', 'Transport', 4_000),
+    ...['07', '08', '09'].flatMap(month => [
+      transaction(`household-${month}`, `2026-${month}-14`, 'Household', 8_300),
+      transaction(`transport-${month}`, `2026-${month}-19`, 'Transport', 5_500)
+    ])
+  ]
+};
+const report = {
+  coverage: 'Fictional exports cover 1–20 October.',
+  goal: { name: 'Workshop upgrade', savedCents: 180_000, targetCents: 600_000, monthlyCents: 42_000 },
+  categories: compareFinanceSpending(comparison).categories,
+  opportunities: [{ name: 'Example Music', monthlyCents: 3_000 }, { name: 'Example Reading', monthlyCents: 1_200 }]
+};
+
+test('monthly comparison requires equivalent coverage and keeps deduplication scoped to an account', () => {
+  const repeated = [
+    ...comparison.transactions,
+    { ...comparison.transactions[0] },
+    transaction('refund', '2026-10-02', 'Household', 100, 'refund'),
+    transaction('transfer', '2026-10-12', 'Household', 200, 'other'),
+    transaction('late', '2026-08-21', 'Household', 200),
+    ...Array.from({ length: 1_650 }, (_, index) => transaction(`transfer-${index}`, '2026-10-14', '', 1, 'other'))
+  ];
+  const independent = { ...comparison, accounts: [...comparison.accounts, { ...comparison.accounts[0], accountId: 'second-account' }], transactions: [...repeated, { ...repeated[0], accountId: 'second-account' }] };
+  const result = compareFinanceSpending(independent);
+  assert.equal(result.status, 'ready');
+  const household = result.categories.find(category => category.name === 'Household');
+  assert.equal(household.currentCents, 24_700);
+  assert.equal(household.baselineCents, 8_300);
+  assert.equal(household.previousCents, 8_300);
+  assert.equal(household.charges.length, 3);
+  const incomplete = compareFinanceSpending({ ...comparison, accounts: [{ accountId, coverage: [{ from: '2026-07-01', through: '2026-10-19' }] }] });
+  assert.deepEqual(incomplete.periods.map(period => period.covered), [false, true, true, true]);
+  assert.deepEqual(incomplete.categories, []);
+  assert.equal(compareFinanceSpending({ ...independent, transactions: [...independent.transactions, { ...repeated[0], amountCents: 5 }] }).status, 'conflict');
+});
+
+test('funding duration handles no contribution and funded goals', () => {
+  assert.equal(savingsDuration(report.goal), 10);
+  assert.equal(savingsDuration({ ...report.goal, monthlyCents: 0 }), null);
+  assert.equal(savingsDuration({ ...report.goal, savedCents: report.goal.targetCents, monthlyCents: 0 }), 0);
+  assert.ok(savingsDuration(report.goal, 3000) < 10);
+});
+
+test('Finance preview links evidence and compares independent scenarios at desktop and phone widths', async () => {
+  const nativeUi = new URL(`../${process.env.COMMAND_CENTER_BUILT_UI ? 'dist' : 'src'}/native-ui/`, import.meta.url);
+  const assets = new Map([
+    ['/', ['text/html', '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Fictional Finances</title><link rel="stylesheet" href="/finance-dashboard.css"><main></main></html>']],
+    ['/finance-dashboard.mjs', ['text/javascript', await readFile(new URL('finance-dashboard.mjs', nativeUi))]],
+    ['/finance-dashboard.css', ['text/css', await readFile(new URL('finance-dashboard.css', nativeUi))]]
+  ]);
+  const server = createServer((request, response) => {
+    const asset = assets.get(request.url);
+    if (!asset) { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'Content-Type': asset[0] }).end(asset[1]);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    const page = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.evaluate(async fixture => {
+      const { mountFinanceDashboard } = await import('/finance-dashboard.mjs');
+      window.sources = [];
+      window.view = mountFinanceDashboard(document.querySelector('main'), fixture, { openSource: source => window.sources.push(source) });
+    }, report);
+    const household = page.getByRole('button', { name: /Household/ });
+    assert.equal(await household.getAttribute('aria-pressed'), 'true');
+    await page.getByRole('button', { name: /Transport/ }).press('Enter');
+    assert.equal(await household.getAttribute('aria-pressed'), 'false');
+    await household.press('Enter');
+    await page.getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
+    assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2']);
+    const music = page.getByRole('checkbox', { name: /Example Music/ });
+    await music.press('Space');
+    assert.match(await page.getByRole('status').textContent(), /What-if: 9\.3 months/);
+    await page.getByRole('checkbox', { name: /Example Reading/ }).check();
+    assert.match(await page.getByRole('status').textContent(), /What-if: 9\.1 months/);
+    assert.equal(await page.getByText('Expected: 10 months').count(), 1);
+    if (process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_DESKTOP_SCREENSHOT });
+    await page.setViewportSize({ width: 320, height: 720 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    if (process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, fullPage: true });
+    await page.evaluate(() => window.view.dispose());
+    assert.equal(await page.getByRole('heading', { name: 'Finances' }).count(), 0);
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
