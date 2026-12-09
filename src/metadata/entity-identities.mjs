@@ -166,15 +166,19 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
   }
 
   function normalizeSms(input) {
-    const { schemaVersion, action, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision } = input;
+    const { schemaVersion, action, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision,
+      expectedRevision, expectedProtectionId } = input;
+    const keepsSeparate = action === 'sms-keep-separate' || action === 'sms-withdraw-keep-separate';
     if (!closed(input, ['schemaVersion', 'action', 'logicalOperationId', 'entityId', 'entityRevision', 'sourceId',
-      'messageId', 'messageRevision', 'expectedRevision'])
+      'messageId', 'messageRevision', 'expectedRevision', ...(keepsSeparate ? ['expectedProtectionId'] : [])])
       || schemaVersion !== 1 || !identifier(logicalOperationId) || !identifier(entityId) || !positive(entityRevision)
       || ![sourceId, messageId, messageRevision].every(digestId) || !(expectedRevision === null || positive(expectedRevision))
-      || action === 'sms-withdraw-keep-separate' && expectedRevision === null) {
+      || action === 'sms-withdraw-keep-separate' && expectedRevision === null
+      || expectedProtectionId !== undefined && (expectedRevision === null || !identifier(expectedProtectionId))) {
       fail('invalid-request', 'Confirm the exact SMS original and its Entity.');
     }
-    return { schemaVersion, action, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision };
+    return { schemaVersion, action, logicalOperationId, entityId, entityRevision, sourceId, messageId, messageRevision, expectedRevision,
+      ...(expectedProtectionId === undefined ? {} : { expectedProtectionId }) };
   }
 
   function normalizeContactAssignment(input) {
@@ -390,9 +394,12 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     const { sourceId, messageId, entityId, entityRevision, messageRevision, expectedRevision, logicalOperationId } = request;
     const active = request.action === 'sms-keep-separate';
     const providerRowKey = proof?.providerRowKey;
-    const previous = selectSmsProtection(service.listSmsMatchProtections(sourceId, [messageId, providerRowKey], entityId, true),
-      { messageId, providerRowKey });
-    if (proof?.direction !== 'sent' || proof.sourceId !== sourceId || proof.messageId !== messageId
+    const decisions = service.listSmsMatchProtections(sourceId, [messageId, providerRowKey], entityId, true);
+    const previous = selectSmsProtection(decisions, { messageId, providerRowKey });
+    const { expectedProtectionId } = request;
+    const ambiguousRevision = decisions.length > 1 && decisions.every(decision => decision.revision === expectedRevision);
+    if ((expectedProtectionId === undefined ? ambiguousRevision : previous?.decisionId !== expectedProtectionId)
+      || proof?.direction !== 'sent' || proof.sourceId !== sourceId || proof.messageId !== messageId
       || proof.messageRevision !== messageRevision || !digestId(providerRowKey)
       || db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(entityId)?.revision !== entityRevision
       || (previous?.revision ?? null) !== expectedRevision || Boolean(previous?.active) === active

@@ -702,7 +702,8 @@ test('retained SMS can be kept separate from the selected Entity and withdrawn a
         assert.equal(input.entityId, entity.entityId);
         return { sourceId, snapshotRevision, items: [{ sourceId, messageId, messageRevision, direction: 'sent',
           timestamp: Date.parse('2026-12-06T01:00:00Z'), address: '+12025550101', associationRevision: null,
-          canKeepSeparate: true, keptSeparate, protectionRevision }], window: { offset: 0 }, nextOffset: null };
+          canKeepSeparate: true, keptSeparate, protectionRevision,
+          protectionId: protectionRevision ? attempts.at(-1).logicalOperationId : undefined }], window: { offset: 0 }, nextOffset: null };
       }
       if (method.endsWith('.list')) return { configured: true, smsConfigured: true, entities: [entity] };
       if (method.endsWith('.confirm')) {
@@ -736,6 +737,7 @@ test('retained SMS can be kept separate from the selected Entity and withdrawn a
     click('Withdraw keep-separate decision');
     await tick();
     assert.equal(attempts[2].expectedRevision, 1);
+    assert.equal(attempts[2].expectedProtectionId, attempts[1].logicalOperationId);
     assert.equal(attempts[2].action, 'sms-withdraw-keep-separate');
     assert.match(container.textContent, /Keep-separate decision withdrawn/u);
   } finally { mounted.dispose(); }

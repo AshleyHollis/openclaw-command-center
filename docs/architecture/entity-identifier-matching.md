@@ -130,7 +130,9 @@ A retained copy of the same provider row remains covered after a correction
 to the timestamp or the sent message contents. Keep its exact public message
 ID and revision for original readback and operation replay. Older exclusions
 stored with only the exact message ID remain effective for that ID until an
-explicit decision for the same scoped provider row replaces them. Another
+explicit decision for the same scoped provider row replaces them. The review
+carries the exact decision ID so equal revision numbers cannot substitute
+one decision for another. Another
 SMS to the same number can qualify independently. A competing keep-separate decision for an otherwise verified
 recipient requires review and creates no link or Attention item by itself.
 Matching rechecks the decision inventory in the association transaction.

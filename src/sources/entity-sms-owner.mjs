@@ -141,7 +141,7 @@ export function createEntitySmsOwner({ config, metadata, verifyKnowledgeLink }) 
         const protection = selectSmsProtection(protections, message);
         return { sourceId, messageId, messageRevision, timestamp, direction, address,
           ...(link && direction === 'sent' ? { canKeepSeparate: binding?.entityId !== link.entityId,
-            ...(protection ? { protectionRevision: protection.revision, keptSeparate: Boolean(protection.active) } : {}) } : {}),
+            ...(protection ? { protectionRevision: protection.revision, protectionId: protection.decisionId, keptSeparate: Boolean(protection.active) } : {}) } : {}),
           excerpt: body?.slice(0, 240) ?? null,
           associationRevision: matched(binding, message) ? binding.revision : null,
           ...(matched(binding, message) && (isUnresolved(binding, message) ? { placement: 'unresolved' }

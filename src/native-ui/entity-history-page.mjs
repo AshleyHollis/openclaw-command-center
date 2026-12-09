@@ -241,7 +241,8 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
                   change.disabled = true;
                   confirm.disabled = true;
                   protectionIntent ??= { ...intent, action: item.keptSeparate ? 'sms-withdraw-keep-separate' : 'sms-keep-separate',
-                    logicalOperationId: crypto.randomUUID(), expectedRevision: item.protectionRevision ?? null };
+                    logicalOperationId: crypto.randomUUID(), expectedRevision: item.protectionRevision ?? null,
+                    ...(item.protectionId ? { expectedProtectionId: item.protectionId } : {}) };
                   try {
                     const receipt = await reviewSms.request('command-center.v1.entity-identity.confirm', protectionIntent);
                     if (!reviewing()) return;

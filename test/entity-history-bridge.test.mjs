@@ -525,9 +525,14 @@ test('separation retains a later SMS only with current recipient evidence for a 
   await writeFile(join(root, 'sms-history.json'), snapshot);
   owner = makeOwner();
   const restoredPage = await owner.sms.list({ offset: 0, entityId: absorbed.entityId }, runtime);
-  assert.equal(restoredPage.items.find(item => item.messageId === blocked.messageId).keptSeparate, true);
+  const restoredProtection = restoredPage.items.find(item => item.messageId === blocked.messageId);
+  assert.equal(restoredProtection.keptSeparate, true);
+  assert.equal(restoredProtection.protectionId, protection.logicalOperationId);
   const withdrawal = { ...protection, action: 'sms-withdraw-keep-separate',
     expectedRevision: 1, logicalOperationId: 'allow-exact-follow-up' };
+  await assert.rejects(owner.confirmIdentity(withdrawal, runtime), { code: 'conflict' });
+  await assert.rejects(owner.confirmIdentity({ ...withdrawal, expectedProtectionId: 'fictional-legacy-exclusion' }, runtime), { code: 'conflict' });
+  withdrawal.expectedProtectionId = restoredProtection.protectionId;
   assert.deepEqual(await owner.confirmIdentity(withdrawal, runtime), {
     entityId: absorbed.entityId, protectionRevision: 2, keptSeparate: false
   });
