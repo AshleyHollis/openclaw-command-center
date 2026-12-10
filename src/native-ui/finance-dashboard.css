@@ -22,7 +22,7 @@
   padding: 0;
 }
 
-.cc-finance-categories button, .cc-finance-charges button {
+.cc-finance-categories button, .cc-finance-charges button, .cc-finance-statement-evidence > button {
   background: Canvas;
   color: CanvasText;
   font: inherit;
@@ -43,7 +43,10 @@
 }
 
 .cc-finance-categories button[aria-pressed="true"] { border-color: Highlight; }
-.cc-finance :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.cc-finance :focus-visible, .cc-finance-statement-evidence > button:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: 2px;
+}
 .cc-finance-bar {
   grid-column: 1 / -1;
   inline-size: var(--cc-finance-width);
@@ -240,4 +243,5 @@
 .cc-finance-statement-evidence > button {
   margin-block-start: .75rem;
   min-block-size: 44px;
+  padding-inline: .65rem;
 }
