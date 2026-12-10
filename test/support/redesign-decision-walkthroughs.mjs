@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
-import { selectNativeSidebarView } from './native-topic-workspace.mjs';
+import { resolveNativeCommandCenterLink } from './native-topic-workspace.mjs';
 
 async function seedDecisions(world, topic) {
   const at = new Date().toISOString();
@@ -98,16 +98,7 @@ export async function exerciseDecisionWalkthroughs({ world, topic, page, plugin,
     await capture(stage, reader);
   };
   const openHome = async () => {
-    const sidebar = page.locator('openclaw-app-sidebar:visible').first();
-    const entry = '[data-sidebar-entry="plugin:command-center/attention"]';
-    const dashboard = sidebar.getByRole('link', { name: 'Dashboard', exact: true })
-      .and(page.locator(`${entry}, ${entry} a`)).first();
-    if (!await dashboard.isVisible()) {
-      const pages = sidebar.locator('button[data-rail-more]');
-      if (await pages.isVisible()) {
-        if (await pages.getAttribute('aria-expanded') !== 'true') await press(pages);
-      } else await selectNativeSidebarView(sidebar, 'pages', press);
-    }
+    const dashboard = await resolveNativeCommandCenterLink(page, { id: 'attention', label: 'Dashboard' }, press);
     await press(dashboard);
     await headings('Needs you').waitFor({ timeout: 60_000 });
   };

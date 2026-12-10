@@ -1009,8 +1009,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const fixture = directTopicSetup
         ? await seedNativeExistingTopic({ world, host, signal, catalog: nativeFilesWorkspace, poolLog })
         : bootstrapped.fixture;
+      let routineSourceReferenceId;
       if (poolLog) {
-        await configurePoolLogRoutine({ world, fixture, signal });
+        routineSourceReferenceId = await configurePoolLogRoutine({ world, fixture, signal });
         await stopPinnedHost(host.child);
         await host.outputDrained;
         await restartHost();
@@ -1129,7 +1130,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
       assert.equal(await nativePage.locator('iframe').count(), 0, 'Native activation must not fall back to the legacy iframe');
       if (poolLog) {
-        result = await exerciseInstalledPoolLog({ page, nativePage, world, fixture, signal });
+        result = await exerciseInstalledPoolLog({ page, nativePage, world, fixture, routineSourceReferenceId, signal });
       } else if (scaleDiagnostic && diagnosticBoundary === 'roster-navigation') {
         progress('native-roster');
         await openNativeSessionRoster(page);
@@ -1666,12 +1667,20 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       if (phoneTopic) {
         await retainNativeJourneyStage('phone-chat-draft');
         const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
-        const closeMobileFiles = chatPane.locator('.chat-mobile-host:not([hidden]) .chat-mobile-host__header')
-          .getByRole('button', { name: 'Close', exact: true });
+        const mobileHeader = chatPane.locator('.chat-mobile-host:not([hidden]) .chat-mobile-host__header');
+        const back = mobileHeader.getByRole('button', { name: 'Back', exact: true });
+        const close = mobileHeader.getByRole('button', { name: 'Close', exact: true });
         const revealComposer = async () => {
-          await composer.or(closeMobileFiles).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
-          if (await closeMobileFiles.isVisible()) await closeMobileFiles.click({ timeout: 10_000 });
-          await composer.waitFor({ timeout: 15_000 });
+          try {
+            await composer.or(back).or(close).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
+            if (!await composer.isVisible() && await back.isVisible()) await back.click({ timeout: 10_000 });
+            await composer.or(close).filter({ visible: true }).first().waitFor({ timeout: 10_000 });
+            if (!await composer.isVisible() && await close.isVisible()) await close.click({ timeout: 10_000 });
+            await composer.waitFor({ timeout: 15_000 });
+          } catch (error) {
+            await retainTopicNotesScreenshot(page, 'topic-chat-composer-unavailable-390');
+            throw error;
+          }
         };
         const draft = 'Fictional unsent phone Conversation draft.';
         const documentOwner = await page.evaluate(() => performance.timeOrigin);
