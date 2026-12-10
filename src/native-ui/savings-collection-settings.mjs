@@ -18,6 +18,7 @@ function optionsFor(data, today) {
 
 export function mountSavingsCollectionSettings({ node, button, field, onChange }) {
   const root = node('details');
+  root.className = 'cc-savings-collection';
   const form = node('fieldset');
   const status = node('p');
   status.setAttribute('role', 'status');
