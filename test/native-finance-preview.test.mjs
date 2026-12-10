@@ -169,7 +169,8 @@ test('Finance preview links evidence and compares independent scenarios at deskt
         readGoal: () => ({ name: 'Fictional renovation', savedCents: 10000, monthlyCents: 5000, targetCents: window.cashGoalTarget }),
         readCancellations: () => window.chartCancellations,
         draft: { start: '2026-12-01', available: '1000', monthly: '100',
-          bills: [{ name: 'Fictional invoice', cost: '250', date: '2026-12-15' }] }
+          bills: [{ name: 'Fictional invoice', cost: '250', date: '2026-12-15' },
+            { name: 'Fictional future commitment', cost: '500', date: '2031-12-02' }] }
       });
       window.refreshCashChart = cash.render;
       window.openSpendingReduction = cash.previewSpendingReduction;
@@ -182,6 +183,8 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await goalProgress.waitFor();
     assert.equal(await goalProgress.getAttribute('aria-valuetext'), '$100.00 of $30,000.00 saved');
     await page.getByText('Still $26,900.00 short after five years at the expected amounts.', { exact: true }).waitFor();
+    await page.getByText('Commitments after 2031-12-01 are outside this forecast.', { exact: true }).waitFor();
+    await page.getByText('Fictional future commitment · 2031-12-02', { exact: true }).waitFor();
     const forecast = page.getByRole('region', { name: 'Cash and savings forecast chart' });
     const date = forecast.getByRole('slider', { name: 'Inspect projection date' });
     const plot = forecast.locator('canvas');
