@@ -1,5 +1,5 @@
 import { inspectEmailIntakeResumeSelection } from './intake-accounting.mjs';
-import { sourceError } from '../sources/errors.mjs';
+import { SourceServiceError, sourceError } from '../sources/errors.mjs';
 import { normalizeNotePath } from '../sources/note-path.mjs';
 import { effectiveSourceLocator } from '../sources/reference.mjs';
 
@@ -33,12 +33,21 @@ export function createEmailIntakeResumeOwner({ metadata, sourceService, now = ()
       if (replay) return replay;
       const selected = inspectEmailIntakeResumeSelection(metadata, command.selection);
       const evidence = retainedReference(selected);
-      return sourceService.commitWithExactNoteRevision({
-        schemaVersion: 1, topicId: selected.topicId, referenceId: evidence.referenceId, path: evidence.path,
-        observedRevision: selected.retainedNoteRevision
-      }, assertEvidenceCurrent => metadata.commitEmailIntakeResume({
-        ...command, sourceReferenceId: evidence.referenceId, observedAt: now()
-      }, { assertCurrent: authority.assertCurrent, assertEvidenceCurrent }));
+      try {
+        return await sourceService.commitWithExactNoteRevision({
+          schemaVersion: 1, topicId: selected.topicId, referenceId: evidence.referenceId, path: evidence.path,
+          observedRevision: selected.retainedNoteRevision
+        }, assertEvidenceCurrent => metadata.commitEmailIntakeResume({
+          ...command, sourceReferenceId: evidence.referenceId, observedAt: now()
+        }, { assertCurrent: authority.assertCurrent, assertEvidenceCurrent }));
+      } catch (error) {
+        if (error instanceof SourceServiceError && ['source-recovery', 'not-found'].includes(error.code)) {
+          // An identical request may have committed while this one awaited the Note fence.
+          const committed = metadata.replayEmailIntakeResume(command, authority.assertCurrent);
+          if (committed) return committed;
+        }
+        throw error;
+      }
     },
     reconcile(input, authority) {
       return metadata.replayEmailIntakeResume(identity(input, authority), authority.assertCurrent)
