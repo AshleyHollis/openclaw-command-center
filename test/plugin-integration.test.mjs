@@ -207,7 +207,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             query.has('cooking') ? mountLinkedCookingTopicPage : query.has('research') ? mountLinkedResearchTopicPage : mountLinkedSupplierOutbound;
           const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
           mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? linkedTopic,
-            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section')},presented:true,signal});
+            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section'), appointment:query.get('appointment') ?? undefined},presented:true,signal});
         </script></html>`);
         return;
       }
@@ -366,6 +366,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
     await page.getByText(/Confirmed appointment in Planner/).waitFor();
     await page.getByRole('button', { name: 'Open appointment in Planner', exact: true }).press('Enter');
+    await page.getByRole('heading', { name: 'Fictional email appointment', exact: true, level: 2 }).waitFor();
+    assert.ok(new URL(page.url()).searchParams.get('appointment'));
+    const exactEmailSource = page.getByRole('link', { name: 'Open original email in Outlook', exact: true });
+    await exactEmailSource.waitFor();
+    assert.equal(await exactEmailSource.getAttribute('href'), outlookAppointment.webLink);
+    await page.getByRole('button', { name: 'Back to Planner', exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Agenda', exact: true }).click();
     await page.getByText(/appointment · Fictional email appointment/).waitFor();
     await page.getByRole('button', { name: 'Review appointment evidence for Fictional email appointment', exact: true }).press('Enter');
@@ -769,7 +775,28 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(bookingDetail.evidence[0].appointmentConfirmationId, 'fictional-visit-43');
     assert.equal(sent.length, 3);
     if (process.env.COMMAND_CENTER_APPOINTMENT_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_APPOINTMENT_SCREENSHOT });
-    await page.getByRole('button', { name: 'View in Planner' }).click();
+    await page.getByRole('button', { name: 'View in Planner' }).press('Enter');
+    const bookingHeading = page.getByRole('heading', { name: 'Example maintenance appointment', exact: true, level: 2 });
+    await bookingHeading.waitFor();
+    assert.equal(await bookingHeading.evaluate(heading => heading === document.activeElement), true);
+    const exactBookingUrl = new URL(page.url());
+    assert.equal(exactBookingUrl.searchParams.get('appointment'), visits[0].item.loopId);
+    await page.getByText('fictional-visit-43', { exact: true }).waitFor();
+    await page.reload();
+    await page.getByText('fictional-visit-43', { exact: true }).waitFor();
+    assert.equal(sent.length, 3);
+    const wrongTopicUrl = new URL(exactBookingUrl);
+    wrongTopicUrl.searchParams.set('topicId', financeTopicId);
+    await page.goto(wrongTopicUrl.href);
+    await page.getByRole('status').getByText('This confirmed appointment is unavailable in the selected Topic.').waitFor();
+    assert.equal(await bookingHeading.count(), 0);
+    const nonAppointmentUrl = new URL(exactBookingUrl);
+    nonAppointmentUrl.searchParams.set('appointment', mailboxLoop.loopId);
+    await page.goto(nonAppointmentUrl.href);
+    await page.getByRole('status').getByText('This confirmed appointment is unavailable in the selected Topic.').waitFor();
+    assert.equal(await page.getByText(outlookMessage.subject, { exact: true }).count(), 0);
+    await page.goto(exactBookingUrl.href);
+    await page.getByRole('button', { name: 'Back to Planner', exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Agenda', exact: true }).click();
     await page.getByText(/appointment · Example maintenance appointment/).waitFor();
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
