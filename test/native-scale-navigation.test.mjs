@@ -4,74 +4,38 @@ import { spawnSync } from 'node:child_process';
 import { openNativeSessionRoster, rememberNativeScaleNotePage } from './support/first-live-native-scale.mjs';
 import { nativeScaleHistorySampleOffsets, nativeScaleHistorySourceStart } from './support/first-live-native-bootstrap.mjs';
 
-// Locator orchestration only; the real-host roster-only diagnostic exercises
-// the same helper against the actual native sidebar and authenticated host.
-function navigation({ collapsed = false, inSessions = false, failure } = {}) {
+// The native roster route must stay on the authenticated Control UI origin.
+function navigation({ failure } = {}) {
   const events = [];
-  let visible = inSessions && !collapsed;
-  let menuOpen = false;
-  const expand = {
-    isVisible: async () => collapsed,
-    click: async () => { events.push('expand'); visible = inSessions; }
-  };
+  let url = 'https://gateway.fictional.test/chat';
   const roster = { waitFor: async () => events.push('roster-ready') };
-  const sidebar = {
-    locator(selector) {
-      assert.equal(selector, '.sidebar-session-toolbar');
-      return { getByRole(role, { name }) {
-        assert.equal(role, 'button');
-        assert.match('Filter & sort · Active', name);
-        return {
-          isVisible: async () => visible,
-          click: async () => {
-            assert.equal(visible, true);
-            events.push('menu');
-            if (failure) throw failure;
-            menuOpen = true;
-          }
-        };
-      } };
-    },
-    getByRole(role, options) {
-      assert.deepEqual([role, options], ['button', { name: 'Sessions', exact: true }]);
-      return { click: async () => { events.push('sessions-view'); visible = true; } };
-    }
-  };
   const page = {
+    url: () => url,
+    async goto(destination) {
+      if (failure) throw failure;
+      url = destination;
+      events.push(url);
+    },
+    async waitForURL(match) { assert.ok(match(new URL(url))); },
     locator(selector) {
-      if (selector === 'openclaw-app-sidebar') return sidebar;
       assert.equal(selector, 'openclaw-sessions-page');
       return roster;
-    },
-    getByRole(role, options) {
-      if (role === 'button') {
-        assert.deepEqual(options, { name: 'Expand sidebar', exact: true });
-        return expand;
-      }
-      assert.deepEqual([role, options], ['link', { name: 'View all sessions', exact: true }]);
-      return { click: async () => { assert.equal(menuOpen, true); events.push('sessions-link'); } };
     }
   };
   return { page, roster, events };
 }
 
-test('opens the sidebar and switches to the native Sessions toolbar before opening the roster', async () => {
-  const state = navigation({ collapsed: true });
+test('opens the native Sessions roster from the authenticated Control UI origin', async () => {
+  const state = navigation();
   assert.equal(await openNativeSessionRoster(state.page), state.roster);
-  assert.deepEqual(state.events, ['expand', 'sessions-view', 'menu', 'sessions-link', 'roster-ready']);
+  assert.deepEqual(state.events, ['https://gateway.fictional.test/sessions', 'roster-ready']);
 });
 
-test('uses the visible native toolbar when the Sessions view is already open', async () => {
-  const state = navigation({ inSessions: true });
-  await openNativeSessionRoster(state.page);
-  assert.deepEqual(state.events, ['menu', 'sessions-link', 'roster-ready']);
-});
-
-test('unavailable native menu fails without a route or permission bypass', async () => {
-  const failure = new Error('Fictional native menu unavailable');
+test('a failed native route does not report roster readiness', async () => {
+  const failure = new Error('Fictional native route unavailable');
   const state = navigation({ failure });
   await assert.rejects(openNativeSessionRoster(state.page), error => error === failure);
-  assert.deepEqual(state.events, ['sessions-view', 'menu']);
+  assert.deepEqual(state.events, []);
 });
 
 test('retains every observed scale Note page when responses race ahead of UI assertions', () => {
