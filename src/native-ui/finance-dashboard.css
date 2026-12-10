@@ -237,3 +237,7 @@
   overflow-wrap: anywhere;
 }
 .cc-finance-statement-evidence h3 { margin-block-start: 0; }
+.cc-finance-statement-evidence > button {
+  margin-block-start: .75rem;
+  min-block-size: 44px;
+}

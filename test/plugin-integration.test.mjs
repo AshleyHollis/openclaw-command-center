@@ -698,19 +698,70 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
       await page.getByRole('button', { name: 'Remove statement ' + file, exact: false }).waitFor();
     }
-    for (const [category, vendor, attachment, cents] of [
-      ['Household', 'Fictional first vendor', firstEvidence, '-$125.00'],
-      ['Transport', 'Fictional second vendor', secondEvidence, '-$75.00']
+    const originalViewport = page.viewportSize();
+    for (const [category, vendor, attachment, cents, width] of [
+      ['Household', 'Fictional first vendor', firstEvidence, '-$125.00', 1280],
+      ['Transport', 'Fictional second vendor', secondEvidence, '-$75.00', 390]
     ]) {
+      await page.setViewportSize({ width, height: 844 });
       await page.getByRole('button', { name: new RegExp(category) }).press('Enter');
-      await page.getByRole('button', { name: 'Open source for ' + vendor, exact: true }).first().press('Enter');
+      const charge = page.getByRole('button', { name: 'Open source for ' + vendor, exact: true }).first();
+      await charge.press('Enter');
       await evidencePanel.getByText(attachment.filename + ' · CSV row 1', { exact: true }).waitFor();
       await evidencePanel.getByText('2026-10-05 · ' + cents + ' · ' + vendor, { exact: true }).waitFor();
       await evidencePanel.getByText('Attachment version', { exact: true }).press('Enter');
       await evidencePanel.getByText(attachment.filename + ' · SHA-256 ' + attachment.sha256, { exact: true }).waitFor();
       const original = evidencePanel.getByRole('link', { name: 'Open Knowledge source record for CSV row 1', exact: true });
       assert.equal(new URL(await original.getAttribute('href')).searchParams.get('p.record'), 'fictional-shared-bank-record');
+      await original.press('Tab');
+      const returnButton = evidencePanel.getByRole('button', { name: 'Back to spending', exact: true });
+      assert.ok(await returnButton.evaluate(node => node.getRootNode().activeElement === node));
+      await page.keyboard.press('Enter');
+      assert.ok(await charge.evaluate(node => node.getRootNode().activeElement === node));
+      assert.equal(await evidencePanel.isVisible(), false);
     }
+    await page.setViewportSize(originalViewport);
+    await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
+    await evidencePanel.getByRole('link').waitFor();
+    const household = page.getByRole('button', { name: /Household/ });
+    await household.press('Enter');
+    await evidencePanel.getByRole('button', { name: 'Back to spending', exact: true }).press('Enter');
+    assert.ok(await household.evaluate(node => node.getRootNode().activeElement === node));
+    await page.getByRole('button', { name: /Transport/ }).press('Enter');
+    const heldEvidence = Promise.withResolvers();
+    const releaseEvidence = Promise.withResolvers();
+    const deliveredEvidence = Promise.withResolvers();
+    const pauseEvidence = async route => {
+      const request = route.request().postDataJSON();
+      if (request.params?.actionId !== 'attachment' || request.params.payload.id !== 'fictional-shared-bank-record') {
+        await route.fallback();
+        return;
+      }
+      heldEvidence.resolve();
+      await releaseEvidence.promise;
+      try { await route.fulfill({ response: await route.fetch() }); }
+      finally { deliveredEvidence.resolve(); }
+    };
+    await page.route('**/rpc', pauseEvidence);
+    try {
+      await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
+      await heldEvidence.promise;
+      const comparison = page.getByLabel('Compare spending through', { exact: true });
+      await comparison.evaluate(input => {
+        input.value = '2026-10-19';
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      assert.ok(await comparison.evaluate(node => node.getRootNode().activeElement === node));
+      releaseEvidence.resolve();
+      await deliveredEvidence.promise;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await evidencePanel.isVisible(), false);
+      assert.ok(await comparison.evaluate(node => node.getRootNode().activeElement === node));
+    } finally {
+      releaseEvidence.resolve();
+      await page.unroute('**/rpc', pauseEvidence);
+    }
+    await page.getByRole('button', { name: /Transport/ }).press('Enter');
     sameRecordFiles[1] = { ...statement(['second-edited,2026-10-05,fixture-account-b,-95.00,Fictional replacement vendor,debit,Transport,expense']),
       filename: secondEvidence.filename };
     await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');

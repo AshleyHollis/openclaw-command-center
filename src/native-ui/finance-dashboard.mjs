@@ -40,7 +40,10 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
       date.dateTime = charge.date;
       const source = element('button', `Open source for ${charge.description}`);
       source.type = 'button';
-      source.onclick = () => { if (!events.signal.aborted) openSource(charge.sourceReference); };
+      listen(source, 'click', () => openSource(charge.sourceReference, {
+        origin: source,
+        comparisonFallback: () => categoryList.querySelector('button[aria-pressed="true"]')
+      }));
       const details = element('div');
       details.append(date, element('strong', money(charge.amountCents)));
       entry.append(details, source);
