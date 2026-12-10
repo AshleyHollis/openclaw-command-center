@@ -21,13 +21,8 @@ const preparationFields = {
   watchedSha256: sha256, timeZone: string, observation: object(observationProperties)
 };
 const parameters = {
-  type: 'object', additionalProperties: false,
-  properties: { ...preparationFields, action: { enum: ['begin-capture', 'capture-status'] }, nodeId: string, captureRef: sha256 },
-  anyOf: [
-    { required: Object.keys(preparationFields), not: { required: ['action'] } },
-    { required: ['action', 'nodeId', 'watchedSha256'], properties: { action: { const: 'begin-capture' } } },
-    { required: ['action'], properties: { action: { const: 'capture-status' } } }
-  ]
+  type: 'object', additionalProperties: false, required: [],
+  properties: { ...preparationFields, action: { enum: ['begin-capture', 'capture-status'] }, nodeId: string, captureRef: sha256 }
 };
 const digest = text => createHash('sha256').update(text).digest('hex');
 const sameLabel = (actual, expected) => typeof actual === 'string' && actual.trim().toLowerCase() === expected?.toLowerCase();
@@ -97,6 +92,10 @@ export function retailerObservationToolFactory({ now = () => new Date(), capture
     async execute(toolCallId, input) {
       let result;
       try {
+        if ((input.action === 'begin-capture' && Object.keys(input).length !== 3) ||
+            (input.action === 'capture-status' && Object.keys(input).length !== 1)) {
+          throw sourceError('invalid-request', 'Supply only the inputs for the requested capture action.');
+        }
         if (input.action === 'begin-capture' || input.action === 'capture-status' || input.captureRef !== undefined ||
             capture?.isArmed(context)) {
           if (!capture) throw sourceError('capability-unavailable', 'Native retailer capture is unavailable.');
