@@ -988,7 +988,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           }
         };
         const native = await readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed,
-          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent), id => metadata.getOperation(id));
+          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent), id => metadata.getOperation(id), async receipt => {
+            const latest = await resolveParent();
+            if (latest.sessionId !== parent.sessionId || latest.sessionKey !== parent.sessionKey) {
+              throw new SourceServiceError('conflict', 'The reviewed Primary Conversation changed before recovery.');
+            }
+            metadata.recordRetailerScheduleReceipt({ ...parent, runId: approval.runId }, receipt, assertReviewed);
+          });
         if (native.status !== 'pending') return native;
         if (recovered) {
           // Reuse the same reviewed run and refresh live evidence before

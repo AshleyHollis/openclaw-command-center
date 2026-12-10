@@ -58,7 +58,8 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   function renderStage() {
     stage.hidden = !reviewed || !stageWritable || ['staged', 'enable-recovery', 'active'].includes(scheduleState);
     stage.disabled = checkingStage || reviewing;
-    stage.textContent = scheduleState === 'pending' || stageOperation ? 'Retry schedule staging' : 'Stage disabled schedule';
+    stage.textContent = scheduleState === 'stage-recovery' ? 'Recover staged schedule'
+      : scheduleState === 'pending' || stageOperation ? 'Retry schedule staging' : 'Stage disabled schedule';
     check.hidden = !savedNodeId;
     check.disabled = !Number.isSafeInteger(reviewRevision) || checkingStage || reviewing;
     enable.hidden = !reviewed || !stageWritable || !configRevision || !['staged', 'enable-recovery'].includes(scheduleState);
@@ -91,6 +92,7 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
       stageStatus.textContent = {
         staged: 'The schedule is staged in OpenClaw. Daily collection is paused.',
         pending: 'OpenClaw has yet to return the staged job. Check its status before retrying.',
+        'stage-recovery': 'OpenClaw has the exact disabled schedule. Recover its staging receipt before enabling collection.',
         unprepared: 'No schedule has been staged.',
         active: 'Daily collection is enabled in OpenClaw.',
         'enable-recovery': 'OpenClaw enabled the job. Verify activation to confirm the original request.'

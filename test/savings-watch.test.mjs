@@ -221,6 +221,11 @@ test('retailer activation approval survives restart and stays bound to the revie
     } }, read, (identity, receipt) => store.recordRetailerScheduleReceipt(identity, receipt, assertCurrent));
     const job = retailerScheduleDeclaration(won);
     assert.equal(job.enabled, false);
+    assert.equal(job.id, won.runId);
+    assert.equal(job.declarationKey, undefined);
+    const legacyJob = retailerScheduleDeclaration({ ...won, workflowVersion: 2 });
+    assert.equal(legacyJob.id, undefined);
+    assert.equal(legacyJob.declarationKey, 'command-center:retailer:' + won.runId);
     assert.deepEqual(job.schedule, { kind: 'cron', expr: '15 8 * * *', tz: 'Australia/Brisbane', staggerMs: 0 });
     const plan = { params: { action: 'plan', names: [job.name] } };
     const add = { params: { action: 'add', position: 1, job } };
@@ -245,14 +250,15 @@ test('retailer activation approval survives restart and stays bound to the revie
     assert.equal(dispatches[0].params.idempotencyKey, won.runId);
     await assert.rejects(submitRetailerSchedule(won, fence, async () => ({ ok: true, payload: { runId: 'unrelated' } })), { code: 'unknown' });
 
-    const receipt = { ...job, id: 'fictional-retailer-job', configRevision: 'fictional-schedule-revision',
-      owner: { sessionKey: parent.sessionKey } };
+    const createdAtMs = Date.parse(won.preparedAt);
+    const receipt = { ...job, configRevision: 'fictional-schedule-revision',
+      owner: { sessionKey: parent.sessionKey }, createdAtMs, updatedAtMs: createdAtMs };
     const exactReceipt = () => store.getRetailerScheduleReceipt(won, assertCurrent);
     let listed = [];
     let actual = receipt;
     const gateway = { async request(method, params) {
       if (method === 'cron.list') {
-        assert.deepEqual(params, { includeDisabled: true, query: job.name });
+        assert.deepEqual(params, { includeDisabled: true, query: job.id });
         return { jobs: listed, hasMore: false };
       }
       assert.equal(method, 'cron.get');
@@ -263,12 +269,26 @@ test('retailer activation approval survives restart and stays bound to the revie
     const status = () => readStagedRetailerSchedule(won, gateway, fence, exactReceipt, operation);
     assert.deepEqual(await status(), { status: 'pending' });
     listed = [receipt];
-    await assert.rejects(status(), { code: 'unknown' });
+    assert.deepEqual(await status(), { status: 'stage-recovery' });
+    assert.equal(exactReceipt(), null);
+    const recover = () => readStagedRetailerSchedule(won, gateway, fence, exactReceipt, operation,
+      result => store.recordRetailerScheduleReceipt(admitted, result, fence));
+    actual = { ...receipt, updatedAtMs: createdAtMs + 1 };
+    await assert.rejects(recover(), { code: 'unknown' });
+    actual = { ...receipt, createdAtMs: createdAtMs - 1, updatedAtMs: createdAtMs - 1 };
+    await assert.rejects(recover(), { code: 'unknown' });
+    actual = { ...receipt, owner: { sessionKey: 'agent:main:unrelated' } };
+    await assert.rejects(recover(), { code: 'conflict' });
+    actual = { ...receipt, enabled: true };
+    await assert.rejects(recover(), { code: 'unknown' });
+    actual = receipt;
     const result = details => ({ ...add, toolName: 'automations', toolCallId: 'fictional-add', runId: won.runId, result: { details } });
     afterTool(result({ created: false, job: receipt }), admitted);
     afterTool(result({ created: true, job: { ...receipt, owner: { sessionKey: 'agent:main:unrelated' } } }), admitted);
     assert.equal(exactReceipt(), null);
-    afterTool(result({ created: true, job: receipt }), admitted);
+    store.close();
+    store = open();
+    assert.deepEqual(await recover(), { status: 'staged', configRevision: receipt.configRevision });
     afterTool(result({ created: true, job: receipt }), admitted);
     store.close();
     store = open();
@@ -278,6 +298,9 @@ test('retailer activation approval survives restart and stays bound to the revie
     assert.equal(store.getRetailerScheduleBinding('fictional-unrelated-job', assertCurrent), null);
     assert.equal(store.isRetailerScheduleJob('fictional-unrelated-job'), false);
     assert.deepEqual(await status(), { status: 'staged', configRevision: receipt.configRevision });
+    listed = [];
+    await assert.rejects(status(), { code: 'conflict' });
+    listed = [receipt];
     actual = { ...receipt, configRevision: 'fictional-changed-revision' };
     await assert.rejects(status(), { code: 'conflict' });
     actual = { ...receipt, enabled: true };

@@ -128,7 +128,7 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       const current = inspectRequest(db);
       if (current.replay) return current.replay;
       const now = new Date().toISOString();
-      const value = { ...reviewed, runId: logicalOperationId, collection: current.collection, preparedAt: now, workflowVersion: 2 };
+      const value = { ...reviewed, runId: logicalOperationId, collection: current.collection, preparedAt: now, workflowVersion: 3 };
       insert(db, { id: logicalOperationId, kind: retailerActivationIntent, intent: ticket, result: JSON.stringify(value), revision: expectedRevision, now });
       insert(db, { id: slot, kind: retailerActivationIntent, intent: ticket, result: logicalOperationId, revision: expectedRevision, now });
       assertCurrent();
