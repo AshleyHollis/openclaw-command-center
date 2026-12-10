@@ -290,6 +290,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   // Resolve the complete Topic-owned identity set independently of UI labels.
   // The label below only selects the issued fictional corpus in the native UI.
   const expectedSessions = new Map();
+  if (measure) onProgress(`observations-before-session-paging:${JSON.stringify(observations)}`);
   onProgress('conversation-identities');
   for (const row of catalog.conversations) {
     assert.equal(row.status, 'open');
