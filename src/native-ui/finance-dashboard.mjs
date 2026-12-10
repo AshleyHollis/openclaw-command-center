@@ -3,7 +3,7 @@ export const formatFinanceMoney = cents => dollars.format(cents / 100);
 const money = formatFinanceMoney;
 
 /** Mount a Finance view from an already authorized report. Scenario controls are local. */
-export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange, openProjection }) {
+export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange, openProjection, openSubscriptionImpact }) {
   const document = container.ownerDocument;
   const events = new AbortController();
   const listen = (node, type, callback) => node.addEventListener(type, callback, { signal: events.signal });
@@ -50,6 +50,46 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   }
   const differenceFor = row => row.currentCents - row.baselineCents;
   const signed = difference => `${difference > 0 ? '+' : ''}${money(difference)}`;
+  function payeeBreakdown(charges) {
+    const periods = report.spending.periods.map(({ from, through }) => ({
+      from, through, count: 0, cents: 0, refunds: 0
+    }));
+    for (const charge of charges) {
+      const period = periods.find(({ from, through }) => charge.date >= from && charge.date <= through);
+      if (!period) continue;
+      if (charge.amountCents < 0) period.refunds -= charge.amountCents;
+      else if (charge.amountCents > 0) {
+        period.count += 1;
+        period.cents += charge.amountCents;
+      }
+    }
+    const table = element('table');
+    table.className = 'cc-finance-payee-periods';
+    table.append(element('caption', 'Charges and refunds in the compared periods'));
+    const head = table.createTHead().insertRow();
+    for (const label of ['Month', 'Charges', 'Avg. charge', 'Refunds']) {
+      const column = element('th', label);
+      column.scope = 'col';
+      head.append(column);
+    }
+    const body = table.createTBody();
+    for (const period of periods) {
+      const row = body.insertRow();
+      const month = element('th', period.from.slice(0, 7));
+      month.scope = 'row';
+      row.append(month, element('td', String(period.count)),
+        element('td', period.count ? money(Math.round(period.cents / period.count)) : '—'),
+        element('td', money(period.refunds)));
+    }
+    const [current, ...previous] = periods;
+    if (current.count && previous.every(period => period.count === 0)) {
+      return [element('p', 'Charges appear only in the current comparison period.'), table];
+    }
+    if (periods.every(period => period.count === 1)) {
+      return [element('p', 'One charge appears in each comparison period.'), table];
+    }
+    return [table];
+  }
   function showCategory(category) {
     for (const [id, button] of categoryButtons) button.setAttribute('aria-pressed', String(id === category.id));
     const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month · ${money(category.baselineCents)} three-month average`);
@@ -62,7 +102,8 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
         detail.append(element('summary', `${payee.name} · ${signed(differenceFor(payee))}`));
         listen(detail, 'toggle', () => {
           if (detail.open && detail.children.length === 1) {
-            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} three-month average`), chargeList(payee.charges));
+            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} three-month average`),
+              ...payeeBreakdown(payee.charges), chargeList(payee.charges));
           }
         });
         sourceList.append(detail);
@@ -107,16 +148,21 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   const showProjection = element('button', 'Show cash projection');
   showProjection.type = 'button';
   if (openProjection) listen(showProjection, 'click', openProjection);
+  const showImpact = element('button', 'Compare all subscription impacts');
+  showImpact.type = 'button';
+  if (openSubscriptionImpact) listen(showImpact, 'click', openSubscriptionImpact);
   const opportunities = element('fieldset');
   opportunities.append(element('legend', 'Preview cancellations'));
   const controls = [];
   function updateScenario() {
-    const selected = controls.filter(({ input }) => input.checked && !input.disabled).map(({ date, opportunity }) => ({
+    const candidates = controls.map(({ date, opportunity }) => ({
       id: opportunity.id, name: opportunity.name, date: date.value > (opportunity.lastSeen ?? '') ? date.value : '',
       cents: opportunity.cents, annual: opportunity.annual,
+      ...(opportunity.blocked ? { blocked: opportunity.blocked } : {}),
       ...(opportunity.monthEnd && date.value === opportunity.nextAvoidableOn ? { monthEnd: true } : {})
     }));
-    onCancellationChange(selected);
+    const selected = candidates.filter((_, index) => controls[index].input.checked && !controls[index].input.disabled);
+    onCancellationChange(selected, candidates);
     const yearly = selected.reduce((sum, item) => sum + item.cents * (item.annual ? 1 : 12), 0);
     scenario.textContent = selected.length ? `${money(yearly)} estimated per year.` : '';
     showProjection.hidden = !selected.length;
@@ -168,6 +214,7 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
     ? 'Saved reviews cover the matching charges.'
     : 'No recurring charges match the selected statement coverage and classifications.'));
   forecast.append(forecastHeading, goal);
+  if (openSubscriptionImpact && controls.length) forecast.append(showImpact);
   forecast.append(opportunities, scenario);
   if (openProjection) forecast.append(showProjection);
   updateScenario();

@@ -20,6 +20,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let recordId = context.props.notificationRecord;
   let attentionRecordId = context.props.attentionRecord;
   let topicFilter = context.props.topicId;
+  let appointmentLoopId = context.props.appointment;
   let generation = 0;
   let selected;
   // The host retires context.signal on view/connection replacement. This map
@@ -1316,10 +1317,49 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
   }
 
+  async function renderAppointment(pending) {
+    const loopId = appointmentLoopId;
+    const topicId = topicFilter;
+    const section = element('section');
+    section.className = 'cc-module';
+    const heading = element('h2', 'Confirmed appointment');
+    heading.tabIndex = -1;
+    const back = element('button', 'Back to Planner'); back.type = 'button';
+    back.addEventListener('click', () => {
+      if (current(pending)) host.navigation.openPage({ id: 'planner', ...(nonBlank(topicId) ? { params: { topicId } } : {}) });
+    }, { signal });
+    section.append(heading, back);
+    content.append(section);
+    const unavailable = 'This confirmed appointment is unavailable in the selected Topic.';
+    let detail;
+    if (nonBlank(topicId) && nonBlank(loopId) && loopId.length <= 300) {
+      try { detail = unwrap(await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId })); }
+      catch { /* The current booking could not be verified. */ }
+    }
+    if (!current(pending)) return;
+    const loop = detail?.loop;
+    if (loop?.loopId !== loopId || loop?.topicId !== topicId || loop?.state !== 'confirmed' || loop.expectedEvent !== 'Confirmed appointment') {
+      section.append(element('p', unavailable));
+      heading.focus();
+      report(unavailable);
+      return;
+    }
+    heading.textContent = loop.title;
+    section.insertBefore(element('p', `Confirmed appointment · ${formatDue(loop)}`), back);
+    const evidence = element('details');
+    renderEvidence(evidence, { loop, evidence: detail.evidence });
+    evidence.open = true;
+    section.insertBefore(evidence, back);
+    heading.focus();
+    report('Confirmed appointment ready.');
+  }
+
   async function load(message = '', removedLoopId, capture = true) {
     if (capture && content.childElementCount) captureTransientUiState();
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
+    const focusedAppointment = pageMode === 'planner' && appointmentLoopId !== undefined;
     intake.hidden = Boolean(recordId || attentionRecordId) || pageMode === 'planner';
+    refresh.textContent = focusedAppointment ? 'Refresh appointment' : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
     if (signal.aborted || !presented) return;
     if (!readable()) {
       clearDrafts();
@@ -1329,6 +1369,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     setBusy(true); report('Loading Attention…');
     try {
+      if (focusedAppointment) {
+        await renderAppointment(pending);
+        return;
+      }
       const response = await host.request('command-center.v1.dashboard.get', { schemaVersion: 1, activityOffset: 0, activityLimit: 20 });
       if (!current(pending)) return;
       const dashboard = unwrap(response);
@@ -1479,7 +1523,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   void load();
   if (signal.aborted) cleanup();
   return {
-    update(next) { if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord && topicFilter === next.props.topicId && presented === next.presented) return; recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord; topicFilter = next.props.topicId; presented = next.presented; void load(); },
+    update(next) {
+      if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
+          topicFilter === next.props.topicId && appointmentLoopId === next.props.appointment && presented === next.presented) return;
+      recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
+      topicFilter = next.props.topicId; appointmentLoopId = next.props.appointment; presented = next.presented;
+      void load();
+    },
     focus() { refresh.focus(); },
     dispose() { lifetime.abort(); cleanup(); }
   };

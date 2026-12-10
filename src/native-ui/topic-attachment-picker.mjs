@@ -2,7 +2,7 @@ import { createTopicKnowledgeReader, parseKnowledgeSelection, readVerifiedKnowle
 
 /** Select one versioned attachment in the current Knowledge store. */
 export function mountTopicAttachmentPicker(doc, {
-  host, signal, kind, recordLabel = 'Knowledge record ID or link', maxBytes, clearOnSelectionChange = false, onLoad, onClear
+  host, signal, kind, recordLabel = 'Knowledge record ID or link', maxBytes, clearOnSelectionChange = false, initialSelection, onLoad, onClear
 }) {
   const reader = createTopicKnowledgeReader(host, signal);
   const pageUrl = doc.defaultView.location.href;
@@ -35,6 +35,16 @@ export function mountTopicAttachmentPicker(doc, {
     read.disabled = true;
   }
 
+  function showFiles(candidates) {
+    files = candidates;
+    attachments.replaceChildren(...files.map((file, index) => {
+      const option = doc.createElement('option');
+      option.textContent = file.name;
+      option.value = String(index);
+      return option;
+    }));
+  }
+
   function ensureScope(before, after) {
     if (sameKnowledgeScope(before, after)) return;
     resetFiles();
@@ -57,6 +67,18 @@ export function mountTopicAttachmentPicker(doc, {
     }
   }
 
+  async function load(locator, current, restored = false) {
+    const before = await reader.scope();
+    if (!current()) return;
+    ensureScope(scope, before);
+    const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes });
+    const after = await reader.scope();
+    if (!current()) return;
+    ensureScope(before, after);
+    onLoad({ text, locator, scope: after, restored });
+    status.textContent = `Loaded ${locator.name}.`;
+  }
+
   const find = button(`Find ${kind} attachments`, () => {
     if (clearOnSelectionChange) onClear();
     resetFiles();
@@ -69,28 +91,13 @@ export function mountTopicAttachmentPicker(doc, {
       requireSelectionScope(selection, actual);
       const candidates = await reader.attachments(selection.id, '.json');
       if (!current()) return;
-      files = candidates;
-      attachments.replaceChildren(...files.map((file, index) => {
-        const option = doc.createElement('option');
-        option.textContent = file.name;
-        option.value = String(index);
-        return option;
-      }));
+      showFiles(candidates);
       status.textContent = files.length ? `Select a verified ${kind} attachment.` : 'This record has no verified JSON attachment.';
     });
   });
-  const read = button(`Load ${kind} options`, () => void run(async current => {
+  const read = button(`Load ${kind} options`, () => void run(current => {
     if (clearOnSelectionChange) onClear();
-    const locator = files[Number(attachments.value)];
-    const before = await reader.scope();
-    if (!current()) return;
-    ensureScope(scope, before);
-    const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes });
-    const after = await reader.scope();
-    if (!current()) return;
-    ensureScope(before, after);
-    onLoad({ text, locator, scope: after });
-    status.textContent = `Loaded ${locator.name}.`;
+    return load(files[Number(attachments.value)], current);
   }));
   read.disabled = true;
   function selectionChanged() {
@@ -108,5 +115,22 @@ export function mountTopicAttachmentPicker(doc, {
   });
   signal.addEventListener('abort', unsubscribe, { once: true });
   root.append(field(recordLabel, record), find, field(`Verified ${kind} attachment`, attachments), read, status);
+  if (initialSelection) {
+    const { id, path, sha256 } = initialSelection.locator;
+    record.value = id;
+    void run(async current => {
+      const before = await reader.scope();
+      if (!current()) return;
+      ensureScope(initialSelection.scope, before);
+      const candidates = await reader.attachments(id, '.json');
+      if (!current()) return;
+      const index = candidates.findIndex(file => file.path === path && file.sha256 === sha256);
+      if (index < 0) throw new Error('The research attachment changed. Find and review the current options.');
+      scope = before;
+      showFiles(candidates);
+      attachments.selectedIndex = index;
+      await load(candidates[index], current, true);
+    });
+  }
   return root;
 }

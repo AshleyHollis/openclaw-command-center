@@ -55,6 +55,21 @@
 .cc-finance-charges li { margin-block: .55rem; }
 .cc-finance-charges li div { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
 .cc-finance-charges button { padding-inline: .55rem; text-align: start; }
+.cc-finance-payee-periods {
+  inline-size: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.cc-finance-payee-periods caption { text-align: start; }
+.cc-finance-payee-periods th,
+.cc-finance-payee-periods td {
+  padding: .3rem .2rem;
+  border-block-end: 1px solid GrayText;
+  text-align: end;
+}
+.cc-finance-payee-periods th:first-child { text-align: start; }
 .cc-finance fieldset { min-inline-size: 0; }
 .cc-finance fieldset label {
   display: flex;
@@ -86,6 +101,19 @@
 .cc-finance-topic input, .cc-finance-topic select { max-inline-size: 100%; }
 .cc-finance-topic input[type="text"] { inline-size: min(20rem, 100%); }
 .cc-finance-topic :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+
+@media (max-width: 36rem) {
+  .cc-finance-topic > label {
+    display: grid;
+    margin-inline-end: 0;
+  }
+
+  .cc-finance-topic > label > :is(input, select) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+  }
+}
 
 .cc-finance-statement-search {
   display: flex;
@@ -126,8 +154,44 @@
 .cc-subscription-review [hidden] { display: none; }
 .cc-finance-cash [role="status"] { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 .cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
+.cc-finance-cash-chart {
+  margin-block: 1rem;
+  max-inline-size: 48rem;
+}
+.cc-finance-cash-chart h3 { margin-block: 0 .5rem; }
+.cc-finance-chart-controls { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.cc-finance-chart-controls label { min-inline-size: 0; max-inline-size: 100%; }
+.cc-finance-chart-controls select { min-block-size: 2.75rem; max-inline-size: 100%; }
+.cc-finance-chart-scenario-legend { margin-block: .25rem; }
+.cc-finance-chart-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+.cc-finance-chart-legend span::before {
+  content: '';
+  display: inline-block;
+  inline-size: 1rem;
+  block-size: .24rem;
+  margin-inline-end: .35rem;
+  vertical-align: middle;
+  background: #387cbd;
+}
+.cc-finance-chart-legend span + span::before { background: #9652a6; }
+.cc-finance-chart-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem; margin-block: .5rem; }
+.cc-finance-chart-scale { display: grid; align-content: space-between; text-align: end; font-size: .85em; }
+.cc-finance-chart-plot canvas { inline-size: 100%; block-size: clamp(7rem, 22vw, 12rem); }
+.cc-finance-cash .cc-finance-cash-chart label { display: grid; margin-inline: 0; }
+.cc-finance-cash .cc-finance-cash-chart [hidden] { display: none; }
+.cc-finance-cash-chart output { display: block; margin-block-end: .6rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
 .cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }
+.cc-finance-subscription-impact { margin-block: .75rem; }
+.cc-finance-subscription-impact summary { cursor: pointer; }
+.cc-finance-subscription-impact table { table-layout: fixed; overflow-wrap: anywhere; }
+.cc-finance-subscription-impact caption { font-weight: 600; text-align: start; }
+@media (max-width: 36rem) {
+  .cc-finance-subscription-impact :is(th, td) { box-sizing: border-box; padding-inline: .2rem; }
+  .cc-finance-subscription-impact thead th:nth-child(1) { inline-size: 30%; }
+  .cc-finance-subscription-impact thead th:nth-child(2) { inline-size: 23%; }
+  .cc-finance-subscription-impact thead th:nth-child(3) { inline-size: 19%; }
+}
 
 .cc-savings-comparison { margin-block-start: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
 .cc-savings-comparison label { display: inline-grid; gap: .25rem; grid-template-columns: minmax(0, 1fr); max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }

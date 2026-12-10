@@ -21,6 +21,10 @@ test('combines quantities across meals, uses pantry once, and prices whole avail
   assert.equal(two.knownCents, 520);
   assert.equal(two.complete, true);
   assert.equal(two.items[0].offer.source, source);
+  assert.equal(two.items[0].remaining, 0);
+  const plenty = planGroceries({ meals: recipes, pantry: [{ ...pantry[0], quantity: 1_000_000 }], prices, shopOn: '2026-10-20' });
+  assert.equal(plenty.items[0].missing, 0);
+  assert.equal(plenty.items[0].remaining, 200_000);
 });
 
 test('keeps unknown or conflicting stock and stale or unavailable price checks out of the known subtotal', () => {
@@ -32,6 +36,7 @@ test('keeps unknown or conflicting stock and stale or unavailable price checks o
   const result = planGroceries({ meals: recipes, pantry, prices, shopOn: '2026-10-20' });
   assert.equal(result.complete, false);
   assert.equal(result.knownCents, 0);
+  assert.deepEqual(result.items.map(item => item.remaining), [0, null, 0, null]);
   assert.deepEqual(result.items.map(({ stock, priceStatus }) => [stock, priceStatus]), [
     ['known', 'stale'], ['conflict', 'unknown'], ['known', 'unavailable'], ['unknown', 'unknown']
   ]);

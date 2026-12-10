@@ -164,10 +164,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
-    { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) }
+    { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) },
+    { name: 'Fictional herb toast', ingredients: [{ ingredient: 'Herbs', unit: 'g', quantity: 30 }] }
   ], pantry: [
     ...['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 0 })),
-    { ingredient: 'Beans', unit: 'g', quantity: 250 }
+    { ingredient: 'Beans', unit: 'g', quantity: 250 },
+    { ingredient: 'Herbs', unit: 'g', quantity: 40 }
   ], prices: [
     { ingredient: 'Rice', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 285, available: true },
     { ingredient: 'Lentils', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 200, available: false },
@@ -176,7 +178,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   statements.set('fictional-kitchen-record', { bytes: kitchenBytes, sha256: createHash('sha256').update(kitchenBytes).digest('hex'),
     filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
-    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
+    'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
+    'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
@@ -207,7 +210,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             query.has('cooking') ? mountLinkedCookingTopicPage : query.has('research') ? mountLinkedResearchTopicPage : mountLinkedSupplierOutbound;
           const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
           mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? linkedTopic,
-            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section')},presented:true,signal});
+            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section'), appointment:query.get('appointment') ?? undefined},presented:true,signal});
         </script></html>`);
         return;
       }
@@ -366,6 +369,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
     await page.getByText(/Confirmed appointment in Planner/).waitFor();
     await page.getByRole('button', { name: 'Open appointment in Planner', exact: true }).press('Enter');
+    await page.getByRole('heading', { name: 'Fictional email appointment', exact: true, level: 2 }).waitFor();
+    assert.ok(new URL(page.url()).searchParams.get('appointment'));
+    const exactEmailSource = page.getByRole('link', { name: 'Open original email in Outlook', exact: true });
+    await exactEmailSource.waitFor();
+    assert.equal(await exactEmailSource.getAttribute('href'), outlookAppointment.webLink);
+    await page.getByRole('button', { name: 'Back to Planner', exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Agenda', exact: true }).click();
     await page.getByText(/appointment · Fictional email appointment/).waitFor();
     await page.getByRole('button', { name: 'Review appointment evidence for Fictional email appointment', exact: true }).press('Enter');
@@ -522,6 +531,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await statementResult.press('Enter');
     await addStatement(null, '2026-07-01', '2026-10-20');
     await page.getByRole('checkbox', { name: /Example Music/ }).waitFor();
+    await page.getByRole('button', { name: 'Compare all subscription impacts', exact: true }).press('Enter');
+    await page.locator('.cc-finance-subscription-impact').getByText('Enter your savings goal and Cash Plan assumptions to compare funding dates.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('checkbox', { name: /Example Music/ }).isChecked(), false);
     await page.getByText('Saved subscription reviews', { exact: true }).press('Enter');
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });
     await page.getByLabel('Review decision').selectOption('keep');
@@ -531,6 +543,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Subscription review saved.', { exact: true }).waitFor();
     assert.deepEqual(reviewSaves[0], reviewSaves[1]);
     assert.equal(await page.getByRole('checkbox', { name: /Example Music/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Compare all subscription impacts', exact: true }).count(), 0);
     await page.getByLabel('Review decision').selectOption('act');
     await page.getByRole('button', { name: 'Save review', exact: true }).click();
     await page.getByText('Saved decision · Plan to cancel.', { exact: true }).waitFor();
@@ -699,6 +712,24 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Load selected attachment' }).click();
     await page.getByText('Loaded fictional-kitchen.json.', { exact: true }).waitFor();
     await page.getByLabel('Shopping date', { exact: true }).fill(localDay(0));
+    const recipeAvailability = page.getByLabel('Recipe availability', { exact: true });
+    await recipeAvailability.selectOption('ready');
+    const herbToast = page.getByRole('button', { name: 'Add to meal plan (Fictional herb toast)', exact: true });
+    await herbToast.press('Enter');
+    await page.getByText('No recipes match this availability.', { exact: true }).waitFor();
+    const firstMeal = page.getByLabel('Meal 1', { exact: true });
+    assert.equal(await firstMeal.evaluate(input => input === document.activeElement), true);
+    assert.equal(await firstMeal.locator('option:checked').textContent(), 'Fictional herb toast');
+    await recipeAvailability.selectOption('groceries');
+    const herbRow = page.locator('.cc-cooking-recipes > li').filter({ has: herbToast });
+    await herbRow.getByText('Needs groceries', { exact: false }).waitFor();
+    await herbToast.press('Enter');
+    await page.getByText('Need 20 g', { exact: false }).waitFor();
+    await page.getByRole('button', { name: 'Remove meal 2', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Remove meal 1', exact: true }).press('Enter');
+    await recipeAvailability.selectOption('ready');
+    await herbToast.waitFor();
+    await recipeAvailability.selectOption('');
     await page.getByRole('button', { name: 'Add meal' }).press('Enter');
     await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
       throw new Error(`Expected priced meal. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
@@ -769,7 +800,28 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(bookingDetail.evidence[0].appointmentConfirmationId, 'fictional-visit-43');
     assert.equal(sent.length, 3);
     if (process.env.COMMAND_CENTER_APPOINTMENT_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_APPOINTMENT_SCREENSHOT });
-    await page.getByRole('button', { name: 'View in Planner' }).click();
+    await page.getByRole('button', { name: 'View in Planner' }).press('Enter');
+    const bookingHeading = page.getByRole('heading', { name: 'Example maintenance appointment', exact: true, level: 2 });
+    await bookingHeading.waitFor();
+    assert.equal(await bookingHeading.evaluate(heading => heading === document.activeElement), true);
+    const exactBookingUrl = new URL(page.url());
+    assert.equal(exactBookingUrl.searchParams.get('appointment'), visits[0].item.loopId);
+    await page.getByText('fictional-visit-43', { exact: true }).waitFor();
+    await page.reload();
+    await page.getByText('fictional-visit-43', { exact: true }).waitFor();
+    assert.equal(sent.length, 3);
+    const wrongTopicUrl = new URL(exactBookingUrl);
+    wrongTopicUrl.searchParams.set('topicId', financeTopicId);
+    await page.goto(wrongTopicUrl.href);
+    await page.getByRole('status').getByText('This confirmed appointment is unavailable in the selected Topic.').waitFor();
+    assert.equal(await bookingHeading.count(), 0);
+    const nonAppointmentUrl = new URL(exactBookingUrl);
+    nonAppointmentUrl.searchParams.set('appointment', mailboxLoop.loopId);
+    await page.goto(nonAppointmentUrl.href);
+    await page.getByRole('status').getByText('This confirmed appointment is unavailable in the selected Topic.').waitFor();
+    assert.equal(await page.getByText(outlookMessage.subject, { exact: true }).count(), 0);
+    await page.goto(exactBookingUrl.href);
+    await page.getByRole('button', { name: 'Back to Planner', exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Agenda', exact: true }).click();
     await page.getByText(/appointment · Example maintenance appointment/).waitFor();
     await page.goto(`http://127.0.0.1:${server.address().port}/`);

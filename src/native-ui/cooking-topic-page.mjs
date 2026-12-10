@@ -56,6 +56,14 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   const sources = node('ul');
   const mealList = node('div');
   const choices = node('ul');
+  choices.className = 'cc-cooking-recipes';
+  const readiness = node('select');
+  const readinessLabels = { ready: 'Ready to cook', groceries: 'Needs groceries', check: 'Check pantry quantities' };
+  readiness.append(option('', 'All recipes'), ...Object.entries(readinessLabels).map(([value, label]) => option(value, label)));
+  const readinessPicker = field('Recipe availability', readiness);
+  const pantryContext = node('p', 'Recipe availability uses the pantry stock left after the meals in this plan.');
+  const noRecipes = node('p');
+  noRecipes.setAttribute('role', 'status');
   const summary = node('p');
   summary.setAttribute('role', 'status');
   const status = node('p');
@@ -75,20 +83,34 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     const pantry = getEntries('pantry');
     const prices = getEntries('prices');
     const selectedMeals = meals.map(id => recipes.find(recipe => recipe.id === id)).filter(Boolean);
-    choices.replaceChildren(...recipes.map(recipe => {
-      const result = planGroceries({ meals: [recipe], pantry, prices: [], shopOn: shop.value });
-      const stock = result.items.some(item => item.missing === null) ? 'Check pantry quantities' : result.items.some(item => item.missing > 0) ? 'Needs groceries' : 'Ready to cook';
+    const list = planGroceries({ meals: selectedMeals, pantry, prices, shopOn: shop.value });
+    const stockLeft = new Map(list.items.map(item => [item.key, item.remaining]));
+    const remainingPantry = pantry.map(item => stockLeft.has(item.key) ? { ...item, quantity: stockLeft.get(item.key) } : item);
+    const visible = [];
+    for (const recipe of recipes) {
+      const result = planGroceries({ meals: [recipe], pantry: remainingPantry, prices: [], shopOn: shop.value });
+      const availability = result.items.some(item => item.missing === null) ? 'check'
+        : result.items.some(item => item.missing > 0) ? 'groceries' : 'ready';
+      if (readiness.value && readiness.value !== availability) continue;
       const item = node('li');
-      item.append(sourceLink(recipe.source, recipe.name), ` · ${stock}`);
-      return item;
-    }));
+      const label = node('span');
+      label.append(sourceLink(recipe.source, recipe.name), ` · ${readinessLabels[availability]}`);
+      const add = button('Add to meal plan', () => appendMeal(recipe.id));
+      add.setAttribute('aria-label', `Add to meal plan (${recipe.name})`);
+      item.append(label, add);
+      visible.push(item);
+    }
+    readinessPicker.hidden = recipes.length === 0;
+    pantryContext.hidden = selectedMeals.length === 0;
+    noRecipes.textContent = recipes.length && !visible.length ? 'No recipes match this availability.' : '';
+    noRecipes.hidden = !noRecipes.textContent;
+    choices.replaceChildren(...visible);
     if (!selectedMeals.length) {
       summary.textContent = recipes.length ? 'Add a meal to plan your shop.' : 'Load a recipe attachment to start planning.';
       report.replaceChildren();
       shopping?.update();
       return;
     }
-    const list = planGroceries({ meals: selectedMeals, pantry, prices, shopOn: shop.value });
     shopping?.update(shop.value, list);
     const pending = list.items.filter(item => item.missing !== 0 && !item.offer).length;
     summary.textContent = list.complete ? `Estimated shop total ${money.format(list.knownCents / 100)}`
@@ -215,14 +237,16 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     status.textContent = `Loaded ${locator.name}.`;
   }));
   load.disabled = true;
-  const addMeal = button('Add meal', () => {
-    meals.push(getEntries('recipes')[0].id);
+  function appendMeal(id) {
+    meals.push(id);
     renderMeals();
-    [...mealList.querySelectorAll('select')].at(-1)?.focus();
-  });
+    mealList.lastElementChild?.querySelector('select')?.focus();
+  }
+  const addMeal = button('Add meal', () => appendMeal(getEntries('recipes')[0].id));
   listen(record, 'input', clearCandidates);
   listen(files, 'change', () => { requestVersion += 1; });
   listen(shop, 'change', renderGroceries);
+  listen(readiness, 'change', renderGroceries);
   const unsubscribe = host.subscribe(() => {
     if (host.connection.connected && host.connection.canRead) return;
     clearCandidates();
@@ -236,7 +260,8 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   styles.rel = 'stylesheet';
   styles.href = new URL('./cooking.css', import.meta.url).href;
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Cooking and Pantry · ${topicName}`), node('h2', 'Kitchen sources'),
-    field('Knowledge record ID or link', record), find, field('Verified kitchen attachment', files), load, status, sources, node('h2', 'Recipes and pantry'), choices,
+    field('Knowledge record ID or link', record), find, field('Verified kitchen attachment', files), load, status, sources,
+    node('h2', 'Recipes and pantry'), readinessPicker, pantryContext, choices, noRecipes,
     node('h2', 'Meal plan'), mealList, addMeal, node('h2', 'Grocery list'), field('Shopping date', shop), summary, report);
   if (shopping) page.append(shopping.area);
   container.replaceChildren(page);

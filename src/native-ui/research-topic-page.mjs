@@ -18,6 +18,7 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
   const signal = AbortSignal.any([lifetime.signal, context.signal]);
   const { host } = context;
   const reader = createTopicKnowledgeReader(host, signal);
+  const returning = purchases?.takeResearch(context.props.topicId);
   let selected;
   const comparing = new Set();
   const node = (tag, text) => {
@@ -187,7 +188,7 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
     }
   }
 
-  function renderComparison() {
+  function renderComparison(focusOptionId) {
     comparison.replaceChildren();
     for (const option of selected?.data.options ?? []) {
       if (!comparing.has(option.id)) continue;
@@ -195,7 +196,8 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
       card.setAttribute('aria-label', option.name);
       const quote = option.quote;
       const quoteStatus = researchQuoteStatus(quote, date.value);
-      card.append(node('h3', option.name), node('p', compatibilityLabel[option.compatibility]), node('p', option.finding),
+      const heading = node('h3', option.name);
+      card.append(heading, node('p', compatibilityLabel[option.compatibility]), node('p', option.finding),
         source(option.evidence ?? selected.locator.id, 'Open option evidence'));
       if (quote) {
         card.append(node('p', `${money(quote.cents)} · ${quoteStatus} · Quote ${quote.version}`),
@@ -203,9 +205,10 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
           node('p', quote.deliveryOn ? `Quoted delivery ${quote.deliveryOn}` : 'Delivery date unverified'),
           source(quote.evidence ?? selected.locator.id, 'Open quote evidence'));
       } else card.append(node('p', quoteStatus));
-      if (quote && (quoteStatus === 'Current quote' || quoteStatus === 'Expiry unverified') && option.compatibility !== 'incompatible') {
+      if (purchases && quote && (quoteStatus === 'Current quote' || quoteStatus === 'Expiry unverified') && option.compatibility !== 'incompatible') {
         const preview = button(`Preview ${option.name} in Finances`, () => purchases.open(context.props.topicId, {
           title: option.name, cents: quote.cents, locator: selected.locator, scope: selected.scope,
+          optionId: option.id, comparisonIds: [...comparing], reviewOn: date.value,
           note: `${compatibilityLabel[option.compatibility]} · ${quoteStatus} · Quote ${quote.version}`
         }));
         const actions = node('p');
@@ -213,10 +216,14 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
         card.append(actions);
       }
       comparison.append(card);
+      if (option.id === focusOptionId) {
+        heading.tabIndex = -1;
+        heading.focus();
+      }
     }
   }
 
-  function render() {
+  function render(focusOptionId) {
     shortlist.replaceChildren(node('legend', 'Options to compare'));
     shortlist.hidden = !selected;
     equipment.replaceChildren();
@@ -253,15 +260,20 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
       }
       if (quoteLinks.length) void showAcceptedQuotes(selected, quoteLinks);
     }
-    renderComparison();
+    renderComparison(focusOptionId);
   }
 
-  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research', clearOnSelectionChange: true,
-    onLoad({ text, locator, scope }) {
+  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research', clearOnSelectionChange: true, initialSelection: returning,
+    onLoad({ text, locator, scope, restored }) {
       selected = { locator, scope, data: parseResearchOptions(text) };
       comparing.clear();
-      for (const option of selected.data.options.slice(0, 2)) comparing.add(option.id);
-      render();
+      if (restored) {
+        date.value = returning.reviewOn;
+        for (const id of returning.comparisonIds) comparing.add(id);
+      } else {
+        for (const option of selected.data.options.slice(0, 2)) comparing.add(option.id);
+      }
+      render(restored ? returning.optionId : undefined);
     },
     onClear() { selected = undefined; comparing.clear(); render(); }
   });

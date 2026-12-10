@@ -1,23 +1,27 @@
 import { createTopicKnowledgeReader, sameKnowledgeScope } from './topic-knowledge.mjs';
 
-/** Carry a one-time preview between Topic views in the current host activation. */
+/** Carry a one-time selection between Topic views in the current host activation. */
 export function createTopicPurchasePreview(host) {
   let pending;
   const clear = () => { pending = undefined; };
   const unsubscribe = host.subscribe(() => {
     if (!host.connection.connected || !host.connection.canRead) clear();
   });
+  function open(page, topicId, preview) {
+    if (!host.connection.connected || !host.connection.canRead) return;
+    pending = { page, topicId, preview };
+    host.navigation.openPage({ id: page, params: { topicId } });
+  }
+  function take(page, topicId) {
+    const ready = pending;
+    clear();
+    return ready?.page === page && ready.topicId === topicId && host.connection.connected && host.connection.canRead ? ready.preview : undefined;
+  }
   return {
-    open(topicId, preview) {
-      if (!host.connection.connected || !host.connection.canRead) return;
-      pending = { topicId, preview };
-      host.navigation.openPage({ id: 'finances', params: { topicId } });
-    },
-    take(topicId) {
-      const ready = pending;
-      clear();
-      return ready?.topicId === topicId && host.connection.connected && host.connection.canRead ? ready.preview : undefined;
-    },
+    open: (topicId, preview) => open('finances', topicId, preview),
+    take: topicId => take('finances', topicId),
+    openResearch: (topicId, preview) => open('research', topicId, preview),
+    takeResearch: topicId => take('research', topicId),
     dispose() { clear(); unsubscribe(); }
   };
 }

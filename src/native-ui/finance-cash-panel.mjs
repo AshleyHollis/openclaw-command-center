@@ -1,4 +1,6 @@
 import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
+import { createFinanceCashChart } from './finance-cash-chart.mjs';
+import { createFinanceSubscriptionImpact } from './finance-subscription-impact.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
@@ -26,6 +28,11 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const later = field('date', 'Later purchase date');
   const purchaseSource = node('p');
   purchaseSource.hidden = true;
+  const researchComparison = node('button', 'Return to research comparison');
+  researchComparison.type = 'button';
+  researchComparison.hidden = true;
+  let restoreResearch;
+  researchComparison.addEventListener('click', () => restoreResearch?.(), { signal });
   const purchaseStatus = node('p');
   purchaseStatus.setAttribute('role', 'status');
   purchaseStatus.hidden = true;
@@ -50,8 +57,10 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   summary.setAttribute('role', 'status');
   const timeline = node('details');
   const timelineLabel = node('summary', 'First-year cash and savings timeline');
+  const chart = createFinanceCashChart(doc, signal);
+  const subscriptionImpact = createFinanceSubscriptionImpact(doc, signal);
   timeline.append(timelineLabel);
-  result.append(summary, timeline);
+  result.append(summary, subscriptionImpact.details, chart.element, timeline);
 
   function addBill(values = {}) {
     const name = field('text', 'Name');
@@ -117,6 +126,8 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     timeline.hidden = true;
     if (!start || ![cashCents, monthlyCashCents].every(Number.isSafeInteger)) {
       summary.textContent = 'Enter a start date, available cash and monthly cash after regular costs to see your projection.';
+      chart.update(null);
+      subscriptionImpact.update(null);
       return;
     }
     const goal = readGoal();
@@ -165,6 +176,11 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
     const rows = [describe('Expected plan', expected, upper, goal)];
+    const scenarios = [];
+    const describeScenario = (id, label, projection, upperProjection) => {
+      scenarios.push({ id, label, projection });
+      return describe(label, projection, upperProjection, goal);
+    };
     if (shoppingPlans.some(plan => plan.actual?.paidOn <= start)) {
       rows.push(node('p', 'Use starting cash after actual shopping spend paid on or before the start date.'));
     }
@@ -176,8 +192,9 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       const bill = sourceBills.preview;
       const payment = billPayment(bill);
       if (entered.has(billKey(bill.title, payment))) overlapping.push(bill.title);
-      else rows.push(describe(`Include ${bill.title}`, projectFinanceCash({ ...inputs, bills: [...expectedBills, payment] }),
-        projectFinanceCash({ ...inputs, bills: [...upperBills, payment] }), goal));
+      else rows.push(describeScenario('include-bill', `Include ${bill.title}`,
+        projectFinanceCash({ ...inputs, bills: [...expectedBills, payment] }),
+        projectFinanceCash({ ...inputs, bills: [...upperBills, payment] })));
     }
     if (overlapping.length) rows.push(node('p', `These bills match commitments already counted by title, amount and date · ${overlapping.join(', ')}`));
     if ([...sourceBills.included, sourceBills.preview].some(bill => bill && bill.dueOn < start)) {
@@ -193,20 +210,20 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     }
     const cost = amount(purchase.input);
     if (Number.isSafeInteger(cost) && cost > 0) {
-      for (const [label, date] of [['Buy now', start], ['Buy later', later.input.value]]) {
+      for (const [id, label, date] of [['buy-now', 'Buy now', start], ['buy-later', 'Buy later', later.input.value]]) {
         if (!date || date < start || date > expected.horizon) continue;
         const option = { cents: cost, date };
-        rows.push(describe(label, projectFinanceCash({ ...inputs, bills: expectedBills, purchase: option }),
-          projectFinanceCash({ ...inputs, bills: upperBills, purchase: option }), goal));
+        rows.push(describeScenario(id, label, projectFinanceCash({ ...inputs, bills: expectedBills, purchase: option }),
+          projectFinanceCash({ ...inputs, bills: upperBills, purchase: option })));
       }
     }
     const selected = readCancellations();
     const dated = selected.filter(charge => charge.date && charge.date >= start && charge.date <= expected.horizon);
-    const previews = dated.map(charge => [`Cancel ${charge.name}`, [charge]]);
-    if (dated.length > 1) previews.push(['Cancel selected subscriptions', dated]);
-    for (const [label, cancellations] of previews) {
+    const previews = dated.map(charge => [`cancel:${charge.id}`, `Cancel ${charge.name}`, [charge]]);
+    if (dated.length > 1) previews.push(['cancel-selected', 'Cancel selected subscriptions', dated]);
+    for (const [id, label, cancellations] of previews) {
       const projection = projectFinanceCash({ ...inputs, bills: expectedBills, cancellations });
-      const preview = describe(label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations }), goal);
+      const preview = describeScenario(id, label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations }));
       if (expected.fundedOn && projection.fundedOn && projection.fundedOn < expected.fundedOn) {
         const days = (parseFinanceDate(expected.fundedOn) - parseFinanceDate(projection.fundedOn)) / 86_400_000;
         preview.append(node('p', `${days} ${days === 1 ? 'day' : 'days'} sooner than the expected plan`));
@@ -217,6 +234,9 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
     if (later.input.value > expected.horizon) rows.push(node('p', `The later purchase falls after ${expected.horizon}.`));
     summary.replaceChildren(...rows);
+    subscriptionImpact.update({ goal, expected, start, project: charge =>
+      projectFinanceCash({ ...inputs, bills: expectedBills, cancellations: [charge] }).fundedOn });
+    chart.update(expected, goal, scenarios);
     const table = node('table');
     const head = node('thead');
     const heading = node('tr');
@@ -245,7 +265,8 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   heading.tabIndex = -1;
   const compareHeading = node('h3', 'Compare an optional purchase');
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
-    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading, purchaseStatus, purchaseSource, purchase.label, later.label, result);
+    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading,
+    purchaseStatus, purchaseSource, researchComparison, purchase.label, later.label, result);
   panel.addEventListener('input', event => {
     if (event.target === purchase.input || event.target === later.input) render();
     else update();
@@ -300,10 +321,11 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     return item;
   }
   return {
-    panel, render, readDraft, setDraft, focus: () => heading.focus(),
+    panel, render, readDraft, setDraft, focus: () => heading.focus(), focusSubscriptionImpact: subscriptionImpact.focus,
     placePlanActions(...actions) { compareHeading.before(...actions); },
     setBillProjection(next) { sourceBills = next; render(); },
     setConfirmedCancellations(next) { confirmedCancellations = next; render(); },
+    setCancellationCandidates(next) { subscriptionImpact.setCandidates(next); render(); },
     clearDraft() {
       purchase.input.value = later.input.value = '';
       setDraft();
@@ -342,18 +364,22 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       purchaseStatus.hidden = !message;
       purchaseStatus.textContent = message;
     },
-    setPreview(preview, href) {
+    setPreview(preview, href, returnToResearch) {
       purchase.input.value = (preview.cents / 100).toFixed(2);
       const link = node('a', 'Open purchase evidence');
       link.target = '_blank';
       link.rel = 'noopener';
       link.href = href;
       purchaseSource.replaceChildren(`${preview.title} · ${preview.note} · `, link);
+      restoreResearch = returnToResearch;
+      researchComparison.hidden = !restoreResearch;
       purchaseSource.hidden = false;
       render();
       heading.focus();
     },
     clearPreview() {
+      restoreResearch = undefined;
+      researchComparison.hidden = true;
       if (purchaseSource.hidden) return;
       purchase.input.value = '';
       purchaseSource.hidden = true;

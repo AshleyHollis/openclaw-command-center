@@ -35,6 +35,15 @@ test('carries a preview once for the same Topic and clears it when read access i
   transfer.open('example-topic', preview);
   assert.equal(transfer.take('example-topic'), preview);
   assert.equal(transfer.take('example-topic'), undefined);
+  transfer.openResearch('example-topic', preview);
+  assert.deepEqual(routes.at(-1), { id: 'research', params: { topicId: 'example-topic' } });
+  assert.equal(transfer.takeResearch('example-topic'), preview);
+  assert.equal(transfer.takeResearch('example-topic'), undefined);
+  transfer.openResearch('example-topic', preview);
+  assert.equal(transfer.take('example-topic'), undefined);
+  assert.equal(transfer.takeResearch('example-topic'), undefined);
+  transfer.openResearch('example-topic', preview);
+  assert.equal(transfer.takeResearch('other-topic'), undefined);
   transfer.open('example-topic', preview);
   host.connection.canRead = false;
   notify();
