@@ -328,10 +328,14 @@ test('Chat and Attention open the same Entity review without sending a Chat mess
   await page.getByRole('button', { name: 'Merge review 1' }).click();
   await page.getByRole('button', { name: 'Reject review' }).waitFor();
   await page.evaluate(() => window.mountChat());
+  const fetchedChatPanel = () => page.evaluate(() => performance.getEntriesByType('resource')
+    .some(entry => new URL(entry.name).pathname === '/chat-entity-reviews.mjs'));
+  assert.equal(await fetchedChatPanel(), false);
   await page.getByRole('button', { name: 'Entity reviews', exact: true }).click();
   const dock = page.getByRole('complementary', { name: 'Chat panel' });
   const sidePanel = dock.locator('.cc-command-center-page');
   assert.equal(await sidePanel.evaluate(node => node.clientWidth === node.parentElement.clientWidth), true);
+  assert.equal(await fetchedChatPanel(), true);
   await dock.getByRole('button', { name: 'Merge review 1' }).click();
   await dock.getByRole('button', { name: 'Reject review' }).waitFor();
   await page.evaluate(() => window.setAccess({ canRead: false, canWrite: false }));

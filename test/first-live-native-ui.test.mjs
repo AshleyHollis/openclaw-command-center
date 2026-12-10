@@ -562,6 +562,8 @@ test('Topics loads secondary page modules only when their registered pages open'
   ];
   await page.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
   assert.equal(await fetched('topic-notes-panel.mjs'), false);
+  assert.equal(await fetched('entity-review-cards.mjs'), false);
+  assert.equal(await fetched('attention-styles.mjs'), false);
   for (const [, module] of pages) assert.equal(await fetched(module), false, module);
   for (const [id, module, heading] of pages) {
     await page.evaluate(destination => window.navigate(destination), id);

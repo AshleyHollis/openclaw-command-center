@@ -5,7 +5,7 @@ import { createNativeState } from './mutations.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountTopicSidebar, createTopicSidebarState } from './topic-sidebar.mjs';
 import { topicSourceAvailable } from './topic-source-availability.mjs';
-import { registerChatEntityReviews } from './chat-entity-reviews.mjs';
+import { registerChatEntityReviews } from './chat-entity-review-registration.mjs';
 
 /** Native Control UI contribution. OpenClaw owns Chat, its roster and its drafts. */
 export function mountTopics(container, context, state = createNativeState()) {
@@ -228,6 +228,7 @@ function deferredPage(label, loadMount, ...mountArgs) {
 
 const mountEntityHistoryPage = deferredPage('Entity history', () => import('./entity-history-page.mjs').then(module => module.mountNativeEntityHistory));
 const mountImportedHistory = deferredPage('Imported History', () => import('./history-page.mjs').then(module => module.mountHistoryPage));
+const mountChatEntityReviews = deferredPage('Entity reviews', () => import('./chat-entity-reviews.mjs').then(module => module.mountChatEntityReviews));
 const mountDashboard = deferredPage('Dashboard', () => import('./attention-page.mjs').then(module => module.mountAttentionPage));
 const mountPlanner = deferredPage('Planner', () => import('./attention-page.mjs').then(module => module.mountPlannerPage));
 
@@ -265,7 +266,7 @@ export default {
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountImportedHistory });
     const group = { id: 'workspace', label: 'Command Center' };
     const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountEntityHistoryPage });
-    const chatEntityReviews = registerChatEntityReviews(host);
+    const chatEntityReviews = registerChatEntityReviews(host, mountChatEntityReviews);
     const entityNavigation = host.ui.registerNavigation({ id: 'entity-history', label: 'Entity history', page: { id: 'entity-history' }, group, order: 12 });
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });
     const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, group, order: 10 });
