@@ -104,30 +104,36 @@ test('fictional model exercises explicit and vague natural-language capture thro
   } finally { await model.close(); }
 });
 
-test('fictional targeted clarification calls exact read and interpretation tools across normalized native messages', async () => {
+for (const dispatch of [false, true]) test(`fictional targeted clarification keeps exact tool results across normalized native messages (${dispatch ? 'dispatch' : 'direct'})`, async () => {
   const model = await startFictionalOpenAiModel();
   try {
     const target = { loopId: 'fictional-loop', expectedRevision: 4, clarificationObservationId: 'fictional-clarification' };
     const prompt = `Process one item.\n[fixture:targeted-clarification:${Buffer.from(JSON.stringify(target)).toString('base64url')}]`;
-    const read = await completion(model, [{ role: 'user', content: prompt }], []);
+    const tools = dispatch ? [{ type: 'function', function: { name: 'dispatch_action' } }] : [];
+    const read = await completion(model, [{ role: 'user', content: prompt }], tools);
     assert.equal(model.requests.at(-1).action, 'targeted-load');
     assert.match(read, /command_center_get_pending_clarification/u);
+    assert.equal(read.includes('dispatch_action'), dispatch);
     const readId = model.requests.at(-1).issuedToolCallId;
+    const pending = { ...target, status: 'pending', processorVersion: 'fictional-v1', userWords: 'I paid the fictional bill in full.' };
+    const content = dispatch ? { tool: { name: 'command_center_get_pending_clarification', source: 'openclaw' },
+      result: { content: [{ type: 'text', text: JSON.stringify(pending) }] } } : pending;
     const interpreted = await completion(model, [
       { role: 'user', content: prompt },
       { role: 'assistant', tool_calls: [{ id: readId }] },
-      { role: 'tool', tool_call_id: readId, content: JSON.stringify({ ...target, status: 'pending', processorVersion: 'fictional-v1', userWords: 'I paid the fictional bill in full.' }) },
+      { role: 'tool', tool_call_id: readId, content: JSON.stringify(content) },
       { role: 'user', content: 'Normalized current user record.' }
-    ], []);
+    ], tools);
     assert.equal(model.requests.at(-1).action, 'targeted-interpret');
     assert.match(interpreted, /command_center_interpret_clarification/u);
+    assert.equal(interpreted.includes('dispatch_action'), dispatch);
     const interpretationId = model.requests.at(-1).issuedToolCallId;
     await completion(model, [
       { role: 'user', content: prompt },
       { role: 'assistant', tool_calls: [{ id: interpretationId }] },
       { role: 'tool', tool_call_id: interpretationId, content: '{"status":"applied"}' },
       { role: 'user', content: 'Normalized current user record.' }
-    ], []);
+    ], tools);
     assert.equal(model.requests.at(-1).action, 'final');
   } finally { await model.close(); }
 });
