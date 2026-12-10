@@ -49,6 +49,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   let knowledgeScope;
   let selectionVersion = 0;
   let shoppingGeneration = 0;
+  let purchaseGeneration = 0;
   const element = (tag, value) => {
     const result = doc.createElement(tag);
     if (value !== undefined) result.textContent = value;
@@ -446,7 +447,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   });
   const shoppingRefresh = element('button', 'Refresh linked shopping plans');
   shoppingRefresh.type = 'button';
-  const shoppingContext = { schemaVersion: 1, topicId: context.props.topicId };
+  const linkedContext = { schemaVersion: 1, topicId: context.props.topicId };
   let hadReadAccess = canRead();
   async function loadShopping() {
     if (!canRead()) return;
@@ -454,9 +455,9 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     const current = () => canRead() && generation === shoppingGeneration;
     shoppingRefresh.disabled = true;
     try {
-      const response = await host.request('command-center.v1.finance-plan.shopping-plans', shoppingContext);
+      const response = await host.request('command-center.v1.finance-plan.shopping-plans', linkedContext);
       if (!current()) return;
-      const plans = (response.result ?? response).plans.filter(plan => plan.financeTopicId === shoppingContext.topicId);
+      const plans = (response.result ?? response).plans.filter(plan => plan.financeTopicId === linkedContext.topicId);
       cashPanel.setShoppingPlans(plans, (topicId, shoppingPlanId) => {
         if (canRead()) host.navigation.openPage({ id: 'cooking', params: { topicId, shoppingPlanId } });
       });
@@ -464,6 +465,21 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       if (current()) cashPanel.setShoppingPlans([], null, 'Linked shopping plans are unavailable.');
     } finally {
       if (current()) shoppingRefresh.disabled = false;
+    }
+  }
+  async function loadPurchases() {
+    if (!canRead()) return;
+    const generation = ++purchaseGeneration;
+    const current = () => canRead() && generation === purchaseGeneration;
+    cashPanel.setConfirmedPurchases([], 'Checking confirmed purchase plans...');
+    try {
+      const response = await host.request('command-center.v1.supplier-outbound.purchases', linkedContext);
+      if (!current()) return;
+      const { purchases } = response?.result ?? response ?? {};
+      if (!Array.isArray(purchases)) throw new Error('Confirmed purchase plans are unavailable.');
+      cashPanel.setConfirmedPurchases(purchases);
+    } catch {
+      if (current()) cashPanel.setConfirmedPurchases([], 'Confirmed purchase plans are unavailable.');
     }
   }
   if (Number.isSafeInteger(topicRevision)) {
@@ -478,8 +494,10 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       searchButton.disabled = !readable;
       if (readable) {
         if (Number.isSafeInteger(topicRevision)) void loadShopping();
+        void loadPurchases();
       } else {
         shoppingGeneration += 1;
+        purchaseGeneration += 1;
         shoppingRefresh.disabled = true;
         cashPanel.setShoppingPlans([]);
       }
@@ -516,10 +534,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     savings.open = true;
     savings.querySelector('summary').focus();
   }
-  void host.request('command-center.v1.supplier-outbound.purchases', { schemaVersion: 1, topicId: context.props.topicId }).then(response => {
-    const result = response?.result ?? response;
-    if (!signal.aborted && host.connection.connected && host.connection.canRead && Array.isArray(result?.purchases)) cashPanel.setConfirmedPurchases(result.purchases);
-  }).catch(() => { if (!signal.aborted) cashPanel.setConfirmedPurchases([], 'Confirmed purchase plans are unavailable.'); });
+  void loadPurchases();
   if (purchasePreview) {
     cashPanel.checkPreview('Checking the selected purchase source…', true);
     void verifyTopicPurchasePreview(host, signal, purchasePreview).then(preview => {

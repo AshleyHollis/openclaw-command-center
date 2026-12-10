@@ -252,13 +252,21 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           import { mountAttentionPage, mountPlannerPage } from '/attention-page.mjs';
           const query = new URLSearchParams(location.search);
           const signal=new AbortController().signal;
-          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe:()=>()=>{},navigation:{openPage(target){
+          const callbacks = new Set();
+          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe(callback){
+            callbacks.add(callback);
+            return () => callbacks.delete(callback);
+          },navigation:{openPage(target){
             if (target.id === 'planner') location.href = '/?planner&' + new URLSearchParams(target.params);
             if (['finances', 'cooking'].includes(target.id)) location.href = '/?' + (target.id === 'finances' ? 'finance' : 'cooking') + '&' + new URLSearchParams(target.params);
           }},async request(method,params){
             const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({method,params})});
             const body=await response.json(); if(!response.ok)throw Object.assign(new Error(body.message), {code:body.code}); return body;
           }};
+          window.setFixtureConnected = connected => {
+            host.connection.connected = connected;
+            for (const callback of callbacks) callback();
+          };
           const mount=query.has('planner') ? mountPlannerPage : query.has('dashboard') ? mountAttentionPage : query.has('finance') ? mountLinkedFinanceTopicPage :
             query.has('cooking') ? mountLinkedCookingTopicPage : query.has('research') ? mountLinkedResearchTopicPage : mountLinkedSupplierOutbound;
           const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
@@ -542,6 +550,48 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
     await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText(`Lowest first-year cash $200.00 on ${paymentOn}`, { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Optional purchase (AUD)').inputValue(), '');
+    const heldPurchase = Promise.withResolvers();
+    const releasePurchase = Promise.withResolvers();
+    const staleDelivered = Promise.withResolvers();
+    let holdNext = true;
+    const purchaseRequests = async route => {
+      if (route.request().postDataJSON().method !== 'command-center.v1.supplier-outbound.purchases' || !holdNext) {
+        return route.continue();
+      }
+      holdNext = false;
+      heldPurchase.resolve();
+      await releasePurchase.promise;
+      await route.fulfill({ json: { result: { purchases: [] } } });
+      staleDelivered.resolve();
+    };
+    await page.route('**/rpc', purchaseRequests);
+    const currentPayment = page.getByText(`Planned payment $800.00 on ${paymentOn}`, { exact: false });
+    const lowestCash = page.getByRole('region', { name: 'Expected plan', exact: true })
+      .getByText(`Lowest first-year cash $200.00 on ${paymentOn}`, { exact: true });
+    try {
+      await page.evaluate(() => window.setFixtureConnected(false));
+      await page.getByText('Confirmed purchase plans are unavailable.', { exact: true }).waitFor();
+      assert.equal(await currentPayment.count(), 0);
+      await page.evaluate(() => window.setFixtureConnected(true));
+      await page.getByText('Checking confirmed purchase plans...', { exact: true }).waitFor();
+      await heldPurchase.promise;
+      await page.evaluate(() => window.setFixtureConnected(false));
+      await page.evaluate(() => window.setFixtureConnected(true));
+      await currentPayment.waitFor();
+      await lowestCash.waitFor();
+      const stale = page.waitForResponse(response => response.request().postDataJSON()?.method ===
+        'command-center.v1.supplier-outbound.purchases' && response.headers()['content-type']?.includes('application/json'));
+      releasePurchase.resolve();
+      await staleDelivered.promise;
+      const staleResponse = await stale;
+      assert.deepEqual(await staleResponse.json(), { result: { purchases: [] } });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await currentPayment.count(), 1);
+      await lowestCash.waitFor();
+    } finally {
+      releasePurchase.resolve();
+      await page.unroute('**/rpc', purchaseRequests);
+    }
     const otherTab = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await otherTab.goto(page.url());
     await otherTab.getByText('Saved Cash Plan loaded.', { exact: true }).waitFor();
