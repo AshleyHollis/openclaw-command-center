@@ -663,6 +663,19 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-shared-bank-record');
     await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
     await page.getByText('2 verified CSV attachments found.', { exact: true }).waitFor();
+    await page.getByLabel('Verified CSV attachment', { exact: true }).selectOption({ label: 'fictional-first.csv' });
+    await page.getByRole('button', { name: 'Read selected CSV', exact: true }).press('Enter');
+    await page.getByLabel('fixture-account-a statement from', { exact: true }).fill('2026-07-01');
+    await page.getByLabel('fixture-account-a statement through', { exact: true }).fill('2026-10-20');
+    sameRecordFiles[0] = { ...secondEvidence, filename: firstEvidence.filename };
+    try {
+      await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+      await page.getByText('The original statement version changed. Find its CSV attachment and read it again.', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Remove statement fictional-first.csv/ }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Read selected CSV', exact: true }).isDisabled(), true);
+    } finally { sameRecordFiles[0] = firstEvidence; }
+    await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
+    await page.getByText('2 verified CSV attachments found.', { exact: true }).waitFor();
     for (const [file, account] of [['fictional-first.csv', 'fixture-account-a'], ['fictional-second.csv', 'fixture-account-b']]) {
       await page.getByLabel('Verified CSV attachment', { exact: true }).selectOption({ label: file });
       await page.getByRole('button', { name: 'Read selected CSV', exact: true }).press('Enter');
@@ -670,6 +683,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByLabel(account + ' statement from', { exact: true }).fill('2026-07-01');
       await page.getByLabel(account + ' statement through', { exact: true }).fill('2026-10-20');
       await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+      await page.getByRole('button', { name: 'Remove statement ' + file, exact: false }).waitFor();
     }
     for (const [category, vendor, attachment, cents] of [
       ['Household', 'Fictional first vendor', firstEvidence, '-$125.00'],
@@ -719,6 +733,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByLabel('fictional-subscriptions statement from', { exact: true }).fill(from);
       await page.getByLabel('fictional-subscriptions statement through', { exact: true }).fill(through);
       await page.getByRole('button', { name: 'Add statement', exact: true }).click();
+      await page.getByRole('button', { name: new RegExp('Remove statement.*' + from + ' to ' + through) }).last().waitFor();
     }
     const statementSearch = page.getByLabel('Search Knowledge for statements', { exact: true });
     await statementSearch.fill('unavailable');

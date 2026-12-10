@@ -252,6 +252,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     const active = await knowledge.scope();
     if (sameKnowledgeScope(knowledgeScope, active)) return;
     knowledgeScope = active;
+    statement = undefined;
+    coverages.hidden = true;
     candidates = [];
     attachments.replaceChildren();
     discardSources();
@@ -360,8 +362,30 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       ? 'Use the same account label for exports from the same account. Enter the full date range you exported.'
       : 'Enter the coverage printed on the statement for each account.';
   });
-  const add = action('Add statement', () => {
-    const { locator, records, windows } = statement;
+  const add = action('Add statement', async () => {
+    const version = selectionVersion;
+    const reviewed = statement;
+    const active = () => version === selectionVersion && canRead();
+    if (!reviewed || !active()) return;
+    const { locator, records, windows } = reviewed;
+    let originals;
+    try {
+      await requireCurrentStore();
+      if (!active()) return;
+      originals = await knowledge.attachments(locator.id, '.csv');
+      if (!active()) return;
+      await requireCurrentStore();
+    } catch (error) {
+      if (active()) throw error;
+      return;
+    }
+    if (!active() || statement !== reviewed) return;
+    if (!originals.some(original => original.path === locator.path && original.sha256 === locator.sha256)) {
+      clearStatement();
+      candidates = [];
+      attachments.replaceChildren();
+      throw new Error('The original statement version changed. Find its CSV attachment and read it again.');
+    }
     const accounts = windows.map(({ accountId, account, from, end, last }) => {
       const label = accountId ?? account.input.value.trim();
       if (!label) throw new Error('Enter an account label for the ANZ export.');
