@@ -41,7 +41,7 @@ export function createEmailIntakeResumeOwner({ metadata, sourceService, now = ()
           ...command, sourceReferenceId: evidence.referenceId, observedAt: now()
         }, { assertCurrent: authority.assertCurrent, assertEvidenceCurrent }));
       } catch (error) {
-        if (error instanceof SourceServiceError && ['source-recovery', 'not-found'].includes(error.code)) {
+        if (error instanceof SourceServiceError && ['source-recovery', 'not-found', 'conflict'].includes(error.code)) {
           // An identical request may have committed while this one awaited the Note fence.
           const committed = metadata.replayEmailIntakeResume(command, authority.assertCurrent);
           if (committed) return committed;

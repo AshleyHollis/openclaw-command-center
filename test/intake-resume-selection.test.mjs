@@ -189,60 +189,62 @@ test('Assign and resume rolls back the effect and accounting when Note authority
   }
 });
 
-test('authenticated Intake owner verifies the retained Note and reconciles without a second write', async () => {
-  const temporary = await temporaryStateDir('command-center-intake-resume-owner-');
-  let metadata;
-  try {
-    metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
-    addTopic(metadata);
-    const { plan, receipt, request } = admitAssignmentCandidate(metadata);
-    metadata.createSourceReference({ version: 1, referenceId: 'folder:fictional', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/fictional' });
-    metadata.createSourceReference({ version: 1, referenceId: 'note:fictional-retained', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
-    const { createEmailIntakeResumeOwner } = await import('../src/open-loops/intake-resume.mjs');
-    const { invokeBridgeMethod } = await import('../src/bridge/register.mjs');
-    const input = { ...request, logicalOperationId: 'dcb5ebc9-dc2e-4890-9a78-47d3a222e226' };
-    const authority = { principalId: 'operator-fictional', assertCurrent() {} };
-    let checks = 0;
-    const firstFenceEntered = Promise.withResolvers();
-    const refuseFirstFence = Promise.withResolvers();
-    let first = true;
-    const owner = createEmailIntakeResumeOwner({ metadata, sourceService: {
-      async commitWithExactNoteRevision(evidence, commit) {
-        assert.deepEqual(evidence, { schemaVersion: 1, topicId: request.topicId, referenceId: 'note:fictional-retained', observedRevision: plan.retainedNoteRevision, path: 'Inbox/reference.md' });
-        if (first) {
-          first = false;
-          firstFenceEntered.resolve();
-          await refuseFirstFence.promise;
-          throw sourceError('source-recovery', 'The fictional retained Note no longer matches.');
+for (const refusal of ['source-recovery', 'not-found', 'conflict']) {
+  test(`authenticated Intake owner reconciles once after a late ${refusal} Note refusal`, async () => {
+    const temporary = await temporaryStateDir('command-center-intake-resume-owner-');
+    let metadata;
+    try {
+      metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+      addTopic(metadata);
+      const { plan, receipt, request } = admitAssignmentCandidate(metadata);
+      metadata.createSourceReference({ version: 1, referenceId: 'folder:fictional', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/fictional' });
+      metadata.createSourceReference({ version: 1, referenceId: 'note:fictional-retained', topicId: request.topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+      const { createEmailIntakeResumeOwner } = await import('../src/open-loops/intake-resume.mjs');
+      const { invokeBridgeMethod } = await import('../src/bridge/register.mjs');
+      const input = { ...request, logicalOperationId: 'dcb5ebc9-dc2e-4890-9a78-47d3a222e226' };
+      const authority = { principalId: 'operator-fictional', assertCurrent() {} };
+      let checks = 0;
+      const firstFenceEntered = Promise.withResolvers();
+      const refuseFirstFence = Promise.withResolvers();
+      let first = true;
+      const owner = createEmailIntakeResumeOwner({ metadata, sourceService: {
+        async commitWithExactNoteRevision(evidence, commit) {
+          assert.deepEqual(evidence, { schemaVersion: 1, topicId: request.topicId, referenceId: 'note:fictional-retained', observedRevision: plan.retainedNoteRevision, path: 'Inbox/reference.md' });
+          if (first) {
+            first = false;
+            firstFenceEntered.resolve();
+            await refuseFirstFence.promise;
+            throw sourceError(refusal, 'The fictional retained Note no longer matches.');
+          }
+          return commit(() => { checks += 1; });
         }
-        return commit(() => { checks += 1; });
-      }
-    } });
-    const invoke = (suffix, value, caller = authority) => invokeBridgeMethod({
-      intakeResumeApply: (params, runtime) => owner.apply(params, runtime.authority),
-      intakeResumeReconcile: (params, runtime) => owner.reconcile(params, runtime.authority)
-    }, 'command-center.v1.intake-resume.' + suffix, value, null, caller.principalId, { authority: caller });
-    assert.deepEqual(await invoke('reconcile', input), { schemaVersion: 1, status: 'unknown' });
-    assert.equal(checks, 0);
-    const late = invoke('apply', input);
-    await firstFenceEntered.promise;
-    let result;
-    try { result = await invoke('apply', input); }
-    finally { refuseFirstFence.resolve(); }
-    assert.deepEqual(await late, result, 'The late refusal must recover the exact concurrent receipt.');
-    assert.equal(result.status, 'applied');
-    assert.equal(checks, 2);
-    assert.deepEqual(await invoke('reconcile', input), result);
-    assert.deepEqual(await invoke('apply', input), result);
-    assert.equal(checks, 2);
-    await assert.rejects(() => invoke('reconcile', input, { principalId: 'foreign-operator', assertCurrent() {} }), { code: 'open-loop-intent-mismatch' });
-    assert.equal(loadIntakeSourceAccount(metadata, receipt).account.outcomes[0].loopId, result.loopId);
-    assert.equal(metadata.listOpenLoops().length, 1);
-  } finally {
-    metadata?.close();
-    await temporary.cleanup();
-  }
-});
+      } });
+      const invoke = (suffix, value, caller = authority) => invokeBridgeMethod({
+        intakeResumeApply: (params, runtime) => owner.apply(params, runtime.authority),
+        intakeResumeReconcile: (params, runtime) => owner.reconcile(params, runtime.authority)
+      }, 'command-center.v1.intake-resume.' + suffix, value, null, caller.principalId, { authority: caller });
+      assert.deepEqual(await invoke('reconcile', input), { schemaVersion: 1, status: 'unknown' });
+      assert.equal(checks, 0);
+      const late = invoke('apply', input);
+      await firstFenceEntered.promise;
+      let result;
+      try { result = await invoke('apply', input); }
+      finally { refuseFirstFence.resolve(); }
+      assert.deepEqual(await late, result, 'The late refusal must recover the exact concurrent receipt.');
+      assert.equal(result.status, 'applied');
+      assert.equal(checks, 2);
+      assert.deepEqual(await invoke('reconcile', input), result);
+      assert.deepEqual(await invoke('apply', input), result);
+      assert.equal(checks, 2);
+      await assert.rejects(() => invoke('reconcile', input, { principalId: 'foreign-operator', assertCurrent() {} }), { code: 'open-loop-intent-mismatch' });
+      assert.equal(loadIntakeSourceAccount(metadata, receipt).account.outcomes[0].loopId, result.loopId);
+      assert.equal(metadata.listOpenLoops().length, 1);
+    } finally {
+      metadata?.close();
+      await temporary.cleanup();
+    }
+  });
+}
 
 test('a producer with an older account converges on the exact operator assignment and continues its sibling', async () => {
   const temporary = await temporaryStateDir('command-center-intake-competing-producer-');
