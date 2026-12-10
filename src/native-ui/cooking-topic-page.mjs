@@ -55,6 +55,13 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   }) : null;
   const sources = node('ul');
   const mealList = node('div');
+  const inventory = node('details');
+  const inventorySearch = node('input');
+  inventorySearch.type = 'search';
+  const inventoryList = node('ul');
+  const inventoryEmpty = node('p', 'No pantry items match this search.');
+  inventoryEmpty.setAttribute('role', 'status');
+  inventory.append(node('summary', 'Pantry stock'), field('Search pantry stock', inventorySearch), inventoryList, inventoryEmpty);
   const choices = node('ul');
   choices.className = 'cc-cooking-recipes';
   const readiness = node('select');
@@ -70,6 +77,8 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   status.setAttribute('role', 'status');
   const report = node('ul');
   const getEntries = name => [...selected.values()].flatMap(source => source[name]);
+  const attachmentKey = locator => JSON.stringify([locator.id, locator.path]);
+  const formatQuantity = (quantity, unit) => amount.format(quantity / 1000) + ' ' + unit;
   const sourceLink = (locator, label) => {
     const link = node('a', label);
     link.href = knowledgeRecordUrl(url, knowledgeScope, locator.id);
@@ -78,6 +87,54 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     return link;
   };
 
+  function filterInventory() {
+    const query = inventorySearch.value.trim().toLowerCase();
+    let hasMatch = false;
+    for (const row of inventoryList.children) {
+      row.hidden = !row.dataset.ingredient.includes(query);
+      if (!row.hidden) hasMatch = true;
+    }
+    inventoryEmpty.hidden = hasMatch || inventory.hidden;
+  }
+
+  function renderInventory(pantry, stockLeft) {
+    const entries = new Map();
+    for (const item of pantry) {
+      if (!entries.has(item.key)) entries.set(item.key, []);
+      entries.get(item.key).push(item);
+    }
+    inventory.hidden = !entries.size;
+    if (inventory.hidden) {
+      inventory.open = false;
+      inventorySearch.value = '';
+    }
+    inventoryList.replaceChildren(...[...entries.values()].sort(([a], [b]) => a.name.localeCompare(b.name)).map(items => {
+      const [first] = items;
+      const row = node('li');
+      row.dataset.ingredient = first.key;
+      row.append(node('strong', first.name));
+      const readings = new Set(items.map(item => JSON.stringify([item.quantity, item.unit])));
+      if (readings.size > 1) row.append(node('p', 'Selected sources disagree about this stock.'));
+      if (stockLeft.has(first.key)) {
+        const remaining = stockLeft.get(first.key);
+        row.append(node('p', remaining === null ? 'Stock after planned meals is unknown'
+          : 'Left after planned meals: ' + formatQuantity(remaining, first.unit)));
+      }
+      const observations = node('ul');
+      const distinct = new Map(items.map(item =>
+        [JSON.stringify([attachmentKey(item.source), item.quantity, item.unit]), item]));
+      for (const { quantity, unit, source } of distinct.values()) {
+        const reading = node('li');
+        reading.append(quantity === null ? 'Quantity unknown' : 'On hand: ' + formatQuantity(quantity, unit),
+          ' ', sourceLink(source, 'Open ' + source.name));
+        observations.append(reading);
+      }
+      row.append(observations);
+      return row;
+    }));
+    filterInventory();
+  }
+
   function renderGroceries() {
     const recipes = getEntries('recipes');
     const pantry = getEntries('pantry');
@@ -85,6 +142,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     const selectedMeals = meals.map(id => recipes.find(recipe => recipe.id === id)).filter(Boolean);
     const list = planGroceries({ meals: selectedMeals, pantry, prices, shopOn: shop.value });
     const stockLeft = new Map(list.items.map(item => [item.key, item.remaining]));
+    renderInventory(pantry, stockLeft);
     const remainingPantry = pantry.map(item => stockLeft.has(item.key) ? { ...item, quantity: stockLeft.get(item.key) } : item);
     const visible = [];
     for (const recipe of recipes) {
@@ -128,7 +186,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
         } else line.append(` · ${ { unavailable: 'Unavailable at checked sources', stale: 'Price check is out of date for this shop', unknown: 'Price or availability unknown' }[item.priceStatus]}`);
       }
       if (item.stock === 'conflict') {
-        for (const locator of new Map(item.sources.map(source => [source.path, source])).values()) line.append(' · ', sourceLink(locator, locator.name));
+        for (const locator of new Map(item.sources.map(source => [attachmentKey(source), source])).values()) line.append(' · ', sourceLink(locator, locator.name));
       }
       return line;
     }));
@@ -230,7 +288,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
       throw new Error('The Knowledge store changed. Select the source again.');
     }
     const parsed = parseCookingSource(content, locator);
-    const key = JSON.stringify([locator.id, locator.path]);
+    const key = attachmentKey(locator);
     const recipes = parsed.recipes.map((recipe, index) => ({ ...recipe, id: JSON.stringify([locator.sha256, key, index]) }));
     selected.set(key, { ...parsed, recipes, locator });
     renderSources();
@@ -247,6 +305,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   listen(files, 'change', () => { requestVersion += 1; });
   listen(shop, 'change', renderGroceries);
   listen(readiness, 'change', renderGroceries);
+  listen(inventorySearch, 'input', filterInventory);
   const unsubscribe = host.subscribe(() => {
     if (host.connection.connected && host.connection.canRead) return;
     clearCandidates();
@@ -261,7 +320,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   styles.href = new URL('./cooking.css', import.meta.url).href;
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Cooking and Pantry · ${topicName}`), node('h2', 'Kitchen sources'),
     field('Knowledge record ID or link', record), find, field('Verified kitchen attachment', files), load, status, sources,
-    node('h2', 'Recipes and pantry'), readinessPicker, pantryContext, choices, noRecipes,
+    node('h2', 'Recipes and pantry'), readinessPicker, pantryContext, choices, noRecipes, inventory,
     node('h2', 'Meal plan'), mealList, addMeal, node('h2', 'Grocery list'), field('Shopping date', shop), summary, report);
   if (shopping) page.append(shopping.area);
   container.replaceChildren(page);

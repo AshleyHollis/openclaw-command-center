@@ -171,14 +171,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     { name: 'Fictional herb toast', ingredients: [{ ingredient: 'Herbs', unit: 'g', quantity: 30 }] }
   ], pantry: [
     ...['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 0 })),
-    { ingredient: 'Beans', unit: 'g', quantity: 250 },
-    { ingredient: 'Herbs', unit: 'g', quantity: 40 }
+    { ingredient: 'Herbs', unit: 'g', quantity: 40 },
+    { ingredient: 'Salt', unit: 'g', quantity: null }
   ], prices: [
     { ingredient: 'Rice', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 285, available: true },
     { ingredient: 'Lentils', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 200, available: false },
     { ingredient: 'Oil', unit: 'g', quantity: 500, checkedOn: localDay(-4), validThrough: localDay(-3), cents: 100, available: true }
   ] }));
   statements.set('fictional-kitchen-record', { bytes: kitchenBytes, sha256: createHash('sha256').update(kitchenBytes).digest('hex'),
+    filename: 'fictional-kitchen.json' });
+  const alternateKitchen = Buffer.from(JSON.stringify({ schemaVersion: 1, pantry: [{ ingredient: 'Beans', unit: 'g', quantity: 250 }] }));
+  statements.set('fictional-kitchen-other', { bytes: alternateKitchen, sha256: createHash('sha256').update(alternateKitchen).digest('hex'),
     filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
@@ -736,12 +739,32 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
     await page.getByRole('button', { name: 'Load selected attachment' }).click();
     await page.getByText('Loaded fictional-kitchen.json.', { exact: true }).waitFor();
+    const inventory = page.locator('details').filter({ has: page.getByText('Pantry stock', { exact: true }) });
+    await inventory.locator('summary').press('Enter');
+    const pantrySearch = inventory.getByLabel('Search pantry stock', { exact: true });
+    const pantryRow = text => inventory.locator(':scope > ul > li').filter({ has: page.getByText(text, { exact: true }) });
+    await pantrySearch.fill('Salt');
+    await pantryRow('Salt').getByText('Quantity unknown', { exact: false }).waitFor();
+    assert.equal(await pantryRow('Herbs').isVisible(), false);
+    await pantrySearch.fill('no stock match');
+    await inventory.getByText('No pantry items match this search.', { exact: true }).waitFor();
+    await pantrySearch.fill('');
+    await pantryRow('Herbs').getByText('On hand: 40 g', { exact: false }).waitFor();
+    await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-kitchen-other');
+    await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
+    await page.getByRole('button', { name: 'Load selected attachment' }).click();
+    const beans = pantryRow('Beans');
+    await beans.getByText('Selected sources disagree about this stock.', { exact: true }).waitFor();
+    const evidenceIds = async links => (await links.evaluateAll(anchors => anchors.map(anchor => new URL(anchor.href).searchParams.get('p.record')))).sort();
+    assert.deepEqual(await evidenceIds(beans.getByRole('link')), ['fictional-kitchen-other', 'fictional-kitchen-record']);
     await page.getByLabel('Shopping date', { exact: true }).fill(localDay(0));
     const recipeAvailability = page.getByLabel('Recipe availability', { exact: true });
     await recipeAvailability.selectOption('ready');
     const herbToast = page.getByRole('button', { name: 'Add to meal plan (Fictional herb toast)', exact: true });
     await herbToast.press('Enter');
     await page.getByText('No recipes match this availability.', { exact: true }).waitFor();
+    await pantryRow('Herbs').getByText('Left after planned meals: 10 g', { exact: true }).waitFor();
+    await pantryRow('Herbs').getByText('On hand: 40 g', { exact: false }).waitFor();
     const firstMeal = page.getByLabel('Meal 1', { exact: true });
     assert.equal(await firstMeal.evaluate(input => input === document.activeElement), true);
     assert.equal(await firstMeal.locator('option:checked').textContent(), 'Fictional herb toast');
@@ -761,7 +784,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     });
     const meal = page.getByLabel('Meal 1', { exact: true });
     await meal.press('ArrowDown');
-    await page.getByText('Conflicting quantities or units', { exact: false }).waitFor();
+    const conflict = page.getByRole('listitem').filter({ hasText: 'Conflicting quantities or units' });
+    await conflict.waitFor();
+    assert.deepEqual(await evidenceIds(conflict.getByRole('link')), ['fictional-kitchen-other', 'fictional-kitchen-record']);
     await page.getByText('Unavailable at checked sources', { exact: false }).waitFor();
     await page.getByText('Price check is out of date for this shop', { exact: false }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Confirm shopping plan' }).isDisabled(), true);
