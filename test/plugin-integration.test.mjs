@@ -1070,6 +1070,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const collectionSaved = collection.getByText(/Collection settings saved.*Daily at 08:15 UTC.*Awaiting activation/);
     await collectionSaved.waitFor();
     assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
+    const settingsRequest = watchSaves.find(saved => saved.input.action === 'collect-daily');
+    const forgedSettings = { ...settingsRequest, logicalOperationId: randomUUID(), expectedRevision: settingsRequest.expectedRevision + 1,
+      input: { ...settingsRequest.input, collection: { ...settingsRequest.input.collection, store: 'Fictional unrelated branch' } } };
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', forgedSettings),
+      { code: 'not-applied' });
     await page.reload();
     if (!await savings.evaluate(node => node.open)) await summary.click();
     await collection.locator('summary').click();

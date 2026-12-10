@@ -91,7 +91,8 @@ test('retailer collection preferences follow only the exact watched source and s
     const read = (scope = owner) => store.getSavingsWatch(scope, assertCurrent);
     const command = (revision, input) => ({ ...owner, expectedTopicRevision: topic.revision, expectedRevision: revision,
       logicalOperationId: randomUUID(), input });
-    const save = (revision, input) => store.saveSavingsWatch(command(revision, input), assertCurrent);
+    const verify = async () => {};
+    const save = (revision, input) => store.saveSavingsWatch(command(revision, input), assertCurrent, verify);
     const collection = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4,
       listingUrl: 'https://grocer.example.test/products/fictional-soda', area: 'Fictional North', store: 'Fictional shop',
       channel: 'pickup', localTime: '08:15', timeZone: 'Australia/Brisbane' };
@@ -102,12 +103,12 @@ test('retailer collection preferences follow only the exact watched source and s
     assert.throws(() => save(1, { ...collect, collection: { ...collection, localTime: '24:00' } }), { code: 'invalid-request' });
     const saveSettings = command(1, collect);
     let checks = 0;
-    assert.throws(() => store.saveSavingsWatch(saveSettings, () => {
+    await assert.rejects(store.saveSavingsWatch(saveSettings, () => {
       if (++checks === 2) throw new Error('Fixture authority revoked');
-    }), /authority revoked/);
+    }, verify), /authority revoked/);
     assert.equal(read().retailerCollection, undefined);
     assert.equal(store.getOperation(saveSettings.logicalOperationId), null);
-    const receipt = store.saveSavingsWatch(saveSettings, assertCurrent);
+    const receipt = await store.saveSavingsWatch(saveSettings, assertCurrent, verify);
     const nextVersion = { ...source, sha256: 'b'.repeat(64) };
     save(2, { action: 'replace', source: nextVersion, previousSource: source });
     store.close();
@@ -122,8 +123,13 @@ test('retailer collection preferences follow only the exact watched source and s
     assert.equal(read().retailerCollection, undefined);
     assert.deepEqual(read().sources, [nextVersion]);
     assert.equal(read().cadence.everyDays, 14);
-    save(5, { ...collect, source: nextVersion });
-    save(6, { action: 'unwatch', source: nextVersion });
+    const changed = store.saveSavingsWatch(command(5, { ...collect, source: nextVersion }), assertCurrent, async () => {
+      save(5, { action: 'cadence', anchorOn: '2028-01-01', everyDays: 30 });
+    });
+    await assert.rejects(changed, { code: 'conflict' });
+    assert.equal(read().retailerCollection, undefined);
+    await save(6, { ...collect, source: nextVersion });
+    save(7, { action: 'unwatch', source: nextVersion });
     assert.equal(read().retailerCollection, undefined);
   } finally {
     store.close();

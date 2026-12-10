@@ -409,14 +409,16 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
           }
           runtime = { financePlanAuthority: authority };
-          if (method === 'command-center.v1.finance-plan.subscription-observe' &&
+          const readsKnowledge = method === 'command-center.v1.finance-plan.subscription-observe' ||
+            (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily');
+          if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
             const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
-            runtime = { ...runtime, signal, async requestStatementKnowledge(nativeMethod, nativeParams) {
+            runtime = { ...runtime, signal, async requestFinanceKnowledge(nativeMethod, nativeParams) {
               authority.assertCurrent();
               if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||
                   !['status', 'record_detail', 'attachment'].includes(nativeParams.actionId)) {
-                throw new SourceServiceError('invalid-request', 'Use the exact Knowledge statement reader.');
+                throw new SourceServiceError('invalid-request', 'Use the exact Knowledge attachment reader.');
               }
               const result = await gateway.request(nativeMethod, nativeParams);
               authority.assertCurrent();

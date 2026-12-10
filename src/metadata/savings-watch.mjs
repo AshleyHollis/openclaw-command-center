@@ -90,25 +90,34 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
     assertCurrent();
     return dates.sort((left, right) => left.dueOn.localeCompare(right.dueOn) || left.topicId.localeCompare(right.topicId));
   });
-  service.saveSavingsWatch = (request, assertCurrent) => {
+  service.saveSavingsWatch = (request, assertCurrent, verifyCollection) => {
     let input;
     try { input = normalize(request.input); }
     catch { return fail('invalid-request', 'Choose a valid watch source or review cadence.'); }
     const { topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId } = request;
-    return mutate(null, db => {
+    const id = checkpointId(principalId, topicId);
+    const intent = digest([savingsWatchReceipt, id, expectedRevision, expectedTopicRevision, input]);
+    function currentCommand(db) {
       assertCurrent();
       const topic = activeTopic(db, topicId);
-      const id = checkpointId(principalId, topicId);
-      const intent = digest([savingsWatchReceipt, id, expectedRevision, expectedTopicRevision, input]);
       const receipt = operation(db, logicalOperationId);
       if (receipt) {
         if (receipt.operation_kind !== savingsWatchReceipt || receipt.intent_digest !== intent) fail('conflict', 'This operation belongs to another change.');
-        return { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at };
+        return { replay: { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at } };
       }
       if (topic.revision !== expectedTopicRevision) fail('conflict', 'The Topic changed. Reopen Finances before saving.');
       const row = operation(db, id);
-      const { revision: current, sources, cadence, retailerCollection } = checkpoint(row);
-      if (current !== expectedRevision) fail('conflict', 'Saved Savings Review settings changed. Reload before saving.');
+      const settings = checkpoint(row);
+      if (settings.revision !== expectedRevision) fail('conflict', 'Saved Savings Review settings changed. Reload before saving.');
+      if (input.action === 'collect-daily' && !settings.sources.some(source => sameSource(source, input.source))) {
+        fail('conflict', 'Review the exact current watch before saving collection settings.');
+      }
+      return { row, settings };
+    }
+    const commit = () => mutate(null, db => {
+      const { replay, row, settings } = currentCommand(db);
+      if (replay) return replay;
+      const { revision: current, sources, cadence, retailerCollection } = settings;
       const next = { sources, cadence, ...(retailerCollection ? { retailerCollection } : {}) };
       if (input.action === 'watch') {
         if (sources.some(source => sameSource(source, input.source))) fail('not-applied', 'That version is already watched.');
@@ -127,7 +136,6 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
           next.retailerCollection = { ...retailerCollection, source: input.source };
         }
       } else if (input.action === 'collect-daily') {
-        if (!sources.some(source => sameSource(source, input.source))) fail('conflict', 'Review the exact current watch before saving collection settings.');
         next.retailerCollection = { source: input.source, ...input.collection };
       } else if (input.action === 'remove-collection') {
         delete next.retailerCollection;
@@ -150,5 +158,10 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       assertCurrent();
       return { revision, updatedAt: now };
     });
+    if (input.action !== 'collect-daily') return commit();
+    const { replay } = inspect(currentCommand);
+    if (replay) return replay;
+    if (typeof verifyCollection !== 'function') fail('capability-unavailable', 'The authenticated Knowledge reader is unavailable.');
+    return verifyCollection(input).then(commit);
   };
 }

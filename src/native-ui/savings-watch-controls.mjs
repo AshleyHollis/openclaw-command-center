@@ -113,7 +113,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     retry.hidden = !pending;
     retry.disabled = !writable() || busy;
     nativeReminder.sync();
-    collection.sync({ watched: alreadyWatched ? source : null, current: selected, saved: retailerCollection, today, zoneName: timeZone, writable: canChange() });
+    collection.sync({ watched: alreadyWatched ? source : null, current: selected, saved: retailerCollection, zoneName: timeZone, writable: canChange() });
     list.replaceChildren(...entries.map(entry => {
       const item = node('li');
       const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));

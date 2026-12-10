@@ -128,6 +128,23 @@ function sameMarket(left, right, selectedStore) {
     (!selectedStore || right.store?.toLowerCase() === selectedStore.toLowerCase());
 }
 
+export function retailerCollectionTargets(data) {
+  const options = new Map();
+  for (const product of data?.products ?? []) {
+    const market = product.market;
+    if (!market?.store) continue;
+    const { productId, unit, size, count } = product;
+    const { area, store, channel } = market;
+    for (const offer of product.offers) {
+      if (!offer.listingUrl || !samePack(product, offer) || !sameMarket(market, offer.market, store)) continue;
+      const target = { productId, unit, size, count, listingUrl: offer.listingUrl, area, store, channel };
+      const key = JSON.stringify(Object.values(target));
+      options.set(key, options.has(key) ? null : { target, name: product.name });
+    }
+  }
+  return [...options.values()].filter(Boolean);
+}
+
 export function compareWatchedProduct(item, on, quantity = item.quantity) {
   const expectedMarket = item.market ?? item.usual.market ?? null;
   const selectedStore = item.market?.store;

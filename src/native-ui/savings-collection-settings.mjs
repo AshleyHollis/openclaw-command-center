@@ -1,20 +1,4 @@
-import { compareWatchedProduct } from './savings-comparison.mjs';
-
-function optionsFor(data, today) {
-  const options = new Map();
-  for (const product of data?.products ?? []) {
-    if (!product.market?.store) continue;
-    for (const offer of compareWatchedProduct(product, today)) {
-      if (!offer.match || !offer.marketMatch || !offer.listingUrl) continue;
-      const { productId, unit, size, count, market: { area, store, channel } } = product;
-      const target = { productId, unit, size, count, listingUrl: offer.listingUrl, area, store, channel };
-      const key = JSON.stringify(Object.values(target));
-      const label = `${product.name} · ${count} × ${size} ${unit} · ${store} · ${area} · ${channel}`;
-      options.set(key, options.has(key) ? null : { target, label });
-    }
-  }
-  return [...options.values()].filter(Boolean);
-}
+import { retailerCollectionTargets } from './savings-comparison.mjs';
 
 export function mountSavingsCollectionSettings({ node, button, field, onChange }) {
   const root = node('details');
@@ -44,15 +28,16 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange }
   root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, form, remove);
   return {
     root,
-    sync({ watched, current, saved, today, zoneName, writable }) {
+    sync({ watched, current, saved, zoneName, writable }) {
       const key = JSON.stringify([watched, current?.locator.sha256, saved]);
       if (key !== priorKey) {
         priorKey = key;
         source = watched;
-        options = optionsFor(watched ? current?.data : null, today);
+        options = retailerCollectionTargets(watched ? current?.data : null);
         const prompt = node('option', 'Choose a listing');
         prompt.value = '';
-        select.replaceChildren(prompt, ...options.map(({ label }) => node('option', label)));
+        select.replaceChildren(prompt, ...options.map(({ name, target: { count, size, unit, store, area, channel } }) =>
+          node('option', `${name} · ${count} × ${size} ${unit} · ${store} · ${area} · ${channel}`)));
         const selected = saved ? options.findIndex(({ target }) => Object.keys(target).every(field => target[field] === saved[field])) : -1;
         select.selectedIndex = selected + 1;
         time.value = saved?.localTime ?? '09:00';

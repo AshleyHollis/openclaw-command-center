@@ -1,4 +1,5 @@
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
+import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
@@ -881,7 +882,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     financeSavingsWatchSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
-      }, assertCurrent));
+      }, assertCurrent, settings => verifyRetailerCollection(settings, {
+        request: runtime.requestFinanceKnowledge, assertCurrent, signal: runtime.signal
+      })));
     },
     financeSavingsReminder(input, runtime) {
       return withSavingsReminder(input, runtime, owner => owner.inspect());
@@ -911,7 +914,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.observeSubscriptionCharge({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
       }, assertCurrent, observed => verifySubscriptionChargeEvidence(observed, {
-        request: runtime.requestStatementKnowledge, assertCurrent, signal: runtime.signal
+        request: runtime.requestFinanceKnowledge, assertCurrent, signal: runtime.signal
       })));
     },
     supplierOutboundInspect(input, runtime) {
