@@ -23,7 +23,7 @@ test('the built first-live plugin can register without optional services or miss
     registerTool(tool, options) {
       tools.push(options?.name);
       assert.equal(options?.optional, true);
-      if (options.name === 'command_center_plan_intake_source') {
+      if (['command_center_plan_intake_source', 'command_center_prepare_retailer_refresh'].includes(options.name)) {
         assert.deepEqual(Object.keys(tool).sort(), ['contextVersion', 'create']);
         assert.equal(tool.contextVersion, 2);
         assert.equal(typeof tool.create, 'function');

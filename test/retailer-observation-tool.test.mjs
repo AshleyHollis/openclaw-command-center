@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { retailerObservationToolFactory } from '../src/open-loops/retailer-observation-tool.mjs';
+import { registerRetailerCapture, retailerObservationToolName } from '../src/open-loops/retailer-capture.mjs';
 import { compareWatchedProduct, parseSavingsComparisons, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
 
 const pack = { productId: 'fictional-blue-soda', unit: 'ml', size: 250, count: 4 };
@@ -84,4 +85,109 @@ test('withholds candidates for moved, ambiguous, stale and unverified observatio
   assert.equal(unverified.candidateText, undefined);
   await assert.rejects(run({ ...input(), watchedSha256: '0'.repeat(64) }), { code: 'conflict' });
   await assert.rejects(run(input({ ...observation, cents: -1 })), { code: 'invalid-request' });
+});
+
+test('binds scheduled preparation to the current native Edge window capture', async () => {
+  const hooks = new Map();
+  let now = new Date('2026-10-24T17:00:00.000Z');
+  let approved = true;
+  const nodeId = 'fictional-edge-node';
+  const watchedSha256 = input().watchedSha256;
+  const approvedSource = { agent: 'fictional', vault: 'fictional-vault', recordId: 'fictional-original', sha256: watchedSha256 };
+  const approvedListing = { ...pack, ...market, listingUrl };
+  const approvedCollection = { ...approvedListing, nodeId, source: approvedSource, timeZone: input().timeZone, localTime: '08:15' };
+  const capture = registerRetailerCapture({ on: (name, hook) => hooks.set(name, hook) }, {
+    now: () => now,
+    isManaged: jobId => jobId === 'daily-retailer',
+    async authorize(scope) {
+      if (!approved || scope.jobId !== 'daily-retailer' || scope.agentId !== 'fictional' ||
+          (scope.nodeId !== undefined && (scope.nodeId !== nodeId || scope.watchedSha256 !== watchedSha256))) {
+        throw Object.assign(new Error('Fictional schedule approval is unavailable.'), { code: 'unauthenticated' });
+      }
+      return approvedCollection;
+    }
+  });
+  const context = { sessionKey: 'agent:fictional:cron:daily-retailer:run:fictional-occurrence', sessionId: 'fictional-occurrence',
+    assertInvocationCurrent() {} };
+  let invocation = 0;
+  const invoke = async (input, contextForTool = context, runId = 'native-run') => {
+    const toolCallId = 'fixture-retailer-tool-' + ++invocation;
+    hooks.get('before_tool_call')({ toolName: retailerObservationToolName, toolCallId, runId, params: input }, { ...contextForTool, trigger: 'cron' });
+    const tool = retailerObservationToolFactory({ now: () => now, capture })(contextForTool);
+    return (await tool.execute(toolCallId, input)).details;
+  };
+  assert.deepEqual(await invoke({ action: 'collection-scope' }), { outcome: 'collection-ready', source: approvedSource,
+    listing: approvedListing, nodeId, timeZone: input().timeZone });
+  await assert.rejects(invoke({ action: 'collection-scope', nodeId: 'forged-fixture-node' }), { code: 'invalid-request' });
+  await assert.rejects(invoke({ action: 'collection-scope' }, { ...context, sessionKey: 'agent:fictional:cron:copied-job:run:fictional-occurrence' }),
+    { code: 'unauthenticated' });
+  await assert.rejects(retailerObservationToolFactory({ capture })(context).execute('unadmitted-scope', { action: 'collection-scope' }),
+    { code: 'unauthenticated' });
+  assert.equal((await invoke(input())).outcome, 'capture-unavailable');
+  await assert.rejects(invoke({ action: 'begin-capture', nodeId, watchedSha256 }, {
+    ...context, sessionKey: 'agent:fictional:cron:copied-job:run:fictional-occurrence'
+  }), { code: 'unauthenticated' });
+  await assert.rejects(invoke({ action: 'begin-capture', nodeId, watchedSha256 }, {
+    ...context, sessionId: 'another-occurrence'
+  }), { code: 'unauthenticated' });
+  const earlyComputer = await hooks.get('before_tool_call')({ toolName: 'computer', toolCallId: 'fictional-premature',
+    runId: 'native-run', params: { action: 'list_windows', target: 'node', node: nodeId } }, { ...context, trigger: 'cron' });
+  assert.equal(earlyComputer?.block, true);
+  assert.equal((await invoke({ action: 'begin-capture', nodeId, watchedSha256 })).outcome, 'capture-ready');
+  await assert.rejects(invoke({ action: 'begin-capture', nodeId: 'another-node', watchedSha256 }), { code: 'unauthenticated' });
+
+  const observedContext = { ...context, trigger: 'cron' };
+  let call = 0;
+  const computer = async (action, result, { node = nodeId, windowRef, trigger = 'cron', runId = 'native-run' } = {}) => {
+    const event = { toolName: 'computer', params: { action, target: 'node', node, windowRef }, runId,
+      toolCallId: 'native-call-' + ++call };
+    const policy = await hooks.get('before_tool_call')(event, { ...observedContext, trigger });
+    if (policy?.block) return policy;
+    hooks.get('after_tool_call')({ ...event, result: { details: { action, node, result } } }, observedContext);
+  };
+  const windows = { ok: true, details: { windows: [
+    { appName: 'Microsoft-edge', windowRef: 'fictional-edge' },
+    { appName: 'Fictional browser', windowRef: 'fictional-other-window' }
+  ] } };
+  const frame = { ok: true, observation: { kind: 'window', observationId: 'fictional-frame', base64: '[image]' } };
+  assert.equal((await computer('list_windows', windows, { trigger: 'user' }))?.block, true);
+  assert.equal((await computer('get_window_state', frame, { windowRef: 'fictional-edge' }))?.block, true);
+  assert.equal((await invoke({ action: 'capture-status' })).outcome, 'capture-unavailable');
+  assert.equal(await computer('list_windows', windows), undefined);
+  assert.equal((await computer('get_window_state', frame, { windowRef: 'fictional-other-window' }))?.block, true);
+  assert.equal((await invoke({ action: 'capture-status' })).outcome, 'capture-unavailable');
+  assert.equal((await computer('get_window_state', frame, { node: 'another-node', windowRef: 'fictional-edge' }))?.block, true);
+  assert.equal((await invoke({ action: 'capture-status' })).outcome, 'capture-unavailable');
+  assert.equal(await computer('get_window_state', frame, { windowRef: 'fictional-edge' }), undefined);
+  const { outcome, ...receipt } = await invoke({ action: 'capture-status' });
+  assert.equal(outcome, 'capture-observed');
+  assert.equal(receipt.observationId, 'fictional-frame');
+  assert.equal(receipt.nodeId, nodeId);
+  assert.equal(receipt.collection, undefined, 'Capture status excludes the private approval object.');
+  const request = { ...input({ ...observation, observedAt: receipt.observedAt }), captureRef: receipt.captureRef };
+  await assert.rejects(invoke({ ...request, captureRef: undefined }), { code: 'conflict' });
+  await assert.rejects(invoke({ ...request, captureRef: 'a'.repeat(64) }), { code: 'conflict' });
+  await assert.rejects(invoke({ ...request, observation }), { code: 'conflict' });
+  await assert.rejects(invoke({ ...request, timeZone: 'UTC' }), { code: 'conflict' });
+  await assert.rejects(invoke({ ...request, observation: { ...request.observation, store: 'Fictional South branch' } }), { code: 'conflict' });
+  const prepared = await invoke(request);
+  assert.equal(prepared.outcome, 'candidate');
+  assert.deepEqual(await invoke(request), prepared);
+  assert.deepEqual(JSON.parse(prepared.candidateText).products[0].offers[0].capture, receipt);
+  approved = false;
+  await assert.rejects(invoke(request), { code: 'unauthenticated' });
+  await assert.rejects(invoke({ action: 'collection-scope' }), { code: 'unauthenticated' });
+  assert.equal((await computer('get_window_state', frame, { windowRef: 'fictional-edge' }))?.block, true);
+  approved = true;
+
+  assert.equal((await invoke({ action: 'capture-status' }, { ...context, sessionId: 'different-occurrence' })).outcome, 'capture-unavailable');
+  assert.equal((await invoke({ action: 'capture-status' }, context, 'different-run')).outcome, 'capture-unavailable');
+  await assert.rejects(invoke({ action: 'capture-status' }, { ...context, assertInvocationCurrent() { throw new Error('revoked'); } }),
+    { code: 'unauthenticated' });
+  await assert.rejects(retailerObservationToolFactory({ capture })(context).execute('unadmitted', { action: 'capture-status' }),
+    { code: 'unauthenticated' });
+  assert.equal((await computer('browser_navigate', { ok: true }, { windowRef: 'fictional-edge' }))?.block, true);
+  assert.equal((await invoke(request)).outcome, 'capture-unavailable');
+  now = new Date(now.getTime() + 11 * 60_000);
+  assert.equal((await invoke({ action: 'capture-status' })).outcome, 'capture-unavailable');
 });

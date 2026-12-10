@@ -33,7 +33,8 @@ const schedulerRuntimeMethods = new Set([
 ]);
 
 function gatewayError(error, method) {
-  const rawCode = String(error?.code ?? '').toUpperCase();
+  const rawCode = method === 'cron.update' && error?.details?.code === 'CRON_JOB_CHANGED'
+    ? 'CRON_JOB_CHANGED' : String(error?.code ?? '').toUpperCase();
   const code = rawCode === 'INVALID_REQUEST' ? 'invalid-request'
     : rawCode === 'NOT_FOUND' ? 'not-found'
       : ['CONFLICT', 'CRON_JOB_CHANGED', 'WORKBOARD_CONFLICT'].includes(rawCode) ? 'conflict'
@@ -290,6 +291,9 @@ const handlerMap = Object.freeze({
   'command-center.v1.finance-plan.shopping-plan-save': (service, params, runtime) => service.financeShoppingPlanSave(params, runtime),
   'command-center.v1.finance-plan.savings-watch': (service, params, runtime) => service.financeSavingsWatch(params, runtime),
   'command-center.v1.finance-plan.retailer-schedule-preview': (service, params, runtime) => service.financeRetailerSchedulePreview(params, runtime),
+  'command-center.v1.finance-plan.retailer-schedule-status': (service, params, runtime) => service.financeRetailerScheduleStatus(params, runtime),
+  'command-center.v1.finance-plan.retailer-schedule-stage': (service, params, runtime) => service.financeRetailerScheduleStage(params, runtime),
+  'command-center.v1.finance-plan.retailer-schedule-enable': (service, params, runtime) => service.financeRetailerScheduleEnable(params, runtime),
   'command-center.v1.finance-plan.savings-watch-save': (service, params, runtime) => service.financeSavingsWatchSave(params, runtime),
   'command-center.v1.finance-plan.savings-reminder': (service, params, runtime) => service.financeSavingsReminder(params, runtime),
   'command-center.v1.finance-plan.savings-reminder-save': (service, params, runtime) => service.financeSavingsReminderSave(params, runtime),
@@ -410,13 +414,23 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
           }
           runtime = { financePlanAuthority: authority };
-          const previewsCollection = method === 'command-center.v1.finance-plan.retailer-schedule-preview';
-          const readsKnowledge = previewsCollection || method === 'command-center.v1.finance-plan.subscription-observe' ||
+          const stagesCollection = method === 'command-center.v1.finance-plan.retailer-schedule-stage';
+          const enablesCollection = method === 'command-center.v1.finance-plan.retailer-schedule-enable';
+          const readsCollection = stagesCollection || enablesCollection || method === 'command-center.v1.finance-plan.retailer-schedule-preview';
+          if (enablesCollection) {
+            runtime.retailerScheduleMutation = assertCurrent => createAuthenticatedCoreGateway({
+              req, client, context, isWebchatConnect, signal, sessionMutationAuthorization, sessionMutationCommitGuard: assertCurrent
+            });
+          }
+          if (stagesCollection || method === 'command-center.v1.finance-plan.retailer-schedule-status') {
+            runtime.retailerScheduler = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+          }
+          const readsKnowledge = readsCollection || method === 'command-center.v1.finance-plan.subscription-observe' ||
             (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
           if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
             const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
-            if (previewsCollection || (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
+            if (readsCollection || (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
                 params.input.collection?.nodeId !== undefined)) {
               runtime.listRetailerNodes = async () => {
                 authority.assertCurrent();

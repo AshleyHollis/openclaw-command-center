@@ -28,9 +28,18 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   let reviewRevision;
   let reviewing = false;
   let reviewGeneration = 0;
+  let reviewed = false;
+  let scheduleState;
+  let stageOperation;
+  let enableOperation;
+  let configRevision;
+  let checkingStage = false;
+  let stageWritable = false;
   const reviewStatus = node('p');
   reviewStatus.setAttribute('role', 'status');
   const reviewDetails = node('div');
+  const stageStatus = node('p');
+  stageStatus.setAttribute('role', 'status');
 
   const save = button('Save daily collection settings', () => {
     if (!form.disabled && select.reportValidity() && desktop.reportValidity() && time.reportValidity() &&
@@ -42,12 +51,64 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   const remove = button('Remove collection settings', () => onChange({ action: 'remove-collection' }));
   const refresh = button('Refresh Computer Use nodes', () => void loadNodes());
   const review = button('Review daily schedule', () => void loadSchedule());
+  const stage = button('Stage disabled schedule', () => void checkStage('stage'));
+  const check = button('Check staged schedule', () => void checkStage('status'));
+  const enable = button('Enable daily collection', () => void checkStage('enable'));
+
+  function renderStage() {
+    stage.hidden = !reviewed || !stageWritable || ['staged', 'enable-recovery', 'active'].includes(scheduleState);
+    stage.disabled = checkingStage || reviewing;
+    stage.textContent = scheduleState === 'pending' || stageOperation ? 'Retry schedule staging' : 'Stage disabled schedule';
+    check.hidden = !savedNodeId;
+    check.disabled = !Number.isSafeInteger(reviewRevision) || checkingStage || reviewing;
+    enable.hidden = !reviewed || !stageWritable || !configRevision || !['staged', 'enable-recovery'].includes(scheduleState);
+    enable.disabled = checkingStage || reviewing;
+    enable.textContent = scheduleState === 'enable-recovery' ? 'Verify schedule activation' : 'Enable daily collection';
+  }
+
+  async function checkStage(action) {
+    const write = action !== 'status';
+    if (!readable() || checkingStage || reviewing || !Number.isSafeInteger(reviewRevision) || (write && (!reviewed || !stageWritable)) ||
+        (action === 'enable' && enable.hidden)) return;
+    const generation = reviewGeneration;
+    const current = () => readable() && generation === reviewGeneration;
+    checkingStage = true;
+    stageStatus.textContent = action === 'enable' ? 'Verifying daily collection with OpenClaw…'
+      : write ? 'Requesting the disabled schedule…' : 'Checking OpenClaw for the staged schedule…';
+    renderStage();
+    try {
+      const params = { schemaVersion: 1, topicId };
+      if (write) Object.assign(params, { expectedRevision: reviewRevision, expectedTopicRevision: topicRevision });
+      if (action === 'stage') params.logicalOperationId = stageOperation ??= crypto.randomUUID();
+      if (action === 'enable') Object.assign(params, { expectedConfigRevision: configRevision,
+        logicalOperationId: enableOperation ??= crypto.randomUUID() });
+      const response = await host.request(`command-center.v1.finance-plan.retailer-schedule-${action}`, params);
+      if (!current()) return;
+      const state = response.result ?? response;
+      scheduleState = state.status;
+      configRevision = state.configRevision;
+      if (state.logicalOperationId) enableOperation = state.logicalOperationId;
+      stageStatus.textContent = {
+        staged: 'The schedule is staged in OpenClaw. Daily collection is paused.',
+        pending: 'OpenClaw has yet to return the staged job. Check its status before retrying.',
+        unprepared: 'No schedule has been staged.',
+        active: 'Daily collection is enabled in OpenClaw.',
+        'enable-recovery': 'OpenClaw enabled the job. Verify activation to confirm the original request.'
+      }[scheduleState] ?? '';
+    } catch (error) {
+      if (current()) stageStatus.textContent = host.redact(error.message || 'OpenClaw could not verify schedule staging.');
+    } finally {
+      if (current()) { checkingStage = false; renderStage(); }
+    }
+  }
 
   async function loadSchedule() {
-    if (review.disabled || !readable()) return;
+    if (review.disabled || !readable() || checkingStage) return;
     const generation = ++reviewGeneration;
     const current = () => readable() && generation === reviewGeneration;
     reviewing = review.disabled = true;
+    reviewed = false;
+    renderStage();
     reviewDetails.replaceChildren();
     reviewStatus.textContent = 'Checking the saved listing and Computer Use node…';
     try {
@@ -65,11 +126,12 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
         node('p', `Daily at ${localTime} (${timeZone}) on ${nodeName}.`),
         link
       );
-      reviewStatus.textContent = 'Listing and node verified. Daily collection is awaiting activation.';
+      reviewStatus.textContent = 'Listing and node verified.';
+      reviewed = true;
     } catch (error) {
       if (current()) reviewStatus.textContent = host.redact(error.message || 'The daily schedule could not be verified.');
     } finally {
-      if (current()) reviewing = review.disabled = false;
+      if (current()) { reviewing = review.disabled = false; renderStage(); }
     }
   }
 
@@ -118,7 +180,8 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
 
   form.append(node('legend', 'Edge source and daily time'), field('Watched retailer listing', select),
     field('Computer Use node for Edge', desktop), field('Daily collection time', time), zone, save);
-  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form, review, reviewStatus, reviewDetails, remove);
+  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form,
+    review, reviewStatus, reviewDetails, stage, check, enable, stageStatus, remove);
   root.addEventListener('toggle', () => { if (root.open) void loadNodes(); }, { signal });
   renderNodes();
   return {
@@ -153,14 +216,17 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
         reviewRevision = nextRevision;
         reviewGeneration += 1;
         reviewing = false;
+        reviewed = checkingStage = false;
+        scheduleState = stageOperation = enableOperation = configRevision = undefined;
         reviewStatus.textContent = '';
+        stageStatus.textContent = '';
         reviewDetails.replaceChildren();
       }
       refresh.disabled = !readable() || listingNodes;
       timeZone = zoneName;
       zone.textContent = timeZone ? `Time zone · ${timeZone}` : '';
       status.textContent = saved
-        ? `Collection settings saved · ${saved.count} × ${saved.size} ${saved.unit} · ${saved.store} · ${saved.channel} · Daily at ${saved.localTime} ${saved.timeZone}. Awaiting activation.`
+        ? `Collection settings saved · ${saved.count} × ${saved.size} ${saved.unit} · ${saved.store} · ${saved.channel} · Daily at ${saved.localTime} ${saved.timeZone}.`
         : 'Choose a listing, a Computer Use node and a time for the daily check.';
       if (saved && !savedNodeId) status.textContent += ' Choose a node before activation.';
       selectionHelp.hidden = options.length > 0;
@@ -168,6 +234,8 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
       form.disabled = !writable || !timeZone;
       review.hidden = !savedNodeId;
       review.disabled = !Number.isSafeInteger(reviewRevision) || reviewing;
+      stageWritable = writable;
+      renderStage();
       remove.hidden = !saved;
       remove.disabled = !writable;
     }

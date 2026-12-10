@@ -15,6 +15,8 @@ import { topicNoteMaintenanceToolFactory } from './maintenance/tool.mjs';
 import { commitmentCaptureToolFactory } from './open-loops/commitment-tool.mjs';
 import { capacityReviewToolFactory } from './open-loops/capacity-review-tool.mjs';
 import { retailerObservationToolFactory } from './open-loops/retailer-observation-tool.mjs';
+import { registerRetailerCapture } from './open-loops/retailer-capture.mjs';
+import { registerRetailerActivationGate } from './open-loops/retailer-activation.mjs';
 import { sourceTopicResolverToolFactory, sourceNoteCaptureToolFactory, sourceCommitmentCaptureToolFactory, intakeReceiptToolFactory, intakeSourcePlanToolFactory, intakeSourceAccountToolFactory, intakeOutcomeToolFactory } from './open-loops/source-intake-tool.mjs';
 import { pendingClarificationToolFactory, interpretClarificationToolFactory } from './open-loops/clarification-tool.mjs';
 import { briefingPublishToolFactory } from './daily-workspace/briefing-tool.mjs';
@@ -139,6 +141,9 @@ export default definePluginEntry({
         if (property === 'financeShoppingPlanSave') return (input, runtime) => service.financeShoppingPlanSave(input, runtime);
         if (property === 'financeSavingsWatch') return (input, runtime) => service.financeSavingsWatch(input, runtime);
         if (property === 'financeRetailerSchedulePreview') return (input, runtime) => service.financeRetailerSchedulePreview(input, runtime);
+        if (property === 'financeRetailerScheduleStatus') return (input, runtime) => service.financeRetailerScheduleStatus(input, runtime);
+        if (property === 'financeRetailerScheduleStage') return (input, runtime) => service.financeRetailerScheduleStage(input, runtime);
+        if (property === 'financeRetailerScheduleEnable') return (input, runtime) => service.financeRetailerScheduleEnable(input, runtime);
         if (property === 'financeSavingsWatchSave') return (input, runtime) => service.financeSavingsWatchSave(input, runtime);
         if (property === 'financeSavingsReminder') return (input, runtime) => service.financeSavingsReminder(input, runtime);
         if (property === 'financeSavingsReminderSave') return (input, runtime) => service.financeSavingsReminderSave(input, runtime);
@@ -299,7 +304,13 @@ export default definePluginEntry({
         return matches.length === 1 ? matches[0].sessionKey : undefined;
       }
     }), { name: 'command_center_publish_briefing', optional: true });
-    api.registerTool(retailerObservationToolFactory(), { name: 'command_center_prepare_retailer_refresh', optional: true });
+    api.registerTool({ contextVersion: 2, create: retailerObservationToolFactory({ capture: registerRetailerCapture(api, {
+      authorize: input => service.verifyScheduledRetailerCapture(input),
+      isManaged: jobId => service.isRetailerScheduleJob(jobId)
+    }) }) },
+      { name: 'command_center_prepare_retailer_refresh', optional: true });
+    registerRetailerActivationGate(api, identity => service.currentRetailerActivation(identity),
+      (identity, receipt) => service.recordRetailerScheduleReceipt(identity, receipt));
     registerConversationCaptureHook(api);
     // The host exposes the same subscription contract in both its current
     // flat SDK form and its nested facade form. Prefer the facade where it is
