@@ -18,7 +18,7 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
     });
   }
 
-  async function readEntry(input, entry, { assertCurrent, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence }, retainCatalogVisibility = false) {
+  async function readEntry(input, entry, { assertCurrent, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, publish }, retainCatalogVisibility = false) {
     let nativeEntity;
     if (entry) {
       const { agentId, vaultId, recordId, kind } = entry.entity;
@@ -35,7 +35,7 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
       return links.some(link => (link?.id ?? link) === entry.entity.recordId) ? result : null;
     };
     return readBoundEntityHistory({
-      input, assertCurrent, readKnowledge: nativeEntity ? readLinkedRecord : readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, retainCatalogVisibility,
+      input, assertCurrent, readKnowledge: nativeEntity ? readLinkedRecord : readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, retainCatalogVisibility, publish,
       loadBindings: () => nativeEntity ? entry.bindings : [],
       listRelatedWork: visible => entry ? relatedWork(entry, visible) : []
     });
@@ -43,7 +43,7 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
 
   return {
     async list(runtime) {
-      const { assertCurrent, assertKnowledgeCurrent } = runtime;
+      const { assertCurrent, assertKnowledgeCurrent, publish } = runtime;
       const checks = [];
       try {
         for (const entry of await catalog.list(assertCurrent)) {
@@ -55,7 +55,8 @@ export function createEntityHistoryOwner({ config, prepareOriginal, getOpenLoop 
         assertCurrent();
         const entities = checks.filter(({ visibility }) => visibility.isVisible())
           .map(({ entry }) => ({ entity: entry.entity, label: entry.label }));
-        return { schemaVersion: 1, configured: catalog.configured, entities };
+        const result = { schemaVersion: 1, configured: catalog.configured, entities };
+        return publish ? publish(result) : result;
       } finally {
         for (const { visibility } of checks) visibility.close();
       }

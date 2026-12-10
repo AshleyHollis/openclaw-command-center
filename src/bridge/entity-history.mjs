@@ -63,6 +63,7 @@ export function registerEntityHistoryBridge(api, sourceService, request = create
     api.registerGatewayMethod(method, async frame => {
       const requestId = frame.req?.id ?? null;
       const { client, context, signal, hasCurrentClientAuthority, params, respond } = frame;
+      let published = false;
       try {
         const captured = captureOperatorReadAuthority({ client, context, signal });
         const assertCurrent = () => {
@@ -71,15 +72,19 @@ export function registerEntityHistoryBridge(api, sourceService, request = create
         };
         assertCurrent();
         const input = boundedParams(params, list);
-        const runtime = { assertCurrent, ...knowledgeReader(request, assertCurrent) };
-        const result = await (list ? sourceService.entityHistoryList(runtime) : sourceService.entityHistoryRead(input, runtime));
-        if (Buffer.byteLength(JSON.stringify(result)) > 786_432) {
-          throw sourceError('source-recovery', 'The Entity history response exceeds the bounded read size.');
-        }
-        assertCurrent();
-        respond(true, { schemaVersion: 1, status: 'applied', requestId, result });
+        const publish = result => {
+          if (Buffer.byteLength(JSON.stringify(result)) > 786_432) {
+            throw sourceError('source-recovery', 'The Entity history response exceeds the bounded read size.');
+          }
+          assertCurrent();
+          published = true;
+          respond(true, { schemaVersion: 1, status: 'applied', requestId, result });
+        };
+        const runtime = { assertCurrent, publish, ...knowledgeReader(request, assertCurrent) };
+        await (list ? sourceService.entityHistoryList(runtime) : sourceService.entityHistoryRead(input, runtime));
+        if (!published) throw sourceError('capability-unavailable', 'Entity history did not publish a result.');
       } catch (error) {
-        respond(false, null, errorResult(error, { requestId }));
+        if (!published) respond(false, null, errorResult(error, { requestId }));
       }
     }, { scope: 'operator.read', gatewayMethodDispatchMethods: [actionMethod] });
   }

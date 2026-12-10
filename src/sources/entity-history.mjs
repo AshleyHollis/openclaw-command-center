@@ -76,7 +76,7 @@ function hasExactEvidence(result, binding, entity) {
       (binding.evidencePath === undefined || item.path === binding.evidencePath) && item.sha256 === binding.evidenceSha256 && item.start_line === binding.startLine && item.end_line === binding.endLine);
 }
 
-export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, listRelatedWork, retainCatalogVisibility = false }) {
+export async function readBoundEntityHistory({ input, assertCurrent, loadBindings, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, listRelatedWork, retainCatalogVisibility = false, publish = result => result }) {
   if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'workId', 'claimScope', 'filter'])) throw historyError();
   const entity = identityKey(input?.entity);
   const opening = input.originalId !== undefined;
@@ -165,13 +165,13 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
       const original = visible[0];
       if (!original) throw unavailable();
       const { startLine, endLine } = original.binding;
-      if (original.lease.retainedText !== undefined) return { schemaVersion: 1, text: original.lease.retainedText, startLine, endLine };
+      if (original.lease.retainedText !== undefined) return publish({ schemaVersion: 1, text: original.lease.retainedText, startLine, endLine });
       if (Buffer.isBuffer(original.lease.note.bytes)) {
-        return { schemaVersion: 1, document: originalRequest(original.binding) };
+        return publish({ schemaVersion: 1, document: originalRequest(original.binding) });
       }
       const text = original.lease.note.text.split(/\r?\n/u).slice(startLine - 1, endLine).join('\n');
       if (Buffer.byteLength(text) > 256 * 1024) throw unavailable();
-      return { schemaVersion: 1, text, startLine, endLine };
+      return publish({ schemaVersion: 1, text, startLine, endLine });
     }
 
     const admitted = visible.map(({ binding }) => ({
@@ -186,7 +186,7 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
     if (openingWork) {
       const work = related?.find(item => item.loopId === input.workId);
       if (!work) throw sourceError('not-found', 'The related work is unavailable.');
-      return { schemaVersion: 1, work };
+      return publish({ schemaVersion: 1, work });
     }
     const identityDetails = {
       aliases: [...new Set(visible.flatMap(({ binding }) => binding.aliases ?? []))],
@@ -197,8 +197,8 @@ export async function readBoundEntityHistory({ input, assertCurrent, loadBinding
       throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
     }
     const next = offset + limit;
-    return { schemaVersion: 1, rows: rows.slice(offset, next), identityDetails, ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
-      cursor: next < rows.length ? { snapshot, offset: next } : null };
+    return publish({ schemaVersion: 1, rows: rows.slice(offset, next), identityDetails, ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
+      cursor: next < rows.length ? { snapshot, offset: next } : null });
   } finally {
     if (!retained) close();
   }

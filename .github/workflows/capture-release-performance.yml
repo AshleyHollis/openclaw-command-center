@@ -1,10 +1,10 @@
-name: Qualify Command Center release
+name: Historical Command Center performance baseline
 
 on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: Optional focused acceptance scenario; blank runs the complete release qualification
+        description: Optional scenario for the pinned historical host and baseline
         required: false
         type: string
         default: ''

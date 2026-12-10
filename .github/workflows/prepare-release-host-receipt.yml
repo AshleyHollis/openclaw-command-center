@@ -1,4 +1,4 @@
-name: Prepare release host receipt
+name: Prepare historical OpenClaw 2026.9.5 host receipt
 
 on:
   push:
