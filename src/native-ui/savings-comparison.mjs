@@ -197,7 +197,11 @@ export function savingsReviewTiming({ dueOn, products, policies }, on) {
     })));
   const renewals = policies.flatMap((policy, index) => soon(policy.renewalOn, 30)
     ? [{ name: `${policy.name} renewal`, date: policy.renewalOn, target: { kind: 'policy', index } }] : []);
-  return { dueOn, due: Boolean(dueOn && dueOn <= on), timely: [...offers, ...renewals].sort((left, right) => left.date.localeCompare(right.date)) };
+  const quoteDeadlines = policies.flatMap((policy, index) => policy.quotes.flatMap((quote, quoteIndex) => {
+    if (!quote.evidence || !soon(quote.expiresOn, 7) || quote.expiresOn > policy.renewalOn || timing(quote, on) !== 'current') return [];
+    return [{ name: `${policy.name} · ${quote.provider} quote expires`, date: quote.expiresOn, target: { kind: 'policy', index, quoteIndex } }];
+  }));
+  return { dueOn, due: Boolean(dueOn && dueOn <= on), timely: [...offers, ...renewals, ...quoteDeadlines].sort((left, right) => left.date.localeCompare(right.date)) };
 }
 
 export function savedSavingsReviewDue(cadence) {
