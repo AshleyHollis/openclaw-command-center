@@ -102,26 +102,28 @@ export function registerInsuranceScheduleGate(api, readApproval, recordReceipt) 
   const matcher = ['automations', 'cron'];
   const refused = { block: true, blockReason: 'The insurance job must match the reviewed disabled Life schedule.' };
   const insuranceName = name => typeof name === 'string' && name.startsWith(prefix);
-  api.on('before_tool_call', (event, context) => {
+  api.on('before_tool_call', async (event, context) => {
     const input = event.params;
     const reserved = insuranceName(input?.job?.name) || input?.job?.declarationKey?.startsWith?.(keyPrefix) ||
       (Array.isArray(input?.names) && input.names.some(insuranceName));
     let approval;
-    try { approval = readApproval(context); }
+    try { approval = await readApproval(context); }
     catch { return refused; }
     if (!approval) return reserved ? refused : undefined;
     const expected = insuranceScheduleDeclaration(approval);
     if (!isDeepStrictEqual(input, plan(expected)) && !isDeepStrictEqual(input, add(expected))) return refused;
   }, { matcher });
-  api.on('after_tool_call', (event, context) => {
+  api.on('after_tool_call', async (event, context) => {
     const observed = event.result?.details;
     if (!event.toolCallId || event.error || observed?.created !== true || !insuranceName(observed.job?.name) ||
         (event.runId && event.runId !== context?.runId)) return;
-    const approval = readApproval(context);
+    let approval;
+    try { approval = await readApproval(context); }
+    catch { return; }
     if (!approval) return;
     const expected = insuranceScheduleDeclaration(approval);
     if (isDeepStrictEqual(event.params, add(expected)) && matches(observed.job, expected)) {
-      recordReceipt(context, { jobId: observed.job.id, configRevision: observed.job.configRevision });
+      await recordReceipt(context, { jobId: observed.job.id, configRevision: observed.job.configRevision });
     }
   }, { matcher });
 }

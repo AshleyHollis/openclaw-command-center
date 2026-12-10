@@ -62,7 +62,7 @@ test('one configured channel reconciles one provisioning Topic, Note Folder, and
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
-test('5,000 imported occurrences use one checkpoint scan and constant-size persistence results', async () => {
+test('5,000 imported occurrences publish bounded anchor and checkpoint groups', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-migration-scale-'));
   let metadata;
   try {
@@ -77,17 +77,29 @@ test('5,000 imported occurrences use one checkpoint scan and constant-size persi
     }));
     await writeFile(exportPath, JSON.stringify({ schemaVersion: 1, source: 'discord', channels: [{ channelId: 'fictional-channel-scale', displayName: 'Fictional Scale', messages }] }));
     metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true, activity: true } });
-    const observations = { checkpointScans: 0, writes: 0, initialBatchRows: 0, maximumIncrementalRows: 0 };
+    const observations = { checkpointScans: 0, checkpointCommits: 0, initialBatchRows: 0, anchoredRows: 0, maximumGroupSize: 0 };
     const countedMetadata = {
       ...metadata,
       listMigrationOccurrences(...args) { observations.checkpointScans += 1; return metadata.listMigrationOccurrences(...args); },
-      setMigrationOccurrences(...args) { observations.writes += 1; const rows = metadata.setMigrationOccurrences(...args); if (args[1].length > 1) observations.initialBatchRows = rows.length; else observations.maximumIncrementalRows = Math.max(observations.maximumIncrementalRows, rows.length); return rows; }
+      setMigrationOccurrences(...args) {
+        const rows = metadata.setMigrationOccurrences(...args);
+        observations.initialBatchRows += rows.length;
+        return rows;
+      },
+      commitMigrationCheckpoint(channel, anchors) {
+        observations.checkpointCommits += 1;
+        observations.anchoredRows += anchors.length;
+        observations.maximumGroupSize = Math.max(observations.maximumGroupSize, anchors.length);
+        return metadata.commitMigrationCheckpoint(channel, anchors);
+      }
     };
     const scaleConfig = { schemaVersion: 1, exportPath, channels: [{ channelId: 'fictional-channel-scale', topicId: 'fictional-topic-scale', paraCategory: 'resource', noteFolderPath: '/fictional/vault/scale' }] };
     const service = createMigrationFixtureService({ metadata: countedMetadata, config: scaleConfig, gateway: { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-session-scale' }) }, transcriptRuntime: runtime() });
     const result = await service.start();
     assert.equal(result.complete, true, JSON.stringify(result));
-    assert.deepEqual(observations, { checkpointScans: 2, writes: 5_001, initialBatchRows: 5_000, maximumIncrementalRows: 1 });
+    assert.deepEqual(observations, {
+      checkpointScans: 2, checkpointCommits: 200, initialBatchRows: 5_000, anchoredRows: 5_000, maximumGroupSize: 25
+    });
     assert.equal(metadata.getMigrationCompletion().verifiedOccurrenceCount, 5_000);
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
