@@ -36,6 +36,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/life-browser" npx --no-install playwright install --with-deps chromium
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s/life-browser\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/life-host/runtime"
+          cp -a _openclaw-source "$RUNNER_TEMP/life-host/checkout"
           cp -a node_modules "$RUNNER_TEMP/life-host/runtime/"
           mv openclaw-current.tgz "$RUNNER_TEMP/life-host/"
           node --input-type=module <<'NODE'
@@ -53,7 +54,7 @@ jobs:
       - name: Verify package and materialize host descriptor
         run: |
           set -euo pipefail
-          git -C _openclaw-source archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/life-host-source-sha256"
+          git -C "$RUNNER_TEMP/life-host/checkout" archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/life-host-source-sha256"
           node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
           import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -73,7 +74,7 @@ jobs:
           await cp(path.join(unpacked, 'dist'), 'dist', { recursive: true, force: false, errorOnExist: true });
           if ((await readBuiltReceipt()).digest !== expectedReceipt.buildDigest) throw new Error('Installed package digest differs');
           const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
-          const checkout = path.resolve('_openclaw-source');
+          const checkout = path.join(process.env.RUNNER_TEMP, 'life-host/checkout');
           const runtimeRoot = path.join(process.env.RUNNER_TEMP, 'life-host/runtime');
           const executable = 'node_modules/openclaw/openclaw.mjs';
           const integrity = {
