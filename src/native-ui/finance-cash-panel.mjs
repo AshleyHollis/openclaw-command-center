@@ -27,6 +27,11 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const later = field('date', 'Later purchase date');
   const purchaseSource = node('p');
   purchaseSource.hidden = true;
+  const researchComparison = node('button', 'Return to research comparison');
+  researchComparison.type = 'button';
+  researchComparison.hidden = true;
+  let restoreResearch;
+  researchComparison.addEventListener('click', () => restoreResearch?.(), { signal });
   const purchaseStatus = node('p');
   purchaseStatus.setAttribute('role', 'status');
   purchaseStatus.hidden = true;
@@ -255,7 +260,8 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   heading.tabIndex = -1;
   const compareHeading = node('h3', 'Compare an optional purchase');
   panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
-    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading, purchaseStatus, purchaseSource, purchase.label, later.label, result);
+    asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading,
+    purchaseStatus, purchaseSource, researchComparison, purchase.label, later.label, result);
   panel.addEventListener('input', event => {
     if (event.target === purchase.input || event.target === later.input) render();
     else update();
@@ -352,18 +358,22 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       purchaseStatus.hidden = !message;
       purchaseStatus.textContent = message;
     },
-    setPreview(preview, href) {
+    setPreview(preview, href, returnToResearch) {
       purchase.input.value = (preview.cents / 100).toFixed(2);
       const link = node('a', 'Open purchase evidence');
       link.target = '_blank';
       link.rel = 'noopener';
       link.href = href;
       purchaseSource.replaceChildren(`${preview.title} · ${preview.note} · `, link);
+      restoreResearch = returnToResearch;
+      researchComparison.hidden = !restoreResearch;
       purchaseSource.hidden = false;
       render();
       heading.focus();
     },
     clearPreview() {
+      restoreResearch = undefined;
+      researchComparison.hidden = true;
       if (purchaseSource.hidden) return;
       purchase.input.value = '';
       purchaseSource.hidden = true;
