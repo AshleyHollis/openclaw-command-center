@@ -30,6 +30,10 @@
   border-block-end: 1px solid GrayText;
 }
 .cc-cooking-recipes li > span { min-inline-size: 0; }
+.cc-cooking-recipes button:enabled {
+  background: Canvas;
+  color: CanvasText;
+}
 .cc-cooking fieldset { min-inline-size: 0; }
 .cc-cooking [hidden] { display: none; }
 
