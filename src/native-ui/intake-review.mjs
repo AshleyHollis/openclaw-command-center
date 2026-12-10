@@ -232,7 +232,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
       try {
         const receipt = await getReceipt(row);
         if (!active(pending)) return;
-        detail.replaceChildren(element('p', `${receipt.receipt.summary} Â· ${receipt.receipt.reason}`));
+        detail.replaceChildren(element('p', `${receipt.receipt.summary} · ${receipt.receipt.reason}`));
         if (receipt.source?.availability === 'available') {
           const open = button('Open exact source', async () => {
             if (!active(pending) || open.disabled) return;

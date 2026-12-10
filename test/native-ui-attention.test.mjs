@@ -1121,6 +1121,7 @@ test('Intake Needs review pages and inspects exact receipts, withholding results
   await review.getByText('Showing 1 of 2 matching outcomes, oldest first.').waitFor();
   assert.equal(await review.getByText('Later fictional outcome', { exact: true }).count(), 0);
   await review.getByRole('button', { name: 'Inspect receipt for Older fictional outcome' }).click();
+  await review.getByText('Older fictional outcome · Topic ownership needs review.', { exact: true }).waitFor();
   await review.getByRole('button', { name: 'Open exact source' }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: {
     topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Invoices/fixture.md', evidenceSourceVersion: 'fixture-v1'
