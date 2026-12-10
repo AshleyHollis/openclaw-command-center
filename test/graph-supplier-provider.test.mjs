@@ -32,6 +32,8 @@ function fixture(readAttachment, expected = initial) {
   let grants = [grant];
   let checkAccount = () => {};
   let checkInbox = () => {};
+  let confirmationAvailable = true;
+  let checkConfirmation = () => {};
   let sentBytes;
   const inbox = { id: 'FictionalReply', changeKey: 'ReplyV1', parentFolderId: 'InboxFixture',
     receivedDateTime: '2026-10-06T05:00:00Z', lastModifiedDateTime: '2026-10-06T05:10:00Z', subject: 'Update on the pump quote',
@@ -62,7 +64,10 @@ function fixture(readAttachment, expected = initial) {
       await checkInbox();
       return Response.json(inbox);
     }
-    if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalConfirmation') return Response.json(confirmation);
+    if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalConfirmation') {
+      await checkConfirmation();
+      return confirmationAvailable ? Response.json(confirmation) : new Response(null, { status: 404 });
+    }
     if (url.pathname === '/v1.0/me/mailFolders/sentitems/messages/FictionalSent') return Response.json(visible[0]);
     if (url.pathname.endsWith('/FictionalSent/attachments')) return Response.json({ value: (visible[0]?.attachments ?? []).map((item, index) =>
       ({ '@odata.type': item['@odata.type'], id: `Attachment${index}`, name: item.name, isInline: false })) });
@@ -79,13 +84,15 @@ function fixture(readAttachment, expected = initial) {
   const provider = createGraphSupplierProvider({ getBindings: () => grants, transport: createGraphMailboxTransport(options), readAttachment, mailboxReader: reader });
   return { provider, reader, grantReader: () => grants, updateInbox: fields => Object.assign(inbox, fields),
     updateConfirmation: fields => Object.assign(confirmation, fields),
+    removeConfirmation: () => { confirmationAvailable = false; },
+    checkConfirmation: handler => { checkConfirmation = handler; },
     dispatches: () => dispatches, chooseSent: choose => { visible = choose(sentItem); },
     setSentBytes: value => { sentBytes = value; },
     setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; },
     checkInbox: handler => { checkInbox = handler; } };
 }
 
-test('sends an acceptance email only for the reviewed Outlook quote and waits for the supplier', () => database(async (store, reopen) => {
+test('sends an acceptance email only for the reviewed Outlook quote and waits for the supplier', { timeout: 15000 }, () => database(async (store, reopen) => {
   const quoteEmail = { scope: { accountBinding: grant.id, folders: ['InboxFixture'], sinceUtc: '2026-10-04T00:00:00Z',
     beforeUtc: '2026-10-06T00:00:00Z', maxMessages: 5, batchKind: 'canary' }, externalId: 'FictionalReply',
     version: 'QuoteV1', reference: 'EX-42', expiresAt: sendBefore, cents: 36_000 };
@@ -149,13 +156,34 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
     financeTarget: { ...financeTarget, revision: finance.revision + 1 } } }), { code: 'conflict' });
   assert.equal(store().getOpenLoop(result.loopId).state, 'waiting');
   assert.deepEqual(store().listConfirmedSupplierPurchases(finance.topicId, () => {}), []);
-  const [first, second] = await Promise.all([mailbox().record(confirmed), mailbox().record(confirmed)]);
-  assert.deepEqual([first.disposition, second.disposition].sort(), ['duplicate', 'inserted']);
-  assert.equal(first.observationId, second.observationId);
+  let confirmationReads = 0;
+  const retryReading = Promise.withResolvers();
+  const finishRead = Promise.withResolvers();
+  graph.checkConfirmation(() => {
+    confirmationReads += 1;
+    if (confirmationReads === 1) return retryReading.promise;
+    retryReading.resolve();
+    return finishRead.promise;
+  });
+  const recording = mailbox().record(confirmed);
+  const retry = mailbox().record(confirmed);
+  const first = await recording;
+  assert.equal(first.disposition, 'inserted');
+  graph.removeConfirmation();
+  finishRead.resolve();
+  assert.deepEqual(await retry, { ...first, disposition: 'duplicate' });
   assert.equal(store().getOpenLoop(result.loopId).state, 'resolved');
   reopen();
-  assert.deepEqual((await mailbox().record(confirmed)).confirmedQuote,
-    { cents: 36_000, paymentOn: '2026-10-21', financeTopicId: finance.topicId });
+  await assert.rejects(mailbox().review({ scope, message: revisedMessage }), { code: 'not-found' });
+  graph.checkAccount(() => assert.fail('A committed confirmation replay contacted Outlook'));
+  const topicBeforeRetry = store().getTopic(topicId);
+  store().setTopicName({ topicId, name: 'Renamed fictional supplier Topic', expectedRevision: topicBeforeRetry.revision, updatedAt: reviewAt });
+  assert.deepEqual(await mailbox().record(confirmed), { ...first, disposition: 'duplicate' });
+  graph.setGrants(replacement);
+  await assert.rejects(mailbox().record(confirmed), { code: 'unauthenticated' });
+  graph.setGrants([grant]);
+  await assert.rejects(mailbox().record({ ...confirmed, reviewDigest: 'a'.repeat(64) }), { code: 'conflict' });
+  await assert.rejects(mailbox().record({ ...confirmed, scope: { ...scope, maxMessages: 4 } }), { code: 'conflict' });
   await assert.rejects(mailbox().record({ ...confirmed, outcome: { ...confirmed.outcome, paymentOn: '2026-10-22' } }), { code: 'conflict' });
   await assert.rejects(mailbox().record({ ...confirmed, outcome: record.outcome }), { code: 'conflict' });
   assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), []);
@@ -163,7 +191,7 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
     cents: 36_000, currency: 'AUD', paymentOn: '2026-10-21', quoteId: 'EX-42', quoteRevision: 'QuoteV1', receiptId: first.observationId,
     sourceLoopId: result.loopId, sourceTopicId: topicId }]);
   const link = { topicId, principalId, attachment: { agent: 'fictional-agent', vault: 'fictional-vault', id: 'fictional-research',
-    path: 'fictional-research.json', sha256: 'a'.repeat(64) }, assetIndex: 1, expectedRevision: 0, expectedTopicRevision: 0,
+    path: 'fictional-research.json', sha256: 'a'.repeat(64) }, assetIndex: 1, expectedRevision: 0, expectedTopicRevision: store().getTopic(topicId).revision,
     purchaseId: approved.operationId, quoteRevision: 'QuoteV1', logicalOperationId: randomUUID() };
   assert.throws(() => store().saveResearchEquipmentLink({ ...link, quoteRevision: 'QuoteV2' }, () => {}), { code: 'not-applied' });
   assert.throws(() => store().saveResearchEquipmentLink({ ...link, principalId: 'fictional-visitor' }, () => {}), { code: 'not-applied' });

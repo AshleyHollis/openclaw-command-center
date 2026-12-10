@@ -151,9 +151,35 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     return rows.length === 1 ? rows[0] : undefined;
   });
 
-  service.confirmOutlookSupplierQuote = ({ topicId, topicRevision, principalId, mailboxGrant, mailboxId, operationId, record,
-    amount, paymentOn, financeTarget }, assertCurrent) => mutate(null, db => {
+  function replayConfirmation(db, { topicId, principalId, mailboxGrant, externalId, confirmationIntent }) {
+    const rows = db.prepare(`SELECT json_extract(result_identity, '$.confirmation') AS confirmation FROM operation_journal
+      WHERE operation_kind = ? AND state = 'applied' AND result_status = 'quote-confirmed'
+      AND json_extract(result_identity, '$.intent.draft.topicId') = ?
+      AND json_extract(result_identity, '$.intent.principalId') = ?
+      AND json_extract(result_identity, '$.intent.draft.mailboxGrant') = ?
+      AND json_extract(result_identity, '$.confirmation.identity[0]') = ? LIMIT 2`)
+      .all(supplierOutboundKind, topicId, principalId, mailboxGrant, externalId);
+    if (!rows.length) return null;
+    const confirmation = JSON.parse(rows[0].confirmation);
+    if (rows.length === 1 && !confirmation.confirmationIntent) return null;
+    if (rows.length !== 1 || confirmation.confirmationIntent !== confirmationIntent) {
+      fail('conflict', 'This Outlook reply has a different recorded quote confirmation.');
+    }
+    return { ...confirmation.publication, disposition: 'duplicate' };
+  }
+
+  service.replayOutlookSupplierConfirmation = (input, assertCurrent) => inspect(db => {
     assertCurrent();
+    const result = replayConfirmation(db, input);
+    assertCurrent();
+    return result;
+  });
+
+  service.confirmOutlookSupplierQuote = ({ topicId, topicRevision, principalId, mailboxGrant, mailboxId, operationId, record,
+    amount, paymentOn, financeTarget, confirmationIntent }, assertCurrent) => mutate(null, db => {
+    assertCurrent();
+    const replay = replayConfirmation(db, { topicId, principalId, mailboxGrant, externalId: record.externalId, confirmationIntent });
+    if (replay) return replay;
     const row = db.prepare(`SELECT result_identity FROM operation_journal WHERE logical_operation_id = ?
       AND operation_kind = ? AND state = 'applied' AND result_status IN ('sent', 'quote-confirmed')`).get(operationId, supplierOutboundKind);
     const prior = row && JSON.parse(row.result_identity);
@@ -202,7 +228,7 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
     const publication = { disposition: 'inserted', association: 'matched', observationId, loopId: loop.loopId,
       state: resolved.state, confirmedQuote: { cents: amount, paymentOn, ...(financeTarget ? { financeTopicId } : {}) } };
     db.prepare("UPDATE operation_journal SET result_status = 'quote-confirmed', result_identity = ?, updated_at = ? WHERE logical_operation_id = ?")
-      .run(JSON.stringify({ ...prior, result: { ...prior.result, purchase }, confirmation: { identity, publication,
+      .run(JSON.stringify({ ...prior, result: { ...prior.result, purchase }, confirmation: { identity, publication, confirmationIntent,
         ...(financeTarget ? { financeTopicId, financeRevision: financeTarget.revision } : {}) } }), updatedAt, operationId);
     assertCurrent();
     return publication;

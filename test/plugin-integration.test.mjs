@@ -65,11 +65,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     webLink: 'https://outlook.office.com/mail/inbox/id/ExampleQuoteReply',
     body: { contentType: 'text', content: 'We confirm quote EX-15 for $360.00 AUD.' },
     internetMessageHeaders: [{ name: 'In-Reply-To', value: '<fixture-acceptance@example.test>' }] };
+  const quoteConfirmationAttempts = [];
+  let quoteReplyAvailable = true;
   const mailboxReader = createGraphMailboxReader({ loadAccessToken: async () => 'demo-seven', async fetchGraph(url) {
     if (url.pathname === '/v1.0/me') return Response.json({ id: outlookGrant.mailboxId });
     if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage, outlookAppointment, outlookQuoteReply] });
     if (url.pathname.endsWith('/ExampleAppointment')) return Response.json(outlookAppointment);
-    if (url.pathname.endsWith('/ExampleQuoteReply')) return Response.json(outlookQuoteReply);
+    if (url.pathname.endsWith('/ExampleQuoteReply')) return quoteReplyAvailable ? Response.json(outlookQuoteReply) : new Response(null, { status: 404 });
     return Response.json(outlookMessage);
   } });
   const receipts = new Map();
@@ -337,6 +339,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           return;
         }
         const result = await host.authenticatedGatewayRequest(method, params);
+        if (method === 'command-center.v1.mailbox.record' && params.input.outcome.kind === 'quote-confirmed' &&
+            quoteConfirmationAttempts.push(params) === 1) {
+          quoteReplyAvailable = false;
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the quote confirmation receipt.' }));
+          return;
+        }
         if (method === 'command-center.v1.finance-plan.save' && planSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the save receipt.' }));
@@ -1229,7 +1238,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Planned payment date for this quote', { exact: true }).fill(paymentOn);
     await page.getByLabel('Finances Topic for this payment', { exact: true }).selectOption({ label: 'Fictional Home' });
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
+    await page.getByText('Fixture lost the quote confirmation receipt.', { exact: true }).waitFor();
+    const [originalConfirmation] = quoteConfirmationAttempts;
+    const recordConfirmation = params => host.authenticatedGatewayRequest('command-center.v1.mailbox.record', params);
+    await assert.rejects(recordConfirmation({ ...originalConfirmation, logicalOperationId: randomUUID(),
+      input: { ...originalConfirmation.input, reviewDigest: 'a'.repeat(64) } }), { code: 'conflict' });
+    await page.getByRole('button', { name: 'Retry recording outcome', exact: true }).press('Enter');
     await page.getByText(/Supplier confirmation recorded · \$360\.00 planned/).waitFor();
+    assert.deepEqual(quoteConfirmationAttempts, [originalConfirmation, originalConfirmation]);
+    quoteReplyAvailable = true;
     await page.getByRole('button', { name: 'Open planned payment in Finances' }).press('Enter');
     await page.getByRole('heading', { name: 'Finances · Fictional Home', exact: true }).waitFor();
     const exactPaymentUrl = new URL(page.url());
