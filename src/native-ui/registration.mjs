@@ -11,7 +11,7 @@ import { mountTopicSidebar, createTopicSidebarState } from './topic-sidebar.mjs'
 import { topicSourceAvailable } from './topic-source-availability.mjs';
 
 /** Native Control UI contribution. OpenClaw owns Chat, its roster and its drafts. */
-export function mountTopics(container, context, state = createNativeState(), mountDirectory) {
+export function mountTopics(container, context, state = createNativeState(), mountDirectory, readInitialTopics) {
   const host = context.host;
   let presented = context.presented;
   const lifetime = new AbortController();
@@ -124,7 +124,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
     list.replaceChildren(fragment);
   }
 
-  async function load() {
+  async function load(initial = false) {
     const pending = ++generation;
     groupSetups.forEach(setup => setup.dispose()); groupSetups = [];
     if (signal.aborted || !presented) return;
@@ -137,7 +137,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
     status.textContent = 'Loading Topics…';
     try {
       const [response, statusResponse] = await Promise.all([
-        host.request('command-center.v1.topics.list', { schemaVersion: 1 }),
+        initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 }),
         host.request('command-center.v1.sources.status', { schemaVersion: 1 })
       ]);
       if (!current(pending)) return;
@@ -214,7 +214,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
     navigation.cancel();
     void load();
   });
-  void load();
+  void load(true);
   return {
     update(next) {
       if (presented === next.presented) return;
@@ -234,7 +234,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
 export function createNativePlugin({
   mountPlanner = mountPlannerPage,
   mountHistory = mountHistoryPage,
-  mountTopicsPage = mountTopics,
+  mountTopicsPage = (container, context, state, readInitialTopics) => mountTopics(container, context, state, undefined, readInitialTopics),
   mountTopicWorkspace = mountTopicPage,
   sidebarRenderers,
   filesRenderers,
@@ -243,7 +243,32 @@ export function createNativePlugin({
   function activate(host) {
     const state = createNativeState(host.signal);
     const sidebarState = createTopicSidebarState(host.signal);
-    const sidebarOptions = { ...sidebarRenderers, mountWorkspace: mountTopicWorkspace };
+    // The two routes can mount together from a cold URL. Share only their
+    // overlapping first reads, under the owning activation's authority.
+    let initialTopics;
+    const started = new Set();
+    const authority = () => {
+      const { connected, canRead, canWrite } = host.connection;
+      return JSON.stringify([connected, canRead, canWrite]);
+    };
+    let readAuthority = authority();
+    const stopTrackingTopicAuthority = host.subscribe(() => {
+      const next = authority();
+      if (next !== readAuthority) initialTopics = undefined;
+      readAuthority = next;
+    });
+    function readInitialTopics(surface) {
+      const request = () => host.request('command-center.v1.topics.list', { schemaVersion: 1 });
+      if (started.has(surface)) return request();
+      started.add(surface);
+      if (initialTopics && readAuthority === authority()) return initialTopics;
+      const read = request();
+      initialTopics = read;
+      const release = () => { if (initialTopics === read) initialTopics = undefined; };
+      void read.then(release, release);
+      return read;
+    }
+    const sidebarOptions = { ...sidebarRenderers, mountWorkspace: mountTopicWorkspace, readInitialTopics: () => readInitialTopics('sidebar') };
     const filesOptions = { ...filesRenderers, mountWorkspace: mountTopicWorkspace };
     // Older compatible hosts still render the established Topics pages. They
     // must not fail activation merely because they predate the optional native
@@ -265,7 +290,7 @@ export function createNativePlugin({
     // Topic browsing now lives beside native Chat. Keep this page as the
     // explicit administrative/recovery destination rather than presenting a
     // second competing workspace in the primary navigation.
-    const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state) });
+    const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state, () => readInitialTopics('page')) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicWorkspace(container, context, state, { lastConversations: sidebarState.lastConversations }) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistory });
     const group = { id: 'workspace', label: 'Command Center' };
@@ -275,7 +300,7 @@ export function createNativePlugin({
     const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlanner }) : () => {};
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, group, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, group, order: 9 }) : () => {};
-    return () => { state.retire(); sidebarState.retire(); if (replacements) { if (!dockedTopicFiles) host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); historyNavigation(); histories(); navigation(); topic(); page(); };
+    return () => { stopTrackingTopicAuthority(); state.retire(); sidebarState.retire(); if (replacements) { if (!dockedTopicFiles) host.ui.selectReplacement('session-files', null); host.ui.selectReplacement('session-list', null); } plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles(); historyNavigation(); histories(); navigation(); topic(); page(); };
   }
   return { id: 'command-center', activate };
 }

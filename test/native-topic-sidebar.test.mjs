@@ -41,11 +41,14 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
         },
         ui: {
           registerReplacement: spec => { if (spec.id === 'topic-sidebar') window.mountSidebar = spec.mount; return () => {}; },
-          selectReplacement() {}, registerPage: () => () => {}, registerNavigation: () => () => {}
+          selectReplacement() {},
+          registerPage: spec => { if (spec.id === 'topics') window.mountManageTopics = spec.mount; return () => {}; },
+          registerNavigation: () => () => {}
         },
         navigation: { openPage: value => window.calls.push(['page', value]) },
         request: async (method, params) => {
           window.calls.push([method, params]);
+          if (method.endsWith('sources.status')) return { result: { mode: 'ready' } };
           if (method.endsWith('topics.list')) {
             const recovery = window.topicRecovery ? [{ referenceId: window.topicRecovery === 'sessions' ? 'session:fictional' : 'folder:fictional', sourceKind: window.topicRecovery === 'sessions' ? 'session' : 'note_folder', state: 'required' }] : [];
             const topic = { topicId: 'topic-project', name: 'Fictional Project', paraCategory: window.archivedTopic ? 'archive' : 'project', lifecycle: 'active', usable: !window.archivedTopic && !window.topicRecovery, health: window.topicRecovery ? 'source-recovery' : 'ready', recovery, revision: 4 };
@@ -99,6 +102,12 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
         async loadMoreNativeSessions() { context = { ...context, props: { ...context.props, nativeSessionsHaveMore: false, sessions: [...context.props.sessions, { key: 'agent:main:inbox-three', sessionId: 'inbox-three-id', updatedAt: 19, displayName: 'Inbox three' }] } }; window.sidebar.update(context); }
       }, mountDefault: element => { element.textContent = 'Native conversation fallback'; return () => element.replaceChildren(); } };
       window.sidebar = window.mountSidebar(document.querySelector('#mount'), context);
+      const directory = document.createElement('section');
+      directory.id = 'manage-topics';
+      document.body.append(directory);
+      const directoryLifetime = new AbortController();
+      const directoryView = window.mountManageTopics(directory, { host, signal: directoryLifetime.signal, presented: true, props: {} });
+      window.disposeDirectory = () => { directoryLifetime.abort(); directoryView.dispose(); directory.remove(); };
       window.remountSidebar = (sessionKey, delayRoster = false) => {
         viewLifetime.abort(); window.sidebar.dispose(); viewLifetime = new AbortController();
         const chosen = { 'agent:main:other-project': 'other-id', 'agent:main:primary': 'primary-id', 'agent:main:linked': 'linked-id' }[sessionKey];
@@ -123,6 +132,13 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
       window.updateWithCurrentInbox = () => { context = { ...context, props: { ...context.props, sessions: context.props.sessions.map(row => row.key === 'agent:main:inbox' ? { ...row, sessionId: 'inbox-id-current', updatedAt: 20, displayName: 'Inbox refreshed' } : row) } }; window.sidebar.update(context); };
       window.closeSidebar = () => { lifetime.abort(); window.sidebar.dispose(); window.deactivate(); };
     });
+    const directory = page.locator('#manage-topics');
+    const countTopicReads = () => page.evaluate(() => window.calls.filter(([method]) => method.endsWith('topics.list')).length);
+    await directory.getByRole('button', { name: 'View Notes for Fictional Project' }).waitFor();
+    assert.equal(await countTopicReads(), 1, 'the first sidebar and Manage Topics mounts share one verified list');
+    await directory.getByRole('button', { name: 'Refresh Topics' }).click();
+    assert.equal(await countTopicReads(), 2, 'an explicit refresh requests its own verified list');
+    await page.evaluate(() => window.disposeDirectory());
     assert.equal(
       await page.getByRole('button', { name: 'Manage Topics', exact: true }).count(),
       0,

@@ -201,8 +201,8 @@ function mountTopicDirectory(container: HTMLElement, groups: { heading: string; 
   ), container);
 }
 
-const mountTopicsPage = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], state: Parameters<typeof mountTopics>[2]) =>
-  mountTopics(container, context, state, mountTopicDirectory);
+const mountTopicsPage = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], state: Parameters<typeof mountTopics>[2], readInitialTopics: Parameters<typeof mountTopics>[4]) =>
+  mountTopics(container, context, state, mountTopicDirectory, readInitialTopics);
 
 type IntakeReceiptRow = {
   summary: string;

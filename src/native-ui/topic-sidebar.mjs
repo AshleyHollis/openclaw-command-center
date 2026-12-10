@@ -19,7 +19,7 @@ export function createTopicSidebarState(signal) {
 
 /** PARA is presentation only; exact Topic references remain the authority. */
 export function mountTopicSidebar(container, context, viewState = createTopicSidebarState(), creationState = createNativeState(context.signal), {
-  mountShell, mountDirectory, mountWorkspace = mountTopicPage
+  mountShell, mountDirectory, mountWorkspace = mountTopicPage, readInitialTopics
 } = {}) {
   const { host } = context;
   const lifetime = new AbortController();
@@ -522,7 +522,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (assignmentFailures) status.textContent = `${assignmentFailures} native Conversation membership check${assignmentFailures === 1 ? '' : 's'} is unavailable; only verified unassigned Conversations appear in Inbox.`;
   }
 
-  async function load() {
+  async function load(initial = false) {
     const generationId = ++generation; navigation.cancel(); assignments = new Map(); assignmentFailures = 0;
     if (!host.connection.connected || !host.connection.canRead || (viewState.topicProjection && viewState.topicProjection.authority !== authorityRevision())) {
       viewState.topicProjection = null; topicRows = []; selectedBinding = null; renderedSnapshot = '';
@@ -535,7 +535,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (!hasRendered) render();
     for (const control of projection.querySelectorAll('[data-topic-catalog-action]')) control.setAttribute('aria-disabled', 'true');
     try {
-      const listed = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
+      const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
       if (!current(generationId) || !listed?.activeGroups) return;
       destination = listed;
       const candidates = eligibleSessions();
@@ -561,6 +561,6 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     catch (error) { if (!signal.aborted) { status.textContent = host.redact(error?.message || 'Additional native Conversations are unavailable.'); loadMore.disabled = false; } }
   })());
   native.append(loadMore); loadMore.hidden = !context.props.nativeSessionsHaveMore || typeof context.props.loadMoreNativeSessions !== 'function';
-  void load();
+  void load(true);
   return { update(next) { const authorityChanged = observedAuthority !== authorityRevision(); observedAuthority = authorityRevision(); const changed = contextRevision(activeContext) !== contextRevision(next); if (next.props.sessionKey !== activeContext.props.sessionKey) { creationDialog?.cancel(); closeFiles?.(); } if (authorityChanged || !next.presented) closeFiles?.(); activeContext = next; presented = next.presented; creationDialog?.sync(); loadMore.hidden = !next.props.nativeSessionsHaveMore || typeof next.props.loadMoreNativeSessions !== 'function'; if (changed || authorityChanged) void load(); }, focus() { optionsToggle.focus(); }, dispose() { closeFiles?.(); creationDialog?.dispose(); for (const picker of assignmentPickers.splice(0)) picker.dispose(); lifetime.abort(); navigation.cancel(); defaultView?.(); clearDirectory(); disposeShell?.(); container.replaceChildren(); } };
 }
