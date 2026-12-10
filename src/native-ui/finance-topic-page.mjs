@@ -167,7 +167,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   useLatestCoverage.type = 'button';
   useLatestCoverage.hidden = true;
   let latestCoverage;
-  const statementEvidence = mountFinanceStatementEvidence(doc, { host, reader: knowledge, signal });
+  const statementEvidence = mountFinanceStatementEvidence(doc, { host, reader: knowledge, signal, comparisonControl: through.input });
   const openStatementSource = (reference, options) => { void statementEvidence.open(reference, knowledgeScope, options); };
   for (const amount of [target, saved, monthly]) { amount.input.min = '0'; amount.input.step = '0.01'; }
   function readGoal() {
@@ -214,6 +214,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const savings = mountSavingsComparisonPanel(doc, { host, signal, topicId: context.props.topicId, topicRevision });
 
   function clearReport() {
+    statementEvidence.clearComparison();
     view?.dispose();
     view = undefined;
   }
@@ -280,6 +281,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     });
   }
   function render() {
+    statementEvidence.clearComparison();
     statementEvidence.clear();
     if (!through.input.value || !sources.length) {
       currentSpending = undefined;
