@@ -75,13 +75,21 @@ export function mountSavingsComparisonPanel(doc, context) {
     label.append(checkOn);
     const review = node('button', 'Review insurance check');
     review.type = 'button';
+    const stage = node('button', 'Stage disabled insurance check');
+    stage.type = 'button';
+    stage.hidden = true;
     const status = node('p');
     status.setAttribute('role', 'status');
     const result = node('div');
     const original = selected;
+    let pending;
+    let stagedRunId;
     let generation = 0;
     checkOn.addEventListener('input', () => {
       generation += 1;
+      pending = stagedRunId = undefined;
+      stage.hidden = true;
+      stage.textContent = 'Stage disabled insurance check';
       review.removeAttribute('aria-disabled');
       status.textContent = '';
       result.replaceChildren();
@@ -97,12 +105,16 @@ export function mountSavingsComparisonPanel(doc, context) {
       const isCurrent = () => !signal.aborted && panel.isConnected && generation === currentGeneration;
       review.setAttribute('aria-disabled', 'true');
       result.replaceChildren();
+      pending = stagedRunId = undefined;
+      stage.hidden = true;
+      stage.textContent = 'Stage disabled insurance check';
       status.textContent = 'Verifying the watched comparison and linked records…';
       try {
-        const response = await host.request('command-center.v1.finance-plan.insurance-schedule-preview', {
+        const input = {
           schemaVersion: 1, topicId, expectedTopicRevision: topicRevision, expectedRevision,
           recordId: original.locator.id, sha256: original.locator.sha256, policyIndex, checkOn: checkOn.value
-        });
+        };
+        const response = await host.request('command-center.v1.finance-plan.insurance-schedule-preview', input);
         if (!isCurrent()) return;
         const preview = response.result ?? response;
         const list = node('ul');
@@ -117,13 +129,38 @@ export function mountSavingsComparisonPanel(doc, context) {
         result.replaceChildren(node('p', `${preview.name} · Renewal ${preview.renewalOn}`),
           node('p', `Proposed check ${preview.checkOn} at 9 am (${preview.timeZone}).`), list);
         status.textContent = 'Schedule preview ready.';
+        if (preview.sources.some(record => record.version) && host.connection.canWrite) {
+          pending = { ...input, reviewDigest: preview.reviewDigest, logicalOperationId: crypto.randomUUID() };
+          stage.hidden = false;
+        }
       } catch (error) {
         if (isCurrent()) status.textContent = host.redact(error.message || 'The insurance check could not be verified.');
       } finally {
         if (isCurrent()) review.removeAttribute('aria-disabled');
       }
     }, { signal });
-    panel.append(node('summary', 'Pre-renewal evidence check'), label, review, status, result);
+    stage.addEventListener('click', async () => {
+      if (stage.disabled || !pending) return;
+      stage.disabled = review.disabled = checkOn.disabled = true;
+      status.textContent = stagedRunId ? 'Checking the native Scheduler…' : 'Staging the disabled insurance check…';
+      try {
+        const response = stagedRunId
+          ? await host.request('command-center.v1.finance-plan.insurance-schedule-status', { schemaVersion: 1, topicId, runId: stagedRunId })
+          : await host.request('command-center.v1.finance-plan.insurance-schedule-stage', pending);
+        if (signal.aborted || !panel.isConnected) return;
+        const receipt = response.result ?? response;
+        stagedRunId ??= receipt.runId;
+        stage.textContent = 'Check staged insurance job';
+        status.textContent = receipt.status === 'staged'
+          ? 'The insurance check is staged and disabled in OpenClaw.'
+          : 'OpenClaw is staging the insurance check in the Primary Conversation.';
+      } catch (error) {
+        if (!signal.aborted && panel.isConnected) status.textContent = host.redact(error.message || 'The insurance staging result could not be verified.');
+      } finally {
+        stage.disabled = review.disabled = checkOn.disabled = false;
+      }
+    }, { signal });
+    panel.append(node('summary', 'Pre-renewal evidence check'), label, review, status, result, stage);
     return panel;
   }
   const checkDate = item => `Checked ${item.checkedOn} · ${item.expiresOn ? `Expires ${item.expiresOn}` : 'Expiry unverified'}`;

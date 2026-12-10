@@ -4,6 +4,8 @@ import { savedSavingsReviewDue } from '../native-ui/savings-comparison.mjs';
 
 export const savingsWatchCheckpoint = 'savings-watch.checkpoint.v1';
 export const savingsWatchReceipt = 'savings-watch.save.v1';
+export const insuranceStage = 'savings-watch.insurance-stage.v1';
+export const insuranceReceipt = 'savings-watch.insurance-job.v1';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const empty = () => ({ revision: 0, sources: [], cadence: null });
@@ -78,6 +80,71 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
     const settings = checkpoint(operation(db, checkpointId(principalId, topicId)));
     assertCurrent();
     return settings;
+  });
+  const insuranceSlot = ({ principalId, topicId, source, policyIndex, expectedRevision }) =>
+    `${insuranceStage}:${digest([principalId, topicId, source, policyIndex, expectedRevision])}`;
+  function currentInsuranceApproval(db, runId) {
+    const row = operation(db, runId);
+    if (row?.operation_kind !== insuranceStage || !row.logical_operation_id || row.logical_operation_id.startsWith(insuranceStage)) return null;
+    const approval = JSON.parse(row.result_identity);
+    const topic = activeTopic(db, approval.topicId);
+    const watch = checkpoint(operation(db, checkpointId(approval.principalId, approval.topicId)));
+    if (topic.revision !== approval.expectedTopicRevision || watch.revision !== approval.expectedRevision ||
+        !watch.sources.some(source => sameSource(source, approval.source))) return null;
+    return approval;
+  }
+  service.prepareInsuranceSchedule = (approval, assertCurrent) => mutate(null, db => {
+    assertCurrent();
+    const { runId, topicId, principalId, expectedTopicRevision, expectedRevision, source } = approval;
+    const topic = activeTopic(db, topicId);
+    const watch = checkpoint(operation(db, checkpointId(principalId, topicId)));
+    if (topic.revision !== expectedTopicRevision || watch.revision !== expectedRevision ||
+        !watch.sources.some(item => sameSource(item, source))) fail('conflict', 'The insurance schedule approval is stale.');
+    const slot = insuranceSlot(approval);
+    const intent = digest({ ...approval, runId: null });
+    const attempt = operation(db, runId);
+    if (attempt && (attempt.operation_kind !== insuranceStage || !currentInsuranceApproval(db, runId) || attempt.intent_digest !== intent)) {
+      fail('conflict', 'This operation belongs to another change.');
+    }
+    const existing = operation(db, slot);
+    if (existing) {
+      const previous = currentInsuranceApproval(db, existing.result_identity);
+      if (existing.operation_kind !== insuranceStage || existing.intent_digest !== intent || !previous) {
+        fail('conflict', 'A different pre-renewal check already occupies this reviewed schedule.');
+      }
+      return previous;
+    }
+    const now = new Date().toISOString();
+    for (const [id, result] of [[runId, JSON.stringify(approval)], [slot, runId]]) {
+      insert(db, { id, kind: insuranceStage, intent, result, revision: expectedRevision, now });
+    }
+    assertCurrent();
+    return approval;
+  });
+  service.getCurrentInsuranceSchedule = runId => inspect(db => currentInsuranceApproval(db, runId));
+  service.getInsuranceScheduleReceipt = runId => inspect(db => {
+    const row = operation(db, `${insuranceReceipt}:${runId}`);
+    return row?.operation_kind === insuranceReceipt ? JSON.parse(row.result_identity) : null;
+  });
+  service.recordInsuranceScheduleReceipt = (runId, value) => mutate(null, db => {
+    const approval = currentInsuranceApproval(db, runId);
+    if (!approval) fail('conflict', 'The insurance schedule approval is stale.');
+    const id = `${insuranceReceipt}:${runId}`;
+    const index = `${insuranceReceipt}:job:${value.jobId}`;
+    const body = JSON.stringify(value);
+    const existing = operation(db, id);
+    const byJob = operation(db, index);
+    if (existing || byJob) {
+      if (existing?.operation_kind !== insuranceReceipt || existing.result_identity !== body ||
+          byJob?.operation_kind !== insuranceReceipt || byJob.result_identity !== id) {
+        fail('conflict', 'A different native insurance job was recorded.');
+      }
+      return;
+    }
+    const now = new Date().toISOString();
+    for (const [key, result] of [[id, body], [index, id]]) {
+      insert(db, { id: key, kind: insuranceReceipt, intent: digest(value), result, revision: approval.expectedRevision, now });
+    }
   });
   service.listSavingsReviewDates = ({ topicIds, principalId }, assertCurrent) => inspect(db => {
     assertCurrent();

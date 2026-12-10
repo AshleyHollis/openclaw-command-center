@@ -1,6 +1,8 @@
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
 import { previewInsuranceSchedule } from './open-loops/insurance-schedule-preview.mjs';
+import { readStagedInsuranceSchedule, submitInsuranceSchedule } from './open-loops/insurance-schedule-stage.mjs';
+import { assertLogicalOperationId } from './sources/operation-journal.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
@@ -303,6 +305,29 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const { year, month, day } = Object.fromEntries(formatter.formatToParts(instant).map(part => [part.type, part.value]));
       return `${year}-${month}-${day}`;
     } catch { return instant.toISOString().slice(0, 10); }
+  }
+  function withInsuranceReview(request, runtime, useReview) {
+    const { topicId, expectedRevision, expectedTopicRevision, recordId, sha256, policyIndex, checkOn } = request;
+    return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {
+      const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
+      const currentSource = () => {
+        const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+        if (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision ||
+            (api.config?.agents?.defaults?.userTimezone ?? 'UTC') !== timeZone) {
+          throw new SourceServiceError('conflict', 'The Topic or watched sources changed. Refresh them before reviewing.');
+        }
+        const matches = state.sources.filter(item => item.recordId === recordId && item.sha256 === sha256);
+        if (matches.length !== 1) throw new SourceServiceError('not-applied', 'Watch the exact insurance comparison before reviewing its check.');
+        return matches[0];
+      };
+      const source = currentSource();
+      const preview = await previewInsuranceSchedule({ source, policyIndex, checkOn, timeZone, now: () => new Date() }, {
+        request: runtime.requestFinanceKnowledge, assertCurrent: currentSource, signal: runtime.signal
+      });
+      const review = { topicId, principalId, expectedRevision, expectedTopicRevision, source, policyIndex, preview };
+      const reviewDigest = createHash('sha256').update(JSON.stringify(review)).digest('hex');
+      return useReview(metadata, currentSource, review, reviewDigest);
+    });
   }
   function withSavingsReminder(request, runtime, operation) {
     return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
@@ -880,23 +905,72 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }));
     },
-    financeInsuranceSchedulePreview({ topicId, expectedRevision, expectedTopicRevision, recordId, sha256, policyIndex, checkOn }, runtime) {
-      return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
-        const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
-        const currentSource = () => {
-          const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
-          if (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision ||
-              (api.config?.agents?.defaults?.userTimezone ?? 'UTC') !== timeZone) {
-            throw new SourceServiceError('conflict', 'The Topic or watched sources changed. Refresh them before reviewing.');
+    financeInsuranceSchedulePreview(request, runtime) {
+      return withInsuranceReview(request, runtime, (_metadata, _assertCurrent, { preview }, reviewDigest) => ({ ...preview, reviewDigest }));
+    },
+    financeInsuranceScheduleStage(request, runtime) {
+      return withInsuranceReview(request, runtime, async (metadata, assertCurrent, review, reviewDigest) => {
+        const sources = sourceService;
+        if (request.reviewDigest !== reviewDigest) throw new SourceServiceError('conflict', 'The insurance evidence changed. Review the current schedule before staging.');
+        if (!review.preview.sources.some(item => item.version)) throw new SourceServiceError('not-applied', 'Verify at least one linked record before staging an insurance check.');
+        if (!sources || !runtime.insuranceScheduler) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
+        const reference = metadata.listSourceReferences(review.topicId).filter(item =>
+          item.sourceSystem === 'openclaw' && item.sourceKind === 'session' && metadata.getSessionState(item.referenceId)?.isPrimary);
+        if (reference.length !== 1) throw new SourceServiceError('not-applied', 'An open Primary Conversation is required to stage this check.');
+        const referenceId = reference[0].referenceId;
+        const resolveParent = async () => {
+          const { sessionKey, sessionId } = await sources.sessionsNavigate({ topicId: review.topicId, referenceId, nativeChat: true });
+          assertCurrent();
+          if (sourceService !== sources || !sessionId || !/^agent:[^:]+:(?!cron:).+$/u.test(sessionKey ?? '')) {
+            throw new SourceServiceError('not-applied', 'The Primary Conversation could not be verified.');
           }
-          const matches = state.sources.filter(item => item.recordId === recordId && item.sha256 === sha256);
-          if (matches.length !== 1) throw new SourceServiceError('not-applied', 'Watch the exact insurance comparison before reviewing its check.');
-          return matches[0];
+          return { referenceId, sessionKey, sessionId };
         };
-        return previewInsuranceSchedule({ source: currentSource(), policyIndex, checkOn, timeZone, now: () => new Date() }, {
-          request: runtime.requestFinanceKnowledge, assertCurrent: currentSource, signal: runtime.signal
-        });
+        const parent = await resolveParent();
+        const runId = assertLogicalOperationId(request.logicalOperationId);
+        const approval = metadata.prepareInsuranceSchedule({ ...review, parent, runId }, assertCurrent);
+        const assertReviewed = () => {
+          assertCurrent();
+          if (sourceService !== sources || !metadata.getCurrentInsuranceSchedule(approval.runId)) {
+            throw new SourceServiceError('conflict', 'The insurance schedule approval is stale.');
+          }
+        };
+        const observed = await readStagedInsuranceSchedule(approval, runtime.insuranceScheduler, assertReviewed,
+          () => metadata.getInsuranceScheduleReceipt(approval.runId));
+        if (observed.status === 'staged') return { ...observed, runId: approval.runId };
+        const latest = await resolveParent();
+        if (latest.sessionKey !== parent.sessionKey || latest.sessionId !== parent.sessionId) {
+          throw new SourceServiceError('conflict', 'The Primary Conversation changed before staging.');
+        }
+        await submitInsuranceSchedule(approval, assertReviewed, runtime.dispatchInsuranceTurn);
+        return { ...observed, runId: approval.runId };
       });
+    },
+    financeInsuranceScheduleStatus({ topicId, runId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => {
+        const reviewed = () => {
+          assertCurrent();
+          const approval = metadata.getCurrentInsuranceSchedule(runId);
+          if (!approval || approval.topicId !== topicId || approval.principalId !== principalId) {
+            throw new SourceServiceError('not-applied', 'The current insurance approval is unavailable.');
+          }
+          return approval;
+        };
+        return readStagedInsuranceSchedule(reviewed(), runtime.insuranceScheduler, reviewed,
+          () => metadata.getInsuranceScheduleReceipt(runId));
+      });
+    },
+    currentInsuranceSchedule(context) {
+      const { runId, sessionKey, sessionId } = context ?? {};
+      if (typeof runId !== 'string' || !sessionKey || !sessionId || !metadataService || recoveryOnly) return null;
+      const approval = metadataService.getCurrentInsuranceSchedule(runId);
+      if (approval?.parent.sessionKey !== sessionKey || approval.parent.sessionId !== sessionId) return null;
+      const state = metadataService.getSessionState(approval.parent.referenceId);
+      return state?.isPrimary && state.sessionId === sessionId && state.status === 'open' ? approval : null;
+    },
+    recordInsuranceScheduleReceipt(context, receipt) {
+      if (!this.currentInsuranceSchedule(context)) return;
+      metadataService.recordInsuranceScheduleReceipt(context.runId, receipt);
     },
     financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {

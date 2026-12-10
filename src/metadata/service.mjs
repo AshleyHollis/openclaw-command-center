@@ -65,7 +65,7 @@ import { installMessageIntake } from './message-intake.mjs';
 import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
 import { financePlanCheckpoint, financePlanReceipt, installFinancePlan } from './finance-plan.mjs';
 import { shoppingPlanCheckpoint, shoppingPlanReceipt } from './shopping-plans.mjs';
-import { savingsWatchCheckpoint, savingsWatchReceipt } from './savings-watch.mjs';
+import { insuranceReceipt, insuranceStage, savingsWatchCheckpoint, savingsWatchReceipt } from './savings-watch.mjs';
 import { subscriptionChargeReceipt, subscriptionReviewCheckpoint, subscriptionReviewReceipt } from './subscription-reviews.mjs';
 import { installOpenLoopActions } from './open-loop-actions.mjs';
 import { CLARIFICATION_PROPOSAL_OPERATION, CLARIFICATION_WORKER_DISPOSITION_OPERATION, installClarificationProposalMetadata } from './clarification-proposals.mjs';
@@ -1450,7 +1450,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     return mutate(null, (db) => {
       const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
       if (operationKind === supplierOutboundKind || existing?.operation_kind === supplierOutboundKind) throw new CommandCenterMetadataError('supplier-outbound-owner-required', 'Supplier deliveries require their dedicated owner.');
-      if ([financePlanCheckpoint, financePlanReceipt, subscriptionReviewCheckpoint, subscriptionReviewReceipt, subscriptionChargeReceipt, savingsWatchCheckpoint, savingsWatchReceipt, shoppingPlanCheckpoint, shoppingPlanReceipt].some(kind => kind === operationKind || kind === existing?.operation_kind || logicalOperationId.startsWith(`${kind}:`))) throw new CommandCenterMetadataError('finance-plan-owner-required', 'Finance plans and reviews require their dedicated owner.');
+      if ([financePlanCheckpoint, financePlanReceipt, subscriptionReviewCheckpoint, subscriptionReviewReceipt, subscriptionChargeReceipt, savingsWatchCheckpoint, savingsWatchReceipt, insuranceStage, insuranceReceipt, shoppingPlanCheckpoint, shoppingPlanReceipt].some(kind => kind === operationKind || kind === existing?.operation_kind || logicalOperationId.startsWith(`${kind}:`))) throw new CommandCenterMetadataError('finance-plan-owner-required', 'Finance plans and reviews require their dedicated owner.');
       if (isImportedHistoryOperation(operationKind) || isImportedHistoryOperation(existing?.operation_kind)) throw new CommandCenterMetadataError('history-owner-required', 'Imported History receipts require their dedicated owner.');
       if (operationKind === TOPIC_BOOTSTRAP_OPERATION || existing?.operation_kind === TOPIC_BOOTSTRAP_OPERATION) throw new CommandCenterMetadataError('bootstrap-owner-required', 'Topic bootstrap receipts require their dedicated owner.');
       if (operationKind === RECONCILIATION_OPERATION || existing?.operation_kind === RECONCILIATION_OPERATION) throw new CommandCenterMetadataError('reconciliation-owner-required', 'Reconciliation receipts require their dedicated owner.');
@@ -1477,8 +1477,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       return mapOperation(db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId));
     });
   };
-  service.getOperation = (logicalOperationId) => readOne('SELECT * FROM operation_journal WHERE logical_operation_id = ? AND operation_kind NOT IN (?, ?, ?, ?)', [requiredString(logicalOperationId, 'logicalOperationId'), financePlanCheckpoint, subscriptionReviewCheckpoint, savingsWatchCheckpoint, shoppingPlanCheckpoint], mapOperation) || null;
-  service.listOperations = () => readMany('SELECT * FROM operation_journal WHERE operation_kind NOT IN (?, ?, ?, ?) ORDER BY created_at, logical_operation_id', [financePlanCheckpoint, subscriptionReviewCheckpoint, savingsWatchCheckpoint, shoppingPlanCheckpoint], mapOperation);
+  const privateFinanceOperations = [financePlanCheckpoint, subscriptionReviewCheckpoint, savingsWatchCheckpoint, shoppingPlanCheckpoint, insuranceStage, insuranceReceipt];
+  service.getOperation = (logicalOperationId) => readOne('SELECT * FROM operation_journal WHERE logical_operation_id = ? AND operation_kind NOT IN (?, ?, ?, ?, ?, ?)', [requiredString(logicalOperationId, 'logicalOperationId'), ...privateFinanceOperations], mapOperation) || null;
+  service.listOperations = () => readMany('SELECT * FROM operation_journal WHERE operation_kind NOT IN (?, ?, ?, ?, ?, ?) ORDER BY created_at, logical_operation_id', privateFinanceOperations, mapOperation);
 
   // A reader location may change after an Outlook folder move. It is not an
   // intake outcome or an observation and must never reconcile an open loop.

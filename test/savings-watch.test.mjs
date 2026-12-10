@@ -6,9 +6,75 @@ import path from 'node:path';
 import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { savedSavingsReviewDue } from '../src/native-ui/savings-comparison.mjs';
+import { insuranceScheduleDeclaration, readStagedInsuranceSchedule, registerInsuranceScheduleGate, submitInsuranceSchedule } from '../src/open-loops/insurance-schedule-stage.mjs';
 
 const assertCurrent = () => {};
 const source = { recordId: 'fictional-savings-source', sha256: 'a'.repeat(64), agent: 'fictional-agent', vault: 'fictional-vault' };
+
+test('durably stages one disabled insurance job and reconciles only an exact native receipt', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'life-insurance-stage-'));
+  const open = () => openCommandCenterMetadataService({ stateDir });
+  let store = open();
+  try {
+    const topic = store.createTopic({ topicId: 'fictional-finances', paraCategory: 'area', lifecycle: 'active' });
+    const watch = { topicId: topic.topicId, principalId: 'fictional-owner', expectedTopicRevision: topic.revision,
+      expectedRevision: 0, logicalOperationId: randomUUID(), input: { action: 'watch', source } };
+    store.saveSavingsWatch(watch, assertCurrent);
+    const approval = { topicId: topic.topicId, principalId: watch.principalId, expectedTopicRevision: topic.revision,
+      expectedRevision: 1, source, policyIndex: 0, runId: randomUUID(), preview: { checkAt: '2027-01-06T23:00:00.000Z' },
+      parent: { referenceId: 'fictional-reference', sessionKey: 'agent:main:dashboard:fictional', sessionId: 'fictional-parent' } };
+    const replay = () => store.prepareInsuranceSchedule(approval, assertCurrent);
+    let checks = 0;
+    assert.throws(() => store.prepareInsuranceSchedule(approval, () => { if (++checks === 2) throw new Error('revoked'); }), /revoked/);
+    assert.equal(store.getCurrentInsuranceSchedule(approval.runId), null);
+    assert.deepEqual(replay(), approval);
+    store.close();
+    store = open();
+    assert.deepEqual(store.prepareInsuranceSchedule({ ...approval, runId: randomUUID() }, assertCurrent), approval);
+    assert.throws(() => store.prepareInsuranceSchedule({ ...approval, preview: { checkAt: '2027-01-07T23:00:00.000Z' } }, assertCurrent), { code: 'conflict' });
+    assert.equal(store.getOperation(approval.runId), null);
+    assert.doesNotMatch(JSON.stringify(store.listOperations()), /fictional-parent/);
+
+    const job = insuranceScheduleDeclaration(approval);
+    assert.equal(job.enabled, false);
+    const hook = {};
+    const context = { ...approval.parent, runId: approval.runId };
+    registerInsuranceScheduleGate({ on: (name, callback) => { hook[name] = callback; } },
+      input => input?.runId === approval.runId && input.sessionId === context.sessionId ? store.getCurrentInsuranceSchedule(input.runId) : null,
+      (id, receipt) => store.recordInsuranceScheduleReceipt(id, receipt));
+    const input = { action: 'add', position: 1, job };
+    assert.equal(hook.before_tool_call({ params: input }, { ...context, sessionId: 'fictional-other-parent' }).block, true);
+    assert.equal(hook.before_tool_call({ params: { ...input, job: { ...job, enabled: true } } }, context).block, true);
+    assert.equal(hook.before_tool_call({ params: input }, context), undefined);
+    const sends = [];
+    const dispatch = async (_method, request) => {
+      sends.push(request.idempotencyKey);
+      return sends.length === 1 ? { ok: false } : { ok: true, payload: { runId: request.idempotencyKey } };
+    };
+    await assert.rejects(submitInsuranceSchedule(approval, assertCurrent, dispatch), { code: 'unknown' });
+    await submitInsuranceSchedule(approval, assertCurrent, dispatch);
+    assert.deepEqual(sends, [approval.runId, approval.runId]);
+    const actual = { ...job, id: 'fictional-native-job', configRevision: 'fictional-native-revision', owner: { sessionKey: job.sessionKey } };
+    let catalogue = [];
+    const gateway = { async request(method) { return method === 'cron.list' ? { jobs: catalogue } : actual; } };
+    const status = () => readStagedInsuranceSchedule(approval, gateway, assertCurrent, () => store.getInsuranceScheduleReceipt(approval.runId));
+    assert.deepEqual(await status(), { status: 'pending' });
+    catalogue = [actual];
+    await assert.rejects(status(), { code: 'unknown' });
+    const after = { toolCallId: 'fixture-add', params: input, runId: approval.runId, result: { details: { created: true, job: actual } } };
+    hook.after_tool_call(after, context);
+    hook.after_tool_call(after, context);
+    assert.deepEqual(await status(), { status: 'staged' });
+    actual.configRevision = 'fictional-edited-revision';
+    await assert.rejects(status(), { code: 'conflict' });
+    store.saveSavingsWatch({ ...watch, expectedRevision: 1, logicalOperationId: randomUUID(), input: { action: 'unwatch', source } }, assertCurrent);
+    assert.equal(store.getCurrentInsuranceSchedule(approval.runId), null);
+    assert.equal(hook.before_tool_call({ params: input }, context).block, true);
+  } finally {
+    store.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
 
 test('commits private watch and cadence settings atomically and retains exact retries after reopening SQLite', async () => {
   const stateDir = await mkdtemp(path.join(tmpdir(), 'life-savings-watch-'));
