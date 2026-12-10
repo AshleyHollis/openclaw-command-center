@@ -35,7 +35,7 @@ export function installResearchEquipment(service, { mutate, inspect, fail }) {
     return { links: rows.map(row => JSON.parse(row.result_identity)) };
   });
 
-  service.saveResearchEquipmentLink = (request, assertCurrent) => {
+  service.saveResearchEquipmentLink = async (request, assertCurrent, verifyEvidence) => {
     const { assetIndex, expectedRevision, expectedTopicRevision, topicId, principalId, logicalOperationId, purchaseId, quoteRevision } = request;
     if (!Number.isSafeInteger(assetIndex) || assetIndex < 0 || assetIndex >= 500 ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
@@ -46,14 +46,14 @@ export function installResearchEquipment(service, { mutate, inspect, fail }) {
     }
     const id = `${prefix(request)}${assetIndex}`;
     const intent = digest([receipt, id, expectedRevision, expectedTopicRevision, purchaseId, quoteRevision]);
-    return mutate(null, db => {
+    const inspectIntent = db => {
       assertCurrent();
       const topic = activeTopic(db, topicId);
       const read = db.prepare('SELECT operation_kind, intent_digest, result_identity, observed_revision FROM operation_journal WHERE logical_operation_id = ?');
       const prior = read.get(logicalOperationId);
       if (prior) {
         if (prior.operation_kind !== receipt || prior.intent_digest !== intent) fail('conflict', 'This operation belongs to a different equipment link.');
-        return JSON.parse(prior.result_identity);
+        return { replay: JSON.parse(prior.result_identity) };
       }
       const stored = read.get(id);
       if (topic.revision !== expectedTopicRevision || (stored && stored.operation_kind !== checkpoint) ||
@@ -66,6 +66,15 @@ export function installResearchEquipment(service, { mutate, inspect, fail }) {
         .get(purchaseId, supplierOutboundKind, topicId, principalId, quoteRevision)) {
         fail('not-applied', 'The exact confirmed quote is unavailable in this Research Topic.');
       }
+      return { stored };
+    };
+    const { replay } = inspect(inspectIntent);
+    if (replay) return replay;
+    if (typeof verifyEvidence !== 'function') fail('capability-unavailable', 'The authenticated equipment evidence reader is unavailable.');
+    await verifyEvidence();
+    return mutate(null, db => {
+      const { replay, stored } = inspectIntent(db);
+      if (replay) return replay;
       const link = { assetIndex, revision: expectedRevision + 1, purchaseId, quoteRevision };
       const time = new Date().toISOString();
       const result = JSON.stringify(link);

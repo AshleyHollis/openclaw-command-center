@@ -193,21 +193,25 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
   const link = { topicId, principalId, attachment: { agent: 'fictional-agent', vault: 'fictional-vault', id: 'fictional-research',
     path: 'fictional-research.json', sha256: 'a'.repeat(64) }, assetIndex: 1, expectedRevision: 0, expectedTopicRevision: store().getTopic(topicId).revision,
     purchaseId: approved.operationId, quoteRevision: 'QuoteV1', logicalOperationId: randomUUID() };
-  assert.throws(() => store().saveResearchEquipmentLink({ ...link, quoteRevision: 'QuoteV2' }, () => {}), { code: 'not-applied' });
-  assert.throws(() => store().saveResearchEquipmentLink({ ...link, principalId: 'fictional-visitor' }, () => {}), { code: 'not-applied' });
-  let checks = 0;
-  assert.throws(() => store().saveResearchEquipmentLink(link, () => { if (++checks === 2) throw new Error('Fictional grant revoked'); }), /grant revoked/);
+  const verified = () => {};
+  const saveLink = (request, verify = verified) => store().saveResearchEquipmentLink(request, () => {}, verify);
+  await assert.rejects(saveLink({ ...link, quoteRevision: 'QuoteV2' }), { code: 'not-applied' });
+  await assert.rejects(saveLink({ ...link, principalId: 'fictional-visitor' }), { code: 'not-applied' });
+  let current = true;
+  await assert.rejects(store().saveResearchEquipmentLink(link, () => {
+    if (!current) throw new Error('Fictional grant revoked');
+  }, async () => { current = false; }), /grant revoked/);
   assert.deepEqual(store().listResearchEquipmentLinks(link, () => {}).links, []);
-  const firstLink = store().saveResearchEquipmentLink(link, () => {});
-  assert.throws(() => store().saveResearchEquipmentLink({ ...link, logicalOperationId: randomUUID() }, () => {}), { code: 'conflict' });
+  const firstLink = await saveLink(link);
+  await assert.rejects(saveLink({ ...link, logicalOperationId: randomUUID() }), { code: 'conflict' });
   reopen();
   assert.deepEqual(store().listResearchEquipmentLinks(link, () => {}).links, [firstLink]);
-  assert.deepEqual(store().saveResearchEquipmentLink(link, () => {}), firstLink);
-  assert.throws(() => store().saveResearchEquipmentLink({ ...link, assetIndex: 2 }, () => {}), { code: 'conflict' });
+  assert.deepEqual(await saveLink(link, () => assert.fail('A committed receipt replay must not reread the original')), firstLink);
+  await assert.rejects(saveLink({ ...link, assetIndex: 2 }), { code: 'conflict' });
   const replaced = { ...link, attachment: { ...link.attachment, sha256: 'b'.repeat(64) } };
   assert.deepEqual(store().listResearchEquipmentLinks(replaced, () => {}).links, []);
   const unlink = { ...link, logicalOperationId: randomUUID(), expectedRevision: firstLink.revision, purchaseId: null, quoteRevision: null };
-  assert.deepEqual(store().saveResearchEquipmentLink(unlink, () => {}), { assetIndex: 1, revision: 2, purchaseId: null, quoteRevision: null });
+  assert.deepEqual(await saveLink(unlink), { assetIndex: 1, revision: 2, purchaseId: null, quoteRevision: null });
   assert.equal(store().listConfirmedSupplierPurchases(finance.topicId, () => {}).length, 1);
   assert.equal(graph.dispatches(), 1);
 }));

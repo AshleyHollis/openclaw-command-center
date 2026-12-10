@@ -1,3 +1,4 @@
+import { verifyResearchEquipmentSource } from './open-loops/research-equipment-evidence.mjs';
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
 import { previewInsuranceSchedule } from './open-loops/insurance-schedule-preview.mjs';
@@ -411,11 +412,11 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     if (topic?.lifecycle !== 'active') throw new SourceServiceError('not-found', 'The exact supplier Topic is unavailable.');
     return { metadata, topic, principalId: authority.principalId, current };
   }
-  function withResearchEquipment(input, runtime, operation) {
+  async function withResearchEquipment(input, runtime, operation) {
     const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
-    try { return operation(metadata, { ...input, principalId }, current); }
+    try { return await operation(metadata, { ...input, principalId }, current); }
     catch (error) {
-      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'not-applied', 'conflict'].includes(error.code)) {
+      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'not-applied', 'conflict', 'capability-unavailable'].includes(error.code)) {
         throw new SourceServiceError(error.code, error.message);
       }
       throw error;
@@ -1069,7 +1070,10 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.listResearchEquipmentLinks(request, current));
     },
     researchEquipmentLinkSave(input, runtime) {
-      return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.saveResearchEquipmentLink(request, current));
+      return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.saveResearchEquipmentLink(
+        request, current, () => verifyResearchEquipmentSource(request, {
+          request: runtime.requestResearchKnowledge, assertCurrent: current, signal: runtime.signal
+        })));
     },
     async supplierOutboundReview(input, runtime) {
       const { metadata, principalId, topic, current } = supplierContext(runtime, input.input?.topicId);
