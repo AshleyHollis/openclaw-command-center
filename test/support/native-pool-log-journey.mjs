@@ -30,9 +30,10 @@ export async function configurePoolLogRoutine({ world, fixture, signal }) {
     topicId: fixture.topicId, sourceReferenceId: reference.referenceId, timeZone: 'UTC', weekday: today.getUTCDay() || 7,
     localTime: '12:00', anchorDate: today.toISOString().slice(0, 10), preparationHours: 48 }];
   await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
+  return reference.referenceId;
 }
 
-export async function exerciseInstalledPoolLog({ page, nativePage, world, fixture, signal }) {
+export async function exerciseInstalledPoolLog({ page, nativePage, world, fixture, routineSourceReferenceId, signal }) {
   const target = path.join(fixture.folder, fixture.notePath);
   const readEntries = async () => readPoolLog(await readFile(target, 'utf8')).entries;
   const history = nativePage.getByRole('region', { name: 'Pool treatment history' });
@@ -78,7 +79,9 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(dashboardUrl, { waitUntil: 'domcontentloaded', ...deadline });
-  await routine.getByRole('button', { name: 'Open source' }).click(deadline);
+  await routine.getByRole('button', { name: 'Open Topic', exact: true }).click(deadline);
+  await page.waitForURL(url => url.searchParams.get('p.topicId') === fixture.topicId &&
+    url.searchParams.get('p.routineSourceReferenceId') === routineSourceReferenceId, deadline);
   await openForm.click(deadline).catch(async error => {
     throw new Error('The installed Pool Log form did not open. Visible plugin text: ' + (await nativePage.innerText()).slice(0, 1200), { cause: error });
   });
