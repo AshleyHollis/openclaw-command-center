@@ -106,14 +106,16 @@ async function writeNativeUiBundle() {
   const source = await readFile(path.join(sourceRoot, 'src', 'native-ui', 'solid-entry.tsx'), 'utf8');
   const { code } = transform(source, { filename: 'solid-entry.tsx', requireImportSource: '@solidjs/web' });
   await bundle({
-    stdin: { contents: code, loader: 'ts', resolveDir: path.dirname(buildRequire.resolve('./package.json')) },
+    stdin: { contents: code, loader: 'ts', resolveDir: path.join(distRoot, 'native-ui') },
     outfile: path.join(distRoot, 'native-ui', 'entry.mjs'),
     bundle: true,
     platform: 'browser',
     format: 'esm',
     minify: true,
     legalComments: 'none',
-    external: ['./attention-page.mjs', './history-page.mjs', './registration.mjs', './topic-page.mjs']
+    // Keep heavy reader dependencies out of the native activation path. Their
+    // standalone modules and browser assets resolve from the sealed directory.
+    external: ['./note-render.mjs', './document-preview.mjs']
   });
   const runtimeLicenses = [
     [installedPackageRoot('solid-js'), 'solid-js'],

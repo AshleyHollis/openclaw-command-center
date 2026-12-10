@@ -176,6 +176,9 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       deactivate();
       return { ...result, dashboard: dashboardResult, subscribers: subscribers.size, mountedChildren: root.childElementCount, registeredPages: pages.size };
     });
+    const browserModules = await page.evaluate(() => performance.getEntriesByType('resource')
+      .map(entry => new URL(entry.name).pathname).filter(pathname => pathname.startsWith('/native-ui/') && pathname.endsWith('.mjs')));
+    assert.deepEqual(browserModules, ['/native-ui/entry.mjs'], 'cold native activation must load one module and keep readers lazy');
     assert.deepEqual(finish, {
       firstTitle: 'Planner',
       secondTitle: 'Planner',
