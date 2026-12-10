@@ -340,7 +340,7 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     // A filtered gap could reveal the date or kind of an unreadable original.
     const showOriginalGaps = !kind && !since && !until;
     const coverage = emailHistory || prepareMessengerHistory || filedDocuments || prepareSmsHistory ? [
-      messenger ? confirmedCoverage('messenger', messenger.rows, messenger.limited, messenger.partial)
+      messenger ? confirmedCoverage('messenger', messenger.rows, messenger.limited, showOriginalGaps && messenger.partial)
         : { source: 'messenger', scope: 'unknown', ...(messengerCoverageReason ? { reason: messengerCoverageReason } : {}) },
       confirmedCoverage('filed-documents', [
         ...(filedDocuments?.rows ?? []),

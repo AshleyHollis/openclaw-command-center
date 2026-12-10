@@ -281,7 +281,9 @@ async function fixture(run, options = {}) {
               declaredBytes: options.historyRace.bytes.length, preservationStatus: 'preserved', byteOffset: 0,
               nextOffset: options.historyRace.bytes.length, complete: true, contentBase64: btoa(options.historyRace.bytes) } };
           }
-          if (method.endsWith('histories.list')) return { result: { histories: [] } };
+          if (method.endsWith('histories.list')) return { result: { histories: options.duplicateHistories ? ['a', 'b'].map(id => ({
+            historyId: id.repeat(64), title: 'Fictional preserved history', readOnly: true, totalMessages: 30
+          })) : [] } };
           if (options.sourceEntitySearch && method.endsWith('entity-history.list') && params.query) {
             return { result: { configured: true, entities: [
               { entityId: 'fictional-found-person', entityRevision: 5, kind: 'person', label: 'Cedar Surveyor', reviewTopology: { revision: 0 } },
@@ -438,6 +440,15 @@ async function fixture(run, options = {}) {
     await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
   }
 }
+
+test('Imported History distinguishes preserved histories with the same title', { timeout: 30000 }, () => fixture(async page => {
+  await page.evaluate(() => window.openHistory());
+  await page.getByRole('button', { name: 'Read Fictional preserved history · aaaaaaaa', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Read Fictional preserved history · bbbbbbbb', exact: true }).press('Enter');
+  await page.getByText('Messages 1–10 of 30.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.find(row => row.method.endsWith('histories.read')).params.historyId),
+    'b'.repeat(64));
+}, { duplicateHistories: true }));
 
 test('Imported History Previous returns to the actual prior byte-limited page', { timeout: 30000 }, () => fixture(async page => {
   await page.evaluate(() => window.openHistory('a'.repeat(64)));

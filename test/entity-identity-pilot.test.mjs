@@ -540,6 +540,12 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
     source: 'messenger', scope: 'unknown', reason: 'source-unavailable'
   });
   assert.equal(unavailableHistory.rows.some(row => row.messenger), false);
+  const filteredUnavailableMessenger = await call({ schemaVersion: 1, entityId: established.entityId,
+    filter: { source: 'messenger', since: '2026-12-01', until: '2026-12-01' } }, readHistory);
+  assert.deepEqual(filteredUnavailableMessenger.rows, []);
+  assert.deepEqual(filteredUnavailableMessenger.coverage, [
+    { source: 'messenger', scope: 'confirmed-links', visibleCount: 0, from: null, through: null }
+  ]);
   const documentRevision = 'sha256:' + 'b'.repeat(64);
   for (const [index, kind] of ['quote', 'invoice', 'receipt'].entries()) {
     const file = { topicId: 'fixture-topic', referenceId: 'filed-' + kind, path: kind + '.pdf', observedRevision: documentRevision };
@@ -1152,8 +1158,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   for (const [query, source] of [[timeline, 'messenger'], [companyTimeline, 'filed-documents']]) {
     const shortened = await call(query, readHistory);
     assert.deepEqual(shortened.coverage.find(entry => entry.source === source), {
-      source, scope: 'confirmed-links', visibleCount: 47, from: '2026-12-05', through: '2026-12-05', limited: true,
-      ...(source === 'messenger' ? { partialOriginals: true } : {})
+      source, scope: 'confirmed-links', visibleCount: 47, from: '2026-12-05', through: '2026-12-05', limited: true
     });
     const older = await call({ ...query, filter: { ...query.filter, until: '2026-12-04' } }, readHistory);
     assert.deepEqual(older.coverage.find(entry => entry.source === source), {
@@ -1185,7 +1190,8 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const sparse = { ...timeline, filter: { ...timeline.filter, source: 'messenger' } };
   const emptyWindow = await call(sparse, readHistory);
   assert.deepEqual(emptyWindow.rows, []);
-  assert.deepEqual(emptyWindow.coverage, [{ source: 'messenger', scope: 'unknown', reason: 'source-unavailable', limited: true }]);
+  assert.deepEqual(emptyWindow.coverage, [{ source: 'messenger', scope: 'confirmed-links',
+    visibleCount: 0, from: null, through: null, limited: true }]);
   assert.equal(emptyWindow.cursor.offset, 0);
   const nextWindow = await call({ ...sparse, cursor: emptyWindow.cursor }, readHistory);
   assert.equal(nextWindow.rows.length, 1);

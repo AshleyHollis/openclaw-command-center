@@ -211,11 +211,14 @@ export function mountHistoryPage(container, context) {
         const result = unwrap(await host.request('command-center.v1.histories.list', { schemaVersion: 1, ...(props.topicId ? { topicId: props.topicId } : {}) }));
         if (!current(pending)) return;
         if (!Array.isArray(result?.histories)) throw new Error('The preserved history catalog is unavailable.');
+        const titles = new Map();
+        for (const { title } of result.histories) titles.set(title, (titles.get(title) ?? 0) + 1);
         const fragment = document.createDocumentFragment();
         for (const history of result.histories) {
           if (history.readOnly !== true || (props.topicId && history.topicId !== props.topicId)) throw new Error('The exact history association is unavailable.');
-          const row = element('li'); const read = button(`Read ${history.title}`);
-          read.addEventListener('click', () => { if (readable()) host.navigation.openPage({ id: 'histories', params: { historyId: history.historyId } }); }, { signal });
+          const suffix = titles.get(history.title) > 1 ? ' · ' + history.historyId.slice(-8) : '';
+          const row = element('li'); const read = button(`Read ${history.title}${suffix}`);
+          read.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'histories', params: { historyId: history.historyId } }); }, { signal });
           row.append(read, document.createTextNode(` · ${history.totalMessages} messages`)); fragment.append(row);
         }
         catalog.replaceChildren(fragment); status.textContent = `${result.histories.length} preserved histories.`; return;
