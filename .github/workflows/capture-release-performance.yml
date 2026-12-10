@@ -86,7 +86,7 @@ jobs:
           await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
           await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
           NODE
-      - name: Trace authenticated catalog readiness without changing deadlines
+      - name: Prepare bounded plugin admission diagnostics
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -99,7 +99,8 @@ jobs:
           replace_once('readNativeControlUiReadiness({ world, signal }) {', 'readNativeControlUiReadiness({ world, signal, observe = () => {} }) {')
           replace_once("    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;", """    const entry = catalog?.plugins?.find(candidate => candidate.pluginId === 'command-center');
               observe({ state: entry?.revision ? 'catalog-ready' : 'catalog-missing-revision',
-                catalogSize: catalog?.plugins?.length ?? null, present: Boolean(entry) });
+                catalogSize: catalog?.plugins?.length ?? null, present: Boolean(entry),
+                codes: (catalog?.diagnostics ?? []).filter(item => item.pluginId === 'command-center').map(item => item.code) });
               return !!entry?.revision;""")
           replace_once('    if (isGatewayStartupPending(error)) return false;', """    if (isGatewayStartupPending(error)) {
                 observe({ state: 'gateway-startup-pending' });
@@ -111,13 +112,23 @@ jobs:
               const key = JSON.stringify(details);
               if (key === lastCatalogObservation) return;
               lastCatalogObservation = key;
-              console.log('life-catalog-readiness=' + JSON.stringify({ generation: host.generations.length, elapsedMs: Date.now() - startedAt, ...details }));
+              console.log('life-catalog-readiness=' + JSON.stringify({ generation: host.generations.length, elapsedMs: Date.now() - startedAt,
+                catalogWaitMs: Date.now() - catalogWaitStartedAt, ...details }));
             };
             const record = value => {""")
           replace_once('probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal })', '''async probeSignal => {
               const ready = await readNativeControlUiReadiness({ world, signal: probeSignal, observe });
-              if (!ready && !migrationProbed && lastCatalogObservation?.includes('catalog-missing-revision')) {
-                migrationProbed = true;
+              const elapsed = Date.now() - catalogWaitStartedAt;
+              const snapshot = ready ? 'ready' : elapsed >= 30_000 ? 'after-release-cutoff' : 'first-empty';
+              if (!catalogSnapshots.has(snapshot) && (ready || lastCatalogObservation?.includes('catalog-missing-revision'))) {
+                catalogSnapshots.add(snapshot);
+                const inventory = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+                  method: 'plugins.list', responseTimeoutMs: 2500, signal: probeSignal }).then(value => {
+                    const item = value?.plugins?.find(plugin => plugin.id === 'command-center' || plugin.pluginId === 'command-center');
+                    return { listed: Boolean(item), state: item?.runtime?.state ?? null,
+                      errorClass: item?.runtime?.error ? redactBrowserEvidence(item.runtime.error).slice(0, 180) : null };
+                  }, error => ({ reason: /failed: ([A-Z_]+)/u.exec(error?.message ?? '')?.[1] ?? 'transport-or-startup' }));
+                console.log('life-catalog-inventory=' + JSON.stringify({ generation: host.generations.length, elapsedMs: elapsed, snapshot, ...inventory }));
                 const reply = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
                   method: 'command-center.v1.migration.status', params: { schemaVersion: 1 }, responseTimeoutMs: 1500, signal: probeSignal })
                   .then(value => {
@@ -136,10 +147,13 @@ jobs:
               return ready;
             }''')
           replace_once('  // admission opens. Probe the read-only route before issuing any mutations.', '''  // admission opens. Probe the read-only route before issuing any mutations.
-            let migrationProbed = false;''')
+            const catalogWaitStartedAt = Date.now();
+            const catalogSnapshots = new Set();''')
+          replace_once('host.earlyExit, { required: 1, deadlineMs: 30_000, delayMs: 250, signal });',
+                       'host.earlyExit, { required: 1, deadlineMs: 110_000, delayMs: 250, signal });')
           test_file.write_text(source, encoding='utf-8')
           PY
-      - name: Diagnose retained startup with a small legacy prefix and 100 Conversations
+      - name: Observe plugin admission past the release cutoff on disposable Btrfs
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: diagnostic-scale-startup
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
@@ -173,7 +187,7 @@ jobs:
           const result = await runBoundedAcceptanceSlice('diagnostic-scale-startup', signal => exerciseNativeRetainedStartup({
             descriptor, buildReceipt, signal,
             onFinalization: value => console.log('life-catalog-finalization=' + JSON.stringify(value))
-          }, { scale: false, conversations: true }), { timeoutMs: 180_000 });
+          }, { scale: false, conversations: true }), { timeoutMs: 300_000 });
           console.log('life-catalog-retained-result=' + JSON.stringify({ fixtureCounts: result.fixtureCounts,
             migrationReady: result.migrationReady, retainedRestartVerified: result.retainedRestartVerified }));
           NODE
