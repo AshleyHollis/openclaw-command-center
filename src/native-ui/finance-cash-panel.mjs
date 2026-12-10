@@ -191,26 +191,26 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
         unresolved.push(label);
         continue;
       }
-      expectedBills.push({ cents, date: due, annual: annual.input.checked });
-      upperBills.push({ cents: upper, date: due, annual: annual.input.checked });
+      expectedBills.push({ name: label, cents, date: due, annual: annual.input.checked });
+      upperBills.push({ name: label, cents: upper, date: due, annual: annual.input.checked });
       entered.add(billKey(label, { cents, date: due }));
     }
     for (const { title, cents, paymentOn } of purchases) {
       if (paymentOn < start) { unresolved.push(`${title} · planned date is before the projection start`); continue; }
-      const commitment = { cents, date: paymentOn };
+      const commitment = { name: title, cents, date: paymentOn };
       expectedBills.push(commitment);
       upperBills.push(commitment);
       entered.add(billKey(title, commitment));
     }
     for (const plan of shoppingPlans) {
       if (plan.actual && plan.actual.paidOn <= start) continue;
-      const commitment = plan.actual ? { cents: plan.actual.cents, date: plan.actual.paidOn }
-        : { cents: plan.estimateCents, date: plan.shopOn < start ? start : plan.shopOn };
+      const commitment = plan.actual ? { name: plan.name, cents: plan.actual.cents, date: plan.actual.paidOn }
+        : { name: plan.name, cents: plan.estimateCents, date: plan.shopOn < start ? start : plan.shopOn };
       expectedBills.push(commitment);
       upperBills.push(commitment);
       entered.add(billKey(plan.name, commitment));
     }
-    const billPayment = bill => ({ cents: bill.cents, date: bill.dueOn < start ? start : bill.dueOn });
+    const billPayment = bill => ({ name: bill.title, cents: bill.cents, date: bill.dueOn < start ? start : bill.dueOn });
     const overlapping = [];
     for (const bill of sourceBills.included) {
       const payment = billPayment(bill);
