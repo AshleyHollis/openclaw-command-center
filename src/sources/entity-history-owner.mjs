@@ -473,11 +473,19 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     try {
       const affiliations = listAffiliations();
       const relationships = [];
+      const verified = new Map();
+      async function party(entityId) {
+        if (!verified.has(entityId)) {
+          const link = metadata.getEntityKnowledgeLink(entityId);
+          const record = await verifyKnowledgeLink(link, runtime);
+          verified.set(entityId, record ? { link, label: knowledgeLabel(record, link.kind) } : null);
+        }
+        return verified.get(entityId);
+      }
       for (const affiliation of affiliations) {
-        const otherId = members.has(affiliation.personId) ? affiliation.companyId : affiliation.personId;
-        const link = metadata.getEntityKnowledgeLink(otherId);
-        const record = await verifyKnowledgeLink(link, runtime);
-        if (record) relationships.push({ affiliation, link, label: knowledgeLabel(record, link.kind) });
+        const person = await party(affiliation.personId);
+        const company = await party(affiliation.companyId);
+        if (person && company) relationships.push({ affiliation, person, company });
       }
       for (const item of selected.items.slice(0, query.limit - 1)) {
         assertCurrent();
@@ -501,8 +509,12 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
           if (!isDeepStrictEqual(listAffiliations(), affiliations)) {
             throw sourceError('conflict', 'Entity affiliations changed. Refresh to continue.');
           }
-          return relationships.filter(({ link }) => isDeepStrictEqual(metadata.getEntityKnowledgeLink(link.entityId), link))
-            .map(({ affiliation, label }) => ({ ...affiliation, label }));
+          return relationships.filter(({ person, company }) => [person, company].every(({ link }) =>
+            isDeepStrictEqual(metadata.getEntityKnowledgeLink(link.entityId), link)))
+            .map(({ affiliation, person, company }) => ({ ...affiliation,
+              label: members.has(affiliation.personId) ? company.label : person.label,
+              personLabel: person.label, personRevision: person.link.entityRevision,
+              companyLabel: company.label, companyRevision: company.link.entityRevision }));
         },
         rows() {
           assertCurrent();

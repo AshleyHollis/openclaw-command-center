@@ -530,16 +530,16 @@ test('affiliation date editing retains the exact parties, revision and request a
   const container = new Element(document);
   const lifetime = new AbortController();
   const entities = [
-    { entityId: 'fixture-person', entityRevision: 2, kind: 'person', label: 'Fictional Person' },
     { entityId: 'fixture-company', entityRevision: 3, kind: 'company', label: 'Fictional Company' }
   ];
   let relationship = { affiliationId: 'fixture-employment', revision: 4, personId: 'fixture-person', companyId: 'fixture-company',
+    personRevision: 2, personLabel: 'Fictional Person', companyRevision: 3, companyLabel: 'Fictional Company',
     kind: 'employment', label: 'Fictional Person', from: '2026-12-01', until: null };
   const attempts = [];
   const host = {
     connection: { connected: true, canRead: true, canWrite: true }, signal: lifetime.signal, subscribe() { return () => {}; },
     async request(method, input) {
-      if (method.endsWith('.list')) return { configured: true, entities };
+      if (method.endsWith('.list')) return { configured: true, entityListTruncated: true, entities };
       if (method.endsWith('.confirm')) {
         attempts.push(input);
         if (attempts.length === 1) throw new Error('Fictional lost response');
@@ -555,7 +555,7 @@ test('affiliation date editing retains the exact parties, revision and request a
     await tick();
     const chooser = container.find(node => node.tag === 'label' && node.textContent.startsWith('Person or company')
       && node.children[0]?.tag === 'select').children[0];
-    chooser.value = '1';
+    chooser.value = '0';
     chooser.dispatchEvent(new Event('change'));
     await tick();
     const click = name => {

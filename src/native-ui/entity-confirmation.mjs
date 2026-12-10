@@ -1,6 +1,7 @@
 import { entityReviewNames } from './entity-review-cards.mjs';
+import { createEntitySourceSearch } from './entity-source-search.mjs';
 
-export function createEntityConfirmation({ document, entities, signal, lookup, confirm, canWrite, onConfirmed, notice }) {
+export function createEntityConfirmation({ document, entities, signal, lookup, request, catalogueLimited, confirm, canWrite, onConfirmed, notice }) {
   const nameForEntity = entityReviewNames(entities.filter(item => item.entityId));
   const element = (tag, text) => {
     const node = document.createElement(tag);
@@ -137,7 +138,7 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
   const companies = entities.filter(item => item.entityId && item.kind === 'company');
   let affiliationEditControl;
   let clearAffiliationEdit;
-  if (people.length && companies.length) {
+  if (people.length && companies.length || catalogueLimited) {
     const form = element('form');
     arrange(form);
     const person = control(people, 'Select a person');
@@ -151,13 +152,22 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
     const cancel = button('Cancel edit');
     cancel.hidden = true;
     let editing;
-    form.append(title,
-      label('Person', person), label('Company', company), label('Relationship', relationship),
+    const editOptions = [];
+    const searchOptions = { document, signal, request, truncated: catalogueLimited,
+      current: () => allowed() && !pending && !editing };
+    const personSearch = createEntitySourceSearch({ ...searchOptions, entities: people, select: person,
+      kind: 'person', label: 'Find confirmed person' });
+    const companySearch = createEntitySourceSearch({ ...searchOptions, entities: companies, select: company,
+      kind: 'company', label: 'Find confirmed company' });
+    const searchPanels = [personSearch.panel, companySearch.panel].filter(Boolean);
+    form.append(title, ...searchPanels, label('Person', person), label('Company', company), label('Relationship', relationship),
       label('Effective from (if known)', from), label('Ends before (if known)', until),
       button('Review affiliation', 'submit'), cancel);
     clearAffiliationEdit = () => {
       if (!editing || pending) return;
       editing = undefined;
+      for (const item of editOptions.splice(0)) item.remove();
+      for (const panel of searchPanels) panel.hidden = false;
       person.disabled = company.disabled = relationship.disabled = false;
       person.value = company.value = from.value = until.value = '';
       relationship.value = 'employment';
@@ -170,17 +180,37 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
       person.focus();
     }, { signal });
     affiliationEditControl = item => {
+      const party = (entries, entityId, revision, label) => {
+        if (typeof entityId !== 'string' || !entityId) return null;
+        const known = entries.find(entry => entry.entityId === entityId);
+        if (!Number.isSafeInteger(revision) || revision < 1 || !label) {
+          return known ? { ...known, label: nameForEntity(entityId) } : null;
+        }
+        return { entityId, entityRevision: revision,
+          label: known ? nameForEntity(entityId) : label + ' · ' + entityId.slice(-8) };
+      };
+      const parties = [
+        party(people, item.personId, item.personRevision, item.personLabel),
+        party(companies, item.companyId, item.companyRevision, item.companyLabel)
+      ];
       if (!item.affiliationId || !Number.isSafeInteger(item.revision) || item.revision < 1
-        || !people.some(entry => entry.entityId === item.personId)
-        || !companies.some(entry => entry.entityId === item.companyId)
+        || parties.some(entry => !entry)
         || !['employment', 'represents'].includes(item.kind)) return null;
       const edit = button('Edit affiliation dates');
       edit.setAttribute('aria-label', 'Edit affiliation dates for ' + item.label);
       edit.addEventListener('click', () => {
         if (!allowed() || pending) return;
-        editing = item;
-        person.value = item.personId;
-        company.value = item.companyId;
+        clearAffiliationEdit();
+        editing = { item, person: parties[0], company: parties[1] };
+        for (const [select, chosen] of [[person, editing.person], [company, editing.company]]) {
+          select.value = chosen.entityId;
+          if (select.value === chosen.entityId) continue;
+          const added = option(chosen.label, chosen.entityId);
+          select.append(added);
+          select.value = chosen.entityId;
+          editOptions.push(added);
+        }
+        for (const panel of searchPanels) panel.hidden = true;
         relationship.value = item.kind;
         person.disabled = company.disabled = relationship.disabled = true;
         from.value = item.from ?? '';
@@ -197,14 +227,14 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (!allowed() || pending) return;
-      const selectedPerson = people.find(item => item.entityId === person.value);
-      const selectedCompany = companies.find(item => item.entityId === company.value);
+      const selectedPerson = editing?.person ?? personSearch.find();
+      const selectedCompany = editing?.company ?? companySearch.find();
       if (!selectedPerson || !selectedCompany) return;
       if (from.value && until.value && from.value >= until.value) {
         status.textContent = 'The end date must follow the start date.';
         return;
       }
-      const intent = { action: 'affiliate', affiliationId: editing?.affiliationId ?? null, expectedRevision: editing?.revision ?? null,
+      const intent = { action: 'affiliate', affiliationId: editing?.item.affiliationId ?? null, expectedRevision: editing?.item.revision ?? null,
         relationship: relationship.value,
         personId: selectedPerson.entityId, personRevision: selectedPerson.entityRevision,
         companyId: selectedCompany.entityId, companyRevision: selectedCompany.entityRevision, from: from.value || null, until: until.value || null };
@@ -212,8 +242,9 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
       save.addEventListener('click', () => confirmSelection(intent,
         intent.affiliationId ? 'Affiliation dates updated.' : 'Affiliation confirmed.'), { signal });
       review.replaceChildren(element('h3', 'Review affiliation'),
-        element('p', nameForEntity(intent.personId) + (intent.relationship === 'employment' ? ' works for ' : ' represents ')
-          + nameForEntity(intent.companyId)),
+        element('p', (people.includes(selectedPerson) ? nameForEntity(intent.personId) : selectedPerson.label)
+          + (intent.relationship === 'employment' ? ' works for ' : ' represents ')
+          + (companies.includes(selectedCompany) ? nameForEntity(intent.companyId) : selectedCompany.label)),
         element('p', (intent.from ? 'From ' + intent.from : 'Start date unknown') + (intent.until ? ' · Ends before ' + intent.until : '')), save);
       status.textContent = '';
       review.focus();

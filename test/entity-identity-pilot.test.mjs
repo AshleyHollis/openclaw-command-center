@@ -206,6 +206,9 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const personHistory = await call({ schemaVersion: 1, entityId: person.entityId }, readHistory);
   const [confirmedAffiliation] = personHistory.identityDetails.relationships;
   assert.equal(confirmedAffiliation.label, 'Fictional replacement');
+  assert.equal(confirmedAffiliation.personRevision, 1);
+  assert.equal(confirmedAffiliation.companyRevision, 2);
+  assert.equal(confirmedAffiliation.companyLabel, confirmedAffiliation.label);
   assert.equal(confirmedAffiliation.until, '2026-12-03');
   assert.equal(confirmedAffiliation.revision, 2);
   assert.equal((await call({ ...affiliation, logicalOperationId: 'invalid-date', from: '2026-02-31' })).code, 'invalid-request');

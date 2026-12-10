@@ -51,6 +51,41 @@ test('Entity history and affiliation review distinguish exact same-name records'
   assert.equal(intent.companyId, 'fictional-company');
 }));
 
+test('affiliation search selects exact confirmed parties omitted from the chooser', { timeout: 30000 }, () => fixture(async page => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.evaluate(async () => {
+    const { mountEntityHistory } = await import('/native-ui/entity-history-page.mjs');
+    window.affiliationConfirmations = [];
+    mountEntityHistory(document.querySelector('#mount'), {
+      entities: [{ entityId: 'fictional-other', entityRevision: 1, label: 'Other company', kind: 'company' }],
+      entityListTruncated: true,
+      confirmation: {
+        canWrite: () => true,
+        request: async (_method, { query }) => ({ entities: query === 'Cedar'
+          ? [{ entityId: 'fictional-cedar', entityRevision: 2, label: 'Cedar Surveyor', kind: 'person' }]
+          : [{ entityId: 'fictional-builder', entityRevision: 3, label: 'Fictional Builder', kind: 'company' }] }),
+        confirm: intent => window.affiliationConfirmations.push(intent),
+        onConfirmed() {}
+      },
+      read: async () => ({ rows: [], cursor: null })
+    });
+  });
+  await page.getByText('Confirm identities and affiliations', { exact: true }).press('Enter');
+  for (const [role, query, label] of [['person', 'Cedar', 'Cedar Surveyor'], ['company', 'Builder', 'Fictional Builder']]) {
+    const search = page.getByRole('searchbox', { name: 'Find confirmed ' + role, exact: true });
+    await search.fill(query);
+    await search.press('Enter');
+    await page.getByRole('button', { name: 'Use ' + label, exact: true }).press('Enter');
+  }
+  await page.getByRole('button', { name: 'Review affiliation', exact: true }).press('Enter');
+  await page.getByText('Cedar Surveyor works for Fictional Builder', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.affiliationConfirmations), []);
+  await page.getByRole('button', { name: 'Confirm affiliation', exact: true }).press('Enter');
+  const [intent] = await page.evaluate(() => window.affiliationConfirmations);
+  assert.deepEqual([intent.personId, intent.personRevision, intent.companyId, intent.companyRevision],
+    ['fictional-cedar', 2, 'fictional-builder', 3]);
+}));
+
 test('similar filed invoice commitments identify and open their own work', { timeout: 30000 }, () => fixture(async page => {
   await page.setViewportSize({ width: 390, height: 820 });
   await page.evaluate(async () => {

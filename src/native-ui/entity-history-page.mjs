@@ -99,7 +99,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
   original.tabIndex = -1;
   original.style.overflowWrap = 'anywhere';
   const entityConfirmation = confirmation && createEntityConfirmation({
-    document, entities, signal: active, ...confirmation,
+    document, entities, signal: active, catalogueLimited: Boolean(entityListTruncated || catalogQuery), ...confirmation,
     onConfirmed: message => confirmation.onConfirmed(message, selected()?.entityId)
   });
   container.replaceChildren(element('h1', 'Entity history'), ...(entityConfirmation ? [entityConfirmation.panel] : []),
@@ -816,6 +816,12 @@ export function mountNativeEntityHistory(container, context) {
         ...(writable() ? { confirmation: {
           canWrite: () => current() && writable(),
           notice: confirmationNotice,
+          async request(method, input) {
+            if (!current() || !writable()) throw new Error('Entity confirmation is unavailable.');
+            const response = await host.request(method, { schemaVersion: 1, ...input });
+            if (!current() || !writable()) throw new Error('Entity confirmation is unavailable.');
+            return response?.result ?? response;
+          },
           async lookup(query) {
             const response = await host.request('command-center.v1.entity-identity.lookup', { schemaVersion: 1, query });
             return response?.result ?? response;
