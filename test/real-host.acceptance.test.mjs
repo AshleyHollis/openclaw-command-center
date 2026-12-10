@@ -10,6 +10,8 @@ import 'playwright-core';
 import NodeWebSocket from 'ws';
 import { fetchWithRuntimeDispatcher as fetch } from 'openclaw/plugin-sdk/runtime-fetch';
 import { finalizeAcceptanceJourney } from '../src/acceptance-finalization.mjs';
+import { createScaleMeasurementIdentity } from '../scripts/validate-scale-qualification-log.mjs';
+import compatibility from '../src/compatibility-tuple.json' with { type: 'json' };
 import { assertAcceptanceReportPassed, createAcceptanceReport, RELEASE_ROW_IDS, runAcceptanceRows } from '../src/acceptance-report.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../src/browser-evidence.mjs';
 import { build, assertBuiltDigest, readBuiltReceipt } from '../src/build.mjs';
@@ -31,7 +33,7 @@ import { emailReaderPlanDigest } from '../src/open-loops/email-reader-plan.mjs';
 import { expectedRollbackRelease } from '../src/metadata/recovery.mjs';
 import { importedProvenance } from '../src/migration/transcript.mjs';
 import { controlUiPluginUrl, isCommandCenterMetadataReady, isControlUiBootstrapUrl, isControlUiPluginUrl } from '../src/acceptance-readiness.mjs';
-import { assertPerformanceHostIdentity, assertPerformanceObservationWithinBaseline, captureFirstReleasePerformanceBaseline, RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, RELEASE_PERFORMANCE_BASELINE_VERSION, releasePerformanceIdentity, readFrozenReleasePerformanceBaseline } from '../src/performance-baseline.mjs';
+import { assertPerformanceHostIdentity, assertPerformanceObservationWithinBaseline, captureFirstReleasePerformanceBaseline, RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, RELEASE_PERFORMANCE_BASELINE_VERSION, releasePerformanceIdentity, validateReleasePerformanceBaseline } from '../src/performance-baseline.mjs';
 import { scanPublicEvidence, scanRepositorySafety } from '../src/safety.mjs';
 import { compatibilityTuple } from '../src/compatibility.mjs';
 import { createAcceptanceScenarioCoordinator, requireBoundedMutationResponse, runAbortableAcceptanceBoundary, runBoundedAcceptanceSlice } from '../src/acceptance-scenario-coordinator.mjs';
@@ -44,7 +46,7 @@ import { tabTo } from './support/keyboard-navigation.mjs';
 import { activate, enterText, chooseOption, auditDynamicAccessibilityState, assertNoFrameOverflow, assertResponsiveFrame, assertKeyboardAccessibility } from './support/keyboard-accessibility.mjs';
 import { closeOpenConversation } from './support/conversation-lifecycle.mjs';
 import { acceptanceSignalContext, EXTERNAL_OPERATION_TIMEOUT_MS, BRIDGE_UI_OPERATION_BUDGET_MS, createGatewayDeviceIdentity, withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, redactBrowserEvidence, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './support/real-host-runtime.mjs';
-import { exerciseNativeControlUiActivation, exerciseNativeKeyboardJourney, exerciseNativePoolLogJourney, exerciseNativeScaleStartup, exerciseNativeTopicChatHandoffJourney, exerciseNativeTopicFilesWorkspaceJourney, exerciseNativeTopicNotesVisualJourney, exerciseNativeTopicNotesWorkspaceJourney, exerciseNativeTopicToolsJourney, seedNativeExistingTopic } from './support/first-live-native-journey.mjs';
+import { exerciseNativeControlUiActivation, exerciseNativeKeyboardJourney, exerciseNativeWorkspaceKeyboardJourney, exerciseNativePoolLogJourney, exerciseNativeScaleStartup, exerciseNativeTopicChatHandoffJourney, exerciseNativeTopicFilesWorkspaceJourney, exerciseNativeHistoryWorkspaceJourney, exerciseNativeTopicNotesVisualJourney, exerciseNativeTopicNotesWorkspaceJourney, exerciseNativeTopicToolsJourney, exerciseNativeConversationPlanJourney, exerciseNativeResultReviewJourney, seedNativeExistingTopic } from './support/first-live-native-journey.mjs';
 import { exerciseNativeScaleJourney } from './support/first-live-native-scale.mjs';
 import { runNativeReleaseCapture, runNativeReleasePrerequisites } from './support/first-live-native-release.mjs';
 import { exerciseNativeDegradedSourceRow, exerciseNativeDegradedBridgeHostVariant } from './support/first-live-native-degraded.mjs';
@@ -986,9 +988,7 @@ async function exerciseSecureHostVariant({ descriptor, buildReceipt, signal, onF
           const request = requests.get(frame.id); requests.delete(frame.id);
           if (!request || frame.ok !== true) return;
           if (request.method === 'plugins.controlUi.list') nativeCatalog = frame.payload;
-          if (request.method === 'plugins.controlUi.report') {
-            activation = request.params.reports?.find(report => report.pluginId === 'command-center' && report.status === 'activated') ?? activation;
-          }
+          if (request.method === 'plugins.controlUi.report' && request.params.pluginId === 'command-center' && request.params.status === 'activated') activation = request.params;
         });
         server.on('error', error => { recordBounded(evidence.errors, redactBrowserEvidence(error.message)); void socket.close(); });
         socket.onClose((code, reason) => server.close(code, reason));
@@ -1317,7 +1317,7 @@ async function exerciseFreshScenarioFixture({ descriptor, buildReceipt, kind, wi
           await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
           await nativePage.getByRole('button', { name: `View Notes for ${nativeFixture.name}`, exact: true }).press('Enter');
           await nativePage.getByRole('heading', { name: nativeFixture.name, exact: true }).waitFor({ timeout: 30_000 });
-          await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).press('Enter');
+          await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
           const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
           await chatPane.waitFor({ timeout: 30_000 });
           await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, nativeFixture.sessionKey, { timeout: 30_000 });
@@ -1441,10 +1441,7 @@ async function exerciseFreshScenarioFixture({ descriptor, buildReceipt, kind, wi
         await page.locator('openclaw-plugin-page').getByRole('button', { name: 'Open current Note', exact: true }).click();
         await page.locator('openclaw-plugin-page').getByText('Fictional retained real-host reference', { exact: true }).waitFor({ timeout: 30_000 });
         milestone('retained-note-inspected');
-        const dashboardResponse = await requestAuthenticatedGateway({ gatewayUrl: scenarioWorld.gateway.url,
-          credential: scenarioWorld.gatewayCredential, method: 'command-center.v1.dashboard.get',
-          params: { schemaVersion: 1, activityOffset: 0, activityLimit: 20 }, scopes: ['operator.read'], signal });
-        const finalDashboard = dashboardResponse.result ?? dashboardResponse;
+        const finalDashboard = await readDashboard(scenarioWorld.gateway.url, { credential: scenarioWorld.gatewayCredential });
         const finalEmail = finalDashboard.intakeCoverage.find(item => item.sourceKind === 'email');
         const quiet = finalEmail.recentSources[0].outcomes.find(item => item.kind === 'information');
         assert.notEqual(quiet.target.sourceVersion, 'email-change-key-real-host-52');
@@ -2498,7 +2495,7 @@ async function exerciseLargeNoteFixture(frame, { gatewayUrl, credential, topicId
 test('mounts the built plugin through the isolated authenticated external tab', { timeout: 2_400_000, concurrency: true }, async (testContext) => {
   let descriptor, buildReceipt, baseline, baselineSeed, preparationError;
   const nativeDiagnostic = acceptancePlan.kind === 'focused' && acceptancePlan.scenarioIds?.length === 1
-    ? ['native-control-ui-activation', 'native-topic-chat-handoff', 'native-topic-notes-workspace', 'native-topic-files-workspace', 'native-pool-log', 'topic-notes-visual', 'topic-document-tools', 'desktop-keyboard-journey', 'diagnostic-scale-startup', 'scale-performance', 'historical-backfill-owner'].find(id => acceptancePlan.scenarioIds[0] === id) : undefined;
+    ? ['native-control-ui-activation', 'native-topic-chat-handoff', 'native-topic-notes-workspace', 'native-topic-files-workspace', 'installed-history-workspace', 'native-pool-log', 'topic-notes-visual', 'topic-document-tools', 'conversation-plan-native-owner', 'conversation-plan-result-review', 'desktop-keyboard-journey', 'installed-workspace-keyboard', 'diagnostic-scale-startup', 'scale-performance', 'historical-backfill-owner'].find(id => acceptancePlan.scenarioIds[0] === id) : undefined;
   await testContext.test('release preparation: candidate build and authenticated descriptor', async () => {
     try {
       reportProgress(testContext, 'build:started');
@@ -2511,7 +2508,7 @@ test('mounts the built plugin through the isolated authenticated external tab', 
       await withDeadline('candidate build digest verification', () => assertBuiltDigest(buildReceipt));
       await assertCandidatePluginPermissions(process.cwd());
       if (!capturePerformanceBaseline && acceptancePlan.kind === 'release') {
-        baseline = readFrozenReleasePerformanceBaseline(await readFile(capturedPerformanceBaselinePath, 'utf8'));
+        baseline = validateReleasePerformanceBaseline(JSON.parse(await readFile(capturedPerformanceBaselinePath, 'utf8')));
       }
       reportProgress(testContext, 'build:passed');
     } catch (error) { preparationError = error; throw error; }
@@ -2520,26 +2517,45 @@ test('mounts the built plugin through the isolated authenticated external tab', 
   if (nativeDiagnostic) {
     assert.ok(descriptor && buildReceipt, 'Native diagnosis requires successful descriptor and sealed receipt admission');
     if (capturePerformanceBaseline) assertPerformanceHostIdentity(descriptor);
+    const workspaceKeyboard = nativeDiagnostic === 'installed-workspace-keyboard';
     const keyboard = nativeDiagnostic === 'desktop-keyboard-journey';
     const scale = nativeDiagnostic === 'scale-performance';
     // Keep every focused slice below controller inactivity. Scale capture gets
     // additional bounded headroom because its elapsed actions remain recorded.
-    const journey = nativeDiagnostic === 'native-pool-log' ? exerciseNativePoolLogJourney
-      : nativeDiagnostic === 'historical-backfill-owner' ? exerciseNativeHistoricalBackfillJourney : nativeDiagnostic === 'diagnostic-scale-startup' ? exerciseNativeScaleStartup : nativeDiagnostic === 'native-topic-chat-handoff' ? exerciseNativeTopicChatHandoffJourney : nativeDiagnostic === 'native-topic-notes-workspace' ? exerciseNativeTopicNotesWorkspaceJourney : nativeDiagnostic === 'native-topic-files-workspace' ? exerciseNativeTopicFilesWorkspaceJourney : nativeDiagnostic === 'topic-notes-visual' ? exerciseNativeTopicNotesVisualJourney : nativeDiagnostic === 'topic-document-tools' ? exerciseNativeTopicToolsJourney : scale ? exerciseNativeScaleJourney : keyboard ? exerciseNativeKeyboardJourney : exerciseNativeControlUiActivation;
+    const journey = nativeDiagnostic === 'native-pool-log' ? exerciseNativePoolLogJourney : nativeDiagnostic === 'historical-backfill-owner' ? exerciseNativeHistoricalBackfillJourney : nativeDiagnostic === 'diagnostic-scale-startup' ? exerciseNativeScaleStartup : nativeDiagnostic === 'native-topic-chat-handoff' ? exerciseNativeTopicChatHandoffJourney : nativeDiagnostic === 'native-topic-notes-workspace' ? exerciseNativeTopicNotesWorkspaceJourney : nativeDiagnostic === 'native-topic-files-workspace' ? exerciseNativeTopicFilesWorkspaceJourney : nativeDiagnostic === 'installed-history-workspace' ? exerciseNativeHistoryWorkspaceJourney : nativeDiagnostic === 'topic-notes-visual' ? exerciseNativeTopicNotesVisualJourney : nativeDiagnostic === 'topic-document-tools' ? exerciseNativeTopicToolsJourney : nativeDiagnostic === 'conversation-plan-native-owner' ? exerciseNativeConversationPlanJourney : nativeDiagnostic === 'conversation-plan-result-review' ? exerciseNativeResultReviewJourney : scale ? exerciseNativeScaleJourney : workspaceKeyboard ? exerciseNativeWorkspaceKeyboardJourney : keyboard ? exerciseNativeKeyboardJourney : exerciseNativeControlUiActivation;
     let evidence;
     try {
-      evidence = await runBoundedAcceptanceSlice(nativeDiagnostic, (signal) => journey({ descriptor, buildReceipt, signal,
+      // The standalone self-hosted job owns its wall deadline. Initial
+      // migration seeds the corpus and is outside the measured restart.
+      const standalone = scale && process.env.COMMAND_CENTER_STANDALONE_SCALE_SETUP === '1';
+      const runJourney = signal => journey({ descriptor, buildReceipt, signal,
+        scaleSetupDeadlineMs: standalone ? 360_000 : undefined,
         onDiagnostic: diagnostic => testContext.diagnostic(`acceptance-startup-diagnostic=${JSON.stringify(diagnostic)}`),
         onScaleProgress: progress => testContext.diagnostic(`acceptance-scale-progress=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...progress })}`),
-        onFinalization: finalization => testContext.diagnostic(`acceptance-finalization=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...finalization })}`) }),
-      scale || keyboard || ['native-control-ui-activation', 'historical-backfill-owner', 'native-pool-log'].includes(nativeDiagnostic)
-        ? { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 }
-        : undefined);
+        onFinalization: finalization => testContext.diagnostic(`acceptance-finalization=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...finalization })}`) });
+      evidence = standalone
+        ? await withDeadline('standalone sealed scale run', runJourney, 540_000, testContext.signal)
+        : await runBoundedAcceptanceSlice(nativeDiagnostic, runJourney,
+          scale || keyboard || workspaceKeyboard || nativeDiagnostic === 'native-control-ui-activation' || nativeDiagnostic === 'historical-backfill-owner' || nativeDiagnostic === 'conversation-plan-result-review' || nativeDiagnostic === 'native-pool-log'
+            ? { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 }
+            : undefined);
     } catch (error) {
       testContext.diagnostic(`acceptance-scenario-failure=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, errors: boundedAcceptanceErrors(error) })}`);
       throw error;
     }
     await scanSealedCandidateSafety(buildReceipt);
+    if (scale) {
+      evidence = { ...evidence, measurementIdentity: createScaleMeasurementIdentity({
+        schemaVersion: 1,
+        hostVersion: compatibility.host.range.slice(1),
+        hostReceipt: { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...descriptor.integrity },
+        buildDigest: buildReceipt.digest,
+        browser: evidence.browser,
+        viewport: evidence.viewport,
+        fixtureIdentity: RELEASE_FIXTURE_IDENTITY,
+        fixtureCounts: evidence.fixtureCounts
+      }) };
+    }
     scanPublicEvidence([JSON.stringify(evidence)]);
     let capturedBaseline;
     if (capturePerformanceBaseline) {
@@ -2599,11 +2615,6 @@ test('mounts the built plugin through the isolated authenticated external tab', 
         signal.throwIfAborted();
         return { repository: true, generated: true, capturedOutput: true };
       }
-    }).catch(error => {
-      const scenario = prerequisitesOnly ? 'native-release-prerequisites' : 'native-release';
-      const diagnostic = JSON.stringify({ schemaVersion: 1, scenario, errors: boundedAcceptanceErrors(error) });
-      testContext.diagnostic(`acceptance-native-release-failure=${diagnostic}`);
-      throw error;
     });
     if (prerequisitesOnly) {
       scanPublicEvidence([JSON.stringify(nativeResult)]);

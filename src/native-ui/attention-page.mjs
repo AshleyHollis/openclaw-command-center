@@ -2,6 +2,10 @@ import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 import { renderBillActionCards } from './bill-action-cards.mjs';
 import { renderEntityReviewCards } from './entity-review-cards.mjs';
+import { intakeCoverageView, renderIntakeCoverage } from './intake-coverage.mjs';
+import { createIntakeReview } from './intake-review.mjs';
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+import { readTopicAttention, topicAttentionLabel } from './topic-overview.mjs';
 
 const text = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null);
 const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -9,7 +13,7 @@ const unwrap = (response) => response?.result ?? response;
 const privateAlertRecord = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 /** One exact notification destination, using the existing authenticated Attention owner. */
-export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard') {
+export function mountAttentionPage(container, context, operations = new Map(), pageMode = 'dashboard', { mountTitle, mountActivity, mountCoverage, mountIntakeRows, mountPlannerLanes, mountAttentionReviews } = {}, intakeResumes = new Map()) {
   const host = context.host;
   const document = container.ownerDocument;
   // Native host mount roots use display:contents and cannot be size containers.
@@ -27,6 +31,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let entityReviewKind = context.props.entityReviewKind;
   const billTarget = () => billActionLoopId !== undefined ||
     (typeof recordId === 'string' && privateAlertRecord.test(recordId));
+  let topicAttentionEpisode = context.props.topicAttentionEpisode;
   let topicFilter = context.props.topicId;
   let generation = 0;
   let selected;
@@ -39,8 +44,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   // Timeout does not cancel the write or discard its immutable recovery intent.
   const responseWaiters = new Set();
   const retireResponseWaiters = () => { for (const cancel of [...responseWaiters]) cancel(); };
-  const requestSubmittedOpenLoop = operation => {
-    if (!['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify'].includes(operation.method)) return host.request(operation.method, operation.params);
+  const requestSubmittedMutation = operation => {
+    if (!['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.intake-resume.apply'].includes(operation.method)) return host.request(operation.method, operation.params);
     return new Promise((resolve, reject) => {
       let settled = false; let timer;
       const settle = (complete, value) => {
@@ -101,11 +106,16 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let dashboardPreferences = readDashboardPreferences();
   const saveDashboardPreferences = () => { try { localStorage.setItem(preferenceKey, JSON.stringify(dashboardPreferences)); } catch { /* browser storage may be unavailable */ } };
   const element = (tag, value) => { const node = document.createElement(tag); if (value) node.textContent = value; return node; };
-  const heading = element('h1', pageMode === 'planner' ? 'Planner' : 'Command Center');
   const titleGroup = element('div'); titleGroup.className = 'cc-title-group';
-  const eyebrow = element('p', pageMode === 'planner' ? 'Plan and review' : 'Your daily workspace'); eyebrow.className = 'cc-eyebrow';
-  const subtitle = element('p', pageMode === 'planner' ? 'See every commitment without crowding today.' : 'Act on what matters now, then use your dashboards for context.'); subtitle.className = 'cc-subtitle';
-  titleGroup.append(eyebrow, heading, subtitle);
+  const title = pageMode === 'planner'
+    ? { eyebrow: 'Plan and review', heading: 'Planner', subtitle: 'See every commitment without crowding today.' }
+    : { eyebrow: 'Your daily workspace', heading: 'Command Center', subtitle: 'Act on what matters now, then use your dashboards for context.' };
+  const disposeTitle = mountTitle?.(titleGroup, title);
+  if (!mountTitle) {
+    const eyebrow = element('p', title.eyebrow); eyebrow.className = 'cc-eyebrow';
+    const subtitle = element('p', title.subtitle); subtitle.className = 'cc-subtitle';
+    titleGroup.append(eyebrow, element('h1', title.heading), subtitle);
+  }
   const status = element('p'); status.className = 'cc-status'; status.setAttribute('role', 'status'); status.tabIndex = -1;
   const refresh = element('button', pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard'); refresh.type = 'button';
   const topics = element('button', 'All Topics'); topics.type = 'button';
@@ -114,12 +124,16 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   const content = element('section'); content.setAttribute('aria-label', 'Attention items'); content.style.overflowWrap = 'anywhere';
   const style = element('style');
   style.textContent = attentionStyles;
-  const toolbar = element('div'); toolbar.className = 'cc-toolbar'; toolbar.append(topics, switchView, intake, refresh);
+  const backToTopic = element('button', 'Back to Topic overview'); backToTopic.type = 'button'; backToTopic.hidden = true;
+  const toolbar = element('div'); toolbar.className = 'cc-toolbar'; toolbar.append(backToTopic, topics, switchView, intake, refresh);
   const pageHeader = element('header'); pageHeader.className = 'cc-page-head'; pageHeader.append(titleGroup, toolbar);
   container.classList.add('cc-command-center-page');
   container.replaceChildren(style, pageHeader, status, content);
   const readable = () => host.connection.connected && host.connection.canRead;
   const current = (pending) => !signal.aborted && presented && readable() && pending === generation;
+  backToTopic.addEventListener('click', () => {
+    if (!signal.aborted && presented && !backToTopic.hidden) host.navigation.openPage({ id: 'topic', params: { topicId: topicFilter, returnTo: 'needs-you' } });
+  }, { signal });
   const writable = () => !signal.aborted && presented && readable() && host.connection.canWrite;
   const report = (message) => { status.textContent = host.redact(message); };
   const setBusy = (busy) => { content.setAttribute('aria-busy', String(busy)); refresh.disabled = busy; };
@@ -344,8 +358,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       if (item.sourceAvailable === false) article.append(element('p', 'The original source is currently unavailable. This does not mean the open loop is complete.'));
       const exactNote = item.sourceKind === 'email' && nonBlank(item.sourceReferenceVersion);
       const evidenceRevision = exactNote ? item.sourceReferenceVersion : item.sourceVersion;
-      const navigableSource = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && nonBlank(item.topicId) && item.topicId === loop?.topicId && nonBlank(item.sourceReferenceId) && nonBlank(item.sourcePath) && nonBlank(evidenceRevision);
-      if (navigableSource) {
+      const sourcePage = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && item.topicId === loop?.topicId
+        ? exactTopicSourcePage({ ...item, evidenceSourceVersion: evidenceRevision }) : null;
+      if (sourcePage) {
         const open = element('button', exactNote ? 'Open supporting Note' : 'Open original'); open.type = 'button';
         open.addEventListener('click', async () => {
           if (!readable() || open.disabled) return;
@@ -353,7 +368,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           try {
             const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: item.topicId });
             if (!readable() || unwrap(response)?.topic?.topicId !== item.topicId) throw new Error('The exact source Topic is unavailable.');
-            host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, sourceReferenceId: item.sourceReferenceId, sourcePath: item.sourcePath, evidenceSourceVersion: evidenceRevision } });
+            host.navigation.openPage(sourcePage);
           } catch (error) { report(error?.message || 'The original source is unavailable.'); }
           finally { open.disabled = false; }
         }, { signal });
@@ -389,7 +404,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     const operation = prior ?? { method, params: { logicalOperationId: crypto.randomUUID(), ...proposed } };
     operations.set(key, operation);
-    const envelope = await requestSubmittedOpenLoop(operation);
+    const envelope = await requestSubmittedMutation(operation);
     const response = unwrap(envelope);
     if (envelope?.schemaVersion !== 1 || envelope.status !== 'applied' || envelope.logicalOperationId !== operation.params.logicalOperationId || response?.loop?.loopId !== card.loopId) throw new Error('The action outcome is not confirmed. Retry to reconcile the same operation.');
     if (!current(pending)) return false;
@@ -619,41 +634,91 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     disclosure.append(form); row.append(disclosure);
   }
 
-  function renderActivity(records, pending, parent = content) {
-    if (!records.length) return;
-    const activity = element('section'); activity.className = 'cc-module'; activity.dataset.dashboardSection = 'activity'; activity.append(element('h2', 'Recent Activity'));
-    for (const record of records) {
-      const row = element('article'); row.className = 'cc-activity-card';
-      const operation = nonBlank(record.operationKind) ? record.operationKind : nonBlank(record.actionId) ? record.actionId : 'Activity';
-      row.append(element('h3', operation), element('p', `${nonBlank(record.outcome) ? record.outcome : 'recorded'}${nonBlank(record.occurredAt) ? ` · ${record.occurredAt}` : ''}`));
-      const target = record.navigation;
-      if (target?.verified === true && target.topicId === record.topicId && target.referenceId === record.sourceReferenceId) {
-        const open = element('button', target.kind === 'session' ? 'Open Conversation' : 'Open Topic'); open.type = 'button';
-        open.addEventListener('click', async () => {
-          if (!current(pending) || !readable() || open.disabled) return;
-          open.disabled = true;
-          try {
-            if (target.kind === 'session' && nonBlank(target.sessionId)) {
-              const response = await host.request('command-center.v1.sessions.resolve-native', { schemaVersion: 1, topicId: target.topicId, referenceId: target.referenceId, expectedSessionId: target.sessionId });
-              if (!current(pending) || !readable()) return;
-              const resolved = unwrap(response);
-              const agent = /^agent:([^:]+):.+$/.exec(resolved?.sessionKey ?? '');
-              if (!agent || Object.keys(resolved ?? {}).some((key) => key !== 'sessionKey')) throw new Error('The exact Activity Conversation is unavailable.');
-              host.sessions.open({ sessionKey: resolved.sessionKey, agentId: agent[1] });
-            } else if (target.kind === 'source') {
-              const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: target.topicId });
-              if (!current(pending) || !readable()) return;
-              if (unwrap(response)?.topic?.topicId !== target.topicId) throw new Error('The exact Activity Topic is unavailable.');
-              host.navigation.openPage({ id: 'topic', params: { topicId: target.topicId } });
-            }
-          } catch (error) { if (current(pending)) report(error?.message || 'Activity navigation is unavailable.'); }
-          finally { if (current(pending)) open.disabled = false; }
-        }, { signal });
-        row.append(open);
+  let disposeActivity;
+  let disposeCoverage;
+  let disposeIntakeReview;
+  let disposePlannerLanes;
+  let disposeAttentionReviews;
+  async function openActivityTarget(target, pending, button) {
+    if (!current(pending) || !readable() || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (target.kind === 'session') {
+        const response = await host.request('command-center.v1.sessions.resolve-native', { schemaVersion: 1, topicId: target.topicId, referenceId: target.referenceId, expectedSessionId: target.sessionId });
+        if (!current(pending) || !readable()) return;
+        const resolved = unwrap(response);
+        const agent = /^agent:([^:]+):.+$/.exec(resolved?.sessionKey ?? '');
+        if (!agent || Object.keys(resolved ?? {}).some(key => key !== 'sessionKey')) throw new Error('The exact Activity Conversation is unavailable.');
+        host.sessions.open({ sessionKey: resolved.sessionKey, agentId: agent[1] });
+      } else {
+        const response = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: target.topicId });
+        if (!current(pending) || !readable()) return;
+        if (unwrap(response)?.topic?.topicId !== target.topicId) throw new Error('The exact Activity Topic is unavailable.');
+        host.navigation.openPage({ id: 'topic', params: { topicId: target.topicId } });
       }
-      activity.append(row);
-    }
+    } catch (error) { if (current(pending)) report(error?.message || 'Activity navigation is unavailable.'); }
+    finally { if (current(pending)) button.disabled = false; }
+  }
+
+  function renderActivity(records, pending, parent) {
+    if (!records.length) return;
+    const activity = element('section'); activity.className = 'cc-module'; activity.dataset.dashboardSection = 'activity';
+    const rows = records.map(record => {
+      const target = record.navigation;
+      const exact = target?.verified === true && target.topicId === record.topicId && target.referenceId === record.sourceReferenceId;
+      const actionLabel = exact && target.kind === 'session' && nonBlank(target.sessionId) ? 'Open Conversation'
+        : exact && target.kind === 'source' ? 'Open Topic' : undefined;
+      return {
+        heading: nonBlank(record.operationKind) ? record.operationKind : nonBlank(record.actionId) ? record.actionId : 'Activity',
+        summary: (nonBlank(record.outcome) ? record.outcome : 'recorded') + (nonBlank(record.occurredAt) ? ' · ' + record.occurredAt : ''),
+        actionLabel,
+        focusIdentity: nonBlank(record.activityId) ? 'activity:' + record.activityId : undefined,
+        open: actionLabel && (button => openActivityTarget(target, pending, button))
+      };
+    });
     parent.append(activity);
+    if (mountActivity) {
+      disposeActivity = mountActivity(activity, rows);
+      return;
+    }
+    activity.append(element('h2', 'Recent Activity'));
+    for (const row of rows) {
+      const article = element('article'); article.className = 'cc-activity-card';
+      article.append(element('h3', row.heading), element('p', row.summary));
+      if (row.open) {
+        const button = element('button', row.actionLabel); button.type = 'button';
+        if (row.focusIdentity) button.dataset.focusIdentity = row.focusIdentity;
+        button.addEventListener('click', () => void row.open(button), { signal });
+        article.append(button);
+      }
+      activity.append(article);
+    }
+  }
+
+  async function openCoverageOutcome(target, button, pending) {
+    if (!current(pending) || button.disabled) return;
+    if (target.kind === 'topic-note') {
+      host.navigation.openPage({ id: 'topic', params: {
+        topicId: target.topicId, sourceReferenceId: target.sourceReferenceId,
+        sourcePath: target.sourcePath, evidenceSourceVersion: target.sourceVersion
+      } });
+      return;
+    }
+    button.disabled = true;
+    try {
+      const detail = unwrap(await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId: target.loopId }));
+      if (!current(pending) || detail?.loop?.loopId !== target.loopId) return;
+      const item = button.closest('li');
+      if (!item) return;
+      let disclosure = item.querySelector('details[data-intake-outcome-evidence]');
+      if (!disclosure) {
+        disclosure = element('details'); disclosure.dataset.intakeOutcomeEvidence = 'true';
+        disclosure.append(element('summary', 'Source evidence'));
+        item.append(disclosure);
+      }
+      renderEvidence(disclosure, detail); disclosure.open = true;
+    } catch (error) { if (current(pending)) report(error?.message || 'The recorded item is unavailable.'); }
+    finally { if (current(pending)) button.disabled = false; }
   }
 
   function renderDashboardPreferences(parent, dashboard, pending) {
@@ -707,8 +772,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const act = async (action, until) => { const key = `routine:${item.routineId}:${item.occurrenceDate}:${action}`; const operation = operations.get(key) ?? { method: 'command-center.v1.routines.decide', params: { schemaVersion: 1, logicalOperationId: crypto.randomUUID(), routineId: item.routineId, occurrenceDate: item.occurrenceDate, expectedRevision: item.revision, action, ...(until ? { until } : {}) } }; operations.set(key, operation); try { await host.request(operation.method, operation.params); operations.delete(key); if (current(pending)) await load(action === 'complete' ? 'Routine occurrence completed.' : 'Routine occurrence deferred.'); } catch (error) { if (current(pending)) report(error?.message || 'Routine occurrence was not changed. Retry to reconcile the same operation.'); } };
       const complete = element('button', 'Done'); complete.type = 'button'; complete.disabled = !writable(); complete.addEventListener('click', () => void act('complete'), { signal });
       const defer = element('button', 'Later today'); defer.type = 'button'; defer.disabled = !writable(); defer.addEventListener('click', () => void act('defer', new Date(Date.now() + 3 * 3600000).toISOString()), { signal });
-      const source = element('button', 'Open source'); source.type = 'button'; source.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, routineSourceReferenceId: item.sourceReferenceId } }); }, { signal });
-      actions.append(complete, defer, source); card.append(actions); parent.append(card);
+      actions.append(complete, defer);
+      if (nonBlank(item.topicId)) {
+        const topic = element('button', 'Open Topic'); topic.type = 'button';
+        topic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, ...(nonBlank(item.sourceReferenceId) ? { routineSourceReferenceId: item.sourceReferenceId } : {}) } }); }, { signal });
+        actions.append(topic);
+      }
+      card.append(actions); parent.append(card);
     }
   }
 
@@ -927,7 +997,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       };
       const todayMandatory = focusCards(workspace.today?.mandatory);
       const todayPlanned = focusCards(workspace.today?.planned);
-      if (planner || todayMandatory.length || todayPlanned.length || openLoops.attentionTotal === 0) primary.append(element('h2', 'Today / Needs you'));
+      if (planner || todayMandatory.length || todayPlanned.length || openLoops.attentionTotal === 0) primary.append(element('h2', 'Today'));
       if (!todayMandatory.length && !todayPlanned.length && openLoops.attentionTotal === 0) { const empty = element('p', 'Nothing needs you today. Choose optional work from When I have capacity.'); empty.className = 'cc-empty'; primary.append(empty); }
       const grouped = workspace.today?.groups ?? {};
       const renderedMandatory = new Set();
@@ -992,12 +1062,19 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const board = element('details'); board.open = true; board.dataset.topicBoard = 'true'; board.append(element('summary', 'Kanban board'));
         const lanes = element('div'); lanes.className = 'cc-planner-board'; lanes.dataset.focusIdentity = 'planner-lanes'; lanes.setAttribute('role', 'region'); lanes.setAttribute('aria-label', 'Kanban lanes — scroll horizontally for more lanes'); lanes.tabIndex = 0;
         board.append(element('p', 'Scroll horizontally to reach all five lanes. Focus the lanes and use the arrow keys.'));
-        for (const [key, label] of [['ready', 'Ready'], ['doing', 'Doing'], ['waiting', 'Waiting'], ['done', 'Done'], ['suggestions', 'Suggestions']]) {
-          const cards = workspace.board?.[key] ?? [];
-          const lane = element('section'); lane.className = 'cc-planner-lane'; lane.dataset.boardLane = key; lane.append(element('h3', `${label} (${cards.length})`));
-          if (!cards.length) lane.append(element('p', `No ${label.toLowerCase()} items.`));
-          for (const card of cards) renderPlanningCard(lane, card, label, true);
-          lanes.append(lane);
+        const laneViews = [['ready', 'Ready'], ['doing', 'Doing'], ['waiting', 'Waiting'], ['done', 'Done'], ['suggestions', 'Suggestions']]
+          .map(([key, label]) => {
+            const cards = openLoopsArray(workspace.board?.[key]);
+            const rows = document.createDocumentFragment();
+            for (const card of cards) renderPlanningCard(rows, card, label, true);
+            return { key, heading: `${label} (${cards.length})`, empty: cards.length ? '' : `No ${label.toLowerCase()} items.`, rows: Array.from(rows.children) };
+          });
+        if (mountPlannerLanes) disposePlannerLanes = mountPlannerLanes(lanes, laneViews);
+        else for (const view of laneViews) {
+          const lane = element('section'); lane.className = 'cc-planner-lane'; lane.dataset.boardLane = view.key;
+          lane.append(element('h3', view.heading));
+          if (view.empty) lane.append(element('p', view.empty));
+          lane.append(...view.rows); lanes.append(lane);
         }
         board.append(lanes);
         primary.append(board);
@@ -1288,12 +1365,20 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   async function load(message = '', removedLoopId, capture = true) {
     planWorkspace?.dispose(); planWorkspace = undefined;
     if (capture && content.childElementCount) captureTransientUiState();
+    disposeActivity?.(); disposeActivity = undefined;
+    disposeIntakeReview?.(); disposeIntakeReview = undefined;
+    disposeCoverage?.(); disposeCoverage = undefined;
+    disposePlannerLanes?.(); disposePlannerLanes = undefined;
+    disposeAttentionReviews?.(); disposeAttentionReviews = undefined;
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedBill = billTarget();
-    intake.hidden = Boolean(recordId || attentionRecordId || focusedBill) || pageMode === 'planner';
+    const scopedAttention = pageMode === 'dashboard' && nonBlank(topicAttentionEpisode) && nonBlank(topicFilter) && !recordId && !attentionRecordId && !focusedBill;
+    backToTopic.hidden = !scopedAttention;
+    intake.hidden = Boolean(recordId || attentionRecordId || scopedAttention || focusedBill) || pageMode === 'planner';
     switchView.textContent = pageMode === 'planner' || focusedBill ? 'Open Dashboard' : 'Open Planner';
     refresh.textContent = focusedBill ? 'Refresh bill action' : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
-    eyebrow.hidden = subtitle.hidden = topics.hidden = focusedBill;
+    for (const detail of titleGroup.querySelectorAll('.cc-eyebrow, .cc-subtitle')) detail.hidden = focusedBill;
+    topics.hidden = focusedBill;
     if (signal.aborted || !presented) return;
     if (!readable()) {
       clearDrafts();
@@ -1328,6 +1413,21 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         report(message || 'Bill action ready.');
         return;
       }
+      if (scopedAttention) {
+        const topicTarget = topicFilter;
+        const episodeTarget = topicAttentionEpisode;
+        const projection = await readTopicAttention(host, topicTarget);
+        if (!current(pending)) return;
+        const episode = projection.actions.find(row => row.episodeId === episodeTarget);
+        if (episode) {
+          selected = { ...episode, context: topicAttentionLabel(episode) };
+          render(selected);
+          report(message || 'Attention item ready.');
+        } else {
+          report('The exact Attention item is no longer available for this Topic.');
+        }
+        return;
+      }
       const response = await host.request('command-center.v1.dashboard.get', { schemaVersion: 1, activityOffset: 0, activityLimit: 20 });
       if (!current(pending)) return;
       const dashboard = unwrap(response);
@@ -1356,13 +1456,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const focus = element('section'); focus.className = 'cc-focus'; focus.setAttribute('aria-label', pageMode === 'planner' ? 'Planner workspace' : 'Focus');
         const dashboards = element('aside'); dashboards.className = 'cc-dashboards'; dashboards.id = 'command-center-dashboards'; dashboards.setAttribute('aria-label', 'Dashboards');
         if (pageMode === 'dashboard') {
-          const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'What needs you now'), element('p', 'Focused and time-sensitive'));
+          const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'Needs you'));
           const jump = element('a', 'Jump to dashboards'); jump.href = '#command-center-dashboards'; jump.className = 'cc-dashboard-jump'; focusTitle.append(jump); focus.append(focusTitle);
           const initial = typeof entityReview === 'string' && entityReview.length <= 300
-            && ['preview-merge', 'preview-separation', 'allocation'].includes(entityReviewKind)
+            && ['preview-merge', 'preview-separation', 'preview-email-sender', 'allocation'].includes(entityReviewKind)
             ? { requestId: entityReview, kind: entityReviewKind } : undefined;
           focus.append(renderEntityReviewCards(host, { document, signal, current: () => current(pending), writable, operations, initial }));
-          const dashboardsTitle = element('div'); dashboardsTitle.className = 'cc-zone-head'; dashboardsTitle.append(element('h2', 'Context at a glance'), element('p', 'Topics, intake and what is coming')); dashboards.append(dashboardsTitle);
+          const dashboardsTitle = element('div'); dashboardsTitle.className = 'cc-zone-head'; dashboardsTitle.append(element('h2', 'Topics and context')); dashboards.append(dashboardsTitle);
           renderDashboardPreferences(dashboards, dashboard, pending);
           renderBriefings(dashboards, dashboard, pending);
           const topic = dashboard.topics?.find(item => item.topicId === dashboardPreferences.pinnedTopicId) ?? dashboard.topics?.find(item => /renovat/i.test(item.name)) ?? dashboard.topics?.[0];
@@ -1381,61 +1481,17 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             const openTopicWork = element('button', `View ${topicTotal} matching item${topicTotal === 1 ? '' : 's'} in Planner`); openTopicWork.type = 'button'; openTopicWork.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner', params: { topicId: topic.topicId } }); }, { signal }); widgetActions.append(openTopicWork);
             const openTopic = element('button', `Open ${topic.name}`); openTopic.type = 'button'; openTopic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: topic.topicId } }); }, { signal }); widgetActions.append(openTopic); topicCard.append(widgetActions); dashboards.append(topicCard);
           }
-          const coverage = element('section'); coverage.className = 'cc-module'; coverage.dataset.dashboardSection = 'coverage'; coverage.append(element('h3', 'Intake coverage'));
+          const coverage = element('section'); coverage.className = 'cc-module'; coverage.dataset.dashboardSection = 'coverage';
           const coverageRows = Array.isArray(dashboard.intakeCoverage) ? dashboard.intakeCoverage : [];
-          if (!coverageRows.length) coverage.append(element('p', 'Coverage is unknown because this response contains no maintained processing receipts.'));
-          for (const row of coverageRows) {
-            const article = element('article'); article.className = 'cc-coverage-card'; article.append(element('h4', row.source ?? row.sourceKind ?? 'Source'), element('p', `${row.status ?? 'unknown'}${row.lastObservedAt ? ` · Last attempt ${formatInstant(row.lastObservedAt)} (${row.receiptStatus ?? 'unknown'})` : ''}${row.lastSuccessfulAt ? ` · Last successful ${formatInstant(row.lastSuccessfulAt)}` : ''}`));
-            if (row.nextExpectedAt) article.append(element('p', `Next expected checkpoint ${formatInstant(row.nextExpectedAt)}.`));
-            if (row.lastAdmittedRetry) article.append(element('p', `Admitted-work retry ${row.lastAdmittedRetry.status} at ${formatInstant(row.lastAdmittedRetry.observedAt)} · ${row.lastAdmittedRetry.processedCount} source${row.lastAdmittedRetry.processedCount === 1 ? '' : 's'} recorded in the retry receipt${row.lastAdmittedRetry.unadmittedSourceCount ? `; ${row.lastAdmittedRetry.unadmittedSourceCount} source${row.lastAdmittedRetry.unadmittedSourceCount === 1 ? ' was not admitted and remains' : 's were not admitted and remain'} for producer recovery` : ''}. This did not scan new mail; source and outcome accounting remains separate.`));
-            if (row.readerLocations) article.append(element('p', `Original-email reader links: ${row.readerLocations.status} · ${row.readerLocations.available} location${row.readerLocations.available === 1 ? '' : 's'} recorded · ${row.readerLocations.unavailable} explicitly unavailable · ${row.readerLocations.missing} without a reader receipt${row.readerLocations.lookupFailed ? ` · ${row.readerLocations.lookupFailed} lookup${row.readerLocations.lookupFailed === 1 ? '' : 's'} failed` : ''} across ${row.readerLocations.total} latest admitted source${row.readerLocations.total === 1 ? '' : 's'}${row.readerLocations.lastObservedAt ? ` · Last reader observation ${formatInstant(row.readerLocations.lastObservedAt)}` : ''}. Capture can succeed while reader refresh is unconfirmed; a recorded link is not proof it opens.`));
-            if (row.readerRefresh) article.append(element('p', row.readerRefresh.status === 'unknown' ? `Reader refresh run status is unknown for this accepted capture${row.readerRefresh.lastSuccessfulAt ? ` · Previous completed refresh ${formatInstant(row.readerRefresh.lastSuccessfulAt)}` : ''}.` : `Reader refresh run: ${row.readerRefresh.status} at ${formatInstant(row.readerRefresh.observedAt)}${row.readerRefresh.failureCode ? ` (${row.readerRefresh.failureCode})` : ''} · ${row.readerRefresh.linkedCount} confirmed linked · ${row.readerRefresh.unavailableCount} confirmed unavailable of ${row.readerRefresh.selectedCount} selected${row.readerRefresh.lastSuccessfulAt ? ` · Last completed ${formatInstant(row.readerRefresh.lastSuccessfulAt)}` : ''}. This status is separate from accepted email capture; pending or failed effects may still need verification.`));
-            const scopeText = scope => `${scope.folders.join(', ')} · ${formatInstant(scope.sinceUtc)} to ${formatInstant(scope.beforeUtc)} · at most ${scope.maxMessages} scanned messages per ${scope.batchKind} batch`;
-            if (row.attemptScope) article.append(element('p', `Latest attempt scope: ${scopeText(row.attemptScope)}.`));
-            if (row.lastSuccessfulAt && (!row.lastSuccessfulScope || JSON.stringify(row.lastSuccessfulScope) !== JSON.stringify(row.attemptScope))) article.append(element('p', row.lastSuccessfulScope ? `Last successful scope: ${scopeText(row.lastSuccessfulScope)}.` : 'Last successful scope is unknown for an older receipt.'));
-            if (row.sourceKind === 'email') article.append(element('p', !row.discovery || row.discovery.scope === 'unknown' ? 'Upstream discovery scope is unknown for this receipt; accounted sources do not establish whole-mailbox coverage.' : `Upstream discovery in the recorded scope: ${row.discovery.scannedCount} scanned · ${row.discovery.remainingCount} remaining · ${row.discovery.failedReadCount} failed reads${row.discovery.scanCapReached ? ' · scan cap reached' : ''}${row.discovery.canResume ? ' · continuation retained' : ''}.`));
-            if (row.explanation) article.append(element('p', row.explanation));
-            if (row.sourceCounts || row.outcomeCounts) {
-              const summary = element('p', `${row.sourceCounts?.accounted ?? 0} of ${row.sourceCounts?.observed ?? 0} admitted sources accounted for · ${row.sourceCounts?.resolved ?? 0} resolved · ${row.outcomeCounts?.accounted ?? 0} of ${row.outcomeCounts?.expected ?? 0} outcomes accounted for · ${row.outcomeCounts?.pendingDecisions ?? 0} decisions pending · ${row.outcomeCounts?.failed ?? 0} failed outcomes`);
-              summary.className = 'cc-coverage-note'; article.append(summary);
-            }
-            const recentSources = Array.isArray(row.recentSources) ? row.recentSources : [];
-            if (recentSources.length) {
-              const details = element('details'); details.append(element('summary', `Inspect ${recentSources.length} recent source${recentSources.length === 1 ? '' : 's'}`));
-              for (const [index, source] of recentSources.entries()) {
-                const sourceRow = element('div'); sourceRow.className = 'cc-coverage-source';
-                sourceRow.append(element('strong', `Source ${index + 1}${source.observedAt ? ` · observed ${formatInstant(source.observedAt)}` : ''}`), element('p', `${source.accounted ? 'Accounted for' : 'Partially accounted for'} · ${source.resolved ? 'Resolved' : 'Still open'} · ${source.counts?.accounted ?? 0} of ${source.counts?.expected ?? 0} outcomes`));
-                if (nonBlank(source.checkpoint)) { const technical = element('details'); technical.append(element('summary', 'Technical source checkpoint'), element('code', source.checkpoint)); sourceRow.append(technical); }
-                if (source.enumeration?.failedReadCount || source.enumeration?.remainingCount || source.enumeration?.scanCapReached) sourceRow.append(element('p', `${source.enumeration.failedReadCount ?? 0} failed reads · ${source.enumeration.remainingCount ?? 0} remaining${source.enumeration.scanCapReached ? ' · scan cap reached' : ''}`));
-                const outcomes = element('ul');
-                for (const outcome of source.outcomes ?? []) {
-                  const item = element('li'); item.append(element('span', `${outcome.summary ?? 'Recorded outcome'}: ${outcome.status}`));
-                  if (outcome.target?.kind === 'open-loop' && nonBlank(outcome.target.loopId)) {
-                    const review = element('button', 'Review item'); review.type = 'button';
-                    review.addEventListener('click', async () => {
-                      if (!current(pending) || review.disabled) return; review.disabled = true;
-                      try {
-                        const detail = unwrap(await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId: outcome.target.loopId }));
-                        if (!current(pending) || detail?.loop?.loopId !== outcome.target.loopId) return;
-                        let disclosure = item.querySelector('details[data-intake-outcome-evidence]');
-                        if (!disclosure) { disclosure = element('details'); disclosure.dataset.intakeOutcomeEvidence = 'true'; disclosure.append(element('summary', 'Source evidence')); item.append(disclosure); }
-                        renderEvidence(disclosure, detail); disclosure.open = true;
-                      } catch (error) { if (current(pending)) report(error?.message || 'The recorded item is unavailable.'); }
-                      finally { if (current(pending)) review.disabled = false; }
-                    }, { signal }); item.append(review);
-                  } else if (outcome.target?.kind === 'topic-note' && [outcome.target.topicId, outcome.target.sourceReferenceId, outcome.target.sourcePath, outcome.target.sourceVersion].every(nonBlank)) {
-                    const open = element('button', 'Open retained Note'); open.type = 'button';
-                    open.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: outcome.target.topicId, sourceReferenceId: outcome.target.sourceReferenceId, sourcePath: outcome.target.sourcePath, evidenceSourceVersion: outcome.target.sourceVersion } }); }, { signal }); item.append(open);
-                  }
-                  outcomes.append(item);
-                }
-                sourceRow.append(outcomes); details.append(sourceRow);
-              }
-              article.append(details);
-            }
-            coverage.append(article);
-          }
-          const coverageNote = element('p', 'Gateway availability is not treated as proof that email or Notes were processed.'); coverageNote.className = 'cc-coverage-note'; coverage.append(coverageNote); dashboards.append(coverage);
+          const view = intakeCoverageView(coverageRows, formatInstant);
+          const open = (target, button) => openCoverageOutcome(target, button, pending);
+          if (mountCoverage) disposeCoverage = mountCoverage(coverage, view, open);
+          else renderIntakeCoverage(coverage, view, open);
+          dashboards.append(coverage);
+          const review = createIntakeReview({ document, host, signal, current: () => current(pending), formatInstant, operations: intakeResumes,
+            mountRows: mountIntakeRows, requestMutation: (method, params) => requestSubmittedMutation({ method, params }) });
+          disposeIntakeReview = review.dispose;
+          coverage.append(review.details);
         } else if (nonBlank(topicFilter)) {
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));
@@ -1445,12 +1501,23 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') renderRoutineOccurrences(focus, dashboard, pending);
         if (pageMode === 'dashboard' && FIRST_LIVE_FEATURES.conversationPlans) planWorkspace = mountConversationPlanWorkspace(dashboards, { host, signal, attentionContainer: focus, current: () => current(pending) });
         const boundBillLoops = pageMode === 'dashboard' ? renderBillActionCards(focus, dashboard.billActions, { host, signal, operations, current: () => current(pending), writable, reload: load, report, bindDraft: (form, row, fields, update) => bindDraft(form, { ...row, revision: row.native.updatedAt }, 'bill-later', fields, pending, update) }) : undefined;
-        if (cards.length) focus.append(element('h2', 'Needs Attention'));
-        for (const card of cards) {
-          const internalRecordId = card.attentionRecordId ?? card.notificationRecordId;
-          if (!nonBlank(internalRecordId)) continue;
-          const button = element('button', `Review ${card.context || 'Attention item'}`); button.type = 'button';
-          button.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'attention', params: { attentionRecord: internalRecordId } }); }, { signal }); focus.append(button);
+        if (cards.length) {
+          const reviews = element('div'); reviews.className = 'cc-attention-reviews';
+          const rows = cards.flatMap(card => {
+            const recordId = card.attentionRecordId ?? card.notificationRecordId;
+            return nonBlank(recordId) ? [{ recordId, label: `Review ${card.context || 'Attention item'}` }] : [];
+          });
+          const open = recordId => { if (current(pending)) host.navigation.openPage({ id: 'attention', params: { attentionRecord: recordId } }); };
+          if (mountAttentionReviews) disposeAttentionReviews = mountAttentionReviews(reviews, rows, open);
+          else {
+            reviews.append(element('h3', 'Items to review'));
+            for (const row of rows) {
+              const button = element('button', row.label); button.type = 'button';
+              button.dataset.focusIdentity = `attention:${row.recordId}`;
+              button.addEventListener('click', () => open(row.recordId), { signal }); reviews.append(button);
+            }
+          }
+          focus.append(reviews);
         }
         renderOpenLoops(dashboard.openLoops, pending, { primary: focus, secondary: pageMode === 'planner' ? focus : dashboards, planner: pageMode === 'planner', topicId: pageMode === 'planner' ? topicFilter : undefined, topics: dashboard.topics, inventoryPages, boundBillLoops });
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
@@ -1483,16 +1550,33 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let access = `${readable()}:${host.connection.canWrite}`;
   const unsubscribe = host.subscribe(() => { const next = `${readable()}:${host.connection.canWrite}`; if (next !== access) { access = next; clearDrafts(); void load('', undefined, false); } });
   let disposed = false;
-  const cleanup = () => { if (disposed) return; disposed = true; planWorkspace?.dispose(); generation++; retireResponseWaiters(); clearDrafts(); unsubscribe(); container.inert = false; mountRoot.replaceChildren(); };
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    planWorkspace?.dispose();
+    generation++;
+    retireResponseWaiters();
+    clearDrafts();
+    unsubscribe();
+    disposeActivity?.();
+    disposeIntakeReview?.();
+    disposeCoverage?.();
+    disposePlannerLanes?.();
+    disposeAttentionReviews?.();
+    disposeTitle?.();
+    container.inert = false;
+    mountRoot.replaceChildren();
+  };
   signal.addEventListener('abort', cleanup, { once: true });
   void load();
   if (signal.aborted) cleanup();
   return {
     update(next) {
       if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
-          billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented &&
+          topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented &&
           entityReview === next.props.entityReview && entityReviewKind === next.props.entityReviewKind) return;
       recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
+      topicAttentionEpisode = next.props.topicAttentionEpisode;
       billActionLoopId = next.props.billAction; topicFilter = next.props.topicId; presented = next.presented;
       entityReview = next.props.entityReview; entityReviewKind = next.props.entityReviewKind;
       void load();
@@ -1504,8 +1588,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
 
 const openLoopsArray = value => Array.isArray(value) ? value : [];
 
-export function mountPlannerPage(container, context, operations = new Map()) {
-  return mountAttentionPage(container, context, operations, 'planner');
+export function mountPlannerPage(container, context, operations = new Map(), renderers) {
+  return mountAttentionPage(container, context, operations, 'planner', renderers);
 }
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountConversationPlanWorkspace } from './conversation-plan-workspace.mjs';

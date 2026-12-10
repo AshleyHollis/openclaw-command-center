@@ -20,6 +20,22 @@ export function readerStyles(document, shadowRoot = false) {
     [data-topic-reader-page="page"] .reader-files-header { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem .5rem; justify-content:space-between; margin-block-end:.25rem; }
     [data-topic-reader-page="page"] .reader-files-header button { min-block-size:44px; }
     [data-topic-reader-page] .reader-visually-hidden { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    [data-topic-reader-page="page"] .reader-toolbar h1 { font-size:clamp(1.4rem,3cqi,1.9rem); overflow-wrap:anywhere; }
+    [data-topic-reader-page] .topic-overview { container-type:inline-size; padding-block:.65rem; overflow-wrap:anywhere; }
+    [data-topic-reader-page] .topic-overview-start { display:grid; grid-template-columns:minmax(0,1fr); gap:1rem; align-items:start; }
+    @container (min-width:34rem) {
+      [data-topic-reader-page] .topic-overview-start { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
+    [data-topic-reader-page] .topic-overview h2 { font-size:1rem; margin-block:0 .35rem; }
+    [data-topic-reader-page] .topic-overview p { margin-block:.35rem; }
+    [data-topic-reader-page] .topic-overview-meta:empty { display:none; }
+    [data-topic-reader-page] .topic-overview-start + section { margin-block-start:1rem; }
+    [data-topic-reader-page] .topic-overview ul { display:grid; gap:.35rem; margin:0; padding-inline-start:0; list-style:none; }
+    [data-topic-reader-page] .topic-overview li { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+    [data-topic-reader-page] .topic-overview time { font-size:.875em; }
+    [data-topic-reader-page] .topic-overview button { max-inline-size:100%; min-block-size:2.75rem; overflow-wrap:anywhere; white-space:normal; }
+    [data-topic-reader-page] .topic-overview button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+    [data-topic-reader-page] .topic-continue { font-weight:650; border:1px solid currentColor; padding-inline:1rem; }
     [data-topic-reader-page] .reader-status { margin:.4rem 0; font-size:.85rem; }
     [data-topic-reader-page] .reader-status:empty { display:none; }
     [data-topic-reader-page] .reader-announcement { position:absolute; inline-size:1px; block-size:1px; margin:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }

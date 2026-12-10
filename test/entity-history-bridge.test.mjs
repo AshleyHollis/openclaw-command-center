@@ -369,6 +369,7 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     relatedWork: [{ bindingId: 'binding', loopId: 'work-a', stableSubjectId: 'exact-a' },
       { bindingId: 'binding', loopId: 'work-b', stableSubjectId: 'exact-b' }] }] });
   const file = join(root, 'entity-history.json');
+  let openSourceLeases = 0;
   const refs = new Map([
     ['work-a', { loopId: 'work-a', stableSubjectId: 'exact-a', title: 'Waiting for quote', state: 'waiting', topicId }],
     ['work-b', { loopId: 'work-b', stableSubjectId: 'exact-b', title: 'Foreign Topic work', state: 'waiting', topicId: 'other' }]
@@ -378,7 +379,8 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     config: { root, expectedSha256: digest(bytes) }, getOpenLoop: id => refs.get(id),
     prepareOriginal: async source => {
       assert.deepEqual(source, { topicId, referenceId: 'note-ref', path: 'proof.md', observedRevision: 'sha256:' + digest(text) });
-      return { note: { text }, assertCurrent() {}, close() {} };
+      openSourceLeases++;
+      return { note: { text }, assertCurrent() {}, close() { openSourceLeases--; } };
     }
   });
   const methods = new Map();
@@ -410,7 +412,11 @@ test('configured catalog and gateway reader recheck exact evidence and independe
     let reply;
     await methods.get('command-center.v1.entity-history.' + method)({ client, context: {}, req: { id: 'fixture' },
       params: { schemaVersion: 1, ...params }, hasCurrentClientAuthority: () => authority,
-      respond: (ok, result, error) => { reply = ok ? result : error; } });
+      respond: (ok, result, error) => {
+        if (ok && (result.result.entities?.length || result.result.rows?.length)) assert.ok(openSourceLeases > 0);
+        reply = ok ? result : error;
+      } });
+    assert.equal(openSourceLeases, 0);
     return reply;
   };
   try {

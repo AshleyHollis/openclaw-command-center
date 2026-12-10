@@ -136,6 +136,7 @@ export function renderBillActionCards(parent, projection, context) {
     const review = button('Review source', async () => {
       if (!current() || review.disabled) return;
       review.disabled = true;
+      article.querySelector('[data-bill-source-link]')?.remove();
       try {
         const fresh = unwrap(await host.request('command-center.v1.bill-actions.read', { schemaVersion: 1, loopId: row.loopId }));
         if (!current()) return;
@@ -145,7 +146,7 @@ export function renderBillActionCards(parent, projection, context) {
           const link = el('a', 'Open exact email in Outlook'); link.href = validatedOutlookWebLink(source.url); link.target = '_blank'; link.rel = 'noopener noreferrer';
           // Keep default-navigation cancellation even on a retained node after scope abort.
           link.addEventListener('click', event => { if (!current()) { event.preventDefault(); return; } if (op?.state === 'conflict') { operations.delete(key); void reload('Current source opened. Choose a new explicit action.'); } });
-          article.querySelector('[data-bill-source-link]')?.remove(); link.dataset.billSourceLink = 'true'; article.append(link); link.focus();
+          link.dataset.billSourceLink = 'true'; article.append(link); link.focus();
           report('Exact Outlook destination ready. Outlook verifies your access.');
         } else if (source?.kind === 'note' && source.topicId === fresh.topicId && [source.referenceId, source.path, source.revision].every(nonBlank)) {
           host.navigation.openPage({ id: 'topic', params: { topicId: source.topicId, sourceReferenceId: source.referenceId, sourcePath: source.path, evidenceSourceVersion: source.revision } });

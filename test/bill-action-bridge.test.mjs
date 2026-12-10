@@ -78,7 +78,7 @@ test('nested native dispatch retains the host-prepared commit guard rather than 
       request.sessionMutationAuthorization.assertCurrent();
       request.respond(true, { card: {} });
     } }) } });
-  await assert.rejects(gateway.request('workboard.cards.update', { id: 'fictional-card', patch: { status: 'done' }, expectedUpdatedAt: 100 }), /revoked/);
+  await assert.rejects(gateway.request('workboard.cards.move', { id: 'fictional-card', status: 'done', expectedUpdatedAt: 100 }), /revoked/);
 });
 
 test('nested Workboard write retains original host authority and CAS at native admission', async () => {
@@ -97,7 +97,7 @@ test('nested Workboard write retains original host authority and CAS at native a
       value.sessionMutationAuthorization.assertCurrent();
       value.respond(true, { card: {} });
     } }) } });
-  await gateway.request('workboard.cards.update', params);
+  await gateway.request('workboard.cards.move', params);
   assert.equal(calls, 1);
   sourceCurrent = false;
   assert.throws(() => request.sessionMutationAuthorization.assertCurrent(), /source revoked/);

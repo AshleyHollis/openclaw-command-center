@@ -14,7 +14,8 @@ test('Command Center groups its destinations without moving the PARA session rep
     registrations.set(`${kind}:${value.id}`, value);
     return () => registrations.delete(`${kind}:${value.id}`);
   };
-  const dispose = plugin.activate({ signal: controller.signal, sessions: {}, ui: {
+  const dispose = plugin.activate({ signal: controller.signal, sessions: {},
+    connection: { connected: true, canRead: true, canWrite: true }, subscribe: () => () => {}, ui: {
     registerPage: register('page'), registerNavigation: register('navigation'),
     registerReplacement: register('replacement'),
     selectReplacement: (surface, id) => selections.set(surface, id)

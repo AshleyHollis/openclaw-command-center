@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { captureHistoryReadAuthority } from '../src/bridge/read-authority.mjs';
+import { captureOperatorReadAuthority } from '../src/bridge/read-authority.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
 import { installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
@@ -20,7 +20,7 @@ test('bound Entity history admits and rechecks exact originals across Topics', a
   const bindings = [];
   const native = new Map();
   const gatewayClient = { connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
-  const request = () => ({ assertCurrent: captureHistoryReadAuthority({ client: gatewayClient, context: {} }) });
+  const request = () => ({ assertCurrent: captureOperatorReadAuthority({ client: gatewayClient, context: {} }) });
   let revokeDuringLookup = false;
   const service = createAuthoritativeSourceService({ metadata, capabilities: { notes: true },
     entityHistoryBindings: async selected => selected.recordId === entity.recordId ? bindings : [],

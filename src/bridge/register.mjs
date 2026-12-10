@@ -1,7 +1,7 @@
 import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
-import { captureHistoryReadAuthority } from './read-authority.mjs';
+import { captureOperatorReadAuthority } from './read-authority.mjs';
 import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
 import { dispatchTopicAttachmentAction, TOPIC_ATTACHMENT_ACTION_METHOD } from '../topics/page-http.mjs';
 import { CHAT_CAPTURE_METHODS, invokeAcceptedChatCommand } from './chat-capture-contracts.mjs';
@@ -41,13 +41,15 @@ function gatewayError(error, method) {
   return new SourceServiceError(code, error?.message || `The authenticated ${method} request was refused.`);
 }
 
+const guardedWorkboardWrites = new Set(['workboard.cards.create', 'workboard.cards.move']);
+
 export function createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization, sessionMutationCommitGuard }) {
   return Object.freeze({
     request(method, params, options = {}) {
       if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some((key) => key !== 'requestId')) throw new SourceServiceError('invalid-request', 'Gateway request options are closed.');
       const handler = context?.getGatewayMethodRegistry?.()?.getHandler?.(method);
       if (typeof handler !== 'function') throw new SourceServiceError('capability-unavailable', `The authenticated ${method} method is unavailable.`);
-      const guardedWorkboardWrite = ['workboard.cards.create', 'workboard.cards.update'].includes(method) && typeof sessionMutationCommitGuard === 'function';
+      const guardedWorkboardWrite = guardedWorkboardWrites.has(method) && typeof sessionMutationCommitGuard === 'function';
       if (guardedWorkboardWrite && typeof sessionMutationAuthorization?.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'The original host mutation authority is unavailable.');
       // Raw registry dispatch does not run the host dispatcher composition.
       // Workboard retains authorization.assertCurrent through its queue and
@@ -152,6 +154,8 @@ function captureAuthenticatedConversationAuthority({ client, context, signal, se
   return Object.freeze({ principalId, assertCurrent });
 }
 
+const intakeResumeMethods = new Set(['command-center.v1.intake-resume.apply', 'command-center.v1.intake-resume.reconcile']);
+
 const handlerMap = Object.freeze({
   'command-center.v1.chat-capture.accept': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Accept', params.input, runtime),
   'command-center.v1.chat-capture.load': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Load', { schemaVersion: 1, planId: params.planId }, runtime),
@@ -171,6 +175,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.bill-actions.handle': (service, params, runtime) => service.billActionsHandle(params, runtime),
   'command-center.v1.bill-actions.defer': (service, params, runtime) => service.billActionsDefer(params, runtime),
   'command-center.v1.bill-actions.reconcile': (service, params, runtime) => service.billActionsReconcile(params, runtime),
+  'command-center.v1.intake-resume.apply': (service, params, runtime) => service.intakeResumeApply(params, runtime),
+  'command-center.v1.intake-resume.reconcile': (service, params, runtime) => service.intakeResumeReconcile(params, runtime),
   'command-center.v1.histories.list': (service, params, runtime) => service.historiesList(params, runtime),
   'command-center.v1.histories.read': (service, params, runtime) => service.historiesRead(params, runtime),
   'command-center.v1.histories.attachment-read': (service, params, runtime) => service.historiesAttachmentRead(params, runtime),
@@ -272,6 +278,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
   'command-center.v1.activity.get': (service, params) => service.activityGet(params),
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
+  'command-center.v1.intake-review.list': (service, params, runtime) => service.intakeReviewList(params, runtime),
+  'command-center.v1.intake-review.get': (service, params, runtime) => service.intakeReviewGet(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
   'command-center.v1.routines.decide': (service, params) => service.routineDecide(params),
   'command-center.v1.pool-log.edit': (service, params, runtime) => service.poolLogNativeEdit(params, runtime),
@@ -349,7 +357,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const authenticatedOperatorId = typeof principal === 'string' && principal.trim() !== '' ? principal : null;
         const operatorMutation = method === 'command-center.v1.attention.act' || method.startsWith('command-center.v1.open-loops.') && WRITE_METHODS.includes(method);
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
-        const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') ? authenticatedOperatorId : null;
+        const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') || intakeResumeMethods.has(method) ? authenticatedOperatorId : null;
         let runtime = {};
         if (CHAT_CAPTURE_METHODS.includes(method)) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
@@ -385,7 +393,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             sessionMutationCommitGuard?.();
             if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated bill-action request is no longer current.');
           };
-          const nativeMethods = new Set(['workboard.cards.list', 'workboard.cards.create', 'workboard.cards.update', ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
+          const nativeMethods = new Set(['workboard.cards.list', ...guardedWorkboardWrites, ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
           runtime = { assertCurrent, principalId: authority.principalId, sourceBoundGateway: method.startsWith('command-center.v1.conversation-plans.') ? api.runtime?.gateway : undefined, canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
             ...(FIRST_LIVE_FEATURES.notifications && method === 'command-center.v1.bill-actions.admit' && typeof api.runtime?.gateway?.sendPrivateWebPush === 'function' ? {
               sendPrivateWebPush: (target, publication) => {
@@ -398,7 +406,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
               const requestScope = ['question.list', 'question.get'].includes(nativeMethod) ? 'operator.questions' : nativeMethod === 'exec.approval.list' ? 'operator.approvals' : null;
               if (requestScope && !client.connect.scopes.some(scope => scope === requestScope || scope === 'operator.admin')) throw new SourceServiceError('read-only', 'Native human-request scope is required.');
               if (Object.keys(options).some(key => key !== 'assertCurrent') || options.assertCurrent !== undefined && typeof options.assertCurrent !== 'function') throw new SourceServiceError('invalid-request', 'Bill-action dispatch options are closed.');
-              if (['workboard.cards.create', 'workboard.cards.update'].includes(nativeMethod) && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Current Workboard write authority is required.');
+              if (guardedWorkboardWrites.has(nativeMethod) && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Current Workboard write authority is required.');
               const guard = () => { assertCurrent(); options.assertCurrent?.(); };
               guard();
               const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
@@ -452,8 +460,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             };
           }
         }
-        const assertHistoryRead = method.startsWith('command-center.v1.histories.') || ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method) ? captureHistoryReadAuthority({ client, context, signal }) : null;
-        if (assertHistoryRead) runtime = { assertCurrent: assertHistoryRead };
+        const requiresCurrentRead = method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+          ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
+        const assertRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        if (assertRead) runtime = { assertCurrent: assertRead };
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
@@ -461,6 +471,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Interpretation operator identity changed.');
           runtime = { ...runtime, assertCurrent: authority.assertCurrent };
+        }
+        if (intakeResumeMethods.has(method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Intake resume operator identity changed.');
+          runtime = { ...runtime, intakeResumeAuthority: authority };
         }
         const coreSessionSend = method === 'command-center.v1.sessions.send' ? context.getGatewayMethodRegistry?.()?.getHandler?.('sessions.send') : null;
         if (method === 'command-center.v1.sessions.send' && client && typeof coreSessionSend === 'function') {
@@ -490,9 +505,9 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           ? { ...sourceResult, actions: (sourceResult.actions ?? []).filter(action => FIRST_LIVE_COMMANDS.bridge.includes(action.method)) }
           : sourceResult;
         const logicalOperationId = params.logicalOperationId ?? null;
-        if (assertHistoryRead) {
-          if (Buffer.byteLength(JSON.stringify({ schemaVersion: 1, status: 'applied', requestId, logicalOperationId, result })) > 786_432) throw new SourceServiceError('source-recovery', 'The history response exceeds the bounded page size.');
-          assertHistoryRead();
+        if (assertRead) {
+          if (Buffer.byteLength(JSON.stringify({ schemaVersion: 1, status: 'applied', requestId, logicalOperationId, result })) > 786_432) throw new SourceServiceError('source-recovery', 'The read response exceeds the bounded page size.');
+          assertRead();
         }
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();

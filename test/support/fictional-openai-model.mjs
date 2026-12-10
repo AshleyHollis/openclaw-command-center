@@ -27,7 +27,7 @@ function latestUserMessage(messages) {
   return [...messages].reverse().find((message) => message?.role === 'user') ?? null;
 }
 
-function currentRecallUserText(messages) {
+function currentUserText(messages) {
   // Native serializes its hidden runtime context as an additional user record.
   // Skip only that complete carrier, never an arbitrary newer user or old turn.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -103,16 +103,6 @@ function latestToolResult(messages, callId) {
   try { return JSON.parse(content); } catch { return null; }
 }
 
-function accountedToolResult(messages, callId, toolName) {
-  const result = latestToolResult(messages, callId);
-  if (!result?.tool) return result;
-  if (result.tool.name !== toolName || result.tool.source !== 'openclaw' || result.result?.isError === true) return null;
-  const content = result.result?.content;
-  if (!Array.isArray(content)) return null;
-  try { return JSON.parse(content.map(part => part?.type === 'text' ? part.text : '').join('')); }
-  catch { return null; }
-}
-
 function transcriptShape(messages) {
   return messages.slice(-12).map((message) => Object.freeze({
     role: typeof message?.role === 'string' ? message.role : null,
@@ -155,8 +145,18 @@ function textCompletion({ id, model, text }) {
   ];
 }
 
+// The host may add normalized user/context records after the worker prompt.
+function isWorkboardWorkerPrompt(messages) {
+  const texts = messages.filter(message => message?.role === 'user').map(message => (
+    typeof message.content === 'string' ? message.content
+      : Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('\n') : ''
+  ));
+  return texts.some(text => text.includes('Work on this OpenClaw Workboard card:'))
+    && texts.some(text => text.includes('## Worker protocol'));
+}
+
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.' } = {}) {
+export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult } = {}) {
   const requests = [];
   const recallResults = [];
   const ingress = [];
@@ -205,9 +205,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const accountedPhaseTwo = serializedMessages.includes('[fixture:accounted-mixed-email-phase-2]');
     const targetedMatch = serializedMessages.match(/\[fixture:targeted-clarification:([A-Za-z0-9_-]+)\]/u);
     const targeted = targetedMatch ? JSON.parse(Buffer.from(targetedMatch[1], 'base64url').toString('utf8')) : null;
-    const recallFixtureTurn = noteRecall && currentRecallUserText(messages).includes('[fixture:notes-recall]');
+    const recallFixtureTurn = noteRecall && currentUserText(messages).includes('[fixture:notes-recall]');
+    const workboardWorkerPrompt = completeWorkboardResult ? isWorkboardWorkerPrompt(messages) : false;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
-      const result = accountedToolResult(messages, currentToolResultId, completedToolAction);
+      const result = latestToolResult(messages);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
       if (completedToolAction === 'command_center_resolve_source_topic') accounted.resolved = result;
       if (completedToolAction === 'command_center_save_source_note') accounted.saved = result;
@@ -218,6 +219,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const acceptedExtraction = fictionalAccountedEmailAcceptedExtraction;
     let frames;
     let action = 'final';
+    let workboardCatalogMatches = null;
     let recallCatalogTarget;
     let recallCatalogMatched = false;
     let recallCatalogResultVerified = false;
@@ -315,6 +317,39 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       else if (step === 1 || step === 3) { const payment = step === 1; const obligation = durableExtraction?.obligations?.find(item => item.obligationId === (payment ? 'real-host-payment' : 'real-host-reply')); action = payment ? 'accounted-capture-payment' : 'accounted-capture-reply'; frames = toolCall({ id, model, name: 'command_center_capture_source_commitment', arguments: { ...obligation, classification: undefined, topicId: retained?.topicId, ...source, sourceReferenceId: retained?.sourceReferenceId, sourcePath: retained?.sourcePath, sourceReferenceVersion: retained?.sourceReferenceVersion } }); }
       else if (step === 2 || step === 4) { const payment = step === 2; const outcome = durableOutcome(payment ? 'real-host-payment' : 'real-host-reply'); const obligation = durableExtraction?.obligations?.find(item => item.obligationId === outcome?.outcomeId); action = payment ? 'accounted-outcome-payment' : 'accounted-outcome-reply'; frames = toolCall({ id, model, name: 'command_center_record_intake_outcome', arguments: { ...source, outcomeId: outcome?.outcomeId, kind: outcome?.kind, status: 'applied', summary: obligation?.title, loopId: accounted.captured?.loopId, recordedAt: payment ? '2026-09-22T04:01:10.000Z' : '2026-09-22T04:01:20.000Z' } }); }
       else { action = 'accounted-receipt'; frames = toolCall({ id, model, name: 'command_center_record_intake_receipt', arguments: { sourceKind: 'email', runId: 'fictional-real-host-resume', checkpoint: 'page-1:fictional-real-host-mixed-message', status: 'healthy-processed', observedAt: '2026-09-22T04:02:00.000Z', lastSuccessfulAt: '2026-09-22T04:02:00.000Z', nextExpectedAt: '2026-09-23T04:02:00.000Z', processedCount: 1, actionableCount: 2, noteCount: 0, scope: { accountBinding: fictionalAccountedEmailBinding, folders: ['inbox'], sinceUtc: '2026-09-21T00:00:00.000Z', beforeUtc: '2026-09-22T00:00:00.000Z', maxMessages: 50, batchKind: 'bounded' }, enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } } }); }
+    } else if (workboardWorkerPrompt) {
+      const directTool = 'workboard_complete';
+      const dispatchTool = 'dispatch_action';
+      const direct = tools.has(directTool);
+      const submitted = completedCurrentTool && [directTool, dispatchTool].includes(completedToolAction);
+      const lookup = completedCurrentTool && completedToolAction === 'tool_search';
+      const candidates = lookup ? latestToolResult(messages, currentToolResultId) : null;
+      const matches = Array.isArray(candidates) ? candidates.filter(candidate =>
+        candidate?.name === directTool && candidate.source === 'openclaw'
+        && candidate.sourceName === 'workboard' && typeof candidate.id === 'string' && candidate.id.trim()) : [];
+      if (lookup) workboardCatalogMatches = matches.length;
+      if (submitted) {
+        frames = textCompletion({ id, model, text: 'Fictional Workboard result sent for review.' });
+      } else if (direct || (matches.length === 1 && tools.has(dispatchTool))) {
+        let input;
+        try {
+          input = await completeWorkboardResult();
+          if (!input) throw new Error('Missing fixture result');
+        } catch {
+          response.writeHead(400);
+          response.end(JSON.stringify({ error: { message: 'The exact fictional Workboard run did not become ready.' } }));
+          return;
+        }
+        action = 'workboard-result';
+        frames = toolCall({ id, model, ...(direct
+          ? { name: directTool, arguments: input }
+          : { name: dispatchTool, arguments: { id: matches[0].id, args: input } }) });
+      } else if (!completedCurrentTool && tools.has('tool_search') && tools.has(dispatchTool)) {
+        action = 'workboard-search';
+        frames = toolCall({ id, model, name: 'tool_search', arguments: { query: directTool, limit: 8 } });
+      } else {
+        frames = textCompletion({ id, model, text: 'Fictional authorized Workboard completion tool unavailable.' });
+      }
     } else if (completedCurrentTool) {
       frames = textCompletion({ id, model, text: 'Fictional native tool action completed.' });
     } else if (firstTurnFinal && !initialTurnCompleted) {
@@ -339,18 +374,11 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       frames = textCompletion({ id, model, text: 'Fictional native Chat reply.' });
     }
     const issuedToolCallId = action === 'final' ? null : stableToolCallId(id);
-    if (issuedToolCallId) {
-      const requested = frames[0].choices[0].delta.tool_calls[0].function;
-      pendingToolCalls.add(issuedToolCallId);
-      pendingToolActions.set(issuedToolCallId, requested.name);
-      if ((accountedPhaseOne || accountedPhaseTwo || targeted) && !tools.has(requested.name) && tools.has('dispatch_action')) {
-        frames = toolCall({ id, model, name: 'dispatch_action', arguments: { id: requested.name, args: JSON.parse(requested.arguments) } });
-      }
-    }
+    if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, frames[0].choices[0].delta.tool_calls[0].function.name); }
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
-      isolatedClarificationProposal, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
+      isolatedClarificationProposal, workboardWorkerPrompt, workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     for (const frame of frames) response.write(`data: ${JSON.stringify(frame)}\n\n`);
     response.end('data: [DONE]\n\n');

@@ -103,6 +103,14 @@ async function fixture(run) {
             return { result: { ...window.entityAnswer } };
           }
           if (method.endsWith('entity-identity.review.reconcile')) return { result: { receipt: window.entityAnswer } };
+          if (method.endsWith('intake-review.list')) {
+            const rows = (window.reviewRows ?? []).filter(row => !params.reason || row.status === params.reason);
+            if (window.delayReviewPage) await new Promise(resolve => { window.releaseReviewPage = resolve; });
+            return { result: { schemaVersion: 1, rows: rows.slice(params.cursor ? 1 : 0, params.cursor ? 2 : 1), total: rows.length, nextCursor: !params.cursor && rows.length > 1 ? 'second-page' : null } };
+          }
+          if (method.endsWith('intake-review.get')) {
+            return { result: { schemaVersion: 1, receipt: window.reviewRows.find(row => row.receiptId === params.receiptId), source: structuredClone(window.reviewSource), selection: window.reviewSelection } };
+          }
           if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) }, ...(window.billActions ? { billActions: structuredClone(window.billActions) } : {}) } };
           if (method.includes('.bill-actions.')) {
             const loopId = params.notificationRecord ? window.billAlertRecords?.[params.notificationRecord] : params.loopId;
@@ -119,7 +127,14 @@ async function fixture(run) {
           }
           if (method.endsWith('briefings.set-read')) { const item = window.briefingHistory.find(row => row.editionId === params.editionId); item.read = params.read; window.briefings = window.briefingHistory.filter(row => !row.read); if (window.dailyMode === 'unknown-once') { window.dailyMode = 'success'; throw new Error('The transport outcome is unknown.'); } return { result: structuredClone(item) }; }
           if (method.endsWith('routines.decide')) { window.routineOccurrences = window.routineOccurrences.filter(row => !(row.routineId === params.routineId && row.occurrenceDate === params.occurrenceDate)); return { result: { schemaVersion: 1, ...params, revision: params.expectedRevision + 1 } }; }
-          if (method.endsWith('topics.list')) return { result: { schemaVersion: 1, activeGroups: { project: [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation' }], area: [], resource: [] } } };
+          if (method.endsWith('intake-resume.apply')) {
+            if (window.intakeAssignmentRejection) return { schemaVersion: 1, logicalOperationId: params.logicalOperationId,
+              result: { schemaVersion: 1, status: 'not-applied', reason: window.intakeAssignmentRejection } };
+            throw new Error('Fictional lost acknowledgement');
+          }
+          if (method.endsWith('intake-resume.reconcile')) return { schemaVersion: 1, logicalOperationId: params.logicalOperationId,
+            result: { schemaVersion: 1, status: 'applied', topicId: params.topicId, outcomeId: params.outcomeId, loopId: 'fictional-loop' } };
+          if (method.endsWith('topics.list')) return { result: { schemaVersion: 1, activeGroups: { project: [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', revision: 3, lifecycle: 'active' }], area: [], resource: [] } } };
           if (method.endsWith('notes.browse')) {
             if (window.paginatedDocuments) {
               const final = params.offset === 100;
@@ -236,7 +251,7 @@ async function fixture(run) {
           if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: 'agent:main:fictional-activity' } };
           throw new Error(`Unexpected method ${method}`);
         } };
-      const deactivate = plugin.activate(host);
+      let deactivate = plugin.activate(host);
       if (!pages.has('attention') || !pages.has('planner')) throw new Error('First-live activation must register Dashboard and Planner destinations.');
       const mount = (definition) => {
         const root = document.querySelector('#mount');
@@ -279,6 +294,12 @@ async function fixture(run) {
       window.selectEntityReview = ({ entityReview, entityReviewKind }) => {
         context = { ...context, props: { entityReview, entityReviewKind } };
         view.update(context);
+      };
+      window.mountRegisteredInbox = ({ reactivate = false } = {}) => {
+        scope?.abort(); view?.dispose(); scope = new AbortController();
+        if (reactivate) { deactivate(); deactivate = plugin.activate(host); }
+        context = { host, props: {}, signal: scope.signal, presented: true };
+        mount(pages.get('attention').mount);
       };
       window.clearUiOperations = () => operations.clear();
       window.mountPlanner = (topicId) => {
@@ -1214,8 +1235,8 @@ test('combined Dashboard uses wide Focus and dashboard regions and keeps the Kan
   assert.equal(await page.locator('.cc-zone-head.cc-module').count(), 0);
   assert.ok(await page.locator('article.cc-work-card[data-workspace-loop-id="dashboard-work"]').count() >= 1);
   assert.ok(await page.locator('.cc-module').first().evaluate(node => parseFloat(getComputedStyle(node).borderRadius)) >= 14);
-  await page.getByRole('heading', { name: 'What needs you now' }).waitFor();
-  await page.getByRole('heading', { name: 'Context at a glance' }).waitFor();
+  await page.getByRole('heading', { name: 'Needs you' }).waitFor();
+  await page.getByRole('heading', { name: 'Topics and context' }).waitFor();
   await page.getByRole('heading', { name: 'Fictional renovation' }).waitFor();
   await page.getByRole('button', { name: 'View 1 matching item in Planner' }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'planner', params: { topicId: 'topic-fictional-renovation' } });
@@ -1243,7 +1264,7 @@ test('Dashboard distinguishes disconnected intake from a healthy empty day', () 
     window.openLoops.workspace = { today: { mandatory: [], planned: [] }, upcoming: [], capacity: [], capacityTotal: 0, waiting: [], someday: [], review: { batch: [], remaining: 0, eligibleTotal: 0 }, board: { ready: [], doing: [], waiting: [], done: [], suggestions: [] }, agenda: [] };
     window.setAccess({ connected: true }); window.mountInbox();
   });
-  await page.getByRole('heading', { name: 'What needs you now' }).waitFor();
+  await page.getByRole('heading', { name: 'Needs you' }).waitFor();
   await page.getByText('Nothing needs you today.', { exact: false }).waitFor();
   await page.getByRole('status').filter({ hasText: 'Intake coverage is shown in Dashboards.' }).waitFor();
   await page.getByText('Upstream discovery scope is unknown for this receipt; accounted sources do not establish whole-mailbox coverage.', { exact: true }).waitFor();
@@ -1266,7 +1287,7 @@ test('Dashboard reads a saved briefing and completes only the current routine oc
   await page.getByRole('button', { name: 'Mark unread' }).click();
   await page.getByRole('heading', { name: 'Morning briefing' }).waitFor();
   await page.getByRole('heading', { name: 'Take the bins out' }).waitFor();
-  await page.getByRole('button', { name: 'Open source' }).click();
+  await page.getByRole('button', { name: 'Open Topic', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', routineSourceReferenceId: 'routine-bins' } });
   await page.getByRole('button', { name: 'Done' }).click();
   assert.equal(await page.getByRole('heading', { name: 'Take the bins out' }).count(), 0);
@@ -1370,7 +1391,7 @@ test('a failed producer remains a titled dashboard widget without blanking focus
   await coverage.getByRole('heading', { name: 'Email intake', exact: true }).waitFor();
   await coverage.getByText('failed', { exact: true }).waitFor();
   await coverage.getByText('The last bounded producer run failed before publishing a receipt.', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('heading', { name: 'What needs you now', exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole('heading', { name: 'Needs you', exact: true }).isVisible(), true);
 }));
 
 test('Dashboard intake drill-through distinguishes accounted sources, pending decisions and enumeration gaps', () => fixture(async (page) => {
@@ -1403,6 +1424,96 @@ test('Dashboard intake drill-through distinguishes accounted sources, pending de
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'note-fictional-reference', sourcePath: 'Inbox/reference.md', evidenceSourceVersion: 'note-v1' } });
 }));
 
+test('Intake Needs review pages and inspects exact receipts, withholding results after access loss', () => fixture(async (page) => {
+  await page.evaluate(() => {
+    window.cards = [];
+    window.reviewRows = [
+      { receiptId: 'first-fixture', recordedAt: '2026-11-19T00:00:00Z', sourceKind: 'email', status: 'unresolved-topic', summary: 'Older fictional outcome', reason: 'Topic ownership needs review.' },
+      { receiptId: 'second-fixture', recordedAt: '2026-11-20T00:00:00Z', sourceKind: 'note', status: 'failed', summary: 'Later fictional outcome', reason: 'The admitted outcome failed.' }
+    ];
+    window.reviewSource = { availability: 'available', topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Invoices/fixture.md', sourceVersion: 'fixture-v1' };
+    window.mountInbox();
+  });
+  const review = page.locator('details[data-intake-review]');
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByText('Showing 1 of 2 matching outcomes, oldest first.').waitFor();
+  assert.equal(await review.getByText('Later fictional outcome', { exact: true }).count(), 0);
+  await review.getByRole('button', { name: 'Inspect receipt for Older fictional outcome' }).click();
+  await review.getByText('Older fictional outcome · Topic ownership needs review.', { exact: true }).waitFor();
+  await review.getByRole('button', { name: 'Open exact source' }).click();
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: {
+    topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'Invoices/fixture.md', evidenceSourceVersion: 'fixture-v1'
+  } });
+  await page.evaluate(() => { window.reviewSource = { availability: 'unavailable' }; });
+  await review.getByRole('button', { name: 'Open exact source' }).click();
+  await review.getByText('The exact source is no longer available.').waitFor();
+  await review.getByRole('button', { name: 'Next page' }).click();
+  await review.getByText('Later fictional outcome', { exact: true }).waitFor();
+  assert.equal(await review.getByRole('status').evaluate(node => document.activeElement === node), true);
+  await review.getByLabel('Reason').selectOption('unresolved-topic');
+  await review.getByText('Showing 1 of 1 matching outcomes, oldest first.').waitFor();
+  await page.evaluate(() => { window.delayReviewPage = true; });
+  await review.getByLabel('Reason').selectOption('');
+  await page.waitForFunction(() => typeof window.releaseReviewPage === 'function');
+  await page.evaluate(() => { window.setAccess({ canRead: false }); window.releaseReviewPage(); });
+  await page.getByText('Connect with read access to view Attention.').waitFor();
+  assert.equal(await page.getByText('Older fictional outcome', { exact: true }).count(), 0);
+}));
+
+test('Intake Assign and resume confirms one destination and reconciles a lost acknowledgement across reactivation without a second write', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.cards = [];
+    window.reviewRows = [{ receiptId: 'b'.repeat(64), recordedAt: '2026-11-19T00:00:00Z', sourceKind: 'email',
+      status: 'unresolved-topic', summary: 'Fictional Topic requires review', reason: 'Topic ownership needs review.' }];
+    window.reviewSource = { availability: 'unavailable' };
+    window.reviewSelection = { sourceExternalId: 'fictional-email', sourceVersion: 'fictional-version',
+      outcomeId: 'fictional-outcome', expectedOutcomeRevision: 'sha256:' + 'a'.repeat(64), title: 'Review fictional invoice' };
+    window.mountRegisteredInbox();
+  });
+  const review = page.locator('details[data-intake-review]');
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByRole('button', { name: 'Inspect receipt for Fictional Topic requires review' }).click();
+  await review.getByRole('button', { name: 'Choose Topic' }).click();
+  await review.getByText('Resume: Review fictional invoice').waitFor();
+  const submit = review.getByRole('button', { name: 'Assign and resume' });
+  assert.equal(await submit.isEnabled(), false);
+  await review.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+  await page.evaluate(() => { window.intakeAssignmentRejection = 'source-unavailable'; });
+  await submit.click();
+  await review.getByText('The exact retained Note is unavailable in that Topic. Choose another Topic.').waitFor();
+  const choose = review.getByRole('button', { name: 'Choose Topic' });
+  assert.equal(await choose.evaluate(button => document.activeElement === button), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('command-center.intake-resume.v1')), null);
+  await choose.click();
+  await review.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+  await page.evaluate(() => {
+    window.intakeAssignmentRejection = null;
+    window.requests = window.requests.filter(item => !item.method.includes('intake-resume.'));
+  });
+  await submit.click();
+  await review.getByText(/could not be confirmed/).waitFor();
+  const stored = await page.evaluate(() => {
+    const stored = sessionStorage.getItem('command-center.intake-resume.v1');
+    window.reviewRows = [];
+    window.mountRegisteredInbox({ reactivate: true });
+    return JSON.parse(stored);
+  });
+  await review.getByText('Needs review', { exact: true }).press('Enter');
+  await review.getByText('The recorded assignment result is unconfirmed.').waitFor();
+  assert.equal(await review.getByRole('button', { name: 'Retry the same assignment' }).count(), 0);
+  await review.getByRole('button', { name: 'Check assignment status' }).click();
+  await review.getByText('Assignment recorded and outcome resumed.').waitFor();
+  const operations = await page.evaluate(() => window.requests.filter(item => item.method.includes('intake-resume.')));
+  assert.equal(operations.length, 2);
+  assert.ok(operations[0].method.endsWith('.apply'));
+  assert.ok(operations[1].method.endsWith('.reconcile'));
+  assert.deepEqual(operations[1].params, operations[0].params);
+  assert.equal(operations[0].params.expectedTopicRevision, 3);
+  assert.equal(operations[0].params.title, undefined);
+  assert.deepEqual(stored, [['intake-resume:' + 'b'.repeat(64), operations[0].params]]);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('command-center.intake-resume.v1')), null);
+}));
+
 test('Planner uses the full workspace and exposes every card in real Kanban lanes', () => fixture(async (page) => {
   await page.evaluate(() => {
     window.cards = [];
@@ -1432,6 +1543,23 @@ test('Planner uses the full workspace and exposes every card in real Kanban lane
   assert.equal(await page.getByLabel('Search').evaluate(node => node === document.activeElement), true);
   assert.equal(await page.locator('details[data-agenda]').isVisible(), true);
   assert.equal(await page.locator('section[aria-label="Planner list"]').isHidden(), true);
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.evaluate(() => {
+    document.documentElement.style.colorScheme = 'dark';
+    document.documentElement.style.zoom = '2';
+  });
+  const agendaButton = page.getByRole('button', { name: 'Agenda', exact: true });
+  const refreshButton = page.getByRole('button', { name: 'Refresh Planner', exact: true });
+  assert.equal(await agendaButton.getAttribute('aria-pressed'), 'true');
+  const colors = node => [getComputedStyle(node).color, getComputedStyle(node).backgroundColor];
+  assert.deepEqual(await agendaButton.evaluate(colors), await refreshButton.evaluate(colors));
+  const [buttonBounds, workspaceBounds] = await Promise.all([agendaButton.boundingBox(), workspace.boundingBox()]);
+  assert.ok(buttonBounds && workspaceBounds && buttonBounds.x + buttonBounds.width <= workspaceBounds.x + workspaceBounds.width + 1);
+  await agendaButton.focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.getByRole('button', { name: 'List', exact: true }).evaluate(node => node === document.activeElement), true);
 }));
 
 test('Topic mini dashboard counts the complete board rather than its capacity preview', () => fixture(async (page) => {
@@ -1496,7 +1624,7 @@ test('Dashboard preferences persist section visibility across a remount', () => 
   await page.getByLabel('Intake coverage', { exact: true }).uncheck();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('command-center.dashboard.preferences.v1')).hidden.includes('coverage'));
   await page.evaluate(() => window.mountInbox());
-  await page.getByRole('heading', { name: 'Context at a glance' }).waitFor();
+  await page.getByRole('heading', { name: 'Topics and context' }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Intake coverage' }).isHidden(), true);
 }));
 

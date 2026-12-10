@@ -33,39 +33,19 @@ export async function selectNativeSidebarView(sidebar, view, activate = button =
   if (await control.isVisible() && await control.getAttribute('aria-pressed') !== 'true') await activate(control);
 }
 
-export async function resolveNativeManageTopicsLink(page, openPages = control => control.press('Enter', { timeout: 10_000 })) {
+export async function resolveNativeManageTopicsLink(page, openPages = button => button.press('Enter', { timeout: 10_000 })) {
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();
-  const link = page.locator('[data-sidebar-entry="plugin:command-center/topics"]:visible')
-    .getByRole('link', { name: 'Manage Topics', exact: true }).first();
+  const entry = '[data-sidebar-entry="plugin:command-center/topics"]';
+  const link = page.getByRole('link', { name: 'Manage Topics', exact: true })
+    .and(page.locator(`${entry}, ${entry} a`)).first();
   if (!await link.isVisible()) {
-    const pages = sidebar.locator('button[data-rail-more]:visible');
-    if (await pages.count()) {
-      if (await pages.getAttribute('aria-expanded') !== 'true') {
-        await openPages(pages);
-      }
-    } else {
-      await selectNativeSidebarView(sidebar, 'pages', openPages);
-    }
+    const railPages = sidebar.locator('button[data-rail-more]');
+    if (await railPages.isVisible()) {
+      if (await railPages.getAttribute('aria-expanded') !== 'true') await openPages(railPages);
+    } else await selectNativeSidebarView(sidebar, 'pages', openPages);
     await link.waitFor({ state: 'visible', timeout: 10_000 });
   }
   return link;
-}
-
-export async function verifyNativeTopicFilesDialog({ page, fixture }) {
-  const { topic } = await revealNativeTopic({ page, fixture, actionLabel: 'Files' });
-  const files = topic.getByRole('button', { name: 'Open Topic Files', exact: true });
-  await files.click({ timeout: 10_000 });
-  const dialog = page.getByRole('dialog', { name: `Files for ${fixture.name}`, exact: true });
-  await dialog.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).click({ timeout: 30_000 });
-  const note = dialog.getByRole('region', { name: 'Note content', exact: true });
-  await assertNativeFormattedNote(note, fixture);
-  await assertNativeNoteSource(dialog, fixture);
-  assert.equal(await dialog.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
-  assert.equal(await dialog.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
-  await dialog.getByRole('button', { name: 'Close Files', exact: true }).click();
-  await dialog.waitFor({ state: 'hidden', timeout: 10_000 });
-  const chat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
-  assert.equal(await chat.evaluate(pane => pane.sessionKey), fixture.sessionKey);
 }
 
 // Native sidebar grouping is an operator presentation preference, not Topic
@@ -86,8 +66,6 @@ export async function selectNativeCategoryGrouping(page) {
     // the grouping control so the click remains an actual pointer interaction.
     const invitation = sidebar.locator('button[aria-label="Dismiss and don\'t show again"]:visible').first();
     if (await invitation.count()) await invitation.click({ timeout: 10_000 });
-
-    await selectNativeSidebarView(sidebar, 'sessions');
 
     // Team mode deliberately offers only roster filters. Switch through the
     // native workspace menu to the single-agent presentation before choosing
@@ -172,8 +150,6 @@ export async function organizeNativeTopicConversations({ page, nativePage, fixtu
   const status = row.getByRole('status');
   await status.filter({ hasText: /Conversations organized|Setup stopped/ }).waitFor({ timeout: 30_000 });
   assert.match(await status.textContent(), /1 Conversations organized\. 0 already grouped and preserved\. 0 blocked and left unchanged\./);
-  // The host's Sessions control navigates away from Topics on desktop.
-  await selectNativeCategoryGrouping(page);
   // Sidebar reconciliation can briefly retain a hidden predecessor beside
   // the current section. Bind the journey to the visible native section.
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();
@@ -213,9 +189,7 @@ async function revealNativeTopic({ page, fixture, actionLabel }) {
     }
     await topic.waitFor({ state: 'visible', timeout: 10_000 });
     if (await topic.getAttribute('data-expanded') !== 'true') {
-      const toggle = topic.locator(`[data-topic-control-key=${JSON.stringify(`topic:${fixture.topicId}`)}][aria-expanded]`);
-      const legacyToggle = topic.locator(`[data-topic-control-key=${JSON.stringify(`toggle:${fixture.topicId}`)}]`);
-      await toggle.or(legacyToggle).click({ timeout: 10_000 });
+      await topic.locator(`[data-topic-control-key=${JSON.stringify(`toggle:${fixture.topicId}`)}]`).click({ timeout: 10_000 });
       await page.waitForFunction((entry) => entry.getAttribute('data-expanded') === 'true', await topic.elementHandle(), { timeout: 10_000 });
     }
     return { sidebar, topic };
@@ -305,7 +279,32 @@ export async function openNativeTopicFiles({ page, fixture, onStage } = {}) {
   }
 }
 
-export async function swapNativeTopicFilesWithChat({ page, nativeChat }) {
+export async function swapNativeTopicFilesWithChat({ page, nativeChat, docked = false }) {
+  if (docked) {
+    const position = nativeChat.locator('[data-region-header="side"]').getByRole('button', { name: 'Panel position', exact: true });
+    const menu = page.locator('.side-panel-position-menu:visible');
+    try {
+      await position.click({ timeout: 10_000 });
+      const swap = menu.getByRole('menuitem', { name: /^Swap (?:Chat and Topic Files|Topic Files and Chat)$/u });
+      await swap.waitFor({ state: 'visible', timeout: 10_000 });
+      await swap.click({ timeout: 10_000 });
+      await menu.waitFor({ state: 'hidden', timeout: 10_000 });
+    } catch (error) {
+      const diagnostic = await nativeChat.evaluate(pane => ({
+        menuItems: [...pane.querySelectorAll('.side-panel-position-menu [role^="menuitem"]')]
+          .filter(item => item.checkVisibility())
+          .slice(0, 8)
+          .map(item => ({
+            label: (item.getAttribute('aria-label') ?? item.textContent ?? '').trim().slice(0, 100),
+            disabled: item.getAttribute('aria-disabled') === 'true' || item.disabled === true
+          })),
+        filesRegion: pane.querySelector('[data-panel-slot="plugin:command-center/topic-files"]')?.getAttribute('data-region') ?? null,
+        chatRegion: pane.querySelector('.sidebar-region__primary')?.getAttribute('data-region') ?? null
+      })).catch(() => null);
+      throw new Error(`The native Topic Files dock did not expose a single usable swap action: ${JSON.stringify(diagnostic)}`, { cause: error });
+    }
+    return;
+  }
   const swap = nativeChat.locator('.chat-panel-swap:visible').first();
   try {
     const layoutMenu = nativeChat.locator('wa-dropdown.chat-pane__layout-menu:visible').first();
@@ -322,8 +321,19 @@ export async function swapNativeTopicFilesWithChat({ page, nativeChat }) {
   }
 }
 
-export async function verifyNativeTopicNotesPane({ page, fixture, onPromoted, onSuggestionOpen, onStage } = {}) {
-  const workspace = await openNativeTopicFiles({ page, fixture, onStage });
+export async function verifyNativeTopicNotesPane({ page, fixture, docked = false, onPromoted, onSuggestionOpen, onStage } = {}) {
+  const nativeChat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+  const panel = page.locator(docked
+    ? '[data-panel-slot="plugin:command-center/topic-files"]'
+    : '[data-panel-slot="workspace"]');
+  const workspace = docked ? panel.filter({ visible: true }) : await openNativeTopicFiles({ page, fixture, onStage });
+  if (docked) {
+    await workspace.and(nativeChat.locator('[data-region="side"]')).waitFor({ state: 'visible', timeout: 30_000 });
+    const identity = await workspace.locator('openclaw-plugin-view').evaluate(view => ({
+      contributionKey: view.contributionKey, kind: view.kind, presented: view.presented, sessionKey: view.props?.sessionKey
+    }));
+    assert.deepEqual(identity, { contributionKey: 'command-center/topic-files', kind: 'panels', presented: true, sessionKey: fixture.sessionKey });
+  }
   await onStage?.('select-overview-note');
   // The preceding reader journey deliberately leaves a filename filter and
   // selected nested Note in place.  Reusing that mounted native panel is the
@@ -337,7 +347,7 @@ export async function verifyNativeTopicNotesPane({ page, fixture, onPromoted, on
   const filenameFilter = reader.getByRole('searchbox', { name: 'Filter filenames', exact: true });
   const filter = nativeFilter.or(filenameFilter);
   try {
-    await filter.waitFor({ state: 'visible', timeout: 30_000 });
+    await filter.waitFor({ state: 'visible', timeout: 15_000 });
   } catch (error) {
     const diagnostic = await workspace.evaluate((panel) => ({
       text: panel.innerText.slice(0, 2_000),
@@ -350,11 +360,11 @@ export async function verifyNativeTopicNotesPane({ page, fixture, onPromoted, on
         text: (view.textContent ?? '').slice(0, 500)
       })),
       tabs: Array.from(panel.querySelectorAll('[role="tab"]'), (tab) => ({ name: tab.getAttribute('aria-label') ?? tab.textContent?.trim(), selected: tab.getAttribute('aria-selected') }))
-    })).catch(() => null);
+    }), undefined, { timeout: 5_000 }).catch(() => null);
     throw new Error(`Topic Notes panel did not mount its native reader: ${JSON.stringify(diagnostic).slice(0, 3_000)}`, { cause: error });
   }
-  await filter.fill('');
-  await filter.fill(fixture.notePath);
+  await onStage?.('filter-docked-files');
+  await filter.fill(fixture.notePath, { timeout: 10_000 });
   const usesSharedExplorer = await nativeFilter.isVisible();
   if (!usesSharedExplorer) await reader.getByText('1 matching Topic file.', { exact: true }).waitFor({ timeout: 30_000 });
   const overviewName = usesSharedExplorer ? fixture.notePath.split('/').at(-1) : `Read ${fixture.notePath}`;
@@ -370,24 +380,36 @@ export async function verifyNativeTopicNotesPane({ page, fixture, onPromoted, on
         text: (view.textContent ?? '').slice(0, 500)
       })),
       tabs: Array.from(panel.querySelectorAll('[role="tab"]'), (tab) => ({ name: tab.getAttribute('aria-label') ?? tab.textContent?.trim(), selected: tab.getAttribute('aria-selected') }))
-    })).catch(() => null);
+    }), undefined, { timeout: 5_000 }).catch(() => null);
     throw new Error(`Topic Notes panel did not receive the selected native Conversation context: ${JSON.stringify(diagnostic)}`, { cause: error });
   }
-  await overview.click({ timeout: 30_000 });
+  await onStage?.('open-exact-overview');
+  await overview.press('Enter', { timeout: 10_000 });
+  if (docked) {
+    await onStage?.('wait-for-exact-docked-note');
+    // Selecting a Note can refresh native Files while its reader settles.
+    // Open the frame menu once the selected Note is usable in the side pane.
+    await assertNativeFormattedNote(workspace.getByRole('region', { name: 'Note content', exact: true }), fixture);
+    await onStage?.('promote-files');
+    await swapNativeTopicFilesWithChat({ page, nativeChat, docked });
+  }
+  await onStage?.('read-promoted-overview');
   // Native Chat retains its historical "primary" class when moved aside.
   // Region assignment, visible geometry and content prove actual promotion.
-  const mainPanel = page.locator('[data-panel-slot="workspace"][data-region="main"]:visible');
+  const mainPanel = panel.and(page.locator('[data-region="main"]:visible'));
   const promoted = mainPanel.getByRole('region', { name: 'Note content', exact: true });
   try {
     await assertNativeFormattedNote(promoted, fixture);
   } catch (error) {
     // Keep an acceptance failure bounded but actionable. This records only the
     // fixture UI state, not a host path, credential, or unredacted transport.
-    const diagnostic = await mainPanel.evaluate((panel) => ({
-      text: panel.innerText.slice(0, 2_000),
-      topicStatus: panel.querySelector('[role="status"]')?.textContent?.slice(0, 500) ?? null,
-      noteTitle: panel.querySelector('[aria-label="Note content"]')?.textContent?.slice(0, 500) ?? null
-    })).catch(() => null);
+    const diagnostic = await panel.evaluateAll(nodes => nodes.map(node => ({
+      region: node.getAttribute('data-region'),
+      visible: node.checkVisibility(),
+      dock: node.closest('[data-dock]')?.getAttribute('data-dock'),
+      text: node.innerText.slice(0, 800),
+      viewPresented: node.querySelector('openclaw-plugin-view')?.presented
+    }))).catch(() => []);
     throw new Error(`Promoted Topic Notes did not render the selected authoritative Note: ${JSON.stringify(diagnostic)}`, { cause: error });
   }
   await onStage?.('verify-centre-pane');
@@ -415,7 +437,6 @@ export async function verifyNativeTopicNotesPane({ page, fixture, onPromoted, on
   // Pane promotion is host-owned.  Put an unsent value into its actual native
   // composer before swapping so the reader journey proves that the host moves
   // the existing Chat surface rather than replacing its session or draft.
-  const nativeChat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
   const composer = nativeChat.locator('.agent-chat__composer-combobox textarea');
   const unsentDraft = 'Fictional unsent native Chat draft retained through pane swap.';
   await composer.fill(unsentDraft);
@@ -423,10 +444,10 @@ export async function verifyNativeTopicNotesPane({ page, fixture, onPromoted, on
   assert.equal(await composer.inputValue(), unsentDraft);
   await onStage?.('swap-pane');
   assert.equal(await page.locator('.sidebar-region__right-runtime .tabstrip-tab[data-tab-value="conversation"]').count(), 1);
-  await swapNativeTopicFilesWithChat({ page, nativeChat });
+  await swapNativeTopicFilesWithChat({ page, nativeChat, docked });
   await onStage?.('verify-swapped-pane');
   await page.locator('.sidebar-region__primary[data-region="main"]').waitFor({ state: 'visible', timeout: 10_000 });
-  await assertNativeFormattedNote(page.locator('[data-panel-slot="workspace"][data-region="side"]:visible').getByRole('region', { name: 'Note content', exact: true }), fixture);
+  await assertNativeFormattedNote(panel.and(page.locator('[data-region="side"]:visible')).getByRole('region', { name: 'Note content', exact: true }), fixture);
   await nativeChat.waitFor({ state: 'visible', timeout: 10_000 });
   assert.equal(await nativeChat.evaluate((pane) => pane.sessionKey), fixture.sessionKey, 'Pane swap must retain the exact linked native Conversation.');
   assert.equal(await composer.inputValue(), unsentDraft, 'Pane swap must retain the unsent native Chat draft.');

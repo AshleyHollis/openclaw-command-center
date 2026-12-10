@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { build, distRoot } from '../src/build.mjs';
 
-test('native Topic sidebar projects exact links, General and the loaded unassigned Conversation catalog', { timeout: 30_000 }, async () => {
+test('sealed Solid Topic sidebar projects exact links, General and the loaded unassigned Conversation catalog', { timeout: 90_000 }, async () => {
+  const files = new Set((await build()).files.map(file => file.path));
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><style>#scroll{height:260px;width:360px;overflow:auto}</style><div id="scroll"><main id="mount"></main></div><input aria-label="Outside composer">'); return; }
-    const vendor = { '/vendor/markdown-it.mjs': '../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', '/vendor/purify.es.mjs': '../node_modules/dompurify/dist/purify.es.mjs' }[req.url];
-    if (!vendor && !/^\/[a-z-]+\.mjs$/u.test(req.url ?? '')) { res.writeHead(404); res.end(); return; }
-    try { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(new URL(vendor ?? `../src/native-ui${req.url}`, import.meta.url))); }
+    const file = req.url?.slice(1);
+    if (!files.has(file) || !file.endsWith('.mjs')) { res.writeHead(404); res.end(); return; }
+    try { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(path.join(distRoot, file))); }
     catch { res.writeHead(404); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -20,7 +23,7 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
     page.setDefaultTimeout(5000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
-      const { default: plugin } = await import('/entry.mjs');
+      const { default: plugin } = await import('/native-ui/entry.mjs');
       const lifetime = new AbortController(); window.calls = []; window.opened = [];
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: text => text,
@@ -38,11 +41,14 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
         },
         ui: {
           registerReplacement: spec => { if (spec.id === 'topic-sidebar') window.mountSidebar = spec.mount; return () => {}; },
-          selectReplacement() {}, registerPage: () => () => {}, registerNavigation: () => () => {}
+          selectReplacement() {},
+          registerPage: spec => { if (spec.id === 'topics') window.mountManageTopics = spec.mount; return () => {}; },
+          registerNavigation: () => () => {}
         },
         navigation: { openPage: value => window.calls.push(['page', value]) },
         request: async (method, params) => {
           window.calls.push([method, params]);
+          if (method.endsWith('sources.status')) return { result: { mode: 'ready' } };
           if (method.endsWith('topics.list')) {
             const recovery = window.topicRecovery ? [{ referenceId: window.topicRecovery === 'sessions' ? 'session:fictional' : 'folder:fictional', sourceKind: window.topicRecovery === 'sessions' ? 'session' : 'note_folder', state: 'required' }] : [];
             const topic = { topicId: 'topic-project', name: 'Fictional Project', paraCategory: window.archivedTopic ? 'archive' : 'project', lifecycle: 'active', usable: !window.archivedTopic && !window.topicRecovery, health: window.topicRecovery ? 'source-recovery' : 'ready', recovery, revision: 4 };
@@ -96,6 +102,12 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
         async loadMoreNativeSessions() { context = { ...context, props: { ...context.props, nativeSessionsHaveMore: false, sessions: [...context.props.sessions, { key: 'agent:main:inbox-three', sessionId: 'inbox-three-id', updatedAt: 19, displayName: 'Inbox three' }] } }; window.sidebar.update(context); }
       }, mountDefault: element => { element.textContent = 'Native conversation fallback'; return () => element.replaceChildren(); } };
       window.sidebar = window.mountSidebar(document.querySelector('#mount'), context);
+      const directory = document.createElement('section');
+      directory.id = 'manage-topics';
+      document.body.append(directory);
+      const directoryLifetime = new AbortController();
+      const directoryView = window.mountManageTopics(directory, { host, signal: directoryLifetime.signal, presented: true, props: {} });
+      window.disposeDirectory = () => { directoryLifetime.abort(); directoryView.dispose(); directory.remove(); };
       window.remountSidebar = (sessionKey, delayRoster = false) => {
         viewLifetime.abort(); window.sidebar.dispose(); viewLifetime = new AbortController();
         const chosen = { 'agent:main:other-project': 'other-id', 'agent:main:primary': 'primary-id', 'agent:main:linked': 'linked-id' }[sessionKey];
@@ -120,6 +132,13 @@ test('native Topic sidebar projects exact links, General and the loaded unassign
       window.updateWithCurrentInbox = () => { context = { ...context, props: { ...context.props, sessions: context.props.sessions.map(row => row.key === 'agent:main:inbox' ? { ...row, sessionId: 'inbox-id-current', updatedAt: 20, displayName: 'Inbox refreshed' } : row) } }; window.sidebar.update(context); };
       window.closeSidebar = () => { lifetime.abort(); window.sidebar.dispose(); window.deactivate(); };
     });
+    const directory = page.locator('#manage-topics');
+    const countTopicReads = () => page.evaluate(() => window.calls.filter(([method]) => method.endsWith('topics.list')).length);
+    await directory.getByRole('button', { name: 'View Notes for Fictional Project' }).waitFor();
+    assert.equal(await countTopicReads(), 1, 'the first sidebar and Manage Topics mounts share one verified list');
+    await directory.getByRole('button', { name: 'Refresh Topics' }).click();
+    assert.equal(await countTopicReads(), 2, 'an explicit refresh requests its own verified list');
+    await page.evaluate(() => window.disposeDirectory());
     assert.equal(
       await page.getByRole('button', { name: 'Manage Topics', exact: true }).count(),
       0,

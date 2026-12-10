@@ -20,7 +20,9 @@ import { createReminderServiceCronTransport } from './open-loops/service-cron-tr
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
+import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
+import { createIntakeReviewService } from './open-loops/intake-review.mjs';
 import { clarificationInterpretationOperationId, loadPendingClarificationContext } from './open-loops/clarification-context.mjs';
 import { createClarificationWorker } from './open-loops/clarification-worker.mjs';
 import { clarificationInterpretationStatus } from './open-loops/clarification-status.mjs';
@@ -178,6 +180,7 @@ export function createMetadataService(api) {
       return { principalId: runtime.principalId };
     };
     return createBillActionAdapter({ metadata, nativeRequest: runtime.nativeRequest, authorize, sendPrivateWebPush: runtime.sendPrivateWebPush, logger: api.logger,
+      prepareRetainedNoteRead: ({ topicId, referenceId, path, revision }) => sources.prepareNotesRecall({ schemaVersion: 1, topicId, referenceId, path, observedRevision: revision }),
       readEvidence: ({ loop, observation }) => readBillActionEvidence({ metadata, sourceService: sources, loop, observation, assertCurrent }) });
   }
   const billInput = input => {
@@ -246,6 +249,38 @@ export function createMetadataService(api) {
     if (!operatorId) throw new SourceServiceError('unauthenticated', `Authenticated operator identity is required for ${action}.`);
     return operatorId;
   };
+  async function runIntakeResume(action, input, runtime) {
+    requireOperational();
+    const currentAuthority = runtime?.intakeResumeAuthority;
+    if (!currentAuthority || currentAuthority.principalId !== requireOperator(input, 'Intake resume')
+      || typeof currentAuthority.assertCurrent !== 'function') {
+      throw new SourceServiceError('unauthenticated', 'Current Intake resume authority is unavailable.');
+    }
+    const currentMetadata = metadataService;
+    const currentSources = sourceService;
+    const authority = {
+      principalId: currentAuthority.principalId,
+      assertCurrent() {
+        requireOperational();
+        if (!currentMetadata || !currentSources || currentMetadata !== metadataService || currentSources !== sourceService) {
+          throw new SourceServiceError('capability-unavailable', 'The Intake resume owners changed.');
+        }
+        return currentAuthority.assertCurrent();
+      }
+    };
+    try {
+      return await createEmailIntakeResumeOwner({ metadata: currentMetadata, sourceService: currentSources })[action](input, authority);
+    } catch (error) {
+      const conflict = ['conflict', 'open-loop-intent-mismatch', 'open-loop-observation-conflict', 'open-loop-stale-revision'].includes(error?.code);
+      const sourceUnavailable = error instanceof SourceServiceError && ['source-recovery', 'not-found'].includes(error.code);
+      if (action === 'apply' && (conflict || sourceUnavailable)) {
+        return Object.freeze({ schemaVersion: 1, status: 'not-applied', reason: sourceUnavailable ? 'source-unavailable' : 'selection-changed' });
+      }
+      if (error instanceof SourceServiceError) throw error;
+      if (conflict) throw new SourceServiceError('conflict', 'The recorded Intake outcome or assignment no longer matches the reviewed intent.');
+      throw error;
+    }
+  }
   const reminderSummary = (status, plan) => Object.freeze({ status, action: plan.action, referenceId: plan.referenceId, ...(plan.reason ? { reason: plan.reason } : {}) });
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
@@ -718,6 +753,14 @@ export function createMetadataService(api) {
     async conversationPlansTrack(input, runtime) { return (await conversationPlans(runtime)).track(billInput(input)); },
     async conversationPlansReconcile(input, runtime) { return (await conversationPlans(runtime)).reconcile(billInput(input)); },
     async conversationPlansList(input, runtime) { return (await conversationPlans(runtime)).list(billInput(input)); },
+    intakeReviewList(input = {}, runtime = {}) {
+      requireOperational();
+      return createIntakeReviewService({ metadata: metadataService }).list(input, runtime.assertCurrent);
+    },
+    intakeReviewGet(input = {}, runtime = {}) {
+      requireOperational();
+      return createIntakeReviewService({ metadata: metadataService, sourceService }).get(input, runtime.assertCurrent);
+    },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
     openLoopsList(input = {}) {
@@ -769,6 +812,8 @@ export function createMetadataService(api) {
         ...(interpretationStatus ? { interpretation: { status: interpretationStatus } } : {}),
         ...(followUp ? { followUp } : {}), ...(supportingNote ? { supportingNote } : {}) });
     },
+    intakeResumeApply(input, runtime) { return runIntakeResume('apply', input, runtime); },
+    intakeResumeReconcile(input, runtime) { return runIntakeResume('reconcile', input, runtime); },
     async openLoopsCapture(input = {}) {
       requireOperational();
       const operatorId = requireOperator(input, 'quick capture');

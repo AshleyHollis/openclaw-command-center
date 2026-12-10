@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { normalizeLoop, normalizeObservation } from '../open-loops/contracts.mjs';
+import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
+import { inspectEmailIntakeResumeSelection } from '../open-loops/intake-accounting.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopReminder } from '../open-loops/reminder-coordinator.mjs';
 import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target.mjs';
 import { supportingNoteOperationId } from '../open-loops/supporting-note-annotation.mjs';
@@ -29,7 +31,7 @@ const freeze = value => {
   return value;
 };
 
-export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType }) {
+export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, recordAssignedIntakeOutcome }) {
   const fail = (code, message = code) => { throw new ErrorType(code, message); };
   const text = (value, field, maximum = 300) => {
     if (typeof value !== 'string' || value.trim() === '' || value.length > maximum) fail('open-loop-intent-invalid', `${field} must be a non-blank string`);
@@ -318,6 +320,77 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
         ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}) }, updatedAt);
     });
   };
+  function emailResumeIdentity(value) {
+    if (value.schemaVersion !== 1) fail('invalid-request', 'Email Intake resume schema is unsupported.');
+    const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId', 100);
+    const principalId = text(value.principalId, 'principalId');
+    const intentDigest = digest({ schemaVersion: 1, kind: 'intake-email-resume.v1', principalId, selection: value.selection });
+    return { logicalOperationId, intentDigest };
+  }
+  function assertResumeAuthority(guard, evidence) {
+    if (typeof guard !== 'function') fail('unauthenticated', 'Current Intake resume authority is required.');
+    const result = guard(evidence);
+    if (result?.then) {
+      void Promise.resolve(result).catch(() => {});
+      fail('capability-unavailable', 'Intake authority must be checked synchronously at commit.');
+    }
+  }
+
+  service.replayEmailIntakeResume = (input, assertCurrent) => {
+    const value = closed(input, ['schemaVersion', 'logicalOperationId', 'principalId', 'selection']);
+    const { logicalOperationId, intentDigest } = emailResumeIdentity(value);
+    return inspect(db => {
+      assertResumeAuthority(assertCurrent);
+      return operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+    });
+  };
+
+  service.commitEmailIntakeResume = (input, { assertCurrent, assertEvidenceCurrent } = {}) => {
+    const value = closed(input, ['schemaVersion', 'logicalOperationId', 'principalId', 'selection', 'sourceReferenceId', 'observedAt']);
+    const { logicalOperationId, intentDigest } = emailResumeIdentity(value);
+    const sourceReferenceId = text(value.sourceReferenceId, 'sourceReferenceId');
+    const updatedAt = now(value.observedAt);
+    return mutate(null, db => {
+      assertResumeAuthority(assertCurrent);
+      const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (replay) return replay;
+      const selected = inspectEmailIntakeResumeSelection(service, value.selection);
+      if (selected.obligation.correlationId) fail('conflict', 'Assign and resume requires a source-local obligation.');
+      const reference = service.getSourceReference(sourceReferenceId);
+      if (reference?.topicId !== selected.topicId || reference.sourceSystem !== 'obsidian'
+        || reference.sourceKind !== 'note' || reference.observedRevision !== selected.retainedNoteRevision) {
+        fail('conflict', 'The exact retained Note changed or is unavailable.');
+      }
+      const evidence = Object.freeze({
+        topicId: selected.topicId, referenceId: sourceReferenceId, path: selected.notePath, revision: selected.retainedNoteRevision
+      });
+      assertResumeAuthority(assertEvidenceCurrent, evidence);
+      const { classification: _classification, ...obligation } = selected.obligation;
+      const planned = planCommitmentCapture({
+        ...obligation, ...selected.source, schemaVersion: 1, logicalOperationId, topicId: selected.topicId,
+        sourceReferenceId, sourcePath: selected.notePath, sourceReferenceVersion: selected.retainedNoteRevision,
+        occurredAt: selected.observedAt, observedAt: updatedAt, historicalBaseline: false
+      });
+      const { loop } = planned;
+      if (db.prepare('SELECT 1 FROM open_loops WHERE stable_subject_id = ?').get(loop.stableSubjectId)) {
+        fail('conflict', 'Earlier work already owns this obligation.');
+      }
+      const stored = storeObservation(db, normalizeObservation(planned.observation));
+      if (stored.existing) fail('conflict', 'Earlier evidence already owns this source outcome.');
+      const changed = storeLoop(db, loop, 0, { [stored.observation.observationId]: 'origin' }, updatedAt);
+      const outcome = {
+        ...selected.source, schemaVersion: 1, outcomeId: selected.outcomeId, kind: 'obligation', status: 'applied',
+        summary: changed.loop.title, loopId: changed.loop.loopId, recordedAt: updatedAt
+      };
+      recordAssignedIntakeOutcome(db, outcome, selected.topicId);
+      assertResumeAuthority(assertEvidenceCurrent, evidence);
+      assertResumeAuthority(assertCurrent);
+      return receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, {
+        schemaVersion: 1, status: 'applied', topicId: selected.topicId, loopId: changed.loop.loopId, outcomeId: selected.outcomeId
+      }, updatedAt);
+    });
+  };
+
   service.replayOpenLoopChange = input => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent']);
     if (value.schemaVersion !== 1) fail('open-loop-intent-invalid');

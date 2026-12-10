@@ -141,7 +141,9 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       assert.equal(exactNote.sourceReference.topicId, fixture.topicId);
       assert.equal(exactNote.revision, `sha256:${createHash('sha256').update(fixture.noteText).digest('hex')}`);
       if (sessionsUnavailable) {
-        assert.equal(await nativePage.getByRole('button', { name: 'Open Topic in Chat', exact: true }).isDisabled(), true);
+        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
+        progress('chat-refusal-requested');
+        await nativePage.getByRole('status').filter({ hasText: /capability.*unavailable/iu }).first().waitFor();
         assert.equal(await page.locator('openclaw-chat-pane[aria-hidden="false"]').count(), 0, 'Unavailable Sessions must not open an unverified native Chat');
         await assertNativeFormattedNote(note, fixture);
       }
@@ -168,13 +170,8 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       if (writeGrantDenied) assert.equal(refused.message, 'Control UI grant is unavailable.');
       await openTopicDetails(nativePage);
       const creation = nativePage.locator('form').filter({ has: page.getByRole('heading', { name: 'New Conversation', exact: true }) });
-      if (sessionsUnavailable) {
-        assert.equal(await creation.count(), 0);
-        await nativePage.getByRole('status').filter({ hasText: /unavailable|recovery/iu }).first().waitFor({ timeout: 30_000 });
-      } else {
-        await creation.getByRole('status').filter({ hasText: /unavailable|recovery|unknown|write access|refused/iu }).waitFor();
-        assert.equal(await creation.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
-      }
+      await creation.getByRole('status').filter({ hasText: /unavailable|recovery|unknown|write access|refused/iu }).waitFor();
+      assert.equal(await creation.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
       assert.equal(await creation.getByRole('status').filter({ hasText: /created and verified/iu }).count(), 0);
       assert.deepEqual(await sessionIdentities(world, fixture, signal), beforeSessions, 'Rejected creation must not leave an unattached native Session');
       const afterTopic = await gatewayRead('command-center.v1.topics.get', { schemaVersion: 1, topicId: fixture.topicId });

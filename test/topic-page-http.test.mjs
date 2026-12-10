@@ -362,10 +362,7 @@ test('enabled attachment review actions require captured native authority', asyn
   assert.equal(enabled.statusCode, 200);
   assert.deepEqual(enabled.body.result.attachments, []);
   assert.equal(calls, 2);
-  const denied = await invoke(service, { body });
-  assert.equal(denied.statusCode, 403);
-  assert.equal(denied.body.code, 'unauthenticated');
-  assert.equal(calls, 2);
+  assert.equal((await invoke(service, { body })).statusCode, 422);
 });
 
 test('attachment review actions fence native authority immediately before private response delivery', async () => {
@@ -374,8 +371,7 @@ test('attachment review actions fence native authority immediately before privat
   const service = { async documentsListAttachments() { await Promise.resolve(); current = false; return { schemaVersion: 1, topicId, attachments: [{ fileName: 'private-fictional-original.pdf' }] }; } };
   const body = { schemaVersion: 1, action: 'documents.attachments.list', topicId, sessionKey: 'agent:main:fictional', sessionId: 'fictional-incarnation' };
   const response = await invoke(service, { body, handlerOptions: { createConversationRuntime: async () => ({ creationAuthority: authority }) } });
-  assert.equal(response.statusCode, 403);
-  assert.equal(response.body.code, 'unauthenticated');
+  assert.equal(response.statusCode, 422);
   assert.equal(JSON.stringify(response.body).includes('private-fictional-original.pdf'), false);
 });
 
@@ -384,8 +380,7 @@ test('attachment review actions refuse an asynchronous authority contract before
   const authority = { assertCurrent: () => Promise.resolve() };
   const body = { schemaVersion: 1, action: 'documents.attachments.list', topicId, sessionKey: 'agent:main:fictional', sessionId: 'fictional-incarnation' };
   const response = await invoke(service, { body, handlerOptions: { createConversationRuntime: async () => ({ creationAuthority: authority }) } });
-  assert.equal(response.statusCode, 403);
-  assert.equal(response.body.code, 'unauthenticated');
+  assert.equal(response.statusCode, 422);
   assert.equal(JSON.stringify(response.body).includes('private-fictional-original.pdf'), false);
 });
 

@@ -22,6 +22,7 @@ import { producerSourceExternalId } from '../../src/open-loops/intake-retry.mjs'
 import { producerIntakePlanDigest } from '../../src/open-loops/producer-intake-plan.mjs';
 import { captureAttentionAdmissionFailure, persistAttentionAdmissionFailure } from './attention-admission-failure.mjs';
 import { assertFastHostAdmission, assertCandidatePluginPermissions } from './isolated-acceptance-preflight.mjs';
+import { exerciseInstalledIntakeResume } from './intake-resume-installed.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
 import { readAttentionStartupReadiness, readAttentionControlUiBuildId } from './attention-startup-readiness.mjs';
 import { createGatewayDeviceIdentity, createLoopbackNotificationReceiver, requestAuthenticatedGateway, withDeadline,
@@ -65,7 +66,7 @@ async function installedNotificationTarget({ descriptor, origin, payload, afterD
 }
 
 /** Installed public owner journey. Fixture setup never reads or writes native Workboard SQLite. */
-export async function exerciseAttentionCompiledJourney({ signal }) {
+export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnly = false }) {
   assert.equal(process.env.COMMAND_CENTER_ATTENTION_QUALIFICATION, '1');
   assert.equal(FIRST_LIVE_FEATURES.billActions, true, 'The measured successor must enable the build-owned bill policy.');
   assert.equal(FIRST_LIVE_FEATURES.notifications, false);
@@ -100,7 +101,7 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
   await mkdir(peerDependencies);
   await symlink(path.dirname(path.join(descriptor.runtimeRoot, descriptor.executable)), path.join(peerDependencies, 'openclaw'), 'dir');
   await assertCandidatePluginPermissions(candidateRoot);
-  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs'].map(async name => ({
+  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs', ...(intakeResumeOnly ? ['support/intake-resume-installed.mjs', 'support/redesign-decision-walkthroughs.mjs', 'support/native-topic-workspace.mjs'] : [])].map(async name => ({
     path: `test/${name}`, sha256: createHash('sha256').update(await readFile(new URL(`../${name}`, import.meta.url))).digest('hex')
   })));
   const acceptedPlanDigests = [];
@@ -111,6 +112,10 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
     config.plugins.allow = [...new Set([...config.plugins.allow, 'workboard'])];
     config.plugins.entries.workboard = { enabled: true };
     config.agents.defaults.userTimezone = 'Australia/Brisbane';
+    if (process.env.COMMAND_CENTER_REHEARSAL_LOG_DIR) {
+      const logDirectory = await mkdtemp(path.join(process.env.COMMAND_CENTER_REHEARSAL_LOG_DIR, 'attention-log-'));
+      config.logging = { file: path.join(logDirectory, 'gateway.log') };
+    }
     await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
     let host, browser, page, controlUiBuildId, admissionFailureObservation, notificationReceiver, notificationTarget;
     const attentionUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'attention', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
@@ -139,13 +144,30 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         { required: 1, deadlineMs: 120_000, delayMs: 250, signal });
       await rpc('workboard.cards.list', { boardId: 'default' });
     };
-    const cli = async plan => {
+    const complete = async () => {
+      assertNoFatalHostOutput(host.diagnostics);
+      await assertRecordedChildTraffic(world);
+      host.diagnostics.guard.assertClean();
+      await assertBuiltDigest(buildReceipt);
+      return { schemaVersion: 1, assertionsCompleted: true, hostCommit: descriptor.commit, hostPackageDigest: descriptor.integrity.packageDigest,
+        hostSourceDigest: descriptor.integrity.sourceDigest, hostRuntimeDigest: descriptor.integrity.runtimeDigest,
+        hostExecutableDigest: descriptor.integrity.executableDigest, hostContractDigest: descriptor.integrity.contractDigest,
+        ccSourceCommit: packageReceipt.sourceCommit, ccArchiveSha256: packageReceipt.archive.sha256,
+        ccBuildDigest: buildReceipt.digest,
+        fixtureDigest: createHash('sha256').update(JSON.stringify({ files: fixtureFiles, acceptedPlanDigests })).digest('hex'),
+        fixtureFiles, acceptedPlanDigests, milestones, browserRequested: process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0',
+        lostResponseRace: milestones.some(milestone => ['installed-accepted-Handle-reply-lost-and-exact-replay', 'lost-assignment-response-and-restart'].includes(milestone)) ? 'passed' : 'browser-disabled',
+        ...(intakeResumeOnly ? {} : { queuedAuthorityRace: 'native-owner-evidence-only' }), liveEmailRead: false };
+    };
+    const cli = async (plan, { status = 'healthy-processed', expectedFailure, retryAttempt } = {}) => {
       acceptedPlanDigests.push(producerIntakePlanDigest(plan));
       const planPath = path.join(world.tempRoot, `accepted-${plan.runId}.json`);
       await writeFile(planPath, JSON.stringify(plan));
       const wrapper = path.join(descriptor.runtimeRoot, descriptor.executable);
-      const output = await withDeadline('installed accepted email intake', deadlineSignal => execFileAsync(process.execPath,
-        [wrapper, 'command-center', 'intake', 'apply', '--plan', planPath, '--digest', producerIntakePlanDigest(plan)], {
+      const digest = producerIntakePlanDigest(plan);
+      const args = [wrapper, 'command-center', 'intake', retryAttempt ? 'resume' : 'apply', '--plan', planPath, '--digest', digest];
+      if (retryAttempt) args.push('--attempt', retryAttempt);
+      const execution = withDeadline('installed accepted email intake', deadlineSignal => execFileAsync(process.execPath, args, {
           cwd: descriptor.checkout, timeout: 60_000, maxBuffer: 1_000_000, signal: deadlineSignal,
           env: { PATH: process.env.PATH, HOME: world.root, [fixtureEnvironment]: world.manifestPath,
             OPENCLAW_CONFIG_PATH: world.manifest.configPath, OPENCLAW_STATE_DIR: path.join(world.root, '.openclaw'),
@@ -153,7 +175,12 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
             NODE_OPTIONS: `--import=${new URL('../../src/isolated-child-guard.mjs', import.meta.url).href}`,
             COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1' }
         }), 70_000, signal);
-      assert.match(output.stdout, /"status":"healthy-processed"/u);
+      if (expectedFailure) {
+        await assert.rejects(execution, error => error.code === 1 && String(error.stderr).trim().endsWith(expectedFailure));
+        return;
+      }
+      const output = await execution;
+      assert.ok(output.stdout.includes('"status":' + JSON.stringify(status)), 'Expected installed producer status ' + status);
     };
     const inspectAccepted = (rawId, version, outcomeId) => {
       const metadata = openCommandCenterMetadataService({ stateDir: path.join(world.root, '.openclaw'), readOnly: true });
@@ -211,6 +238,17 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         processorVersion: 'fictional-attention-v1', nextExpectedAt: new Date(Date.now() + 86_400_000).toISOString(), enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false },
         records: [{ schemaVersion: 1, sourceExternalId: rawId, sourceVersion: version, checkpoint: rawId, retainedNoteRevision: revision, acceptedExtraction: { schemaVersion: 1,
           proposedTopic: topic.name, notePath, knowledgeMarkdown: '', obligations: [acceptedObligation] } }] });
+      if (intakeResumeOnly) {
+        milestones.push(...await exerciseInstalledIntakeResume({
+          world, topic, makePlan: plan, cli, rpc, openBrowserPage, attentionUrl, earlyExit: host.earlyExit,
+          restart: async () => {
+            host = await restartPinnedHost(host, { signal });
+            await ready();
+          },
+          signal
+        }));
+        return await complete();
+      }
       const initialPlan = plan('fictional-message-100', 'v1', 'Bills/BILL-100.md', noteRevision, obligation);
       await cli(initialPlan);
       const firstAccepted = inspectAccepted('fictional-message-100', 'v1', 'BILL-100');
@@ -371,7 +409,7 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         if (!notificationTarget) {
           await exactCard.getByRole('button', { name: 'Open in Workboard', exact: true }).click();
           await page.waitForFunction(cardId => new URL(location.href).searchParams.get('p.cardId') === cardId, first.binding.cardId);
-          await page.locator('#workboard-card-detail-drawer').getByRole('heading', { name: obligation.title, exact: true }).waitFor();
+          await page.locator('#workboard-card-detail-drawer').getByText(obligation.title, { exact: true }).waitFor({ timeout: 30_000 });
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
           await exactCard.getByRole('button', { name: 'Handled', exact: true }).waitFor();
           milestones.push('installed-exact-native-card-and-return');
@@ -382,7 +420,23 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
           await mkdir(directory, { recursive: true });
           await page.screenshot({ path: path.join(directory, 'attention-exact-bill-phone.png'), fullPage: true });
         }
-        await exactCard.getByRole('button', { name: 'Review source', exact: true }).click();
+        const reviewSource = exactCard.getByRole('button', { name: 'Review source', exact: true });
+        const fictionalEmail = 'https://outlook.office.com/mail/inbox/id/fictional-bill-100';
+        const locator = { sourceExternalId: firstAccepted.observation.source.externalId, sourceVersion: firstAccepted.observation.facts.sourceVersion,
+          messageId: 'fictional-bill-100-reader' };
+        const recordLocator = values => {
+          const metadata = openCommandCenterMetadataService({ stateDir: path.join(world.root, '.openclaw') });
+          try { return metadata.recordEmailReaderLocator({ ...locator, ...values }); }
+          finally { metadata.close(); }
+        };
+        assert.equal(recordLocator({ status: 'available', webLink: fictionalEmail, observedAt: '2026-12-09T00:00:00Z' }).disposition, 'recorded');
+        await reviewSource.click();
+        const email = exactCard.getByRole('link', { name: 'Open exact email in Outlook', exact: true });
+        await email.waitFor({ timeout: 15_000 });
+        assert.equal(await email.getAttribute('href'), fictionalEmail);
+        // The isolated test exercises the actual owner read without navigating to Outlook.
+        assert.equal(recordLocator({ status: 'unavailable', observedAt: '2026-12-09T00:01:00Z' }).disposition, 'updated');
+        await reviewSource.click();
         try {
           await root.getByRole('region', { name: 'Note content', exact: true }).getByRole('heading', { name: 'Fictional BILL-100', exact: true }).waitFor({ timeout: 30_000 });
         } catch (error) {
@@ -402,7 +456,7 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByRole('heading', { name: 'Bill action', exact: true }).waitFor({ timeout: 60_000 });
         assert.equal(await exactCard.getAttribute('data-open-loop-id'), first.loopId);
-        milestones.push('installed-phone-width-exact-bill-and-source');
+        milestones.push('installed-phone-width-exact-bill-and-source', 'exact-email-unavailable-falls-back-to-authorized-Note');
         await exerciseImmutableLater();
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -423,8 +477,15 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         await card.getByRole('button', { name: 'Preview review time', exact: true }).click();
         await card.locator('form[data-bill-later-form]').getByRole('status').filter({ hasText: 'Australia/Brisbane (UTC+10:00)' }).waitFor({ timeout: 5_000 });
         await card.getByRole('button', { name: 'Save Later', exact: true }).click();
-        await waitForConsecutiveReadiness(async () => (await read(first.loopId)).eligibility.reviewAt === expectedReviewAt, host.earlyExit,
-          { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
+        await waitForConsecutiveReadiness(async () => {
+          try { return (await read(first.loopId)).eligibility.reviewAt === expectedReviewAt; }
+          catch (error) {
+            // The read owner rejects a snapshot if the in-flight Save Later
+            // commits during the read. Retry only that read, never the write.
+            if (error.message === 'Authenticated command-center.v1.bill-actions.read failed: conflict (Later eligibility changed during predecessor read.)') return false;
+            throw error;
+          }
+        }, host.earlyExit, { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
         first = await read(first.loopId);
         assert.equal(first.eligibility.timeZone, 'Australia/Brisbane'); assert.equal(first.eligibility.offsetMinutes, 600);
         assert.equal(first.eligibility.eligible, false); assert.equal((await nativeCard(first)).status, 'todo');
@@ -489,7 +550,22 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
         currency: 'AUD', invoiceId: 'BILL-102', predecessor: { loopId: first.loopId, observationId: firstAccepted.observation.observationId, explanation: 'Separately requested fictional BILL-102 follows BILL-100.' } } };
       await cli(plan('fictional-message-102', 'v1', 'Bills/BILL-102.md', secondRevision, secondObligation));
       const secondAccepted = inspectAccepted('fictional-message-102', 'v1', 'BILL-102');
-      const second = await rpc('command-center.v1.bill-actions.admit', { ...firstIntent, loopId: secondAccepted.loop.loopId, logicalOperationId: randomUUID() });
+      const secondLoopId = secondAccepted.loop.loopId;
+      const secondPreview = await read(secondLoopId);
+      assert.equal(secondPreview.loopId, secondLoopId);
+      assert.equal(secondPreview.admissionAvailable, true);
+      assert.equal(secondPreview.source.path, 'Bills/BILL-102.md');
+      assert.equal(secondPreview.source.revision, secondRevision);
+      assert.match(secondPreview.previewDigest, /^[a-f0-9]{64}$/u);
+      if (firstIntent.previewDigest) {
+        assert.notEqual(secondPreview.previewDigest, firstIntent.previewDigest);
+        await assert.rejects(rpc('command-center.v1.bill-actions.admit', {
+          ...firstIntent, loopId: secondLoopId, logicalOperationId: randomUUID()
+        }), /accepted bill source changed/iu);
+      }
+      const second = await rpc('command-center.v1.bill-actions.admit', {
+        ...firstIntent, loopId: secondLoopId, logicalOperationId: randomUUID(), previewDigest: secondPreview.previewDigest
+      });
       assert.notEqual(second.binding.cardId, first.binding.cardId);
       assert.equal(second.predecessor.loopId, first.loopId); assert.equal(second.predecessor.native.status, 'done');
       assert.equal((await nativeCard(second)).status, 'todo');
@@ -511,23 +587,29 @@ export async function exerciseAttentionCompiledJourney({ signal }) {
       await unlink(path.join(topic.folder, 'Bills/BILL-100.md'));
       const independent = await read(second.loopId);
       assert.equal(independent.predecessor, undefined); assert.equal(independent.native.status, 'todo');
+      if (page && process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0') {
+        const secondFocus = new URL(attentionUrl);
+        secondFocus.searchParams.set('p.billAction', second.loopId);
+        await page.goto(secondFocus.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        const article = page.locator('openclaw-plugin-page').locator(`article[data-open-loop-id=${JSON.stringify(second.loopId)}]`);
+        const handle = article.getByRole('button', { name: 'Handled', exact: true });
+        await handle.waitFor({ timeout: 30_000 });
+        const moved = await rpc('workboard.cards.move', { id: second.binding.cardId, status: 'done', expectedUpdatedAt: independent.native.updatedAt });
+        assert.equal(moved.card?.status ?? moved.status, 'done');
+        const afterExternalMove = await nativeCard(second);
+        assert.equal(afterExternalMove.status, 'done');
+        await handle.click();
+        await waitForConsecutiveReadiness(async () => (await read(second.loopId)).outcome === 'handled-observed', host.earlyExit,
+          { required: 1, deadlineMs: 15_000, delayMs: 250, signal });
+        assert.equal((await nativeCard(second)).updatedAt, afterExternalMove.updatedAt, 'The stale browser must not overwrite the other client’s native move.');
+        assert.equal((await state(second.loopId)).loop.paymentState, 'unpaid');
+        milestones.push('native-Done-from-other-client-preserved-by-stale-Handled');
+      }
       await unlink(path.join(topic.folder, 'Bills/BILL-102.md'));
       const unavailable = await rpc('command-center.v1.bill-actions.list', { schemaVersion: 1 });
       assert.equal(unavailable.rows.length, 0); assert.equal(unavailable.coverage, 'partial');
       milestones.push('exact-Note-revocation-and-partial-coverage');
-      assertNoFatalHostOutput(host.diagnostics);
-      await assertRecordedChildTraffic(world);
-      host.diagnostics.guard.assertClean();
-      await assertBuiltDigest(buildReceipt);
-      return { schemaVersion: 1, assertionsCompleted: true, hostCommit: descriptor.commit, hostPackageDigest: descriptor.integrity.packageDigest,
-        hostSourceDigest: descriptor.integrity.sourceDigest, hostRuntimeDigest: descriptor.integrity.runtimeDigest,
-        hostExecutableDigest: descriptor.integrity.executableDigest, hostContractDigest: descriptor.integrity.contractDigest,
-        ccSourceCommit: packageReceipt.sourceCommit, ccArchiveSha256: packageReceipt.archive.sha256,
-        ccBuildDigest: buildReceipt.digest,
-        fixtureDigest: createHash('sha256').update(JSON.stringify({ files: fixtureFiles, acceptedPlanDigests })).digest('hex'),
-        fixtureFiles, acceptedPlanDigests, milestones, browserRequested: process.env.COMMAND_CENTER_ATTENTION_BROWSER !== '0',
-        lostResponseRace: milestones.includes('installed-accepted-Handle-reply-lost-and-exact-replay') ? 'passed' : 'browser-disabled',
-        queuedAuthorityRace: 'native-owner-evidence-only', liveEmailRead: false };
+      return await complete();
     } catch (error) {
       if (host && error.category === 'readiness-timeout') {
         console.error(`Attention startup fixture diagnostics: ${JSON.stringify({ stdout: host.diagnostics.stdout, stderr: host.diagnostics.stderr })}`);

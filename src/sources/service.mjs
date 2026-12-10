@@ -248,6 +248,13 @@ export class AuthoritativeSourceService {
     if (configured && durableRow?.phase !== 'complete') throw sourceError('source-recovery', 'The migrated Topic has not completed destination verification.');
   }
 
+  commitWithExactNoteRevision(input, commit) {
+    const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['note_folder'] });
+    requireCapability(this.capabilities, 'notes');
+    this.assertExactNoteReference(input, { read: true });
+    return service.notes.commitWithExactNoteRevision(adapterInput(input), commit);
+  }
+
   async notesBrowse(input = {}) { const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] }); requireCapability(this.capabilities, 'notes'); return service.notes.browsePage(adapterInput(input)); }
   notesProposalPrepare(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).prepare(input, runtime); }
   notesProposalContext(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).context(input, runtime); }
@@ -806,7 +813,7 @@ export class AuthoritativeSourceService {
     const reference = matches[0];
     const service = this.requireTopicService({ topicId: reference.topicId });
     if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.');
-    const { exact } = await service.sessions.resolveStableState(reference.referenceId);
+    const { exact } = await service.sessions.resolveStableState(reference.referenceId, { selectExactKey: true });
     const current = find();
     this.requireTopicService({ topicId: reference.topicId });
     if (current.length !== 1 || current[0].referenceId !== reference.referenceId || current[0].topicId !== reference.topicId || exact.sessionKey !== input.sessionKey || this.metadata.getSessionState(reference.referenceId)?.sessionId !== exact.sessionId) throw sourceError('source-recovery', 'Topic membership changed during Session resolution.');

@@ -71,9 +71,15 @@ probes.accepted = async f => {
   assert.equal((await list).find(row => row.sessionKey === f.sessionKey).entry.sessionId, f.sessionId);
   assert.equal(f.service.assertAcceptedChatBinding(f.binding), undefined);
   assert.ok(f.locatorCalls.length > 0);
+  const context = () => f.service.sessionTopicContext({ schemaVersion: 1, sessionKey: f.sessionKey });
+  assert.deepEqual(await context(), {
+    schemaVersion: 1, status: 'bound', sessionKey: f.sessionKey, sessionId: f.sessionId,
+    topicId: f.topicId, referenceId: f.referenceId, name: 'Fictional fence'
+  });
   // The final fence re-reads the persisted incarnation, bypassing cached rows.
   await f.replace('fictional-replacement-incarnation');
   assert.throws(() => f.service.assertAcceptedChatBinding(f.binding), { code: 'source-recovery' });
+  await assert.rejects(context(), { code: 'source-recovery' });
 };
 
 probes.refusal = async f => {

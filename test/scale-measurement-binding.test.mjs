@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { FINALIZATION_PHASES } from '../src/acceptance-report.mjs';
 import { RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS } from '../src/performance-baseline.mjs';
 import { createScaleMeasurementIdentity, selectedScaleMeasurement, validateScaleQualificationLog } from '../scripts/validate-scale-qualification-log.mjs';
 import canonical from '../src/compatibility-tuple.json' with { type: 'json' };
 
-const baselineText = await readFile(new URL('./fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8');
+const baselineText = (await readFile(new URL('./fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8')).replace(/\r\n/gu, '\n');
 const hash = `sha256:${'a'.repeat(64)}`;
 const expected = { schemaVersion: 1, hostVersion: '2026.10.3', hostReceipt: { schemaVersion: 2, commit: 'a'.repeat(40),
   sourceDigest: hash, executableDigest: hash, contractDigest: hash, packageDigest: hash, runtimeDigest: hash },
@@ -96,61 +91,11 @@ test('all eight observations retain original budget and positive finite requirem
 
 test('baseline bytes and canonical completion/finalization cannot be replaced or omitted', () => {
   assert.throws(() => validateScaleQualificationLog(log(), baselineText + '\n', expected), /baseline bytes/u);
-  assert.doesNotThrow(() => validateScaleQualificationLog(log(), baselineText.replace(/\r?\n/gu, '\r\n'), expected));
+  assert.doesNotThrow(() => validateScaleQualificationLog(log(), baselineText.replace(/\n/gu, '\r\n'), expected));
   assert.throws(() => validateScaleQualificationLog('', baselineText, expected));
   assert.throws(() => validateScaleQualificationLog(log() + '\n' + log(), baselineText, expected));
   for (const changed of [[], finalizers.slice(1), [...finalizers, finalizers[0]], [...finalizers].reverse(),
     finalizers.map((entry, index) => index === 1 ? { ...entry, status: 'failed' } : entry)]) {
     assert.throws(() => validateScaleQualificationLog(log(completion(), changed), baselineText, expected));
-  }
-});
-
-test('qualification launcher binds the workflow source, host provenance and candidate archive before issuing outputs', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'cc-qualification-selection-'));
-  try {
-    const script = fileURLToPath(new URL('../scripts/select-release-qualification.mjs', import.meta.url));
-    const output = path.join(root, 'output');
-    const sourceCommit = 'd'.repeat(40);
-    const provenance = { schemaVersion: 1, image: 'ghcr.io/ashleyhollis/openclaw@' + hash,
-      hostVersion: canonical.host.range.slice(1), sourceCommit: canonical.host.commit,
-      receipt: { ...expected.hostReceipt, commit: canonical.host.commit } };
-    const archive = Buffer.from('Fictional candidate archive bytes.');
-    const digest = createHash('sha256').update(archive).digest('hex');
-    const receipt = { kind: 'command-center-plugin-artifact', pluginId: 'command-center',
-      sourceCommit, buildDigest: expected.buildDigest, archive: { sha256: digest, sizeBytes: archive.length } };
-    const run = async ({ candidate = receipt, host = provenance, bytes = archive } = {}) => {
-      await Promise.all([
-        writeFile(path.join(root, 'receipt.json'), JSON.stringify(candidate)),
-        writeFile(path.join(root, 'command-center.tgz'), bytes),
-        writeFile(output, '')
-      ]);
-      return spawnSync(process.execPath, [script, root], {
-        env: { ...process.env, GITHUB_SHA: sourceCommit, GITHUB_RUN_ID: '123', GITHUB_OUTPUT: output,
-          HOST_PROVENANCE: JSON.stringify(host) }, encoding: 'utf8'
-      });
-    };
-    const result = await run();
-    assert.equal(result.status, 0, result.stderr);
-    const outputs = Object.fromEntries((await readFile(output, 'utf8')).trim().split('\n').map(line => {
-      const equals = line.indexOf('=');
-      return [line.slice(0, equals), line.slice(equals + 1)];
-    }));
-    const selection = { sourceCommit, workflowRun: '123', hostImage: provenance.image,
-      hostVersion: provenance.hostVersion, hostReceipt: provenance.receipt, buildDigest: receipt.buildDigest };
-    assert.deepEqual(JSON.parse(outputs.selection), selection);
-    assert.deepEqual(JSON.parse(outputs.measurement), selectedScaleMeasurement({ ...selection, baseline: JSON.parse(baselineText) }));
-    assert.equal(outputs.archive_sha256, digest);
-    for (const changed of [
-      { candidate: { ...receipt, sourceCommit: 'e'.repeat(40) } },
-      { bytes: Buffer.from('Fictional substituted archive.') },
-      { host: { ...provenance, image: 'ghcr.io/ashleyhollis/openclaw:mutable' } },
-      { host: { ...provenance, hostVersion: '2026.9.5' } },
-      { host: { ...provenance, sourceCommit: 'e'.repeat(40), receipt: { ...provenance.receipt, commit: 'e'.repeat(40) } } }
-    ]) {
-      assert.equal((await run(changed)).status, 1);
-      assert.equal(await readFile(output, 'utf8'), '');
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
   }
 });

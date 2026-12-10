@@ -186,7 +186,8 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
   const { input, assertCurrent, loadBindings, readKnowledge, assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal,
     listRelatedWork, prepareEmailHistory, prepareMessengerHistory, messengerCoverageReason, prepareFiledDocuments, prepareSmsHistory,
     prepareCommitments, listQuoteCopies, retainCatalogVisibility = false, authorizedEntities = [input.entity],
-    showBindingIdentityDetails = () => true } = options;
+    showBindingIdentityDetails = () => true, publish } = options;
+  const result = value => publish ? publish(value) : value;
   if (!closed(input, ['entity', 'limit', 'cursor', 'originalId', 'workId', 'claimScope', 'filter'])) throw historyError();
   const entity = identityKey(input?.entity);
   const opening = input.originalId !== undefined;
@@ -287,13 +288,13 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
       const original = visible[0];
       if (!original) throw unavailable();
       const { startLine, endLine } = original.binding;
-      if (original.lease.retainedText !== undefined) return { schemaVersion: 1, text: original.lease.retainedText, startLine, endLine };
+      if (original.lease.retainedText !== undefined) return result({ schemaVersion: 1, text: original.lease.retainedText, startLine, endLine });
       if (Buffer.isBuffer(original.lease.note.bytes)) {
-        return { schemaVersion: 1, document: originalRequest(original.binding) };
+        return result({ schemaVersion: 1, document: originalRequest(original.binding) });
       }
       const text = original.lease.note.text.split(/\r?\n/u).slice(startLine - 1, endLine).join('\n');
       if (Buffer.byteLength(text) > 256 * 1024) throw unavailable();
-      return { schemaVersion: 1, text, startLine, endLine };
+      return result({ schemaVersion: 1, text, startLine, endLine });
     }
 
     const admitted = visible.map(({ binding }) => {
@@ -320,7 +321,7 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     if (openingWork) {
       const work = currentCommitments?.rows[0] ?? related?.find(item => item.loopId === input.workId);
       if (!work) throw sourceError('not-found', 'The related work is unavailable.');
-      return { schemaVersion: 1, work };
+      return result({ schemaVersion: 1, work });
     }
     const identityBindings = visible.filter(({ binding }) => showBindingIdentityDetails(binding));
     const identityDetails = {
@@ -380,12 +381,12 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     if (offset > rows.length) throw historyError();
     const next = offset + limit;
     assertPreviousWindow?.();
-    return { schemaVersion: 1, rows: rows.slice(offset, next), identityDetails, ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
+    return result({ schemaVersion: 1, rows: rows.slice(offset, next), identityDetails, ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
       ...(!sourceWindow && email?.limited ? { historyTruncated: true } : {}),
       ...(currentCommitments ? { currentCommitments: currentCommitments.rows, ...(currentCommitments.limited ? { commitmentsLimited: true } : {}) } : {}),
       ...(coverage ? { coverage } : {}),
       cursor: next < rows.length || sourceHasMore
-        ? { snapshot, offset: Math.min(next, rows.length), ...(sourceWindow ? { sourceOffset } : {}) } : null };
+        ? { snapshot, offset: Math.min(next, rows.length), ...(sourceWindow ? { sourceOffset } : {}) } : null });
   } finally {
     commitments?.close();
     filedDocumentHistory?.close();

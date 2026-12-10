@@ -20,13 +20,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.12.0
+          node-version: 24.22.1
           cache: npm
-      - name: Install pinned build dependencies
-        run: |
-          dependencies="$RUNNER_TEMP/safety-dependencies"
-          node scripts/prepare-ci-build-dependencies.mjs "$dependencies"
-          npm ci --prefix "$dependencies" --include=dev --ignore-scripts --no-audit --no-fund
-          mv "$dependencies/node_modules" node_modules
+      - run: node scripts/fetch-pinned-openclaw.mjs
+      - run: npm ci --ignore-scripts
       - run: node --test test/safety.test.mjs
       - run: npm run check

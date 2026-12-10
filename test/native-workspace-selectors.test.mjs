@@ -70,25 +70,17 @@ test('native grouping journey selects a Topic row relative to its shadow-root pa
         document.getElementById('sidebar').hidden = false;
         document.getElementById('expand').hidden = true;
       });
-      const sessions = document.createElement('button');
-      sessions.dataset.navigationView = 'sessions';
-      sessions.textContent = 'Sessions';
-      sessions.addEventListener('click', () => {
-        document.querySelector('openclaw-plugin-page').hidden = true;
-        sessions.setAttribute('aria-pressed', 'true');
-      });
-      document.getElementById('sidebar').prepend(sessions);
     });
     await page.evaluate(() => {
       const root = document.querySelector('openclaw-plugin-page').attachShadow({ mode: 'open' });
       root.innerHTML = '<ul><li><button>View Notes for Sample</button><details><summary>More</summary><button id="organize">Organize Conversations in native group</button><p role="status"></p></details></li></ul>';
       root.querySelector('#organize').onclick = () => { root.querySelector('[role="status"]').textContent = '1 Conversations organized. 0 already grouped and preserved. 0 blocked and left unchanged. Existing groups and Notes bindings were preserved.'; };
     });
-    await organizeNativeTopicConversations({ page, nativePage: page.locator('openclaw-plugin-page'), fixture: { name: 'Sample', sessionKey: 'agent:main:sample' } });
-    assert.equal(await page.locator('openclaw-plugin-page').isVisible(), false);
+    await selectNativeCategoryGrouping(page);
     await assertNativeGroupingPickerCompleted(page);
     assert.equal(await page.locator('body').getAttribute('data-clicked-sort'), 'visible-global-sort');
     assert.equal(await page.locator('#native-conversations').evaluate(element => element.open), true);
+    await organizeNativeTopicConversations({ page, nativePage: page.locator('openclaw-plugin-page'), fixture: { name: 'Sample', sessionKey: 'agent:main:sample' } });
   } finally { await browser.close(); }
 });
 
@@ -235,10 +227,9 @@ test('native Conversation activation switches from Pages and finds the exact rec
       category.addEventListener('click', () => {
         category.setAttribute('aria-expanded', 'true');
         const projects = document.querySelector('#projects'); projects.hidden = false;
-        projects.innerHTML = '<section data-topic-id="topic-one" data-expanded="false"><button data-topic-control-key="topic:topic-one" aria-expanded="false">Topic One</button><div hidden><button data-topic-catalog-action>Chat</button><details><summary data-topic-control-key="more:topic-one">More</summary><button data-topic-catalog-action data-topic-control-key="conversation:topic-one:created-ref">Created Conversation</button></details></div></section>';
+        projects.innerHTML = '<section data-topic-id="topic-one" data-expanded="false"><button data-topic-control-key="toggle:topic-one">Topic One</button><div hidden><button data-topic-catalog-action>Chat</button><details><summary data-topic-control-key="more:topic-one">More</summary><button data-topic-catalog-action data-topic-control-key="conversation:topic-one:created-ref">Created Conversation</button></details></div></section>';
         const topic = projects.querySelector('[data-topic-id="topic-one"]');
-        topic.querySelector('[data-topic-control-key="topic:topic-one"]').addEventListener('click', event => {
-          event.currentTarget.setAttribute('aria-expanded', 'true');
+        topic.querySelector('[data-topic-control-key="toggle:topic-one"]').addEventListener('click', () => {
           topic.dataset.expanded = 'true'; topic.querySelector('div').hidden = false;
         });
         topic.querySelector('[data-topic-control-key="conversation:topic-one:created-ref"]').addEventListener('click', () => { document.body.dataset.openedReference = 'created-ref'; });

@@ -380,7 +380,13 @@ async function fixture(run, options = {}) {
             return { result: value };
           }
           if (method.endsWith('sessions.browse')) return { result: { topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-id', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-id', status: 'open', isPrimary: false }] } };
-          if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: params.referenceId === 'session:primary' ? 'agent:fictional:primary' : 'agent:fictional:new' } };
+          if (method.endsWith('sessions.resolve-native')) {
+            if (params.referenceId === 'session:created') {
+              if (params.expectedSessionId !== 'created-id') throw new Error('The exact expected Session generation changed.');
+              return { sessionKey: 'agent:fictional:created' };
+            }
+            return { result: { sessionKey: params.referenceId === 'session:primary' ? 'agent:fictional:primary' : 'agent:fictional:new' } };
+          }
           throw new Error(`Unsupported native host call: ${method}`);
         },
         async httpRequest(request, { signal }) {
@@ -767,7 +773,7 @@ for (const unavailable of [false, true]) test(`server ${unavailable ? 'unavailab
   assert.equal(await page.getByRole('button', { name: 'Open created Conversation', exact: true }).isVisible(), false);
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).click();
   await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Authoritative Note' }).waitFor();
-  await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue Chat', exact: true }).click();
   await page.waitForFunction(() => window.opened.length === 1);
   assert.deepEqual(await page.evaluate(() => window.posts.map(row => row.body.action)), ['conversations.creation.inspect']);
 }, { start: 'topic', recovery: { status: 'blocked' }, recoveryUnavailable: unavailable }));
@@ -1008,7 +1014,7 @@ test('keyboard native Chat and Conversation creation remain usable when Notes ar
   await page.evaluate(() => { window.notesUnavailable = true; window.navigate('topic'); });
   await openTopicDetails(page);
   await page.getByText('Notes are unavailable.').waitFor();
-  await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).focus(); await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Continue Chat', exact: true }).focus(); await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.opened.length === 1);
   assert.deepEqual(await page.evaluate(() => window.opened[0]), { sessionKey: 'agent:fictional:primary', agentId: 'fictional' });
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Fictional follow-up');
@@ -1116,11 +1122,11 @@ test('wrong or read-only Topic cannot expose a writable Conversation or native C
   await page.evaluate(() => { window.wrongTopic = true; window.navigate('topic'); });
   await page.getByText('The exact Topic is unavailable.').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat', exact: true }).isDisabled(), true);
   await page.evaluate(() => { window.wrongTopic = false; window.setPolicy({ lifecycle: 'archived', usable: false }); });
   await openTopicDetails(page);
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).and(page.locator(':enabled')).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat', exact: true }).and(page.locator(':enabled')).count(), 0);
   assert.deepEqual(await page.evaluate(() => window.posts), []);
 }));

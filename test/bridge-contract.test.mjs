@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ADMIN_METHODS, BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
+import { ADMIN_METHODS, BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { invokeBridgeMethod, registerBridgeMethods, registerNativeSessionNavigation, createAuthenticatedCoreGateway, createAuthenticatedNativeGroupCatalog } from '../src/bridge/register.mjs';
 import { randomUUID } from 'node:crypto';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
@@ -11,13 +11,10 @@ test('registers the complete closed versioned bridge inventory with least-privil
   const service = Object.fromEntries([...READ_METHODS, ...WRITE_METHODS].map((method) => [method, async () => ({ status: 'applied' })]));
   const registered = registerBridgeMethods(api, service);
   assert.deepEqual(registered, [...READ_METHODS, ...WRITE_METHODS]);
-  // Recovery inspection and saved Chat plans require current write authority.
-  const writeAuthorizedReads = new Set([
-    'command-center.v1.sessions.creation.inspect',
-    'command-center.v1.chat-capture.load'
-  ]);
   assert.deepEqual(registrations.map(([method, , options]) => [method, options.scope]), [
-    ...READ_METHODS.map((method) => [method, writeAuthorizedReads.has(method) ? 'operator.write' : 'operator.read']),
+    // Saved Chat plan reads require fresh capture write authority, even though
+    // load itself creates no effect and accepts no mutation operation UUID.
+    ...READ_METHODS.map((method) => [method, ['command-center.v1.chat-capture.load', 'command-center.v1.sessions.creation.inspect'].includes(method) ? 'operator.write' : 'operator.read']),
     ...WRITE_METHODS.map((method) => [method, ADMIN_METHODS.includes(method) ? 'operator.admin' : 'operator.write'])
   ]);
   for (const [, , options] of registrations) assert.equal(options.gatewayMethodDispatchMethods, undefined);
@@ -139,9 +136,9 @@ test('host navigation resolver always enforces native Chat policy and exact Sess
 test('Note browse bridge exposes only one bounded opaque catalog page', async () => {
   const reference = { version: 1, referenceId: 'note:page', topicId: 'topic-page', sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/vault/page.md', observedRevision: 'sha256:page', createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' };
   const result = await invokeBridgeMethod({
-    notesBrowse: async () => ({ schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', sourceKind: 'note', sourceReference: reference, privateField: 'withheld' }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot', privateField: 'withheld' })
+    notesBrowse: async () => ({ schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', modifiedAt: '2026-09-04T10:01:00.000Z', sourceKind: 'note', sourceReference: reference, privateField: 'withheld' }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot', privateField: 'withheld' })
   }, 'command-center.v1.notes.browse', { schemaVersion: 1, topicId: 'topic-page', limit: 100, offset: 0 });
-  assert.deepEqual(result, { schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', sourceKind: 'note', sourceReference: reference }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot' });
+  assert.deepEqual(result, { schemaVersion: 1, notes: [{ schemaVersion: 1, path: 'page.md', revision: 'sha256:page', modifiedAt: '2026-09-04T10:01:00.000Z', sourceKind: 'note', sourceReference: reference }], total: 5_001, offset: 0, nextOffset: 100, hasMore: true, cursor: 'opaque-page-snapshot' });
 });
 
 test('registered deferred Session send refuses before reaching a host turn', async () => {
@@ -516,4 +513,53 @@ test('assignment bridge keeps transport request IDs internal and retains the exa
   assert.deepEqual(seen, { ...params, requestId: 'gateway-frame-1' });
   assert.deepEqual(result, { schemaVersion: 1, status: 'applied', logicalOperationId, topicId: params.topicId, referenceId: 'conversation-assignment:fictional', sessionKey: params.sessionKey, sessionId: params.expectedSessionId, topicRevision: 5 });
   await assert.rejects(() => invokeBridgeMethod({ sessionsAssignTopic: async (input) => ({ schemaVersion: 1, status: 'applied', logicalOperationId: input.logicalOperationId, sessionKey: input.sessionKey, sessionId: input.expectedSessionId, topicRevision: 5 }) }, 'command-center.v1.sessions.assign-topic', params, 'gateway-frame-2'), /omitted required result field topicId/i);
+});
+
+test('Intake assignment and reconciliation forward the same authenticated operator to their owner', async () => {
+  const handlers = new Map();
+  const received = [];
+  const inspect = (input, runtime) => {
+    runtime.intakeResumeAuthority.assertCurrent();
+    received.push([input.authenticatedOperatorId, runtime.intakeResumeAuthority.principalId]);
+  };
+  registerBridgeMethods({ registerGatewayMethod(method, handler) { handlers.set(method, handler); } }, {
+    intakeResumeApply(input, runtime) {
+      inspect(input, runtime);
+      return { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' };
+    },
+    intakeResumeReconcile(input, runtime) {
+      inspect(input, runtime);
+      return { schemaVersion: 1, status: 'unknown' };
+    }
+  });
+  const client = { connId: 'fictional-intake-connection', authenticatedUserProfile: { profileId: 'fictional-intake-operator' },
+    connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
+  const context = { authenticated: true, getClientConnIds: matches => new Set(matches(client) ? [client.connId] : []) };
+  const params = { schemaVersion: 1, sourceExternalId: 'fictional-email', sourceVersion: 'v1', outcomeId: 'reply',
+    expectedOutcomeRevision: 'sha256:' + 'a'.repeat(64), topicId: 'fictional-existing-topic', expectedTopicRevision: 1,
+    logicalOperationId: randomUUID() };
+  for (const method of ['apply', 'reconcile']) {
+    let response;
+    await handlers.get('command-center.v1.intake-resume.' + method)({
+      req: { id: 'fictional-intake-' + method }, params, client, context, respond: (...args) => { response = args; }
+    });
+    assert.equal(response[0], true, JSON.stringify(response));
+  }
+  assert.deepEqual(received, Array.from({ length: 2 }, () => ['fictional-intake-operator', 'fictional-intake-operator']));
+});
+
+test('Intake Gateway returns only exact applied receipts, reconciliations, or bounded refusals', () => {
+  const apply = 'command-center.v1.intake-resume.apply';
+  const reconcile = 'command-center.v1.intake-resume.reconcile';
+  const receipt = { schemaVersion: 1, status: 'applied', topicId: 'fictional-topic', loopId: 'fictional-loop', outcomeId: 'fictional-outcome' };
+  const refusal = { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' };
+  const unknown = { schemaVersion: 1, status: 'unknown' };
+  assert.deepEqual(sanitizeBridgeResult(apply, receipt), receipt);
+  assert.deepEqual(sanitizeBridgeResult(reconcile, receipt), receipt);
+  assert.deepEqual(sanitizeBridgeResult(apply, refusal), refusal);
+  assert.deepEqual(sanitizeBridgeResult(reconcile, unknown), unknown);
+  for (const [method, result] of [[apply, unknown], [reconcile, refusal], [apply, { ...refusal, loopId: receipt.loopId }],
+    [apply, { schemaVersion: 1, status: 'applied' }], [reconcile, { ...unknown, status: 'invented' }]]) {
+    assert.throws(() => sanitizeBridgeResult(method, result), { code: 'source-recovery' });
+  }
 });

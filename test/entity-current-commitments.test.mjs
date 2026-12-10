@@ -66,13 +66,18 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   let whileReadingCard;
   const bill = createBillActionAdapter({ metadata, authorize: () => ({ principalId: 'fictional-operator' }),
     readEvidence: async () => ({ available: true, topicId: note.topicId, source: { kind: 'note', ...note } }),
+    prepareRetainedNoteRead: async source => {
+      assert.equal(source.referenceId, note.referenceId);
+      return { assertCurrent() {}, close() {} };
+    },
     async nativeRequest(method, params) {
       if (method === 'workboard.cards.create') {
         card = { id: 'fictional-card', title: params.title, status: 'todo', updatedAt: 100,
           metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } };
         return { card };
       }
-      if (method === 'workboard.cards.update') {
+      if (method === 'workboard.cards.move') {
+        assert.equal(params.status, 'done');
         card = { ...card, status: 'done', updatedAt: card.updatedAt + 1 };
         return { card };
       }

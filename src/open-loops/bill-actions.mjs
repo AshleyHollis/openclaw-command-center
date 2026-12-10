@@ -31,8 +31,8 @@ export async function readBoundBillWorkboardCard(binding, nativeRequest) {
   return card;
 }
 
-export function createBillActionAdapter({ metadata, nativeRequest, authorize, readEvidence, sendPrivateWebPush, logger, now = () => new Date().toISOString() }) {
-  if (![nativeRequest, authorize, readEvidence].every(value => typeof value === 'function') || !metadata?.reserveBillActionBinding) throw new TypeError('Bill actions require their durable metadata, authenticated native transport and current evidence owner.');
+export function createBillActionAdapter({ metadata, nativeRequest, authorize, readEvidence, prepareRetainedNoteRead, sendPrivateWebPush, logger, now = () => new Date().toISOString() }) {
+  if (![nativeRequest, authorize, readEvidence, prepareRetainedNoteRead].every(value => typeof value === 'function') || !metadata?.reserveBillActionBinding) throw new TypeError('Bill actions require their durable metadata, authenticated native transport and current evidence owner.');
   const publicationSnapshots = new WeakMap(), predecessorSnapshots = new WeakMap();
   function authority(loopId, write = false) {
     const value = authorize({ loopId, write });
@@ -148,11 +148,8 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
   }
   async function cardFor(loopId, binding, write = false) {
     authority(loopId, write);
-    const card = await readBoundBillWorkboardCard(binding, async (...args) => {
-      const result = await nativeRequest(...args);
-      authority(loopId, write);
-      return result;
-    });
+    const card = await readBoundBillWorkboardCard(binding, nativeRequest);
+    authority(loopId, write);
     return card;
   }
   async function read({ loopId }) {
@@ -272,16 +269,26 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     const operation = metadata.beginBillActionOperation(intent, () => commitFence(value, true));
     if (!['pending', 'unknown'].includes(operation.state)) return operation;
     const card = await cardFor(input.loopId, binding, true);
-    await current(input.loopId, true);
+    const fresh = await current(input.loopId, true);
     commitFence(value, true);
-    if (card.status === 'done') return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: 'handled-observed' }, () => commitFence(value, true));
-    if (card.status !== 'todo' || card.updatedAt !== input.expectedUpdatedAt) return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: 'conflict' }, () => commitFence(value, true));
-    try { await nativeRequest('workboard.cards.update', { id: binding.cardId, patch: { status: 'done' }, expectedUpdatedAt: input.expectedUpdatedAt }, { assertCurrent: () => commitFence(value, true) }); }
-    catch (error) {
-      authority(input.loopId, true);
-      const conflict = ['workboard_conflict', 'conflict'].includes(error?.code) || error?.details?.type === 'workboard_card_conflict';
-      return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: conflict ? 'conflict' : 'unknown' }, () => commitFence(value, true));
-    }
+    const source = fresh.evidence.source;
+    const lease = source.kind === 'note' ? await prepareRetainedNoteRead(source) : null;
+    const assertCurrent = () => {
+      commitFence(value, true);
+      if (lease) lease.assertCurrent();
+      else if (sourceCurrent(fresh, fresh.evidence) !== source) fail('unavailable', 'The exact email source changed before Workboard committed.');
+    };
+    try {
+      assertCurrent();
+      if (card.status === 'done') return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: 'handled-observed' }, assertCurrent);
+      if (card.status !== 'todo' || card.updatedAt !== input.expectedUpdatedAt) return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: 'conflict' }, assertCurrent);
+      try { await nativeRequest('workboard.cards.move', { id: binding.cardId, status: 'done', expectedUpdatedAt: input.expectedUpdatedAt }, { assertCurrent }); }
+      catch (error) {
+        authority(input.loopId, true);
+        const conflict = ['workboard_conflict', 'conflict'].includes(error?.code) || error?.details?.type === 'workboard_card_conflict';
+        return metadata.settleBillActionOperation({ logicalOperationId: input.logicalOperationId, outcome: conflict ? 'conflict' : 'unknown' }, assertCurrent);
+      }
+    } finally { lease?.close(); }
     return reconcile(input);
   }
   async function defer(input) {

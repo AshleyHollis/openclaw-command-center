@@ -103,8 +103,10 @@ async function reserveGatewayEndpoint() {
   throw new Error('Could not reserve an isolated Gateway endpoint');
 }
 
+const fixtureRootPrefix = 'cc-fixture-';
+
 export async function createIsolatedWorld({ tmpRoot = os.tmpdir(), candidateRoot, reserveEndpoint = reserveGatewayEndpoint } = {}) {
-  const root = await mkdtemp(path.join(tmpRoot, 'command-center-fixture-'));
+  const root = await mkdtemp(path.join(tmpRoot, fixtureRootPrefix));
   let reservation;
   try {
     reservation = await reserveEndpoint();
@@ -182,7 +184,7 @@ export async function createIsolatedWorld({ tmpRoot = os.tmpdir(), candidateRoot
 }
 
 export async function disposeIsolatedWorld(world) {
-  if (!world?.root || path.basename(world.root).startsWith('command-center-fixture-') === false) throw new Error('Refusing to remove a non-fixture root');
+  if (!world?.root || path.basename(world.root).startsWith(fixtureRootPrefix) === false) throw new Error('Refusing to remove a non-fixture root');
   try {
     await world.gatewayReservation?.release();
   } finally {

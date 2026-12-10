@@ -562,7 +562,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
           && record.hash === candidate.assertedLink.recordHash)) authorized.push(candidate);
     }
     return readBoundEntityHistory({
-      input, assertCurrent, readKnowledge: (...args) => readLinkedRecord(...args, runtime),
+      input, assertCurrent, publish: retainCatalogVisibility ? undefined : runtime.publish, readKnowledge: (...args) => readLinkedRecord(...args, runtime),
       assertKnowledgeCurrent, readRetainedEvidence, prepareOriginal, retainCatalogVisibility,
       authorizedEntities: authorized.length ? authorized.map(value => value.entity) : [input.entity],
       loadBindings: () => authorized.flatMap(value => value.bindings),
@@ -862,10 +862,11 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
           });
         entities.push(...legacy);
         entities.sort((a, b) => a.label.localeCompare(b.label));
-        return { schemaVersion: 1, configured: searching || catalog.configured || entities.length > 0, entities,
+        const result = { schemaVersion: 1, configured: searching || catalog.configured || entities.length > 0, entities,
           ...(nextSearch ? { nextSearch } : {}),
           ...(smsConfig ? { smsConfigured: true } : {}),
           ...(links.length > 100 ? { entityListTruncated: true } : {}) };
+        return runtime.publish ? runtime.publish(result) : result;
       } finally {
         for (const { visibility } of checks) visibility.close();
       }
@@ -943,10 +944,17 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       const claimScope = purpose && input.originalId === undefined && input.workId === undefined
         ? { asOf: new Date().toISOString().slice(0, 10), purpose }
         : undefined;
+      const withResolution = history => resolution && selection.originalId === undefined && selection.workId === undefined
+        ? { ...history, resolution } : history;
+      const publish = runtime.publish && (history => {
+        assertCurrent();
+        return runtime.publish(withResolution(history));
+      });
       const history = await readEntry({ ...selection, ...(claimScope ? { claimScope } : {}) },
-        [...entries.values()], { ...runtime, assertCurrent }, false, members);
+        [...entries.values()], { ...runtime, assertCurrent, publish }, false, members);
+      if (publish) return history;
       assertCurrent();
-      return resolution && selection.originalId === undefined && selection.workId === undefined ? { ...history, resolution } : history;
+      return withResolution(history);
     }
   };
 }

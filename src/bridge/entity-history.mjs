@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { errorResult, sourceError } from '../sources/errors.mjs';
 import { createRequestScopedGatewayRequest } from './gateway-method-dispatch.mjs';
-import { captureHistoryReadAuthority } from './read-authority.mjs';
+import { captureOperatorReadAuthority } from './read-authority.mjs';
 
 const listMethod = 'command-center.v1.entity-history.list';
 const readMethod = 'command-center.v1.entity-history.read';
@@ -147,15 +147,25 @@ export function registerEntityHistoryBridge(api, sourceService, request = create
     api.registerGatewayMethod(method, async frame => {
       const requestId = frame.req?.id ?? null;
       const { client, context, signal, hasCurrentClientAuthority, params, respond } = frame;
+      let published = false;
       try {
-        const captured = captureHistoryReadAuthority({ client, context, signal });
+        const captured = captureOperatorReadAuthority({ client, context, signal });
         const assertCurrent = () => {
           captured();
           if (hasCurrentClientAuthority?.() === false) throw denied();
         };
         assertCurrent();
         const input = validateEntityHistoryReadParams(params, method);
-        const runtime = { assertCurrent, signal, principalId: entityOperatorId(client), ...knowledgeReader(request, assertCurrent),
+        const publish = result => {
+          if (Buffer.byteLength(JSON.stringify(result)) > 786_432) {
+            throw sourceError('source-recovery', 'The Entity history response exceeds the bounded read size.');
+          }
+          assertCurrent();
+          published = true;
+          respond(true, { schemaVersion: 1, status: 'applied', requestId, result });
+        };
+        const runtime = { assertCurrent,
+          ...([listMethod, readMethod].includes(method) ? { publish } : {}), signal, principalId: entityOperatorId(client), ...knowledgeReader(request, assertCurrent),
           ...(method === readMethod ? { async requestWorkboard(params) {
             assertCurrent();
             const result = await request(workboardMethod, params);
@@ -163,13 +173,9 @@ export function registerEntityHistoryBridge(api, sourceService, request = create
             return result;
           } } : {}) };
         const result = await read(input, runtime);
-        if (Buffer.byteLength(JSON.stringify(result)) > 786_432) {
-          throw sourceError('source-recovery', 'The Entity history response exceeds the bounded read size.');
-        }
-        assertCurrent();
-        respond(true, { schemaVersion: 1, status: 'applied', requestId, result });
+        if (!published) publish(result);
       } catch (error) {
-        respond(false, null, errorResult(error, { requestId }));
+        if (!published) respond(false, null, errorResult(error, { requestId }));
       }
     }, { scope: 'operator.read', gatewayMethodDispatchMethods: method === readMethod ? [actionMethod, workboardMethod] : [actionMethod] });
   }
@@ -181,7 +187,7 @@ export function registerEntityIdentityBridge(api, sourceService, { mutationsAllo
     const { client, context, signal, params, respond, sessionMutationCommitGuard, hasCurrentClientAuthority } = frame;
     try {
       if (!mutationsAllowed) throw sourceError('capability-unavailable', 'Entity identity writes are unavailable.');
-      const captured = captureHistoryReadAuthority({ client, context, signal });
+      const captured = captureOperatorReadAuthority({ client, context, signal });
       const assertCurrent = () => {
         captured();
         sessionMutationCommitGuard?.();

@@ -113,15 +113,30 @@ workflows. Do not add duplicate tooling solely to turn an advisory status green.
 
 ## Deployment sequence
 
-1. Classify the diff before implementation and again on the final diff.
-2. Run focused checks while developing, then the selected class once on the
-   exact candidate.
-3. Build and identify the package once. Deployment consumes that exact artifact;
-   it does not rebuild from an unverified checkout.
-4. Merge after required review and CI, update the reviewed GitOps pin, and wait
-   for reconciliation.
-5. Run the class-appropriate live smoke test. Roll back to the previous package
-   pin if it fails.
+1. Classify the diff before implementation and again on the final diff. Run
+   focused development and PR checks on the feature branch.
+2. After required review and PR checks, merge the complete release source into
+   the remote `main` branch of each repository supplying executable code. For
+   downstream OpenClaw, use its maintained fork. Verify that each exact source
+   commit is reachable from the remote `main`. Developers can branch from
+   `main` as soon as it contains the reviewed changes.
+3. Build the release artifacts in the approved CI lane from those exact pushed
+   commits. Record the source SHAs, successful build runs, and immutable
+   artifact digests in the release record.
+4. Rehearse the exact published artifacts using the selected class and the
+   current production predecessor. Include preservation of already-deployed
+   functionality and the required backup and rollback checks. A source change
+   requires a new build and evidence for the affected claims.
+5. Admit the rehearsed immutable pins through reviewed GitOps, perform the
+   authorized cutover, and wait for reconciliation. Verify live identity and
+   run the class-appropriate smoke test. Use the release owner's recovery policy
+   if a live check fails.
+
+The repository's package workflow can build both review and main-branch
+archives. Use its main-branch artifact for the production release and qualify
+it in the protected lane with the matching Gateway digest. The hosted
+2026.9.5 receipt and performance workflows reproduce the historical comparison
+baseline for that host.
 
 For combined milestones, prefer this order when the pieces are independently
 useful: Class 1 workspace UI, Class 2 read-only intake/preview, then Class 3
