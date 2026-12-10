@@ -139,6 +139,32 @@
 .cc-subscription-review [hidden] { display: none; }
 .cc-finance-cash [role="status"] { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 .cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
+.cc-finance-cash-chart {
+  margin-block: 1rem;
+  max-inline-size: 48rem;
+}
+.cc-finance-cash-chart h3 { margin-block: 0 .5rem; }
+.cc-finance-chart-controls { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.cc-finance-chart-controls label { min-inline-size: 0; max-inline-size: 100%; }
+.cc-finance-chart-controls select { min-block-size: 2.75rem; max-inline-size: 100%; }
+.cc-finance-chart-scenario-legend { margin-block: .25rem; }
+.cc-finance-chart-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+.cc-finance-chart-legend span::before {
+  content: '';
+  display: inline-block;
+  inline-size: 1rem;
+  block-size: .24rem;
+  margin-inline-end: .35rem;
+  vertical-align: middle;
+  background: #387cbd;
+}
+.cc-finance-chart-legend span + span::before { background: #9652a6; }
+.cc-finance-chart-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem; margin-block: .5rem; }
+.cc-finance-chart-scale { display: grid; align-content: space-between; text-align: end; font-size: .85em; }
+.cc-finance-chart-plot canvas { inline-size: 100%; block-size: clamp(7rem, 22vw, 12rem); }
+.cc-finance-cash .cc-finance-cash-chart label { display: grid; margin-inline: 0; }
+.cc-finance-cash .cc-finance-cash-chart [hidden] { display: none; }
+.cc-finance-cash-chart output { display: block; margin-block-end: .6rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
 .cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }
 
