@@ -126,6 +126,27 @@ test('hides unchanged choices and brings back changed or due suggestions', () =>
   assert.equal(changed.states.get(basis.id).kind, 'terms-changed');
 });
 
+test('surfaces a changed debit before the new price has an established cadence', () => {
+  const sourceReference = { export: { id: 'fictional-new-statement', sha256: 'b'.repeat(64) }, record: 3 };
+  const debit = { date: '2026-11-08', cents: 8200, sourceReference };
+  const project = (currentDebit, candidates = []) => projectSubscriptionReviews({
+    reviews: [basis], opportunities: candidates, latestDebits: new Map([[basis.id, currentDebit]]), today: '2026-11-10'
+  });
+  for (const candidates of [[], [opportunity]]) {
+    const changed = project(debit, candidates);
+    assert.deepEqual(changed.states.get(basis.id), { kind: 'amount-changed', debit });
+    assert.deepEqual(changed.opportunities, []);
+    assert.deepEqual(changed.confirmed, []);
+  }
+  assert.equal(project({ ...debit, cents: basis.cents }).states.has(basis.id), false);
+  assert.equal(project({ ...debit, date: basis.lastSeen }).states.has(basis.id), false);
+  assert.equal(project({ ...debit, sourceReference: undefined }).states.has(basis.id), false);
+  const newCadence = { ...opportunity, cents: debit.cents, lastSeen: debit.date };
+  const recurring = project(debit, [newCadence]);
+  assert.equal(recurring.states.get(basis.id).kind, 'terms-changed');
+  assert.deepEqual(recurring.opportunities, [newCadence]);
+});
+
 test('counts only eligible confirmed changes, anchors future months, and pauses on a later debit', () => {
   const project = (review, debit) => projectSubscriptionReviews({
     reviews: [review], opportunities: [], latestDebits: new Map(debit ? [[basis.id, debit]] : []), today: '2026-12-20'
