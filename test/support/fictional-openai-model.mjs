@@ -103,6 +103,16 @@ function latestToolResult(messages, callId) {
   try { return JSON.parse(content); } catch { return null; }
 }
 
+function accountedToolResult(messages, callId, toolName) {
+  const result = latestToolResult(messages, callId);
+  if (!result?.tool) return result;
+  if (result.tool.name !== toolName || result.tool.source !== 'openclaw' || result.result?.isError === true) return null;
+  const content = result.result?.content;
+  if (!Array.isArray(content)) return null;
+  try { return JSON.parse(content.map(part => part?.type === 'text' ? part.text : '').join('')); }
+  catch { return null; }
+}
+
 function transcriptShape(messages) {
   return messages.slice(-12).map((message) => Object.freeze({
     role: typeof message?.role === 'string' ? message.role : null,
@@ -208,7 +218,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const recallFixtureTurn = noteRecall && currentUserText(messages).includes('[fixture:notes-recall]');
     const workboardWorkerPrompt = completeWorkboardResult ? isWorkboardWorkerPrompt(messages) : false;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
-      const result = latestToolResult(messages);
+      const result = accountedToolResult(messages, currentToolResultId, completedToolAction);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
       if (completedToolAction === 'command_center_resolve_source_topic') accounted.resolved = result;
       if (completedToolAction === 'command_center_save_source_note') accounted.saved = result;
@@ -374,7 +384,14 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       frames = textCompletion({ id, model, text: 'Fictional native Chat reply.' });
     }
     const issuedToolCallId = action === 'final' ? null : stableToolCallId(id);
-    if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, frames[0].choices[0].delta.tool_calls[0].function.name); }
+    if (issuedToolCallId) {
+      const requested = frames[0].choices[0].delta.tool_calls[0].function;
+      pendingToolCalls.add(issuedToolCallId);
+      pendingToolActions.set(issuedToolCallId, requested.name);
+      if ((accountedPhaseOne || accountedPhaseTwo || targeted) && !tools.has(requested.name) && tools.has('dispatch_action')) {
+        frames = toolCall({ id, model, name: 'dispatch_action', arguments: { id: requested.name, args: JSON.parse(requested.arguments) } });
+      }
+    }
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,

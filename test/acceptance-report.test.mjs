@@ -50,7 +50,8 @@ test('real-host release dispatches native producers and preserves the controller
   assert.ok(source.includes("nativeDiagnostic || ['release', 'prerequisites'].includes(acceptancePlan.kind)"), 'release and prerequisite admission require sealed inputs');
   assert.match(release, /const execute = prerequisitesOnly \? runNativeReleasePrerequisites : runNativeReleaseCapture/u);
   assert.match(release, /const nativeResult = await execute\(/u);
-  assert.match(release, /prerequisitesOnly \? \{\} : \{ scale: bind\(exerciseNativeScaleJourney\) \}/u, 'prerequisite runners cannot include scale');
+  assert.match(release, /prerequisitesOnly \? \{\} : \{ scale: async context =>\s+bindScaleMeasurement\(await bind\(exerciseNativeScaleJourney\)\(context\), descriptor, buildReceipt\) \}/u,
+    'release scale binds its measured identity, and prerequisite runners exclude it');
   const prerequisiteReturn = release.indexOf('acceptance-prerequisites=');
   assert.ok(prerequisiteReturn > 0 && prerequisiteReturn < release.indexOf('const { report, capturedBaseline }'));
   for (const producer of ['exerciseNativeControlUiActivation', 'exerciseNativeKeyboardJourney', 'exerciseSecureHostVariant', 'exerciseNativeDegradedBridgeHostVariant', 'exerciseNativeDegradedSourceRow', 'exerciseNativeReleaseMismatchVariant', 'exerciseNativePluginApiMismatchVariant', 'exerciseNativeBindingMismatchHostVariant', 'exerciseNativeForeignDatabaseRestorationVariant', 'exerciseNativeRecoveryOnlyHostVariant', 'exerciseNativeRestorationMatrix', 'exerciseNativeScaleJourney']) assert.ok(release.includes(producer), `${producer} must be wired`);
