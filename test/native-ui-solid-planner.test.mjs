@@ -343,7 +343,10 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     const refreshTopics = page.getByRole('button', { name: 'Refresh Topics', exact: true });
     assert.equal(await refreshTopics.evaluate(button => document.activeElement === button), true);
     const options = page.locator('summary[aria-label="More options for Fictional exact Topic"]');
-    await options.click();
+    await options.evaluate(summary => new Promise(resolve => {
+      summary.parentElement.addEventListener('toggle', () => resolve(), { once: true });
+      summary.click();
+    }));
     const notes = page.getByRole('button', { name: 'View Notes for Fictional exact Topic', exact: true });
     await notes.focus();
     const oldNotes = await notes.elementHandle();
