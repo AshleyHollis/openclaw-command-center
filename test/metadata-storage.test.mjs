@@ -47,6 +47,25 @@ function seedMigrationChannel(service) {
   service.setMigrationChannel({ sourceChannelId: 'fictional-channel', topicId: 'fictional-lock-topic', noteFolderReferenceId: 'fictional-folder', sessionReferenceId: 'fictional-session', sessionId: 'fictional-session', phase: 'importing', expectedCount: 1, expectedDigest: 'sha256:' + 'a'.repeat(64) });
 }
 
+test('an anchored migration occurrence and its channel checkpoint commit or roll back together', async () => {
+  await withState(async stateDir => {
+    const service = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
+    seedMigrationChannel(service);
+    const before = service.getMigrationChannel('fictional-channel');
+    const checkpoint = { ...before, importedCount: 1, nextOrdinal: 1, importedDigest: 'sha256:' + 'b'.repeat(64) };
+    const occurrence = { occurrenceId: 'fictional-occurrence', occurrenceDigest: checkpoint.importedDigest, displayOrder: 9,
+      destinationMessageId: 'fictional-message', destinationAnchor: { sessionId: before.sessionId, entryId: 'fictional-message', activeMessagePosition: 0 } };
+    assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(
+      { ...checkpoint, topicId: 'fictional-other-topic' }, occurrence), { code: 'conflict' });
+    assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), before);
+    assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), []);
+    const applied = service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence);
+    assert.deepEqual(applied.channel, service.getMigrationChannel(before.sourceChannelId));
+    assert.equal(applied.channel.importedCount, 1);
+    assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), [applied.anchor]);
+  });
+});
+
 for (const kind of ['reader', 'writer']) test(`migration anchor commits after a brief external ${kind} lock without rebinding or replay`, async () => {
   await withState(async (stateDir) => {
     const service = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });

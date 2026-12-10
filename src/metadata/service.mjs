@@ -1782,33 +1782,33 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     });
   };
 
-  service.setMigrationOccurrences = (sourceChannelId, occurrences) => {
+  function writeMigrationOccurrences(db, sourceChannelId, occurrences) {
     const channelId = requiredString(sourceChannelId, 'sourceChannelId');
     if (!Array.isArray(occurrences)) throw new CommandCenterMetadataError('invalid-value', 'migration occurrences must be an array');
-    return mutate(null, (db) => {
-      const affected = [];
-      for (const occurrence of occurrences) {
-        const value = objectValue(occurrence, 'migration occurrence');
-        allowedKeys(value, ['occurrenceId', 'occurrenceDigest', 'displayOrder', 'destinationMessageId', 'destinationAnchor'], 'migration occurrence');
-        const occurrenceId = requiredString(value.occurrenceId, 'occurrenceId');
-        const occurrenceDigest = requiredString(value.occurrenceDigest, 'occurrenceDigest');
-        const displayOrder = integerValue(value.displayOrder, 'displayOrder', { minimum: 0 });
-        const destinationMessageId = value.destinationMessageId == null ? null : requiredString(value.destinationMessageId, 'destinationMessageId');
-        const destinationAnchorJson = value.destinationAnchor == null ? null : JSON.stringify(objectValue(value.destinationAnchor, 'destinationAnchor'));
-        const destinationAnchorDigest = destinationAnchorJson ? 'sha256:' + createHash('sha256').update(destinationAnchorJson).digest('hex') : null;
-        if (destinationAnchorJson && destinationAnchorJson.length > 2000) throw new CommandCenterMetadataError('invalid-value', 'destinationAnchor is too large.');
-        const existing = db.prepare('SELECT occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest FROM migration_occurrences WHERE source_channel_id = ? AND occurrence_id = ?').get(channelId, occurrenceId);
-        if (existing && (existing.occurrence_digest !== occurrenceDigest || existing.display_order !== displayOrder || (existing.destination_message_id && destinationMessageId && existing.destination_message_id !== destinationMessageId) || (existing.destination_anchor_json && destinationAnchorJson && existing.destination_anchor_json !== destinationAnchorJson))) throw new CommandCenterMetadataError('conflict', 'Migration occurrence identity cannot be rebound.');
-        const persisted = db.prepare(`INSERT INTO migration_occurrences (source_channel_id, occurrence_id, occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest) VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(source_channel_id, occurrence_id) DO UPDATE SET destination_message_id = COALESCE(migration_occurrences.destination_message_id, excluded.destination_message_id), destination_anchor_json = COALESCE(migration_occurrences.destination_anchor_json, excluded.destination_anchor_json), destination_anchor_digest = COALESCE(migration_occurrences.destination_anchor_digest, excluded.destination_anchor_digest)
-          RETURNING *`).get(channelId, occurrenceId, occurrenceDigest, displayOrder, destinationMessageId, destinationAnchorJson, destinationAnchorDigest);
-        affected.push(mapMigrationOccurrence(persisted));
-      }
-      return affected;
-    });
-  };
+    const affected = [];
+    for (const occurrence of occurrences) {
+      const value = objectValue(occurrence, 'migration occurrence');
+      allowedKeys(value, ['occurrenceId', 'occurrenceDigest', 'displayOrder', 'destinationMessageId', 'destinationAnchor'], 'migration occurrence');
+      const occurrenceId = requiredString(value.occurrenceId, 'occurrenceId');
+      const occurrenceDigest = requiredString(value.occurrenceDigest, 'occurrenceDigest');
+      const displayOrder = integerValue(value.displayOrder, 'displayOrder', { minimum: 0 });
+      const destinationMessageId = value.destinationMessageId == null ? null : requiredString(value.destinationMessageId, 'destinationMessageId');
+      const destinationAnchorJson = value.destinationAnchor == null ? null : JSON.stringify(objectValue(value.destinationAnchor, 'destinationAnchor'));
+      const destinationAnchorDigest = destinationAnchorJson ? 'sha256:' + createHash('sha256').update(destinationAnchorJson).digest('hex') : null;
+      if (destinationAnchorJson && destinationAnchorJson.length > 2000) throw new CommandCenterMetadataError('invalid-value', 'destinationAnchor is too large.');
+      const existing = db.prepare('SELECT occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest FROM migration_occurrences WHERE source_channel_id = ? AND occurrence_id = ?').get(channelId, occurrenceId);
+      if (existing && (existing.occurrence_digest !== occurrenceDigest || existing.display_order !== displayOrder || (existing.destination_message_id && destinationMessageId && existing.destination_message_id !== destinationMessageId) || (existing.destination_anchor_json && destinationAnchorJson && existing.destination_anchor_json !== destinationAnchorJson))) throw new CommandCenterMetadataError('conflict', 'Migration occurrence identity cannot be rebound.');
+      const persisted = db.prepare(`INSERT INTO migration_occurrences (source_channel_id, occurrence_id, occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_channel_id, occurrence_id) DO UPDATE SET destination_message_id = COALESCE(migration_occurrences.destination_message_id, excluded.destination_message_id), destination_anchor_json = COALESCE(migration_occurrences.destination_anchor_json, excluded.destination_anchor_json), destination_anchor_digest = COALESCE(migration_occurrences.destination_anchor_digest, excluded.destination_anchor_digest)
+        RETURNING *`).get(channelId, occurrenceId, occurrenceDigest, displayOrder, destinationMessageId, destinationAnchorJson, destinationAnchorDigest);
+      affected.push(mapMigrationOccurrence(persisted));
+    }
+    return affected;
+  }
+  service.setMigrationOccurrences = (sourceChannelId, occurrences) =>
+    mutate(null, db => writeMigrationOccurrences(db, sourceChannelId, occurrences));
 
-  service.setMigrationChannel = (input) => {
+  function writeMigrationChannel(db, input) {
     const value = objectValue(input, 'migration channel');
     allowedKeys(value, ['sourceChannelId', 'topicId', 'noteFolderReferenceId', 'sessionReferenceId', 'sessionId', 'phase', 'expectedCount', 'expectedDigest', 'importedCount', 'importedDigest', 'nextOrdinal', 'failureCode', 'failureSummary', 'failureCount', 'updatedAt'], 'migration channel');
     const sourceChannelId = requiredString(value.sourceChannelId, 'sourceChannelId');
@@ -1826,18 +1826,29 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const failureCode = value.failureCode === undefined || value.failureCode === null ? null : optionalString(value.failureCode, 'failureCode');
     const failureSummary = value.failureSummary === undefined || value.failureSummary === null ? null : optionalString(value.failureSummary, 'failureSummary').slice(0, 300);
     const updatedAt = timestamp(value.updatedAt, 'updatedAt');
-    return mutate(null, (db) => {
-      const existing = db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId);
-      if (existing && (existing.topic_id !== topicId || existing.note_folder_reference_id !== noteFolderReferenceId || existing.session_reference_id !== sessionReferenceId || existing.session_id !== sessionId)) {
-        throw new CommandCenterMetadataError('conflict', 'Migration destination identity cannot be rebound.');
-      }
-      db.prepare(`INSERT INTO migration_channels
-        (source_channel_id, topic_id, note_folder_reference_id, session_reference_id, session_id, phase, expected_count, expected_digest, imported_count, imported_digest, next_ordinal, failure_code, failure_summary, failure_count, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(source_channel_id) DO UPDATE SET phase = excluded.phase, expected_count = excluded.expected_count, expected_digest = excluded.expected_digest, imported_count = excluded.imported_count, imported_digest = excluded.imported_digest, next_ordinal = excluded.next_ordinal, failure_code = excluded.failure_code, failure_summary = excluded.failure_summary, failure_count = excluded.failure_count, updated_at = excluded.updated_at`).run(
-        sourceChannelId, topicId, noteFolderReferenceId, sessionReferenceId, sessionId, phase, expectedCount, expectedDigest, importedCount, importedDigest, nextOrdinal, failureCode, failureSummary, failureCount, updatedAt
-      );
-      return mapMigrationChannel(db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId));
+    const existing = db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId);
+    if (existing && (existing.topic_id !== topicId || existing.note_folder_reference_id !== noteFolderReferenceId || existing.session_reference_id !== sessionReferenceId || existing.session_id !== sessionId)) {
+      throw new CommandCenterMetadataError('conflict', 'Migration destination identity cannot be rebound.');
+    }
+    db.prepare(`INSERT INTO migration_channels
+      (source_channel_id, topic_id, note_folder_reference_id, session_reference_id, session_id, phase, expected_count, expected_digest, imported_count, imported_digest, next_ordinal, failure_code, failure_summary, failure_count, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_channel_id) DO UPDATE SET phase = excluded.phase, expected_count = excluded.expected_count, expected_digest = excluded.expected_digest, imported_count = excluded.imported_count, imported_digest = excluded.imported_digest, next_ordinal = excluded.next_ordinal, failure_code = excluded.failure_code, failure_summary = excluded.failure_summary, failure_count = excluded.failure_count, updated_at = excluded.updated_at`).run(
+      sourceChannelId, topicId, noteFolderReferenceId, sessionReferenceId, sessionId, phase, expectedCount, expectedDigest, importedCount, importedDigest, nextOrdinal, failureCode, failureSummary, failureCount, updatedAt
+    );
+    return mapMigrationChannel(db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId));
+  }
+  service.setMigrationChannel = input => mutate(null, db => writeMigrationChannel(db, input));
+  service.commitLegacyDiscordMigrationOccurrence = (channel, occurrence) => {
+    const anchor = occurrence.destinationAnchor;
+    if (!anchor || channel.phase !== 'importing' || channel.importedCount !== anchor.activeMessagePosition + 1
+        || channel.nextOrdinal !== channel.importedCount || channel.importedCount > channel.expectedCount
+        || !occurrence.destinationMessageId || anchor.entryId !== occurrence.destinationMessageId || anchor.sessionId !== channel.sessionId) {
+      throw new CommandCenterMetadataError('invalid-value', 'Migration checkpoint must describe its exact anchored occurrence.');
+    }
+    return mutate(null, db => {
+      const [persisted] = writeMigrationOccurrences(db, channel.sourceChannelId, [occurrence]);
+      return { anchor: persisted, channel: writeMigrationChannel(db, channel) };
     });
   };
 

@@ -69,7 +69,7 @@ test('5,000 imported occurrences use one checkpoint scan and constant-size persi
     const exportPath = path.join(stateDir, 'scale-export.json');
     const messages = Array.from({ length: 5_000 }, (_, index) => ({
       messageId: `fictional-scale-${String(index).padStart(4, '0')}`,
-      displayOrder: index,
+      displayOrder: index * 2,
       author: { id: 'fictional-scale-user', displayName: 'Fictional Scale User' },
       timestamp: new Date(Date.UTC(2026, 7, 20) + index).toISOString(),
       text: `Fictional scale occurrence ${index}.`,
@@ -77,17 +77,25 @@ test('5,000 imported occurrences use one checkpoint scan and constant-size persi
     }));
     await writeFile(exportPath, JSON.stringify({ schemaVersion: 1, source: 'discord', channels: [{ channelId: 'fictional-channel-scale', displayName: 'Fictional Scale', messages }] }));
     metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true, activity: true } });
-    const observations = { checkpointScans: 0, writes: 0, initialBatchRows: 0, maximumIncrementalRows: 0 };
+    const observations = { checkpointScans: 0, initialBatchRows: 0, occurrenceCommits: 0 };
     const countedMetadata = {
       ...metadata,
       listMigrationOccurrences(...args) { observations.checkpointScans += 1; return metadata.listMigrationOccurrences(...args); },
-      setMigrationOccurrences(...args) { observations.writes += 1; const rows = metadata.setMigrationOccurrences(...args); if (args[1].length > 1) observations.initialBatchRows = rows.length; else observations.maximumIncrementalRows = Math.max(observations.maximumIncrementalRows, rows.length); return rows; }
+      setMigrationOccurrences(...args) {
+        const rows = metadata.setMigrationOccurrences(...args);
+        observations.initialBatchRows += rows.length;
+        return rows;
+      },
+      commitLegacyDiscordMigrationOccurrence(...args) {
+        observations.occurrenceCommits += 1;
+        return metadata.commitLegacyDiscordMigrationOccurrence(...args);
+      }
     };
     const scaleConfig = { schemaVersion: 1, exportPath, channels: [{ channelId: 'fictional-channel-scale', topicId: 'fictional-topic-scale', paraCategory: 'resource', noteFolderPath: '/fictional/vault/scale' }] };
     const service = createMigrationFixtureService({ metadata: countedMetadata, config: scaleConfig, gateway: { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-session-scale' }) }, transcriptRuntime: runtime() });
     const result = await service.start();
     assert.equal(result.complete, true, JSON.stringify(result));
-    assert.deepEqual(observations, { checkpointScans: 2, writes: 5_001, initialBatchRows: 5_000, maximumIncrementalRows: 1 });
+    assert.deepEqual(observations, { checkpointScans: 2, initialBatchRows: 5_000, occurrenceCommits: 5_000 });
     assert.equal(metadata.getMigrationCompletion().verifiedOccurrenceCount, 5_000);
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });

@@ -518,15 +518,22 @@ export class LegacyDiscordMigrationService {
           events.push({ event: { id: previousEventId, parentId: index === 0 ? null : events.at(-1)?.eventId ?? null }, eventId: previousEventId, parentId: index === 0 ? null : events.at(-1)?.eventId ?? null, message: canonicalImportedUserMessage(channel.channelId, occurrence) });
         }
         if (result) phaseHook(this.hooks, 'afterAuthoritativeAppend', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder, occurrenceId: identity.occurrenceId, destinationMessageId: result.result.messageId });
+        const progress = { ...row, phase: 'importing', importedCount: index + 1, importedDigest, nextOrdinal: index + 1, updatedAt: this.now() };
         if (result) {
           const target = { ...(await this.transcriptTarget(row)), sourceChannelId: channel.channelId };
           this.failureBoundary = 'metadata-anchor';
-          const [persisted] = this.metadata.setMigrationOccurrences(channel.channelId, [{ occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder, destinationMessageId: result.result.messageId, destinationAnchor: durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index) }]);
-          checkpoints.set(identity.occurrenceId, persisted);
+          const committed = this.metadata.commitLegacyDiscordMigrationOccurrence(progress, {
+            occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder,
+            destinationMessageId: result.result.messageId,
+            destinationAnchor: durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index)
+          });
+          checkpoints.set(identity.occurrenceId, committed.anchor);
+          row = committed.channel;
+        } else {
+          this.failureBoundary = 'metadata-checkpoint';
+          row = this.metadata.setMigrationChannel(progress);
         }
         phaseHook(this.hooks, 'afterAppend', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder, occurrenceId: identity.occurrenceId });
-        this.failureBoundary = 'metadata-checkpoint';
-        row = this.metadata.setMigrationChannel({ ...row, phase: 'importing', importedCount: index + 1, importedDigest, nextOrdinal: index + 1, updatedAt: this.now() });
         phaseHook(this.hooks, 'afterCheckpoint', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder });
       }
       this.metadata.setMigrationChannel({ ...row, phase: 'verifying', nextOrdinal: channel.occurrences.length, updatedAt: this.now() });
