@@ -232,19 +232,30 @@ def prepare_source(source, output):
     threads = {}
     media = {}
     staged_parts = {}
+    unclassified_json = {}
     stats = Counter()
     accounts = source.format == "accounts-center"
     for name in sorted(source.entries):
         match = ACCOUNT_PART.search(name) if accounts else None
         if (accounts and not match) or (not accounts and not name.endswith(".json")):
             continue
-        data, part = read_part(source, name)
+        try:
+            data, part = read_part(source, name)
+        except PreparationError as error:
+            if accounts or str(error) not in {"message-part-size-limit", "invalid-message-json"}:
+                raise
+            # A ZIP attachment can have a JSON extension without being a message part.
+            unclassified_json[name] = str(error)
+            continue
         if not accounts and not (isinstance(part, dict) and {"threadName", "messages", "participants"} & part.keys()):
             continue
         title = "title" if accounts else "threadName"
         if (not isinstance(part, dict) or not isinstance(part.get("participants"), list)
                 or not isinstance(part.get("messages"), list) or not isinstance(part.get(title), str)
                 or not all(isinstance(row, dict) for row in part["messages"])):
+            if not accounts:
+                unclassified_json[name] = "invalid-message-part"
+                continue
             reject("invalid-message-part")
         participant_names = [person.get("name") if isinstance(person, dict) else None for person in part["participants"]] if accounts else part["participants"]
         if len(participant_names) > 512 or len(json.dumps(participant_names, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 32 * 1024:
@@ -286,6 +297,9 @@ def prepare_source(source, output):
                     stats["retainedReferences"] += 1
                     if member != literal:
                         stats["normalizedReferences"] += 1
+    for name, code in unclassified_json.items():
+        if name not in media:
+            reject(code)
     if not threads:
         reject("no-message-parts")
     bindings = {**staged_parts, **media}

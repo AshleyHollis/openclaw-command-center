@@ -41,7 +41,7 @@ export function topicContextToolFactory(policy) {
 export function currentTopicNoteRecallToolFactory(policy) {
   return context => Object.freeze({
     name: 'command_center_recall_topic_notes',
-    description: 'On demand, recall bounded fresh Note excerpts from this Conversation’s current Topic. Cite each exact Note revision and range; unavailable or partial recall is not evidence that the Topic has no Notes.',
+    description: 'On demand, recall bounded fresh Note excerpts from this Conversationâ€™s current Topic. Cite each exact Note revision and range; unavailable or partial recall is not evidence that the Topic has no Notes.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       query: { type: 'string', minLength: 1 }, limit: { type: 'integer', minimum: 1, maximum: 8 }
     }, required: ['query'] },

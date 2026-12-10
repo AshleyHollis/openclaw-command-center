@@ -134,6 +134,48 @@ class MessengerPreparationTest(unittest.TestCase):
         self.assertIn("duplicate-export-member", result.stderr)
         self.assertFalse(output.exists())
 
+    def test_reads_referenced_json_attachments_as_exact_bytes(self):
+        self.write_account()
+        attachments = [
+            ("a-files/broken.json", b'{"incomplete":'),
+            ("z-files/message-like.json", b'{"messages":["fictional document"]}'),
+            ("z-files/large.json", b"x" * (4 * 1024 * 1024 + 1)),
+        ]
+        self.write_zip(extras=attachments, rows=[{
+            "timestamp": 1700000000000, "senderName": "Fictional builder",
+            "media": [{"uri": "./" + name} for name, _ in attachments],
+        }])
+        output, result = self.command()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        manifest = self.read_catalogue(output, report)["encrypted", "thread.json"]
+        self.assertEqual(report["encrypted"]["parts"], 1)
+        self.assertEqual(report["encrypted"]["retainedReferences"], len(attachments))
+        self.assertEqual(manifest["media"], [
+            {"path": name, "bytes": len(data), "sha256": digest(data)}
+            for name, data in sorted(attachments)
+        ])
+        for name, data in attachments:
+            self.assertEqual((output / "encrypted" / name).read_bytes(), data)
+        _, replay = self.command("replayed")
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), report)
+
+    def test_rejects_invalid_encrypted_json_without_an_attachment_reference(self):
+        self.write_account()
+        for name, data, code in [
+            ("bad.json", b'{"incomplete":', "invalid-message-json"),
+            ("bad.json", b'{"messages":[42]}', "invalid-message-part"),
+            ("bad.json", b"x" * (4 * 1024 * 1024 + 1), "message-part-size-limit"),
+        ]:
+            with self.subTest(code=code):
+                self.write_zip(extras=[(name, data)])
+                output, result = self.command()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(code, result.stderr)
+                self.assertNotIn(name, result.stderr)
+                self.assertFalse(output.exists())
+
     def test_mismatched_thread_and_existing_output_fail_closed(self):
         self.write_account(thread_path="inbox/fictional-different")
         self.write_zip()
