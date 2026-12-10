@@ -48,6 +48,17 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const purchase = field('number', 'Optional purchase (AUD)');
   purchase.input.min = '0';
   const later = field('date', 'Later purchase date');
+  const cutAmount = field('number', 'Monthly spending reduction (AUD)');
+  cutAmount.input.min = '0.01';
+  const spendingPreview = node('fieldset');
+  spendingPreview.hidden = true;
+  const spendingLegend = node('legend');
+  const clearSpending = node('button', 'Clear spending preview');
+  clearSpending.type = 'button';
+  spendingPreview.append(spendingLegend, cutAmount.label,
+    node('p', 'Enter a monthly reduction beyond savings already in your plan. It starts at the next monthly update and helps fund the goal when cash is available.'),
+    clearSpending);
+  let spendingCategory;
   const purchaseSource = node('p');
   purchaseSource.hidden = true;
   const researchComparison = node('button', 'Return to research comparison');
@@ -231,6 +242,13 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       if (goal && change) row.append(node('p', change));
       return row;
     };
+    const reductionCents = amount(cutAmount.input);
+    if (spendingCategory && Number.isSafeInteger(reductionCents) && reductionCents > 0) {
+      const spendingReduction = { name: spendingCategory.name, cents: reductionCents };
+      rows.push(describeScenario('reduce-spending', `Reduce ${spendingCategory.name} spending`,
+        projectFinanceCash({ ...inputs, bills: expectedBills, spendingReduction }),
+        projectFinanceCash({ ...inputs, bills: upperBills, spendingReduction })));
+    }
     if (shoppingPlans.some(plan => plan.actual?.paidOn <= start)) {
       rows.push(node('p', 'Use starting cash after actual shopping spend paid on or before the start date.'));
     }
@@ -316,12 +334,23 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const compareHeading = node('h3', 'Compare an optional purchase');
   panel.append(heading, goalSummary, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
     asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading,
-    purchaseStatus, purchaseSource, researchComparison, purchase.label, later.label, result);
+    purchaseStatus, purchaseSource, researchComparison, purchase.label, later.label, spendingPreview, result);
   panel.addEventListener('input', event => {
-    if (event.target === purchase.input || event.target === later.input) render();
+    if ([purchase.input, later.input, cutAmount.input].includes(event.target)) render();
     else update();
   }, { signal });
   add.addEventListener('click', () => { addBill().focus(); update(); }, { signal });
+  function setSpendingPreview(category) {
+    if (category?.id !== spendingCategory?.id) cutAmount.input.value = '';
+    spendingCategory = category;
+    spendingPreview.hidden = !category;
+    spendingLegend.textContent = category ? `Preview a spending cut for ${category.name}` : '';
+    render();
+  }
+  clearSpending.addEventListener('click', () => {
+    setSpendingPreview();
+    heading.focus();
+  }, { signal });
   purchase.input.addEventListener('input', () => { purchaseSource.hidden = true; purchaseSource.replaceChildren(); }, { signal });
   function setDraft(next) {
     asOf.input.value = next?.start ?? '';
@@ -372,6 +401,10 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   }
   return {
     panel, render, readDraft, setDraft, focus: () => heading.focus(), focusSubscriptionImpact: subscriptionImpact.focus,
+    previewSpendingReduction(category) { setSpendingPreview(category); cutAmount.input.focus(); },
+    keepSpendingPreview(categories) {
+      if (spendingCategory && !categories.some(item => item.id === spendingCategory.id && item.currentCents > 0)) setSpendingPreview();
+    },
     placePlanActions(...actions) { compareHeading.before(...actions); },
     setBillProjection(next) { sourceBills = next; render(); },
     setConfirmedCancellations(next) { confirmedCancellations = next; render(); },

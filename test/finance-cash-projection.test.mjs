@@ -31,6 +31,15 @@ test('compares separate purchase scenarios against dated recurring commitments a
   for (const [previous, point] of expected.timeline.slice(1).map((point, index) => [expected.timeline[index], point])) {
     assert.equal(point.activity.reduce((sum, entry) => sum + entry.cents, 0), point.cashCents - previous.cashCents);
   }
+  const reduced = projectFinanceCash({ ...assumptions, spendingReduction: { name: 'Household', cents: 10_000 } });
+  assert.equal(reduced.fundedOn, '2027-07-20');
+  assert.deepEqual(reduced.timeline[0], expected.timeline[0]);
+  assert.deepEqual(reduced.timeline.find(point => point.date === '2026-11-20').activity, [
+    { label: 'Monthly cash after regular costs', cents: 50_000 },
+    { label: 'Reduced spending · Household', cents: 10_000 },
+    { label: 'Contribution to savings goal', cents: -52_000 }
+  ]);
+  assert.ok(reduced.timeline.at(-1).cashCents > expected.timeline.at(-1).cashCents);
 });
 
 test('identifies funded and blocked goals and clamps calendar dates without shifting later months', () => {
