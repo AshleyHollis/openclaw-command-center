@@ -25,6 +25,11 @@ receipt. The version 1 path remains available for the historical host. The
 launcher supplies the selection independently of the slices. Workflow
 provenance still comes from the runner and its artifact records.
 
+Run Prepare release host receipt with the approved image digest, the source
+repository retaining the pinned commit, and the release controller's OpenClaw
+package SHA-256. The workflow checks the image labels, source and installed
+runtime before writing the provenance JSON.
+
 Dispatch the qualification workflow on the candidate's exact Git commit.
 Supply the approved host provenance JSON, the repository retaining its exact
 OpenClaw source commit, and the successful Package rehearsal candidate run for

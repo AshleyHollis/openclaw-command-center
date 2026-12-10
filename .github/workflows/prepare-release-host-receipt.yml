@@ -1,17 +1,18 @@
 name: Prepare release host receipt
 
 on:
-  push:
-    branches: [upgrade/openclaw-2026.9.5]
-    paths:
-      - .github/workflows/prepare-release-host-receipt.yml
-      - src/host-harness.mjs
-      - src/packaged-host-integrity.mjs
-      - src/runtime-capability.json
   workflow_dispatch:
     inputs:
       image_digest:
-        description: Immutable ghcr.io/ashleyhollis/openclaw image digest
+        description: Immutable approved ghcr.io/ashleyhollis/openclaw image digest
+        required: true
+        type: string
+      host_source_repository:
+        description: GitHub repository retaining the exact approved OpenClaw source
+        required: true
+        type: string
+      host_package_sha256:
+        description: SHA-256 of the approved OpenClaw package from the release controller
         required: true
         type: string
 
@@ -27,104 +28,51 @@ jobs:
   receipt:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/ashleyhollis/openclaw@${{ inputs.image_digest }}
+      HOST_SOURCE_REPOSITORY: ${{ inputs.host_source_repository }}
+      COMMAND_CENTER_NATIVE_PACKAGE_SHA256: ${{ inputs.host_package_sha256 }}
     steps:
-      - name: Validate immutable selection
-        env:
-          IMAGE_DIGEST: ${{ inputs.image_digest || 'sha256:714d71199e498398a75e519b4ef3e19154eb48950a9185391b89aa34896d5980' }}
-        run: |
-          set -euo pipefail
-          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
 
-      - name: Checkout exact OpenClaw source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          repository: AshleyHollis/openclaw
-          ref: 21f1ca697532a9bd9e9cc46322a598a31435de15
-          fetch-depth: 1
-          persist-credentials: false
-          path: _openclaw-source
+          node-version: 24.20.0
 
-      - name: Install pinned verifier dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-
-      - name: Materialize and verify packaged host
-        env:
-          IMAGE_DIGEST: ${{ inputs.image_digest || 'sha256:714d71199e498398a75e519b4ef3e19154eb48950a9185391b89aa34896d5980' }}
-          IMAGE_REPOSITORY: ghcr.io/ashleyhollis/openclaw
-          OPENCLAW_COMMIT: 21f1ca697532a9bd9e9cc46322a598a31435de15
-          OPENCLAW_VERSION: 2026.9.5
+      - name: Select the pinned host
         run: |
           set -euo pipefail
-          image="$IMAGE_REPOSITORY@$IMAGE_DIGEST"
-          docker pull "$image"
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")" = "$OPENCLAW_COMMIT"
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$image")" = "$OPENCLAW_VERSION"
-
-          host="$RUNNER_TEMP/command-center-host"
-          mkdir -p "$host/checkout" "$host/runtime" "$RUNNER_TEMP/receipt"
-          tar --exclude=.git -C _openclaw-source -cf - . | tar --no-same-owner -C "$host/checkout" -xf -
-          cp -a _openclaw-source/.git "$host/checkout/.git"
-          git -C "$host/checkout" rev-parse HEAD | grep -Fx "$OPENCLAW_COMMIT"
-          test -z "$(git -C "$host/checkout" status --porcelain --untracked-files=no)"
-
-          git -C _openclaw-source archive --format=tar "$OPENCLAW_COMMIT" > "$RUNNER_TEMP/openclaw-source.tar"
-          printf 'sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/openclaw-source.tar" | cut -d ' ' -f 1)" > "$RUNNER_TEMP/source-digest.txt"
-
-          container="$(docker create "$image")"
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-          docker cp "$container:/app/." "$host/runtime"
-          docker rm "$container" >/dev/null
-          trap - EXIT
-          sudo chown -R "$(id -u):$(id -g)" "$host"
-
+          [[ "$COMMAND_CENTER_NATIVE_PACKAGE_SHA256" =~ ^[a-f0-9]{64}$ ]]
           node --input-type=module <<'NODE'
-          import { createHash } from 'node:crypto';
-          import { readFile, writeFile } from 'node:fs/promises';
-          import path from 'node:path';
-          import { parseHostDescriptor, pinnedHost, verifyHost } from './src/host-harness.mjs';
-          import { packagedHostDigest } from './src/packaged-host-integrity.mjs';
+          import { appendFile } from 'node:fs/promises';
+          import tuple from './src/compatibility-tuple.json' with { type: 'json' };
 
-          const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-          const host = path.join(process.env.RUNNER_TEMP, 'command-center-host');
-          const checkout = path.join(host, 'checkout');
-          const runtimeRoot = path.join(host, 'runtime');
-          const sourceDigest = (await readFile(path.join(process.env.RUNNER_TEMP, 'source-digest.txt'), 'utf8')).trim();
-          const executableDigest = digest(await readFile(path.join(runtimeRoot, 'node_modules/openclaw/openclaw.mjs')));
-          const contract = JSON.parse(await readFile('src/runtime-capability.json', 'utf8'));
-          const contractDigest = digest(Buffer.from(JSON.stringify(contract)));
-          const runtimeDigest = await packagedHostDigest(runtimeRoot);
-          const receipt = {
-            schemaVersion: 2,
-            sourceDigest,
-            commit: pinnedHost.commit,
-            executableDigest,
-            contractDigest,
-            packageDigest: pinnedHost.packageDigest,
-            runtimeDigest
-          };
-          await writeFile(path.join(host, 'receipt.json'), `${JSON.stringify(receipt)}\n`, { mode: 0o400 });
-          const descriptor = {
-            schemaVersion: 2,
-            checkout,
-            runtimeRoot,
-            commit: pinnedHost.commit,
-            command: { executable: 'node_modules/openclaw/openclaw.mjs', args: pinnedHost.args },
-            integrity: receipt
-          };
-          await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
-          await writeFile(path.join(process.env.RUNNER_TEMP, 'receipt', 'host-receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
-          await writeFile(path.join(process.env.RUNNER_TEMP, 'receipt', 'provenance.json'), `${JSON.stringify({
-            schemaVersion: 1,
-            image: `ghcr.io/ashleyhollis/openclaw@${process.env.IMAGE_DIGEST}`,
-            sourceCommit: process.env.OPENCLAW_COMMIT,
-            hostVersion: process.env.OPENCLAW_VERSION,
-            receipt
-          }, null, 2)}\n`);
+          await appendFile(process.env.GITHUB_ENV, [
+            'OPENCLAW_COMMIT=' + tuple.host.commit,
+            'OPENCLAW_VERSION=' + tuple.host.range.slice(1),
+            ''
+          ].join('\n'));
           NODE
+
+      - name: Materialize the approved OpenClaw host
+        env:
+          GH_TOKEN: ${{ secrets.OPENCLAW_QUALIFICATION_SOURCE_TOKEN || github.token }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/materialize-release-host.sh
+
+      - name: Install pinned verifier dependencies
+        run: |
+          set -euo pipefail
+          dependencies="$RUNNER_TEMP/receipt-dependencies"
+          node scripts/prepare-ci-build-dependencies.mjs "$dependencies"
+          npm ci --prefix "$dependencies" --include=dev --ignore-scripts --no-audit --no-fund
+          ln -s "$dependencies/node_modules" node_modules
+          ln -s "$RUNNER_TEMP/command-center-host/runtime/node_modules/openclaw" node_modules/openclaw
+
+      - name: Verify the materialized host and write its receipt
+        run: node scripts/prepare-release-host-receipt.mjs
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -135,4 +83,4 @@ jobs:
 
       - name: Record receipt boundary
         run: |
-          printf '%s\n' 'Verified packaged-host receipt only. Real-host acceptance, performance capture, migration/restore rehearsal and deployment remain required.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'The selected host receipt passed source and runtime verification. Integrated qualification runs separately.' >> "$GITHUB_STEP_SUMMARY"

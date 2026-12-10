@@ -94,17 +94,12 @@ jobs:
       - name: Configure browser cache
         run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/ms-playwright\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      - name: Checkout exact OpenClaw source
+      - name: Materialize the selected OpenClaw host
         env:
           HOST_SOURCE_REPOSITORY: ${{ inputs.host_source_repository }}
           GH_TOKEN: ${{ secrets.OPENCLAW_QUALIFICATION_SOURCE_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          checkout="$RUNNER_TEMP/command-center-host/checkout"
-          git init --quiet "$checkout"
-          git -C "$checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --depth 1 \
-            "https://github.com/$HOST_SOURCE_REPOSITORY.git" "$OPENCLAW_COMMIT"
-          git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/materialize-release-host.sh
 
       - name: Download the selected candidate archive
         env:
@@ -137,33 +132,10 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$mountpoint"
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$mountpoint" "$mountpoint" "$mountpoint" >> "$GITHUB_ENV"
 
-      - name: Materialize authenticated host descriptor
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify the selected host and install the candidate
         run: |
           set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          docker pull "$IMAGE"
-          docker logout ghcr.io >/dev/null
-          trap - EXIT
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$OPENCLAW_COMMIT"
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$OPENCLAW_VERSION"
-
           host="$RUNNER_TEMP/command-center-host"
-          mkdir -p "$host/runtime"
-          git -C "$host/checkout" rev-parse HEAD | grep -Fx "$OPENCLAW_COMMIT"
-          test -z "$(git -C "$host/checkout" status --porcelain --untracked-files=no)"
-          git -C "$host/checkout" -c core.autocrlf=false -c core.eol=lf archive --format=tar "$OPENCLAW_COMMIT" > "$RUNNER_TEMP/openclaw-source.tar"
-          printf 'sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/openclaw-source.tar" | cut -d ' ' -f 1)" > "$RUNNER_TEMP/source-digest.txt"
-
-          container="$(docker create "$IMAGE")"
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-          docker cp "$container:/app/." "$host/runtime"
-          docker rm "$container" >/dev/null
-          trap - EXIT
-          sudo chown -R "$(id -u):$(id -g)" "$host"
-
           ln -s "$host/runtime/node_modules/openclaw" node_modules/openclaw
           export COMMAND_CENTER_NATIVE_PACKAGE_SHA256="$(
             node -p 'JSON.parse(process.env.QUALIFICATION_SELECTION).hostReceipt.packageDigest.slice(7)'
