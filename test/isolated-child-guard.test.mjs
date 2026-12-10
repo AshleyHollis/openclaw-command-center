@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { fixtureEnvironment } from '../src/fixtures.mjs';
 
 const guard = new URL('../src/isolated-child-guard.mjs', import.meta.url);
@@ -25,9 +26,9 @@ function runGuardedChild(manifestPath, script = `
       }
       if (rejected !== attempts.length) process.exitCode = 1;
       process.stdout.write(String(rejected));
-    `, onOutput = () => {}) {
+    `, onOutput = () => {}, execArgv = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', guard.href, '--input-type=module', '--eval', script], {
+    const child = spawn(process.execPath, [...execArgv, '--import', guard.href, '--input-type=module', '--eval', script], {
       env: { PATH: process.env.PATH, [fixtureEnvironment]: manifestPath },
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -174,6 +175,46 @@ test('guarded child admits cold broker IPC and fences parent and endpoint symlin
     assert.ok(entries.some((entry) => entry.source === 'net-socket' && entry.destination === broker && entry.permitted));
   } finally {
     await Promise.all([server, outsideServer].map((listener) => new Promise((resolve) => listener.close(resolve))));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('guarded child admits a broker directory created between filesystem checks', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp('/tmp/cc-guard-race-');
+  const tempRoot = path.join(root, 'tmp');
+  const trafficLog = path.join(root, 'traffic.jsonl');
+  const manifestPath = path.join(root, 'fixture.json');
+  const preloadPath = pathToFileURL(path.join(root, 'broker-race.mjs'));
+  const brokerRoot = path.join(tempRoot, 'oc-br-' + 'a'.repeat(32));
+  const socket = path.join(brokerRoot, 'resource.sock');
+  try {
+    await mkdir(tempRoot);
+    await writeFile(manifestPath, JSON.stringify({ trafficLog, tempRoot }));
+    await writeFile(preloadPath, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realpath = fs.realpathSync;
+      fs.realpathSync = function (target, ...args) {
+        try { return realpath(target, ...args); }
+        catch (error) {
+          if (target === ${JSON.stringify(brokerRoot)} && error.code === 'ENOENT') fs.mkdirSync(target);
+          throw error;
+        }
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = await runGuardedChild(manifestPath, `
+      import assert from 'node:assert/strict';
+      import { once } from 'node:events';
+      import { connect } from 'node:net';
+      const connection = connect({ path: ${JSON.stringify(socket)} });
+      const [error] = await once(connection, 'error');
+      assert.equal(error.code, 'ENOENT');
+    `, undefined, ['--import', preloadPath.href]);
+    assert.equal(result.code, 0, result.stderr);
+    const traffic = (await readFile(trafficLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(traffic.map(({ destination, permitted }) => [destination, permitted]), [[socket, true], [socket, true]]);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
