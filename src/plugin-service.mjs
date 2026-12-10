@@ -1,5 +1,6 @@
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
+import { readStagedRetailerSchedule, submitRetailerSchedule } from './open-loops/retailer-activation.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
@@ -884,6 +885,71 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       if (!metadata || recoveryOnly) return null;
       return metadata.getCurrentRetailerActivation(identity, () => {
         if (metadata !== metadataService || recoveryOnly) throw new SourceServiceError('unavailable', 'The retailer activation changed.');
+      });
+    },
+    financeRetailerScheduleStatus({ topicId }, runtime) {
+      return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
+        const approval = metadata.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent);
+        if (!approval) return { status: 'unprepared' };
+        const assertReviewed = () => {
+          if (metadata.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent)?.runId !== approval.runId) {
+            throw new SourceServiceError('conflict', 'The approved retailer schedule changed.');
+          }
+        };
+        return readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed);
+      });
+    },
+    financeRetailerScheduleStage({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId }, runtime) {
+      return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
+        const currentTopic = () => {
+          assertCurrent();
+          if (metadata.getTopic(topicId)?.revision !== expectedTopicRevision ||
+              metadata.getSavingsWatch({ topicId, principalId }, assertCurrent).revision !== expectedRevision) {
+            throw new SourceServiceError('conflict', 'The Topic or reviewed retailer schedule changed.');
+          }
+        };
+        currentTopic();
+        const primary = metadata.listSourceReferences(topicId).filter(reference => reference.topicId === topicId &&
+          reference.sourceSystem === 'openclaw' && reference.sourceKind === 'session' && metadata.getSessionState(reference.referenceId)?.isPrimary);
+        if (primary.length !== 1 || !sourceService) {
+          throw new SourceServiceError('not-applied', 'An open Primary Conversation is required to stage daily collection.');
+        }
+        const referenceId = primary[0].referenceId;
+        const resolveParent = async () => {
+          currentTopic();
+          const { sessionKey, sessionId } = await sourceService.sessionsNavigate({ topicId, referenceId, nativeChat: true });
+          currentTopic();
+          return { referenceId, sessionKey, sessionId };
+        };
+        const parent = await resolveParent();
+        const recovered = metadata.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent);
+        const approval = recovered ?? await metadata.prepareRetailerActivation({
+          topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, parent
+        }, currentTopic, ({ collection }) => verifyRetailerCollection({ action: 'collect-daily', source: collection.source, collection }, {
+          request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent: currentTopic, signal: runtime.signal
+        }));
+        const assertReviewed = () => {
+          currentTopic();
+          if (metadata.getCurrentRetailerActivation({ ...parent, runId: approval.runId }, assertCurrent)?.runId !== approval.runId) {
+            throw new SourceServiceError('conflict', 'The approved retailer schedule changed.');
+          }
+        };
+        const native = await readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed);
+        if (native.status === 'staged') return native;
+        if (recovered) {
+          // Reuse the same reviewed run and refresh live evidence before
+          // dispatching again if its acknowledgement was lost.
+          const collection = approval.collection;
+          await verifyRetailerCollection({ action: 'collect-daily', source: collection.source, collection }, {
+            request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent: assertReviewed, signal: runtime.signal
+          });
+        }
+        const latest = await resolveParent();
+        if (latest.sessionId !== parent.sessionId || latest.sessionKey !== parent.sessionKey) {
+          throw new SourceServiceError('conflict', 'The reviewed Primary Conversation changed before dispatch.');
+        }
+        await submitRetailerSchedule(approval, assertReviewed, runtime.dispatchRetailerTurn);
+        return native;
       });
     },
     financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {

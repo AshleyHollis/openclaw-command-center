@@ -7,7 +7,7 @@ import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { retailerActivationIntent } from '../src/metadata/savings-watch.mjs';
 import { savedSavingsReviewDue } from '../src/native-ui/savings-comparison.mjs';
-import { registerRetailerActivationGate, retailerScheduleDeclaration } from '../src/open-loops/retailer-activation.mjs';
+import { readStagedRetailerSchedule, registerRetailerActivationGate, retailerScheduleDeclaration, submitRetailerSchedule } from '../src/open-loops/retailer-activation.mjs';
 
 const assertCurrent = () => {};
 const source = { recordId: 'fictional-savings-source', sha256: 'a'.repeat(64), agent: 'fictional-agent', vault: 'fictional-vault' };
@@ -228,6 +228,39 @@ test('retailer activation approval survives restart and stays bound to the revie
     assert.equal(beforeTool(add, currentRun)?.block, true);
     assert.equal(beforeTool(add, { ...admitted, sessionId: 'fictional-rebound' })?.block, true);
     assert.equal(beforeTool({ params: { action: 'plan', names: ['Unrelated fictional agenda'] } }, currentRun), undefined);
+    const fence = () => read(admitted);
+    const dispatches = [];
+    const dispatch = async (method, params) => {
+      dispatches.push({ method, params });
+      return { ok: true, payload: { runId: won.runId } };
+    };
+    await submitRetailerSchedule(won, fence, dispatch);
+    await submitRetailerSchedule(won, fence, dispatch);
+    assert.deepEqual(dispatches[0], dispatches[1]);
+    assert.equal(dispatches[0].method, 'chat.send');
+    assert.equal(dispatches[0].params.sessionKey, parent.sessionKey);
+    assert.equal(dispatches[0].params.idempotencyKey, won.runId);
+    await assert.rejects(submitRetailerSchedule(won, fence, async () => ({ ok: true, payload: { runId: 'unrelated' } })), { code: 'unknown' });
+
+    const receipt = { ...job, id: 'fictional-retailer-job', configRevision: 'fictional-schedule-revision' };
+    let listed = [];
+    let actual = receipt;
+    const gateway = { async request(method, params) {
+      if (method === 'cron.list') {
+        assert.deepEqual(params, { includeDisabled: true, query: job.name });
+        return { jobs: listed, hasMore: false };
+      }
+      assert.equal(method, 'cron.get');
+      assert.deepEqual(params, { id: receipt.id });
+      return actual;
+    } };
+    assert.deepEqual(await readStagedRetailerSchedule(won, gateway, fence), { status: 'pending' });
+    listed = [receipt];
+    assert.deepEqual(await readStagedRetailerSchedule(won, gateway, fence), { status: 'staged' });
+    actual = { ...receipt, enabled: true };
+    await assert.rejects(readStagedRetailerSchedule(won, gateway, fence), { code: 'conflict' });
+    listed.push({ ...receipt, id: 'fictional-competing-job' });
+    await assert.rejects(readStagedRetailerSchedule(won, gateway, fence), { code: 'conflict' });
     assert.throws(() => read({ ...admitted, sessionKey: 'agent:main:dashboard:fictional-other' }), { code: 'unauthenticated' });
     assert.throws(() => read({ ...admitted, sessionId: 'fictional-rebound' }), { code: 'unauthenticated' });
     await assert.rejects(prepare({ ...competitor, principalId: 'fictional-other' }), { code: 'conflict' });
