@@ -153,10 +153,6 @@ export function createEmailEntityReview(document, signal) {
         if (!review.evidence) throw new Error('Exact retained email unavailable.');
         const entities = (catalogue.entities ?? []).filter(item => item.entityId && item.entityRevision);
         const truncated = catalogue.entityListTruncated;
-        if (!entities.length && !truncated) {
-          status.textContent = 'Confirm a person or company in Entity history before linking this email.';
-          return;
-        }
         const describe = item => entities.includes(item) && entities.some(other => other !== item && other.label === item.label)
           ? item.label + ' · ' + item.kind + ' · ' + item.entityId.slice(-8) : item.label;
         const currentReview = () => available() && !pending && !running && reviewGeneration === generation;
@@ -198,18 +194,19 @@ export function createEmailEntityReview(document, signal) {
             evidence: { sourceKind: 'email', ...review.evidence } }));
         }
         sender.addEventListener('change', showContact, { signal: active });
-        if (senderSearch.panel) controls.append(senderSearch.panel);
-        controls.append(field('Email sender', sender), senderReview, senderConfirmation, contactSlot);
+        if (entities.length || truncated) {
+          if (senderSearch.panel) controls.append(senderSearch.panel);
+          controls.append(field('Email sender', sender), senderReview, senderConfirmation, contactSlot);
+        }
         if (review.identityWork?.length && !review.sender) {
           const work = choices('Choose the affected commitment', review.identityWork.map(item => [item.loopId, item.title]));
-          const requestReview = button('Ask for sender review in Attention');
+          const requestReview = button('Require sender confirmation');
           controls.append(field('Commitment that needs the sender', work), requestReview);
           requestReview.addEventListener('click', async () => {
             if (!available() || running || pending) return;
-            const selected = senderSearch.find();
             const commitment = review.identityWork.find(item => item.loopId === work.value);
-            if (!selected || !commitment || !Number.isSafeInteger(selected.reviewTopology?.revision) || selected.reviewTopology.merged) {
-              status.textContent = 'Choose an independent Entity and the commitment that needs the sender.';
+            if (!commitment) {
+              status.textContent = 'Choose the commitment that needs the sender.';
               return;
             }
             running = true;
@@ -217,12 +214,12 @@ export function createEmailEntityReview(document, signal) {
             try {
               const selection = { schemaVersion: 1, action: 'preview-email-sender', email: review.evidence,
                 workId: commitment.loopId, workRevision: commitment.revision,
-                candidate: { entityId: selected.entityId, entityRevision: selected.entityRevision, topologyRevision: selected.reviewTopology.revision } };
+                candidate: null };
               const result = await request('command-center.v1.entity-identity.review.preview', selection);
               pending = { action: 'request-review', logicalOperationId: crypto.randomUUID(), selection, planDigest: result.plan.planDigest,
                 expectedRequestId: result.pending?.requestId ?? null, expectedRequestRevision: result.pending?.requestRevision ?? null };
             } catch {
-              if (available()) status.textContent = 'The commitment or sender is no longer available for review.';
+              if (available()) status.textContent = 'The commitment is no longer available for sender review.';
             } finally {
               running = false;
               content.disabled = Boolean(pending);

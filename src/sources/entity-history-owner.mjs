@@ -168,6 +168,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       assertNote();
       if (!item.quoteId) return {
         witness: { item, note }, reviewedNoteRevision: current.observedRevision, assertCurrent: assertNote, close: () => lease.close(),
+        note: { topicId: current.topicId, referenceId: current.referenceId, path: current.path, observedRevision: current.observedRevision },
         readCommitments() { assertNote(); return readAllocationEmailCommitments(metadata, item, note); }
       };
       const binding = metadata.getEntityQuote({ entityId, quoteId: item.quoteId });

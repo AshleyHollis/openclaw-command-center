@@ -936,19 +936,19 @@ test('a retained email without a quote confirms its company and retries the same
   assert.equal(writes[0].entityRevision, 7);
 }, { start: 'topic', emailReview: true, emailWithoutQuote: true, sourceEntitySearch: true }));
 
-test('a retained email can send one exact commitment and sender candidate to Attention', { timeout: 30000 }, () => fixture(async page => {
+test('a retained email can require sender confirmation for exact accepted work before choosing a sender', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
-  await page.getByRole('combobox', { name: 'Email sender', exact: true }).selectOption('fictional-person');
+  assert.equal(await page.getByRole('combobox', { name: 'Email sender', exact: true }).inputValue(), '');
   const work = page.getByRole('combobox', { name: 'Commitment that needs the sender' });
   assert.equal(await work.locator('option').count(), 14);
   await work.selectOption('fictional-reply');
-  await page.getByRole('button', { name: 'Ask for sender review in Attention' }).press('Enter');
+  await page.getByRole('button', { name: 'Require sender confirmation' }).press('Enter');
   await page.getByText('Sender review sent to Attention.', { exact: true }).waitFor();
   const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
   assert.deepEqual(writes.map(item => item.params.action), ['request-review']);
   const { candidate, workId, workRevision, email } = writes[0].params.selection;
-  assert.deepEqual(candidate, { entityId: 'fictional-person', entityRevision: 1, topologyRevision: 0 });
+  assert.equal(candidate, null);
   assert.equal(workId, 'fictional-reply');
   assert.equal(workRevision, 5);
   assert.equal(email.noteRevision, 'r1');

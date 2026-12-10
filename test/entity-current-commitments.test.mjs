@@ -166,32 +166,57 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
     entityId, entityRevision: selected.entityRevision, expectedRevision: null };
   const reply = loops.get('reply');
   const replyId = reply.loopId;
+  const candidate = { entityId, entityRevision: selected.entityRevision, topologyRevision: 0 };
   const selection = { schemaVersion: 1, action: 'preview-email-sender', workId: replyId, workRevision: reply.revision,
     email: { sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion, outcomeId: 'retained', noteRevision: note.observedRevision },
-    candidate: { entityId, entityRevision: selected.entityRevision, topologyRevision: 0 } };
+    candidate: null };
   const preview = input => call('entity-identity.review.preview', input);
   const emailReview = await call('entity-history.email.review', { topicId: note.topicId, referenceId: note.referenceId,
     path: note.path, observedRevision: note.observedRevision, includeOriginal: true });
   assert.deepEqual(emailReview.identityWork?.map(item => item.loopId), [...siblings.map(item => loops.get(item.obligationId).loopId), replyId]);
   assert.equal((await preview({ ...selection, workId: loops.get('historical').loopId })).code, 'conflict');
   assert.equal((await preview({ ...selection, workId: paymentId })).code, 'conflict');
+  const inbox = input => call('entity-identity.review.inbox', input);
+  assert.deepEqual((await inbox({})).items, []);
   const prepared = await preview(selection);
   assert.equal(prepared.context?.commitments?.[0]?.loopId, replyId, JSON.stringify(prepared));
+  assert.equal(prepared.plan.effects[0].status, 'choose-sender');
   const intent = { action: 'request-review', logicalOperationId: 'fixture-review-sender', selection, planDigest: prepared.plan.planDigest,
     expectedRequestId: null, expectedRequestRevision: null };
   const admittedReview = await write(intent);
   assert.deepEqual(await write(intent), admittedReview);
-  const inbox = input => call('entity-identity.review.inbox', input);
+  const repeatedReview = await write({ ...intent, logicalOperationId: 'fixture-repeat-review',
+    expectedRequestId: admittedReview.requestId, expectedRequestRevision: admittedReview.requestRevision });
+  assert.equal(repeatedReview.requestId, admittedReview.requestId);
+  assert.equal(repeatedReview.requestRevision, admittedReview.requestRevision);
   assert.deepEqual((await inbox({})).items.map(item => item.requestId), [admittedReview.requestId]);
   const cardTarget = { requestId: admittedReview.requestId, kind: selection.action };
   const pendingCard = await inbox(cardTarget);
   assert.equal(pendingCard.context.commitments[0].loopId, replyId);
+  assert.equal(pendingCard.context.emailNote.referenceId, note.referenceId);
   assert.equal(metadata.getEmailSenderAssociation(selection.email), null);
+  const sibling = loops.get(siblings[0].obligationId);
+  const siblingSelection = { ...selection, workId: sibling.loopId, workRevision: sibling.revision, candidate: null };
+  const siblingPlan = await preview(siblingSelection);
+  const siblingIntent = { ...intent, selection: siblingSelection, planDigest: siblingPlan.plan.planDigest,
+    logicalOperationId: 'fixture-sibling-sender-review' };
+  const siblingReview = await write(siblingIntent);
+  const leaveUnresolved = { action: 'answer-review', logicalOperationId: 'fixture-leave-sender-unresolved', decision: 'reject',
+    requestId: siblingReview.requestId, expectedRevision: siblingReview.requestRevision, planDigest: siblingReview.planDigest };
+  const unresolved = await write(leaveUnresolved);
+  assert.equal(unresolved.decision, 'reject');
+  assert.deepEqual(await write(leaveUnresolved), unresolved);
+  assert.equal((await write({ ...siblingIntent, logicalOperationId: 'fixture-sibling-request-again' })).code, 'conflict');
+  assert.equal(metadata.getEmailSenderAssociation(selection.email), null);
+  assert.deepEqual(metadata.getOpenLoop(sibling.loopId), sibling);
+  assert.equal((await write({ action: 'answer-review', logicalOperationId: 'fixture-no-sender-chosen',
+    requestId: admittedReview.requestId, expectedRevision: admittedReview.requestRevision,
+    planDigest: admittedReview.planDigest, decision: 'approve' })).code, 'invalid-request');
   const revised = { ...reply, revision: reply.revision + 1, title: 'Confirm fictional availability' };
   metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'fixture-update-reply', expectedRevision: reply.revision, loop: revised });
   assert.deepEqual((await inbox({})).items, []);
   const staleAnswer = { action: 'answer-review', logicalOperationId: 'fixture-approve-stale-sender', requestId: admittedReview.requestId,
-    expectedRevision: admittedReview.requestRevision, planDigest: admittedReview.planDigest, decision: 'approve' };
+    expectedRevision: admittedReview.requestRevision, planDigest: admittedReview.planDigest, decision: 'approve', candidate };
   assert.equal((await write(staleAnswer)).code, 'conflict');
   const newSelection = { ...selection, workRevision: revised.revision };
   const refreshed = await preview(newSelection);
@@ -205,10 +230,13 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.equal((await write(approve)).code, 'unavailable');
   assert.equal(metadata.getOperation(approve.logicalOperationId), null);
   available = true;
+  assert.equal((await write({ ...approve, candidate: { ...candidate, topologyRevision: 1 } })).code, 'conflict');
+  assert.equal(metadata.getOperation(approve.logicalOperationId), null);
   const accepted = await write(approve);
   assert.equal(accepted.decision, 'approve');
+  assert.deepEqual(accepted.candidate, candidate);
   assert.deepEqual(await write(approve), accepted);
-  assert.equal((await write({ ...approve, decision: 'reject' })).code, 'conflict');
+  assert.equal((await write({ ...approve, candidate: { ...candidate, entityId: other.entityId } })).code, 'conflict');
   assert.deepEqual({ ...metadata.getEmailSenderAssociation(selection.email) }, { entityId, revision: 1 });
   assert.deepEqual(metadata.getOpenLoop(replyId), revised);
   assert.deepEqual((await inbox({})).items, []);

@@ -1,4 +1,9 @@
-import { entityReviewNames } from './entity-review-cards.mjs';
+export function entityReviewNames(members = []) {
+  const names = new Map(members.map(member => [member.entityId,
+    members.some(other => other !== member && other.label === member.label)
+      ? member.label + ' · ' + member.entityId.slice(-8) : member.label]));
+  return id => names.get(id) ?? 'Entity ' + id.slice(-8);
+}
 
 export function createEntitySourceSearch({ document, signal, select, entities, truncated, request, current, label, kind, eligible }) {
   let selected;

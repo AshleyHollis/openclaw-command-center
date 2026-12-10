@@ -256,12 +256,12 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
   }
   const isProtectedClaim = ({ target }) => target.kind === 'claim' && ['correction', 'preference'].includes(target.role);
 
-  async function prepareEmailSender(selection, runtime) {
-    const { candidate, email, workId, workRevision } = selection;
-    const { entityId, entityRevision } = candidate;
-    const link = metadata.getEntityKnowledgeLink(entityId);
-    const record = link?.entityRevision === entityRevision && await verifyKnowledgeLink(link, runtime);
-    if (!record) throw unavailable();
+  async function prepareEmailSender(selection, runtime, candidate = selection.candidate) {
+    const { email, workId, workRevision } = selection;
+    const entityId = candidate?.entityId;
+    const link = candidate && metadata.getEntityKnowledgeLink(entityId);
+    const record = link && link.entityRevision === candidate.entityRevision && await verifyKnowledgeLink(link, runtime);
+    if (candidate && !record) throw unavailable();
     const original = await sources.email(email, entityId, runtime);
     try {
       if ((original.reviewedNoteRevision ?? original.witness.note.observedRevision) !== email.noteRevision) throw conflict();
@@ -270,30 +270,32 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
       const assertCurrent = () => {
         runtime.assertCurrent();
         original.assertCurrent();
-        if (!isDeepStrictEqual(metadata.getEntityKnowledgeLink(entityId), link)
-          || !entityReviewTopologyMatches(selection, candidate, metadata.getEntityTopology(entityId))
+        if (candidate && (!isDeepStrictEqual(metadata.getEntityKnowledgeLink(entityId), link)
+          || !entityReviewTopologyMatches(selection, candidate, metadata.getEntityTopology(entityId)))
           || metadata.getEmailSenderAssociation(email) || work?.revision !== workRevision
           || !isDeepStrictEqual(getWork(), work)) throw conflict();
       };
-      await runtime.assertKnowledgeCurrent();
+      if (candidate) await runtime.assertKnowledgeCurrent();
       assertCurrent();
-      const members = [memberSummary(link, record)];
+      const members = record ? [memberSummary(link, record)] : [];
       const target = slots.email({ ...email, revision: 1 });
-      const effects = [{ status: 'link-on-approval', target, entityId, witnessIds: [digest([original.witness, work])] }];
+      const effects = [{ status: selection.candidate ? 'link-on-approval' : 'choose-sender', target,
+        entityId: selection.candidate?.entityId ?? null, witnessIds: [digest([original.witness, work])] }];
       const draft = { schemaVersion: 1, action: 'review-plan', selection, effects, protectedDecisionIds: [] };
       const plan = { ...draft, planDigest: entityReviewPlanDigest(draft) };
       assertEntityReviewPlan(plan, plan.planDigest, selection);
-      return { plan, members, context: { members, effects: [effectSummary('email', email, target)], commitments: [work] },
+      return { plan, members, context: { members, effects: [effectSummary('email', email, target)], commitments: [work],
+        emailNote: original.note },
         assertCurrent, close: original.close };
     } catch (error) { original.close(); throw error; }
   }
 
   return {
     prepareAllocation,
-    async prepare(input, runtime) {
+    async prepare(input, runtime, answerCandidate) {
       const selection = normalizeEntityReviewSelection(input);
       runtime.assertCurrent();
-      if (selection.action === 'preview-email-sender') return prepareEmailSender(selection, runtime);
+      if (selection.action === 'preview-email-sender') return prepareEmailSender(selection, runtime, answerCandidate);
       const snapshot = inventory(selection);
       const links = snapshot.map(({ link }) => link);
       const observedProtections = observationProtections(links);

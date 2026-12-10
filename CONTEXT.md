@@ -77,6 +77,10 @@ A verified association between an Entity and an exact, scoped record in another 
 
 The resolved Entity for one role on an original source observation. The sender, a referenced subject, and a document issuer can resolve independently.
 
+**Email sender review**
+
+A non-urgent Attention review requested by an operator who marks the sender of an exact accepted email as necessary for a current accepted commitment. The operator can confirm an eligible Entity or leave the sender unresolved. The commitment retains its identity and state. Routine email intake creates no sender review.
+
 **Entity merge**
 
 A reviewed resolution from an established absorbed Entity to an established surviving Entity. Both original identities and their evidence remain part of the lineage.

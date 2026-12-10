@@ -18,7 +18,7 @@ export function normalizeEntityReviewSelection(input) {
   if (input?.action === 'preview-email-sender') {
     const { schemaVersion, candidate, workId, workRevision, email } = input;
     if (!closed(input, ['schemaVersion', 'action', 'candidate', 'workId', 'workRevision', 'email'])
-      || schemaVersion !== 1 || !validMember(candidate) || !text(workId) || !revision(workRevision)
+      || schemaVersion !== 1 || !(candidate === null || validMember(candidate)) || !text(workId) || !revision(workRevision)
       || !closed(email, ['sourceExternalId', 'sourceVersion', 'outcomeId', 'noteRevision'])
       || !text(email.sourceExternalId, 500) || ![email.sourceVersion, email.outcomeId, email.noteRevision].every(value => text(value))) throw invalid();
     return structuredClone(input);
@@ -53,10 +53,12 @@ export function normalizeEntityReviewIntent(input) {
     return { ...base, selection: normalizeEntityReviewSelection(input.selection), expectedRequestId, expectedRequestRevision };
   }
   if (action === 'answer-review') {
-    const { requestId, expectedRevision, decision } = input;
-    if (!closed(input, [...Object.keys(base), 'requestId', 'expectedRevision', 'decision'])
-      || !text(requestId) || !revision(expectedRevision) || !['approve', 'reject'].includes(decision)) throw invalid();
-    return { ...base, requestId, expectedRevision, decision };
+    const { requestId, expectedRevision, decision, candidate } = input;
+    const choosing = Object.hasOwn(input, 'candidate');
+    if (!closed(input, [...Object.keys(base), 'requestId', 'expectedRevision', 'decision', ...(choosing ? ['candidate'] : [])])
+      || !text(requestId) || !revision(expectedRevision) || !['approve', 'reject'].includes(decision)
+      || choosing && (decision !== 'approve' || !validMember(candidate))) throw invalid();
+    return { ...base, requestId, expectedRevision, decision, ...(choosing ? { candidate: structuredClone(candidate) } : {}) };
   }
   throw invalid();
 }
@@ -82,6 +84,12 @@ export function entityReviewSubject({ action, survivor, absorbed, mergeId, workI
   return digest({ action, members: [survivor.entityId, absorbed.entityId].sort(), mergeId: mergeId ?? null });
 }
 
+export function entityReviewAnswerCandidate(selection, intent) {
+  const choosing = selection.action === 'preview-email-sender' && selection.candidate === null && intent.decision === 'approve';
+  if (choosing !== Boolean(intent.candidate)) throw invalid();
+  return intent.candidate ?? selection.candidate;
+}
+
 export function entityReviewTopologyMatches(selection, member, topology) {
   if ((topology?.topologyRevision ?? 0) !== member.topologyRevision) return false;
   if (selection.action !== 'preview-separation') return !topology?.active;
@@ -103,7 +111,7 @@ export function assertEntityReviewPlan(plan, expectedDigest, expectedSelection) 
     const [effect] = plan.effects;
     const target = slots.email({ ...email, revision: 1 });
     if (plan.effects.length !== 1 || plan.protectedDecisionIds.length || !closed(effect, ['status', 'target', 'entityId', 'witnessIds'])
-      || effect.status !== 'link-on-approval' || effect.entityId !== candidate.entityId
+      || effect.status !== (candidate ? 'link-on-approval' : 'choose-sender') || effect.entityId !== (candidate?.entityId ?? null)
       || !isEntitySeparationTarget(effect.target) || digest(effect.target) !== digest(target) || !ids(effect.witnessIds, 1) || !isDigest(effect.witnessIds[0])) throw invalid();
     return;
   }

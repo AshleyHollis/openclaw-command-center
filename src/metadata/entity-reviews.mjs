@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../attention/contracts.mjs';
-import { assertEntityReviewPlan, entityReviewSubject, entityReviewTopologyMatches, normalizeEntityAllocationIntent, normalizeEntityReviewIntent } from '../sources/entity-review-contract.mjs';
+import { assertEntityReviewPlan, entityReviewAnswerCandidate, entityReviewSubject, entityReviewTopologyMatches, normalizeEntityAllocationIntent, normalizeEntityReviewIntent } from '../sources/entity-review-contract.mjs';
 import { entityReviewSlotKey } from '../sources/entity-review-slots.mjs';
 import { appendEntityAllocationEffect } from './entity-allocation-effect.mjs';
 
@@ -56,9 +56,9 @@ export function installEntityReviewMetadata(service, { inspect, mutate, ErrorTyp
       plan_digest, plan_json, state, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(value.requestId, value.revision, value.subjectKey, value.operatorId, value.plan.planDigest, JSON.stringify(value.plan), value.state, value.recordedAt);
   }
-  function ensureEntities(db, { survivor, absorbed, candidate }) {
-    if (candidate) {
-      if (db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(candidate.entityId)?.revision !== candidate.entityRevision) {
+  function ensureEntities(db, { action, survivor, absorbed, candidate }) {
+    if (action === 'preview-email-sender') {
+      if (candidate && db.prepare('SELECT revision FROM entities WHERE entity_id = ?').get(candidate.entityId)?.revision !== candidate.entityRevision) {
         fail('conflict', 'The selected sender changed after review.');
       }
       return;
@@ -71,7 +71,8 @@ export function installEntityReviewMetadata(service, { inspect, mutate, ErrorTyp
     }
   }
   function ensureTopology(db, selection) {
-    for (const member of selection.candidate ? [selection.candidate] : [selection.survivor, selection.absorbed]) {
+    const members = selection.action === 'preview-email-sender' ? [selection.candidate].filter(Boolean) : [selection.survivor, selection.absorbed];
+    for (const member of members) {
       const current = topology(db, member.entityId);
       if (!entityReviewTopologyMatches(selection, member, current)) {
         fail('conflict', 'The Entity topology changed after review.');
@@ -174,7 +175,7 @@ export function installEntityReviewMetadata(service, { inspect, mutate, ErrorTyp
       const latest = reviewFromRow(db.prepare(`SELECT * FROM entity_review_request_revisions WHERE subject_key = ? ORDER BY rowid DESC LIMIT 1`)
         .get(subjectKey));
       const pending = latest?.state === 'pending' ? latest : null;
-      const answered = intent.selection.candidate && latest && latest.state !== 'pending'
+      const answered = intent.selection.action === 'preview-email-sender' && latest && latest.state !== 'pending'
         || db.prepare(`SELECT 1 FROM entity_review_request_revisions
           WHERE subject_key = ? AND plan_digest = ? AND state = 'rejected' LIMIT 1`).get(subjectKey, intent.planDigest);
       if ((pending?.requestId ?? null) !== intent.expectedRequestId || (pending?.revision ?? null) !== intent.expectedRequestRevision
@@ -202,16 +203,19 @@ export function installEntityReviewMetadata(service, { inspect, mutate, ErrorTyp
       const record = get(db, intent.requestId);
       if (!record || record.operatorId !== principalId || record.revision !== intent.expectedRevision || record.state !== 'pending'
         || record.plan.planDigest !== intent.planDigest) fail('conflict', 'The selected Entity review has changed or is unavailable.');
-      ensureEntities(db, record.plan.selection);
       const selection = record.plan.selection;
-      ensureTopology(db, selection);
+      const senderReview = selection.action === 'preview-email-sender';
+      const candidate = entityReviewAnswerCandidate(selection, intent);
+      const chosen = senderReview ? { ...selection, candidate } : selection;
+      ensureEntities(db, chosen);
+      ensureTopology(db, chosen);
       if (typeof runtime.assertReviewPending !== 'function' || runtime.assertReviewPending()?.then) {
         fail('unauthenticated', 'Current Attention review authority is required.');
       }
       const at = nextTime(record);
       const approved = intent.decision === 'approve';
       const separating = selection.action === 'preview-separation';
-      const merge = approved && !selection.candidate ? separating
+      const merge = approved && !senderReview ? separating
         ? { mergeId: selection.mergeId, mergeRevision: selection.mergeRevision + 1 }
         : { mergeId: randomUUID(), mergeRevision: 1 } : null;
       const allocations = approved && separating ? record.plan.effects.flatMap(effect => effect.status === 'unresolved'
@@ -220,11 +224,12 @@ export function installEntityReviewMetadata(service, { inspect, mutate, ErrorTyp
       const result = saveReceipt(db, request, {
         schemaVersion: 1, action: 'review-receipt', logicalOperationId: intent.logicalOperationId, requestId: record.requestId,
         requestRevision: intent.expectedRevision, planDigest: intent.planDigest, decision: intent.decision,
-        allocationIds: allocations.map(item => item.allocationId), ...merge
+        allocationIds: allocations.map(item => item.allocationId), ...merge,
+        ...(intent.candidate ? { candidate } : {})
       }, at);
       guard(runtime);
       // Commit state changes only after the final guard checks the reviewed state.
-      if (approved && selection.candidate) commitEmailSender(db, { ...selection.email, ...selection.candidate, expectedRevision: null });
+      if (approved && senderReview) commitEmailSender(db, { ...selection.email, ...candidate, expectedRevision: null });
       if (merge) {
         const { survivor, absorbed } = selection;
         db.prepare(`INSERT INTO entity_merge_revisions (merge_id, revision, survivor_entity_id, absorbed_entity_id,

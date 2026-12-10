@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { digest } from '../attention/contracts.mjs';
 import { ENTITY_REVIEW_CAPABILITY, ENTITY_REVIEW_REASON } from '../attention/source-policy.mjs';
-import { assertEntityReviewPlan, normalizeEntityAllocationIntent, normalizeEntityReviewIntent, normalizeEntityReviewPublication } from './entity-review-contract.mjs';
+import { assertEntityReviewPlan, entityReviewAnswerCandidate, normalizeEntityAllocationIntent, normalizeEntityReviewIntent, normalizeEntityReviewPublication } from './entity-review-contract.mjs';
 import { sourceError } from './errors.mjs';
 
 const proofByAttention = new WeakMap();
@@ -56,9 +56,9 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
       throw sourceError('conflict', 'The Entity review changed during publication.');
     }
   }
-  async function verify(selection, planDigest, runtime) {
+  async function verify(selection, planDigest, runtime, candidate) {
     assertOperator(runtime);
-    const owner = await prepareReview(structuredClone(selection), runtime);
+    const owner = await prepareReview(structuredClone(selection), runtime, candidate);
     if (typeof owner?.assertCurrent !== 'function') throw unavailable();
     const assertCurrent = () => {
       assertOperator(runtime);
@@ -255,7 +255,8 @@ export function createEntityReviewRequests({ metadata, attention, prepareReview,
       if (record.state !== 'pending' || record.revision !== intent.expectedRevision || record.plan.planDigest !== intent.planDigest) {
         throw sourceError('conflict', 'The selected Entity review has changed.');
       }
-      const verified = await verify(record.plan.selection, intent.planDigest, runtime);
+      const candidate = entityReviewAnswerCandidate(record.plan.selection, intent);
+      const verified = await verify(record.plan.selection, intent.planDigest, runtime, candidate);
       const assertReviewPending = () => {
         currentRecord(record, runtime, verified.assertCurrent);
         const rows = attention.ownerEpisodes(ENTITY_REVIEW_CAPABILITY, verified.assertCurrent);

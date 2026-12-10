@@ -1,3 +1,5 @@
+import { createEntitySourceSearch, entityReviewNames } from './entity-source-search.mjs';
+
 const inbox = 'command-center.v1.entity-identity.review.inbox';
 const confirm = 'command-center.v1.entity-identity.confirm';
 const titles = Object.freeze({ 'preview-merge': 'Merge review', 'preview-separation': 'Separation review', 'preview-email-sender': 'Email sender review', allocation: 'Placement review' });
@@ -5,12 +7,7 @@ const roles = Object.freeze({ sender: 'sender', recipient: 'recipient', 'documen
   'referenced-subject': 'subject', person: 'person', company: 'company', assertion: 'claim', correction: 'correction', preference: 'preference' });
 const unwrap = response => response?.result ?? response;
 
-export function entityReviewNames(members = []) {
-  const names = new Map(members.map(member => [member.entityId,
-    members.some(other => other !== member && other.label === member.label)
-      ? member.label + ' · ' + member.entityId.slice(-8) : member.label]));
-  return id => names.get(id) ?? 'Entity ' + id.slice(-8);
-}
+export { entityReviewNames };
 
 export function entityReviewEvidence(document, effects, details, name) {
   if (!effects.length) {
@@ -23,7 +20,8 @@ export function entityReviewEvidence(document, effects, details, name) {
     const detail = details?.find(candidate => candidate.target.kind === effect.target.kind
       && candidate.target.id === effect.target.id && candidate.target.role === effect.target.role);
     const role = roles[effect.target.role] ?? effect.target.role;
-    const attribution = effect.status === 'unresolved' ? 'Placement unresolved'
+    const attribution = effect.status === 'choose-sender' ? 'Sender unconfirmed'
+      : effect.status === 'unresolved' ? 'Placement unresolved'
       : effect.status === 'link-on-approval' ? 'Confirm ' + name(effect.entityId) : 'Goes to ' + name(effect.entityId);
     const item = document.createElement('li');
     item.textContent = [detail?.type ?? effect.target.kind, detail?.name, detail?.date, role, attribution].filter(Boolean).join(' · ');
@@ -173,6 +171,10 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
       }
       body.append(element('h4', 'Current commitments from this email'), related);
     }
+    const selectingSender = item.kind === 'preview-email-sender' && card.plan.selection.candidate === null;
+    const original = selectingSender ? element('div') : null;
+    if (original) body.append(original);
+    const originalEmail = selectingSender && context.emailNote ? loadEmailEvidence(context.emailNote, card.plan.selection.email, original, view) : null;
     if (!writable()) return;
     const controls = element('fieldset');
     controls.className = 'cc-module';
@@ -183,7 +185,11 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
       operations.set(key(item.requestId), { entityReview: item, intent: { schemaVersion: 1, ...intent, logicalOperationId: crypto.randomUUID() } });
       void send(item, view, false);
     };
-    if (item.kind !== 'allocation') {
+    if (selectingSender) {
+      const base = { action: 'answer-review', requestId: card.requestId, expectedRevision: card.requestRevision, planDigest: card.plan.planDigest };
+      controls.append(button('Leave sender unresolved', () => choose({ ...base, decision: 'reject' })));
+      void renderSenderChoice(controls, candidate => choose({ ...base, decision: 'approve', candidate }), originalEmail, view);
+    } else if (item.kind !== 'allocation') {
       const approveLabel = item.kind === 'preview-email-sender' ? 'Confirm sender'
         : item.kind === 'preview-merge' ? 'Approve merge' : 'Approve separation';
       for (const [decision, label] of [['approve', approveLabel], ['reject', 'Reject review']]) {
@@ -221,6 +227,62 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
     body.append(controls);
   }
 
+  async function loadEmailEvidence(note, evidence, region, view) {
+    try {
+      const review = await request('command-center.v1.entity-history.email.review', { ...note, includeOriginal: true });
+      if (!active(view)) return;
+      if (!Object.keys(evidence).every(key => review.evidence?.[key] === evidence[key])) throw new Error();
+      if (review.original?.status === 'available') {
+        const details = element('details');
+        const original = review.original;
+        details.append(element('summary', original.subject || 'Original Outlook email'));
+        if (original.sender) details.append(element('p', 'From ' + [original.sender.label, original.sender.address].filter(Boolean).join(' · ')));
+        details.append(element('pre', original.text));
+        region.replaceChildren(details);
+      } else {
+        region.textContent = 'The original Outlook email is unavailable.';
+      }
+      return review.senderSuggestion;
+    } catch {
+      if (active(view)) region.textContent = 'The original Outlook email is unavailable.';
+    }
+  }
+
+  async function renderSenderChoice(controls, approve, originalEmail, view) {
+    try {
+      const { entities, entityListTruncated } = await request('command-center.v1.entity-history.list', {});
+      if (!active(view) || controls.disabled) return;
+      const eligible = item => item.entityId && Number.isSafeInteger(item.entityRevision)
+        && Number.isSafeInteger(item.reviewTopology?.revision) && !item.reviewTopology.merged;
+      const choices = entities.filter(eligible);
+      const name = entityReviewNames(choices);
+      const select = element('select');
+      const option = (label, value) => Object.assign(element('option', label), { value });
+      select.append(option('Choose a confirmed Entity', ''));
+      for (const item of choices) select.append(option(name(item.entityId), item.entityId));
+      const label = element('label', 'Email sender ');
+      label.append(select);
+      const search = createEntitySourceSearch({ document, signal, select, entities: choices, truncated: entityListTruncated,
+        request, current: () => active(view) && !controls.disabled, label: 'Find confirmed email sender', eligible });
+      const confirm = button('Confirm sender', () => {
+        const chosen = search.find();
+        if (chosen) approve({ entityId: chosen.entityId, entityRevision: chosen.entityRevision, topologyRevision: chosen.reviewTopology.revision });
+      });
+      confirm.disabled = true;
+      let edited = false;
+      select.addEventListener('change', () => { edited = true; confirm.disabled = !search.find(); }, { signal });
+      controls.prepend(label, ...(search.panel ? [search.panel] : []), confirm);
+      const suggestion = await originalEmail;
+      if (!active(view) || controls.disabled || edited || !choices.some(item =>
+        item.entityId === suggestion?.entityId && item.entityRevision === suggestion.entityRevision)) return;
+      select.value = suggestion.entityId;
+      confirm.disabled = false;
+      label.before(element('p', 'Suggested from a confirmed email address. Review before linking.'));
+    } catch {
+      if (active(view) && !controls.disabled) controls.prepend(element('p', 'Confirmed Entities are unavailable. Reopen the review to try again.'));
+    }
+  }
+
   async function send(item, view, reconcileOnly) {
     const operation = operations.get(key(item.requestId));
     if (!active(view) || !operation || operation.busy || (!reconcileOnly && !writable())) return;
@@ -240,7 +302,8 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
       const output = reconcileOnly ? received?.receipt : received;
       if (!active(view)) return;
       if (output?.logicalOperationId !== intent.logicalOperationId || output.decision !== intent.decision
-        || (output.allocationId ?? output.requestId) !== item.requestId) {
+        || (output.allocationId ?? output.requestId) !== item.requestId
+        || intent.candidate && Object.keys(intent.candidate).some(key => output.candidate?.[key] !== intent.candidate[key])) {
         throw new Error('Unconfirmed answer');
       }
       operations.delete(key(item.requestId));

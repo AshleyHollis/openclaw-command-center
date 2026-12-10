@@ -65,6 +65,7 @@ async function fixture(run) {
             entities: structuredClone(params.query ? (params.searchCursor ? window.entitySearch : window.firstEntitySearch) : window.entityCatalogue),
             ...(params.query && !params.searchCursor ? { nextSearch: { offset: 12, snapshot: 'a'.repeat(64) } } : {}) } };
           if (method.endsWith('entity-history.read')) return { result: { rows: [], ...(window.resolution ? { resolution: window.resolution } : {}) } };
+          if (method.endsWith('entity-history.email.review') && window.emailReview) return { result: structuredClone(window.emailReview) };
           if (method.endsWith('entity-identity.review.preview')) {
             const digest = 'sha256:' + 'a'.repeat(64);
             const members = (window.entityReviewMembers ?? window.entityCatalogue)
@@ -94,6 +95,7 @@ async function fixture(run) {
               return { result: receipt };
             }
             window.entityAnswer = { logicalOperationId: params.logicalOperationId, decision: params.decision,
+              ...(params.candidate ? { candidate: params.candidate } : {}),
               ...(params.allocationId ? { allocationId: params.allocationId } : { requestId: params.requestId }) };
             window.pendingEntityReviews = window.pendingEntityReviews.filter(row => row.requestId !== params.requestId);
             if (window.loseEntityResponse) throw new Error('Fictional lost response.');
@@ -436,6 +438,40 @@ test('Entity History previews separation of the exact active merge and updates i
   assert.deepEqual(send.selection, { schemaVersion: 1, action: 'preview-separation', mergeId: 'fictional-active-merge', mergeRevision: 1,
     survivor: { entityId: 'surviving-fictional', entityRevision: 2, topologyRevision: 1 },
     absorbed: { entityId: 'absorbed-fictional', entityRevision: 3, topologyRevision: 3 } });
+}));
+
+test('Attention reviews an exact original email and confirms a sender chosen after admission', () => fixture(async page => {
+  await page.evaluate(() => {
+    const entity = { entityId: 'fictional-sender', label: 'Fictional Cedar', kind: 'person', entityRevision: 4,
+      reviewTopology: { revision: 0, merged: false } };
+    const email = { sourceExternalId: 'fictional-email', sourceVersion: 'fictional-v1', outcomeId: 'fictional-note-outcome', noteRevision: 'fictional-note-v1' };
+    const emailNote = { topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'fictional.md', observedRevision: email.noteRevision };
+    const target = { id: 'fictional-sender-slot', role: 'sender', kind: 'source-role', revision: 1 };
+    window.cards = [];
+    window.entityCatalogue = [entity];
+    window.emailReview = { evidence: email, original: { status: 'available', subject: 'Fictional exact original', text: 'Fictional message body',
+      sender: { address: 'sender@example.test' } }, senderSuggestion: { entityId: entity.entityId, entityRevision: entity.entityRevision } };
+    window.pendingEntityReviews = [{ requestId: 'sender-one', kind: 'preview-email-sender' }];
+    window.entityReviewCards = { 'sender-one': { action: 'review-request', requestId: 'sender-one', requestRevision: 2,
+      context: { emailNote, effects: [{ target, type: 'Email' }], commitments: [{ title: 'Confirm fictional appointment' }] },
+      plan: { selection: { action: 'preview-email-sender', candidate: null, email },
+        planDigest: 'sha256:' + 'a'.repeat(64), effects: [{ status: 'choose-sender', target, entityId: null }] } } };
+    window.mountInbox();
+  });
+  const panel = page.locator('[data-entity-review-cards]');
+  await panel.getByText('Entity reviews', { exact: true }).click();
+  await panel.getByRole('button', { name: 'Email sender review 1' }).press('Enter');
+  await panel.getByText('Confirm fictional appointment', { exact: true }).waitFor();
+  await panel.getByText('Fictional exact original', { exact: true }).click();
+  await panel.getByText('Fictional message body', { exact: true }).waitFor();
+  await panel.getByText('Suggested from a confirmed email address. Review before linking.', { exact: true }).waitFor();
+  assert.equal(await panel.getByRole('combobox', { name: 'Email sender' }).inputValue(), 'fictional-sender');
+  assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);
+  await panel.getByRole('button', { name: 'Confirm sender' }).press('Enter');
+  await panel.getByText('Review answer saved.', { exact: true }).waitFor();
+  const write = await page.evaluate(() => window.requests.find(row => row.method.endsWith('entity-identity.confirm')).params);
+  assert.deepEqual(write.candidate, { entityId: 'fictional-sender', entityRevision: 4, topologyRevision: 0 });
+  assert.equal(write.expectedRevision, 2);
 }));
 
 test('Entity review cards recover a lost answer and rebuild an exact pending Attention publication', () => fixture(async page => {
