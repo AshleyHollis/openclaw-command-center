@@ -17,18 +17,44 @@ export default {
   name: 'Fictional Voice Reservation Prototype',
   register(api) {
     for (const action of ['reserve', 'dispatch', 'status']) {
-      api.registerGatewayMethod(plugin + '.' + action, async ({ params, respond, hasCurrentClientAuthority, signal }) => {
-        const { operationId, parent, intent, interruption } = params;
-        const input = { parent, intent };
+      api.registerGatewayMethod(plugin + '.' + action, async ({ params, respond, client, context, hasCurrentClientAuthority, signal }) => {
+        const { operationId, parent, parentSessionId, parentLifecycleRevision, intent, interruption } = params;
+        const currentOperator = () => client?.authenticatedUserProfile?.profileId ??
+          client?.authenticatedOperatorId ?? client?.authenticatedUserId;
+        const operatorId = currentOperator();
+        const connectionId = client?.connId;
+        const connectionIsCurrent = () => Boolean(connectionId && context.getClientConnIds(current => current === client).has(connectionId));
+        const input = { parent, parentSessionId, parentLifecycleRevision, operatorId, intent };
         if (action === 'reserve') input.callId = randomUUID();
         const assertCurrent = () => {
           const current = JSON.parse(readFileSync(approvalsPath, 'utf8'));
-          if (hasCurrentClientAuthority?.() !== true || signal?.aborted || current.parent !== parent || current.revoked) {
+          if (hasCurrentClientAuthority?.() !== true || signal?.aborted || !connectionIsCurrent() ||
+              typeof operatorId !== 'string' || currentOperator() !== operatorId ||
+              current.parent !== parent || current.parentSessionId !== parentSessionId ||
+              current.parentLifecycleRevision !== parentLifecycleRevision || current.revoked) {
             throw new Error('Fictional requester authority is no longer current');
           }
         };
-        try {
+        const assertNativeParent = async () => {
           assertCurrent();
+          const exact = await api.runtime.agent.session.getSessionEntryAsync({
+            agentId: 'main', sessionKey: parent, readConsistency: 'latest'
+          });
+          assertCurrent();
+          if (!exact || exact.sessionId !== parentSessionId ||
+              (exact.lifecycleRevision ?? null) !== parentLifecycleRevision || typeof exact.archivedAt === 'number') {
+            throw new Error('The native requester Conversation changed');
+          }
+        };
+        try {
+          // Fixture-only readiness probe. It does not read reservation state.
+          if (action === 'status' && operationId === 'readiness') {
+            if (parent && parentSessionId) await assertNativeParent();
+            respond(true, { status: 'ready' });
+            return;
+          }
+          assertCurrent();
+          await assertNativeParent();
           const useDefaultOverflow = process.env.FICTIONAL_DEFAULT_OVERFLOW === '1';
           const store = api.runtime.state.openKeyedStoreV2({ namespace: 'fictional-reservations', maxEntries: 20,
             ...(useDefaultOverflow ? {} : { overflowPolicy: 'reject-new' }) });
@@ -56,12 +82,22 @@ export default {
           if (interruption === 'revoke-before-provider') {
             while (!(await readFile(approvalsPath, 'utf8')).includes('"revoked":true')) await wait(15);
           }
-          assertCurrent();
+          if (interruption === 'disconnect-before-provider') {
+            while (connectionIsCurrent()) await wait(15);
+          }
+          if (interruption === 'rebind-before-provider') {
+            while (!(await readFile(approvalsPath, 'utf8')).includes('"resume":true')) await wait(15);
+          }
+          await assertNativeParent();
           const providerReceipt = randomUUID();
           await appendFile(dispatchLog, JSON.stringify({ operationId, callId: result.callId, providerReceipt }) + '\n', { flush: true });
           if (interruption === 'after-provider') await new Promise(() => {});
           respond(true, await apply('complete', { ...input, providerReceipt }));
         } catch (error) {
+          if (interruption === 'disconnect-before-provider' &&
+              error.message === 'Fictional requester authority is no longer current') {
+            await appendFile(path.join(fixtureDir, 'fictional-disconnected'), operationId + '\n');
+          }
           respond(false, undefined, { code: 'UNAVAILABLE', message: String(error.message) });
         }
       }, { scope: action === 'status' ? 'operator.read' : 'operator.write' });

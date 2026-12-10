@@ -21,7 +21,9 @@ const { assertRecordedChildTraffic, stopPinnedHost } = await load('src/host-harn
 const { requestAuthenticatedGateway } = await load('test/support/real-host-runtime.mjs');
 const guard = pathToFileURL(path.join(controller, 'src/isolated-child-guard.mjs'));
 const pluginId = 'fictional-voice-reservation-prototype';
-const parent = 'fictional-requester';
+let parent;
+let parentSessionId;
+let parentLifecycleRevision;
 const intent = 'fictional-approved-appointment-enquiry';
 
 await withIsolatedWorld(async world => {
@@ -42,7 +44,9 @@ await withIsolatedWorld(async world => {
   configuration.discovery = { mdns: { mode: 'off' } };
   await writeFile(world.manifest.configPath, JSON.stringify(configuration));
   const approvalFile = path.join(path.dirname(world.manifest.configPath), 'fictional-approval.json');
-  const updateApproval = revoked => writeFile(approvalFile, JSON.stringify({ parent, revoked }));
+  const updateApproval = (revoked, resume = false) => writeFile(approvalFile, JSON.stringify({
+    parent, parentSessionId, parentLifecycleRevision, revoked, resume
+  }));
   await updateApproval(false);
   const mockProviderFile = path.join(path.dirname(approvalFile), 'fictional-provider.jsonl');
   const dispatches = async operationId => {
@@ -53,10 +57,12 @@ await withIsolatedWorld(async world => {
     return text.trim().split('\n').filter(Boolean).map(JSON.parse).filter(row => row.operationId === operationId);
   };
   await world.gatewayReservation.release();
-  const rpc = (action, operationId, overrides = {}, scopes = ['operator.admin']) => requestAuthenticatedGateway({
-    gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: pluginId + '.' + action,
-    params: { operationId, parent, intent, ...overrides }, scopes, responseTimeoutMs: 12000, signal: AbortSignal.timeout(16000)
+  const request = (method, params, scopes = ['operator.admin'], signal = AbortSignal.timeout(36000)) => requestAuthenticatedGateway({
+    gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method,
+    params, scopes, responseTimeoutMs: params?.interruption === 'rebind-before-provider' ? 32000 : 12000, signal
   });
+  const rpc = (action, operationId, overrides = {}, scopes, signal) => request(pluginId + '.' + action,
+    { operationId, parent, parentSessionId, parentLifecycleRevision, intent, ...overrides }, scopes, signal);
   const eventually = async (probe, label) => {
     const deadline = Date.now() + 9000;
     do {
@@ -80,7 +86,7 @@ await withIsolatedWorld(async world => {
     const deadline = Date.now() + 48000;
     let lastError;
     do {
-      try { if ((await rpc('status', 'readiness')).status === 'missing') return; }
+      try { if ((await rpc('status', 'readiness')).status === 'ready') return; }
       catch (error) { lastError = error; }
       await wait(250);
     } while (Date.now() < deadline && child.exitCode === null);
@@ -96,6 +102,15 @@ await withIsolatedWorld(async world => {
   };
   try {
     await start();
+    const created = await eventually(() => request('sessions.create',
+      { agentId: 'main', label: 'Fictional reservation requester' }).catch(error => {
+      if (!error.message.includes('unavailable during gateway startup')) throw error;
+    }), 'native requester Conversation');
+    parent = created.key;
+    parentSessionId = created.sessionId ?? created.entry?.sessionId;
+    parentLifecycleRevision = created.entry?.lifecycleRevision ?? created.lifecycleRevision ?? null;
+    assert.ok(parent && parentSessionId);
+    await updateApproval(false);
     const refusal = await rpc('reserve', 'scope-negative', {}, ['operator.read']).then(() => 'accepted',
       error => /failed: ([A-Z_]+)/u.exec(error.message)?.[1]);
     assert.equal(refusal, 'FORBIDDEN');
@@ -154,6 +169,46 @@ await withIsolatedWorld(async world => {
     assert.equal((await dispatches('missing-reservation')).length, 0);
     console.log(JSON.stringify({ scenario: 'wrong parent and absent reservation', wrongParent, absent: missing.status }));
 
+    await rpc('reserve', 'operator-disconnect');
+    const connection = new AbortController();
+    const disconnected = rpc('dispatch', 'operator-disconnect', { interruption: 'disconnect-before-provider' }, undefined,
+      connection.signal).catch(() => 'disconnected');
+    await eventually(async () => (await rpc('status', 'operator-disconnect')).status === 'dispatching', 'claim before connection loss');
+    connection.abort();
+    assert.equal(await disconnected, 'disconnected');
+    const disconnectEvidence = path.join(path.dirname(approvalFile), 'fictional-disconnected');
+    await eventually(async () => (await readFile(disconnectEvidence, 'utf8').catch(() => '')).includes('operator-disconnect'),
+      'server refused the disconnected principal');
+    assert.equal((await dispatches('operator-disconnect')).length, 0);
+    assert.equal((await rpc('dispatch', 'operator-disconnect')).status, 'uncertain');
+    await updateApproval(false);
+    console.log(JSON.stringify({ scenario: 'native operator connection loses authority after the claim', result: 'refused', mockDispatches: 0 }));
+
+    await rpc('reserve', 'native-rebind');
+    const rebinding = rpc('dispatch', 'native-rebind', { interruption: 'rebind-before-provider' })
+      .then(value => ({ value }), error => ({ error: error.message }));
+    await eventually(async () => (await rpc('status', 'native-rebind')).status === 'dispatching', 'durable claim before native reset');
+    const reset = await eventually(() => request('sessions.reset', { agentId: 'main', key: parent, reason: 'new', expectedSessionId: parentSessionId }).catch(error => {
+      if (!error.message.includes('has not completed startup inspection and preparation')) throw error;
+    }), 'writable native Conversation reset');
+    const replacementId = reset.entry?.sessionId;
+    const newLifecycleRevision = reset.entry?.lifecycleRevision;
+    assert.equal(reset.key, parent);
+    assert.equal(replacementId, parentSessionId);
+    assert.ok(newLifecycleRevision && newLifecycleRevision !== parentLifecycleRevision);
+    await updateApproval(false, true);
+    assert.match((await rebinding).error ?? '', /The native requester Conversation changed/u);
+    assert.equal((await dispatches('native-rebind')).length, 0);
+    parentLifecycleRevision = newLifecycleRevision;
+    await updateApproval(false);
+    const rebindingRetry = await rpc('dispatch', 'native-rebind');
+    assert.equal(rebindingRetry.status, 'wrong-parent');
+    assert.equal((await dispatches('native-rebind')).length, 0);
+    console.log(JSON.stringify({ scenario: 'real Conversation reset after the claim', sessionIdRetained: true,
+      lifecycleRevisionChanged: true, originalClaim: 'refused', resetRetry: rebindingRetry.status, mockDispatches: 0 }));
+
+    const capacityCase = await rpc('reserve', 'capacity-recorded');
+    assert.equal((await rpc('dispatch', 'capacity-recorded')).status, 'recorded');
     let refusedForCapacity = false;
     for (let index = 1; index <= 24; index++) {
       const named = 'fictional-capacity-reservation-' + index;
@@ -165,15 +220,15 @@ await withIsolatedWorld(async world => {
       assert.equal(result.status, 'reserved');
     }
     assert.equal(refusedForCapacity, !useDefaultOverflow);
-    const retained = await rpc('status', 'concurrent');
+    const retained = await rpc('status', 'capacity-recorded');
     if (useDefaultOverflow) {
       assert.equal(retained.status, 'missing');
-      assert.equal((await rpc('dispatch', 'concurrent')).status, 'missing');
+      assert.equal((await rpc('dispatch', 'capacity-recorded')).status, 'missing');
     } else {
-      assert.equal(retained.callId, concurrent.callId);
+      assert.equal(retained.callId, capacityCase.callId);
       assert.equal(retained.status, 'recorded');
     }
-    assert.equal((await dispatches('concurrent')).length, 1);
+    assert.equal((await dispatches('capacity-recorded')).length, 1);
     console.log(JSON.stringify({ scenario: 'bounded store capacity', policy: useDefaultOverflow ? 'default' : 'reject-new',
       refusedForCapacity, originalRecordedCall: retained.status, originalMockDispatches: 1 }));
   } finally {

@@ -6,7 +6,11 @@ export function nextReservation(current, action, input) {
     return { status: 'reserved', next: { state: 'reserved', ...input } };
   }
   if (!current) return { status: 'missing' };
-  if (current.parent !== input.parent) return { status: 'wrong-parent' };
+  if (current.operatorId !== input.operatorId) return { status: 'wrong-operator' };
+  if (current.parent !== input.parent || current.parentSessionId !== input.parentSessionId ||
+      current.parentLifecycleRevision !== input.parentLifecycleRevision) {
+    return { status: 'wrong-parent' };
+  }
   if (current.intent !== input.intent) return { status: 'conflict' };
   if (action === 'status' || action === 'reserve') return { status: current.state, callId: current.callId };
   if (action === 'dispatch' && current.state === 'reserved') {
