@@ -13,7 +13,7 @@ test('Life portal controls follow the host color scheme even when the device use
     await page.setContent(`<style>${attentionStyles}\n${finance}\n${cooking}</style>
       <main>
         <section class="cc-command-center-page"><div class="cc-toolbar"><button>Dashboard action</button></div></section>
-        <section class="cc-finance"><button>Finances action</button></section>
+        <section class="cc-finance-topic"><button>Finances action</button></section>
         <section class="cc-cooking"><button>Cooking action</button></section>
         <section class="cc-cooking cc-research"><button>Research action</button></section>
         <section class="cc-cooking cc-outbound"><button>Supplier action</button><button disabled>Unavailable action</button></section>
