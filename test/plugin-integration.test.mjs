@@ -1673,8 +1673,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await equipmentForm.getByText('Quote link removed.', { exact: true }).waitFor();
     await page.getByText('Warranty', { exact: true }).press('Enter');
     await page.getByText('The recorded evidence version is unavailable.', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Open planned payment in Finances', exact: true }).click();
+    await page.getByRole('button', { name: 'Open planned payment in Finances', exact: true }).press('Enter');
     await page.getByRole('heading', { name: 'Finances · Fictional Home', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('purchaseReceipt'), exactPaymentUrl.searchParams.get('purchaseReceipt'));
+    await selectedPayment.waitFor();
+    assert.equal(await selectedPayment.evaluate(row => row === document.activeElement), true);
     assert.equal((await host.authenticatedGatewayRequest('command-center.v1.supplier-outbound.purchases',
       { schemaVersion: 1, topicId, view: 'source' }, { profileId: 'fictional-other-operator' })).result.purchases.length, 0);
     await service.stop();

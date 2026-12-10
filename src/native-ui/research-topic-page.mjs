@@ -115,7 +115,8 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
           if (quote) {
             summary.append(`Quote confirmed ${quote.confirmedAt.slice(0, 10)} · ${money(quote.cents)} planned for ${quote.paymentOn} · `,
               button('Open planned payment in Finances', () => {
-                if (active()) host.navigation.openPage({ id: 'finances', params: { topicId: quote.financeTopicId } });
+                if (active()) host.navigation.openPage({ id: 'finances',
+                  params: { topicId: quote.financeTopicId, purchaseReceipt: quote.receiptId } });
               }));
           } else if (currentQuote()?.purchaseId) summary.textContent = 'The linked quote confirmation is unavailable.';
         };
