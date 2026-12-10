@@ -1165,6 +1165,21 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await summary.getByText(/1 coming up/).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Review available version/ }).count(), 0);
     const savedDigest = statements.get('fictional-savings-record').sha256;
+    const watchQuery = { schemaVersion: 1, topicId };
+    const beforeWrongStore = (await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch', watchQuery)).result;
+    const mismatched = savingsSource(300, {
+      filename: `Fictional mismatched store.${savedDigest}.savings-refresh.json`,
+      selectedStore: 'Fictional different branch', refresh: { replacesSha256: savedDigest, observedOn: reviewDay }
+    });
+    appendedSavingsSources.push(mismatched);
+    const previousSource = beforeWrongStore.retailerCollection.source;
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', {
+      ...watchQuery, logicalOperationId: randomUUID(), expectedRevision: beforeWrongStore.revision,
+      expectedTopicRevision: replacementAttempts[0].expectedTopicRevision,
+      input: { action: 'replace', previousSource, source: { ...previousSource, sha256: mismatched.sha256 } }
+    }), { code: 'not-applied', message: /Remove collection settings/ });
+    assert.deepEqual((await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch', watchQuery)).result, beforeWrongStore);
+    appendedSavingsSources.pop();
     const appendRefresh = (name, cents, predecessor, observedOn) => appendedSavingsSources.push(savingsSource(cents, {
       filename: `${name}.${savedDigest}.savings-refresh.json`, selectedStore: watchedStore, refresh: { replacesSha256: predecessor, observedOn }
     }));

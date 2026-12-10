@@ -110,9 +110,22 @@ test('retailer collection preferences follow only the exact watched source and s
     assert.equal(store.getOperation(saveSettings.logicalOperationId), null);
     const receipt = await store.saveSavingsWatch(saveSettings, assertCurrent, verify);
     const nextVersion = { ...source, sha256: 'b'.repeat(64) };
-    save(2, { action: 'replace', source: nextVersion, previousSource: source });
+    const replacement = command(2, { action: 'replace', source: nextVersion, previousSource: source });
+    assert.throws(() => store.saveSavingsWatch(replacement, assertCurrent), { code: 'capability-unavailable' });
+    assert.deepEqual(read().retailerCollection, { ...collection, source });
+    assert.equal(store.getOperation(replacement.logicalOperationId), null);
+    let replacementAuthorized = true;
+    await assert.rejects(store.saveSavingsWatch(replacement, () => {
+      if (!replacementAuthorized) throw new Error('Fixture replacement authority revoked');
+    }, async () => { replacementAuthorized = false; }), /authority revoked/);
+    assert.deepEqual(read().sources, [source]);
+    assert.equal(store.getOperation(replacement.logicalOperationId), null);
+    const replaceReceipt = await store.saveSavingsWatch(replacement, assertCurrent, async check => {
+      assert.deepEqual(check, { action: 'replace', source: nextVersion, collection: { ...collection, source } });
+    });
     store.close();
     store = open();
+    assert.deepEqual(store.saveSavingsWatch(replacement, assertCurrent), replaceReceipt);
     assert.deepEqual(store.saveSavingsWatch(saveSettings, assertCurrent), receipt);
     assert.throws(() => store.saveSavingsWatch({ ...saveSettings, input: { ...collect, collection: { ...collection, localTime: '09:00' } } }, assertCurrent), { code: 'conflict' });
     assert.deepEqual(read().retailerCollection, { ...collection, source: nextVersion });

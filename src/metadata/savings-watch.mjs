@@ -158,10 +158,16 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       assertCurrent();
       return { revision, updatedAt: now };
     });
-    if (input.action !== 'collect-daily') return commit();
-    const { replay } = inspect(currentCommand);
+    if (input.action !== 'collect-daily' && input.action !== 'replace') return commit();
+    const { replay, settings } = inspect(currentCommand);
     if (replay) return replay;
+    let collectionCheck = input;
+    if (input.action === 'replace') {
+      const saved = settings.retailerCollection;
+      if (!saved || !sameSource(saved.source, input.previousSource)) return commit();
+      collectionCheck = { action: 'replace', source: input.source, collection: saved };
+    }
     if (typeof verifyCollection !== 'function') fail('capability-unavailable', 'The authenticated Knowledge reader is unavailable.');
-    return verifyCollection(input).then(commit);
+    return verifyCollection(collectionCheck).then(commit);
   };
 }

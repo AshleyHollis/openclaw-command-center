@@ -410,7 +410,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           }
           runtime = { financePlanAuthority: authority };
           const readsKnowledge = method === 'command-center.v1.finance-plan.subscription-observe' ||
-            (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily');
+            (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
           if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
             const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
