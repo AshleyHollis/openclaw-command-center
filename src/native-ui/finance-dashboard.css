@@ -193,6 +193,12 @@
   .cc-finance-subscription-impact thead th:nth-child(3) { inline-size: 19%; }
 }
 
+.cc-paypal-evidence { margin-block: .75rem; overflow-wrap: anywhere; }
+.cc-paypal-evidence label { display: inline-grid; gap: .25rem; max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }
+.cc-paypal-evidence :is(input, select) { max-inline-size: 100%; min-inline-size: 0; min-block-size: 2.75rem; }
+.cc-paypal-evidence :is(p, ul) { margin-block: .4rem; }
+.cc-paypal-evidence li { margin-block: .6rem; }
+
 .cc-savings-comparison { margin-block-start: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
 .cc-savings-comparison label { display: inline-grid; gap: .25rem; grid-template-columns: minmax(0, 1fr); max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }
 .cc-savings-comparison button, .cc-savings-comparison summary { min-block-size: 2.75rem; }

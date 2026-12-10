@@ -1,4 +1,4 @@
-function parseRows(text) {
+export function parseCsvRows(text) {
   const rows = [];
   let row = [];
   let field = '';
@@ -37,7 +37,7 @@ function parseRows(text) {
   return rows;
 }
 
-function amountInCents(value) {
+export function amountInCents(value) {
   const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/u.exec(value);
   if (!match) throw new TypeError('Expected an amount with at most two decimal places');
   const cents = Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0'));
@@ -80,7 +80,7 @@ const requiredFields = ['transaction_id', 'date', 'account', 'amount', 'descript
 
 /** Parse an ANZ export or normalized ledger with references to the original rows. */
 export function parseFinanceCsv(text, sourceReference) {
-  const [header, ...rows] = parseRows(text);
+  const [header, ...rows] = parseCsvRows(text);
   if (header && anzDate.test(header[0].trim())) return anzRecords([header, ...rows], sourceReference);
   const names = header?.map(value => value.trim().toLowerCase());
   if (!names || new Set(names).size !== names.length || requiredFields.some(name => !names.includes(name))) {

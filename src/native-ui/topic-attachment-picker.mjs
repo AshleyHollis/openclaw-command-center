@@ -2,7 +2,8 @@ import { createTopicKnowledgeReader, parseKnowledgeSelection, readVerifiedKnowle
 
 /** Select one versioned attachment in the current Knowledge store. */
 export function mountTopicAttachmentPicker(doc, {
-  host, signal, kind, recordLabel = 'Knowledge record ID or link', maxBytes, clearOnSelectionChange = false, initialSelection, onLoad, onClear
+  host, signal, kind, recordLabel = 'Knowledge record ID or link', extension = '.json', loadLabel,
+  maxBytes, clearOnSelectionChange = false, initialSelection, onLoad, onClear
 }) {
   const reader = createTopicKnowledgeReader(host, signal);
   const pageUrl = doc.defaultView.location.href;
@@ -89,13 +90,13 @@ export function mountTopicAttachmentPicker(doc, {
       if (scope && !sameKnowledgeScope(scope, actual)) onClear();
       scope = actual;
       requireSelectionScope(selection, actual);
-      const candidates = await reader.attachments(selection.id, '.json');
+      const candidates = await reader.attachments(selection.id, extension);
       if (!current()) return;
       showFiles(candidates);
-      status.textContent = files.length ? `Select a verified ${kind} attachment.` : 'This record has no verified JSON attachment.';
+      status.textContent = files.length ? `Select a verified ${kind} attachment.` : 'This record has no verified ' + extension.slice(1).toUpperCase() + ' attachment.';
     });
   });
-  const read = button(`Load ${kind} options`, () => void run(current => {
+  const read = button(loadLabel ?? `Load ${kind} options`, () => void run(current => {
     if (clearOnSelectionChange) onClear();
     return load(files[Number(attachments.value)], current);
   }));
@@ -122,7 +123,7 @@ export function mountTopicAttachmentPicker(doc, {
       const before = await reader.scope();
       if (!current()) return;
       ensureScope(initialSelection.scope, before);
-      const candidates = await reader.attachments(id, '.json');
+      const candidates = await reader.attachments(id, extension);
       if (!current()) return;
       const index = candidates.findIndex(file => file.path === path && file.sha256 === sha256);
       if (index < 0) throw new Error('The research attachment changed. Find and review the current options.');
