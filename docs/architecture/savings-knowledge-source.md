@@ -38,6 +38,10 @@ In Finances, open **Watched deals and insurance renewals**. Load a verified JSON
 
 ## Publish a refresh
 
+Life can use the optional `command_center_prepare_retailer_refresh` tool with an exact watched attachment and a retained observation. The watched product must specify the checked store and have a single matching offer for the exact listing, pack and fulfilment. Supply the original attachment text and digest, the shopping timezone, the observed time, and the retained observation's record and digest. A current in-scope observation with verified price and stock returns the candidate bytes, attachment digest and filename. Stale, different-store and incomplete observations produce a status for the run.
+
+Preparation uses the supplied evidence. The collection owner must verify the selected Edge target and retained evidence. The publishing owner must recheck the current watched attachment and Knowledge record at commit.
+
 1. Use the same Knowledge store and record as the watched comparison. Get the watched attachment's SHA-256 and read the current record revision, hash, and attachments.
 2. Prepare a complete version 1 comparison. Set `refresh.replacesSha256` to the watched attachment's lowercase SHA-256 and `refresh.observedOn` to the observation date as `YYYY-MM-DD`. Use the exact product and fulfilment scope in the supporting evidence. Retain the evidence links and record the provider's checked date and any verified expiry.
 3. Attach the comparison as `application/json` with a name ending in `.<watched-sha256>.savings-refresh.json`. Check that the attachment receipt matches the new bytes. Publish to the same record with its expected revision and hash, including the existing attachments and the new receipt. Reopen the published record to verify both versions are available.
