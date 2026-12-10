@@ -274,7 +274,9 @@ test('retailer activation approval survives restart and stays bound to the revie
     store = open();
     assert.deepEqual(exactReceipt(), { jobId: receipt.id, configRevision: receipt.configRevision, runId: won.runId });
     assert.deepEqual(store.getRetailerScheduleBinding(receipt.id, assertCurrent), { approval: won, receipt: exactReceipt() });
+    assert.equal(store.isRetailerScheduleJob(receipt.id), true);
     assert.equal(store.getRetailerScheduleBinding('fictional-unrelated-job', assertCurrent), null);
+    assert.equal(store.isRetailerScheduleJob('fictional-unrelated-job'), false);
     assert.deepEqual(await status(), { status: 'staged', configRevision: receipt.configRevision });
     actual = { ...receipt, configRevision: 'fictional-changed-revision' };
     await assert.rejects(status(), { code: 'conflict' });

@@ -22,7 +22,7 @@ function currentSession(context) {
   return sessionIdentity(context);
 }
 
-export function registerRetailerCapture(api, { now = () => new Date(), authorize } = {}) {
+export function registerRetailerCapture(api, { now = () => new Date(), authorize, isManaged } = {}) {
   const runs = new Map();
   const invocations = new Map();
   const find = context => {
@@ -51,8 +51,10 @@ export function registerRetailerCapture(api, { now = () => new Date(), authorize
     if (!target || target[3] !== context.sessionId) {
       throw sourceError('unauthenticated', 'The native occurrence does not own this capture Session.');
     }
-    await authorize({ agentId: target[1], jobId: target[2], nodeId: input.nodeId, watchedSha256: input.watchedSha256 });
+    const collection = await authorize({ agentId: target[1], jobId: target[2],
+      ...(input ? { nodeId: input.nodeId, watchedSha256: input.watchedSha256 } : {}) });
     currentSession(context);
+    return collection;
   }
 
   if (typeof api.on === 'function') {
@@ -71,18 +73,19 @@ export function registerRetailerCapture(api, { now = () => new Date(), authorize
         }
         return;
       }
-      if (!run || event.toolName !== 'computer') return;
+      if (event.toolName !== 'computer') return;
+      const targetSession = scheduledKey.exec(context?.sessionKey ?? '');
+      if (targetSession && isManaged?.(targetSession[2])) {
+        return guardComputer(event, context, run, targetSession);
+      }
+      if (!run) return;
       run.capture = undefined;
       run.pending = undefined;
       if (context.trigger !== 'cron' || event.runId !== run.runId) {
         run.edgeWindows.clear();
         return;
       }
-      const { action, target, node, windowRef } = event.params ?? {};
-      if (action === 'list_windows') run.edgeWindows = new Set();
-      if (target !== 'node' || node !== run.nodeId || !event.toolCallId || !event.runId) return;
-      if (action !== 'list_windows' && (action !== 'get_window_state' || !run.edgeWindows.has(windowRef))) return;
-      run.pending = { action, windowRef, toolCallId: event.toolCallId, runId: event.runId };
+      trackComputer(event, run);
     }, { matcher: ['computer', retailerObservationToolName] });
 
     api.on('after_tool_call', (event, context) => {
@@ -111,9 +114,39 @@ export function registerRetailerCapture(api, { now = () => new Date(), authorize
     }, { matcher: ['computer'] });
   }
 
+  function trackComputer(event, run) {
+    const { action, target, node, windowRef } = event.params ?? {};
+    if (action === 'list_windows') run.edgeWindows.clear();
+    if (target !== 'node' || node !== run.nodeId || !event.toolCallId || !event.runId) return;
+    if (action !== 'list_windows' && (action !== 'get_window_state' || !run.edgeWindows.has(windowRef))) return;
+    run.pending = { action, windowRef, toolCallId: event.toolCallId, runId: event.runId };
+  }
+
+  async function guardComputer(event, context, run, targetSession) {
+    const refused = { block: true, blockReason: 'Scheduled retailer capture can read only its approved Edge window and node.' };
+    if (!run || context.trigger !== 'cron' || context.sessionId !== targetSession[3] || event.runId !== run.runId) return refused;
+    run.capture = undefined;
+    run.pending = undefined;
+    try {
+      await authorize({ agentId: targetSession[1], jobId: targetSession[2], nodeId: run.nodeId, watchedSha256: run.watchedSha256 });
+    } catch {
+      return refused;
+    }
+    if (find(context) !== run) return refused;
+    trackComputer(event, run);
+    if (!run.pending) return refused;
+  }
+
   return {
     isArmed: context => Boolean(find(context)),
     needsCapture: context => Boolean(authorize && scheduledKey.test(context?.sessionKey ?? '')),
+    async scope(context, toolCallId) {
+      takeInvocation(context, toolCallId);
+      const collection = await checkApproval(context);
+      if (!collection) throw sourceError('capability-unavailable', 'The approved retailer collection scope is unavailable.');
+      const { source, nodeId, productId, unit, size, count, listingUrl, area, store, channel, timeZone } = collection;
+      return { outcome: 'collection-ready', source, nodeId, listing: { productId, unit, size, count, listingUrl, area, store, channel }, timeZone };
+    },
     async begin(context, toolCallId, { nodeId, watchedSha256 }) {
       if (typeof api.on !== 'function') throw sourceError('capability-unavailable', 'Native capture hooks are unavailable.');
       const runId = takeInvocation(context, toolCallId);
@@ -141,9 +174,9 @@ export function registerRetailerCapture(api, { now = () => new Date(), authorize
     async receipt(context, toolCallId) {
       const runId = takeInvocation(context, toolCallId);
       const run = find(context);
-      if (run?.runId === runId) await checkApproval(context, run);
+      const collection = run?.runId === runId ? await checkApproval(context, run) : undefined;
       const capture = run?.runId === runId ? run.capture : undefined;
-      return capture ? { outcome: 'capture-observed', ...capture } : { outcome: 'capture-unavailable' };
+      return capture ? { outcome: 'capture-observed', ...capture, ...(collection ? { collection } : {}) } : { outcome: 'capture-unavailable' };
     }
   };
 }

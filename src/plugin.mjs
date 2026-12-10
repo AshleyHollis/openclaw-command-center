@@ -305,7 +305,8 @@ export default definePluginEntry({
       }
     }), { name: 'command_center_publish_briefing', optional: true });
     api.registerTool({ contextVersion: 2, create: retailerObservationToolFactory({ capture: registerRetailerCapture(api, {
-      authorize: input => service.verifyScheduledRetailerCapture(input)
+      authorize: input => service.verifyScheduledRetailerCapture(input),
+      isManaged: jobId => service.isRetailerScheduleJob(jobId)
     }) }) },
       { name: 'command_center_prepare_retailer_refresh', optional: true });
     registerRetailerActivationGate(api, identity => service.currentRetailerActivation(identity),

@@ -902,6 +902,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       assertCurrent();
       return metadata.recordRetailerScheduleReceipt(identity, receipt, assertCurrent);
     },
+    isRetailerScheduleJob(jobId) {
+      return !recoveryOnly && metadataService?.isRetailerScheduleJob(jobId) === true;
+    },
     async verifyScheduledRetailerCapture({ jobId, agentId, nodeId, watchedSha256 }) {
       const metadata = metadataService;
       const sources = sourceService;
@@ -914,7 +917,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         assertCurrent();
         const bound = metadata.getRetailerScheduleBinding(jobId, assertCurrent);
         const collection = bound?.approval.collection;
-        if (!collection || collection.source.agent !== agentId || collection.source.sha256 !== watchedSha256 || collection.nodeId !== nodeId) {
+        const usesNode = nodeId !== undefined || watchedSha256 !== undefined;
+        if (!collection || collection.source.agent !== agentId ||
+            (usesNode && (collection.source.sha256 !== watchedSha256 || collection.nodeId !== nodeId))) {
           throw new SourceServiceError('unauthenticated', 'This native run does not own the approved node and watched attachment.');
         }
         return bound;
@@ -932,6 +937,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         throw new SourceServiceError('unauthenticated', 'The native retailer job or Primary Conversation changed.');
       }
       assertRunnableRetailerJob(job, bound, id => metadata.getOperation(id));
+      return activation.collection;
     },
     financeRetailerScheduleStatus({ topicId }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {

@@ -22,7 +22,7 @@ const preparationFields = {
 };
 const parameters = {
   type: 'object', additionalProperties: false, required: [],
-  properties: { ...preparationFields, action: { enum: ['begin-capture', 'capture-status'] }, nodeId: string, captureRef: sha256 }
+  properties: { ...preparationFields, action: { enum: ['collection-scope', 'begin-capture', 'capture-status'] }, nodeId: string, captureRef: sha256 }
 };
 const digest = text => createHash('sha256').update(text).digest('hex');
 const sameLabel = (actual, expected) => typeof actual === 'string' && actual.trim().toLowerCase() === expected?.toLowerCase();
@@ -87,26 +87,32 @@ function prepare({ watchedText, watchedSha256, timeZone, observation }, now, cap
 export function retailerObservationToolFactory({ now = () => new Date(), capture } = {}) {
   return context => ({
     name: retailerObservationToolName,
-    description: 'Prepare a Savings Review comparison from retained retailer evidence and the exact watched JSON. For a scheduled Edge capture, first use begin-capture with the approved node and watched digest, then list Edge windows and capture the exact window using Computer Use. Use capture-status and supply its captureRef and observation time when preparing the candidate. Returns candidate bytes for review.',
+    description: 'Prepare a Savings Review comparison from retained retailer evidence and the exact watched JSON. In a scheduled run, call collection-scope to load the approved listing, node and watched digest. Use begin-capture with that node and digest, then list Edge windows and capture the exact window using Computer Use. Use capture-status and supply its captureRef and observation time when preparing the candidate. Returns candidate bytes for review.',
     parameters,
     async execute(toolCallId, input) {
       let result;
       try {
         if ((input.action === 'begin-capture' && Object.keys(input).length !== 3) ||
-            (input.action === 'capture-status' && Object.keys(input).length !== 1)) {
+            (['collection-scope', 'capture-status'].includes(input.action) && Object.keys(input).length !== 1)) {
           throw sourceError('invalid-request', 'Supply only the inputs for the requested capture action.');
         }
-        if (input.action === 'begin-capture' || input.action === 'capture-status' || input.captureRef !== undefined ||
+        if (input.action !== undefined || input.captureRef !== undefined ||
             capture?.isArmed(context) || capture?.needsCapture?.(context)) {
           if (!capture) throw sourceError('capability-unavailable', 'Native retailer capture is unavailable.');
-          if (input.action === 'begin-capture') result = await capture.begin(context, toolCallId, input);
+          if (input.action === 'collection-scope') result = await capture.scope(context, toolCallId);
+          else if (input.action === 'begin-capture') result = await capture.begin(context, toolCallId, input);
           else {
-            const { outcome, ...receipt } = await capture.receipt(context, toolCallId);
+            const { outcome, collection, ...receipt } = await capture.receipt(context, toolCallId);
             if (input.action === 'capture-status' || outcome !== 'capture-observed') result = { outcome, ...receipt };
             else {
               if (input.captureRef !== receipt.captureRef || input.watchedSha256 !== receipt.watchedSha256 ||
                   input.observation?.observedAt !== receipt.observedAt) {
                 throw sourceError('conflict', 'Use the current capture for this exact watched comparison.');
+              }
+              if (collection && (input.timeZone !== collection.timeZone ||
+                  ['productId', 'unit', 'size', 'count', 'listingUrl', 'area', 'store', 'channel']
+                    .some(key => input.observation[key] !== collection[key]))) {
+                throw sourceError('conflict', 'The observation differs from the approved retailer listing, shopping scope or time zone.');
               }
               result = prepare(input, now(), receipt);
             }

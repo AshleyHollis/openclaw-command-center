@@ -24,7 +24,10 @@ export function retailerScheduleDeclaration(approval) {
     schedule: { kind: 'cron', expr: `${minute} ${hour} * * *`, tz: collection.timeZone, staggerMs: 0 },
     payload: {
       kind: 'agentTurn',
-      message: 'Run the Life retailer collection identified by ' + runId + ' when its exact collection approval is available.',
+      message: approval.workflowVersion === 2
+        ? 'Run the Life retailer collection identified by ' + runId + '. First call ' + retailerObservationToolName +
+          ' with action collection-scope. Use the returned watched digest, node and listing for begin-capture and the exact Edge observation.'
+        : 'Run the Life retailer collection identified by ' + runId + ' when its exact collection approval is available.',
       toolsAllow: ['computer', retailerObservationToolName]
     },
     delivery: { mode: 'none' }
