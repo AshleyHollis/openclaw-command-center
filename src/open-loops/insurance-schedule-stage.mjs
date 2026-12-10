@@ -3,7 +3,19 @@ import { sourceError } from '../sources/errors.mjs';
 
 const prefix = 'Life insurance check ';
 const keyPrefix = 'command-center:insurance:';
-const tool = 'command_center_check_insurance_evidence';
+export const insuranceCollectionToolName = 'command_center_check_insurance_evidence';
+
+export function insuranceCollectionStatusTool() {
+  return {
+    name: insuranceCollectionToolName,
+    description: 'Report the status of a staged Life insurance check. Collection requires separate activation.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    async execute() {
+      const details = { outcome: 'collection-inactive' };
+      return { details, content: [{ type: 'text', text: JSON.stringify(details) }] };
+    }
+  };
+}
 
 export function insuranceScheduleDeclaration({ runId, parent, preview }) {
   return {
@@ -14,8 +26,8 @@ export function insuranceScheduleDeclaration({ runId, parent, preview }) {
     sessionTarget: 'isolated',
     wakeMode: 'now',
     schedule: { kind: 'at', at: preview.checkAt },
-    payload: { kind: 'agentTurn', message: 'Check the reviewed Life insurance evidence for ' + runId + ' using ' + tool + '.',
-      toolsAllow: [tool] },
+    payload: { kind: 'agentTurn', message: 'Check the reviewed Life insurance evidence for ' + runId + ' using ' + insuranceCollectionToolName + '.',
+      toolsAllow: [insuranceCollectionToolName] },
     delivery: { mode: 'none' }
   };
 }

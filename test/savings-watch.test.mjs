@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { savedSavingsReviewDue } from '../src/native-ui/savings-comparison.mjs';
-import { insuranceScheduleDeclaration, readStagedInsuranceSchedule, registerInsuranceScheduleGate, submitInsuranceSchedule } from '../src/open-loops/insurance-schedule-stage.mjs';
+import { insuranceCollectionStatusTool, insuranceScheduleDeclaration, readStagedInsuranceSchedule, registerInsuranceScheduleGate, submitInsuranceSchedule } from '../src/open-loops/insurance-schedule-stage.mjs';
 
 const assertCurrent = () => {};
 const source = { recordId: 'fictional-savings-source', sha256: 'a'.repeat(64), agent: 'fictional-agent', vault: 'fictional-vault' };
@@ -37,6 +37,9 @@ test('durably stages one disabled insurance job and reconciles only an exact nat
 
     const job = insuranceScheduleDeclaration(approval);
     assert.equal(job.enabled, false);
+    const collection = insuranceCollectionStatusTool();
+    assert.deepEqual(job.payload.toolsAllow, [collection.name]);
+    assert.deepEqual((await collection.execute()).details, { outcome: 'collection-inactive' });
     const hook = {};
     const context = { ...approval.parent, runId: approval.runId };
     registerInsuranceScheduleGate({ on: (name, callback) => { hook[name] = callback; } },
