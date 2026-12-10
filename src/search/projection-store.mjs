@@ -507,6 +507,10 @@ export async function openProjectionStore({ stateDir, root: suppliedRoot, projec
 
   const store = {
     kind, projectionId: config.projectionId, databasePath, manifestPath, commitPath,
+    isMissing() {
+      return !activeGroupedPublications.has(root)
+        && ![databasePath, commitPath, manifestPath].some(file => assertOwnedRegular(file, true));
+    },
     exists() {
       if (activeGroupedPublications.has(root)) return false;
       if (!assertOwnedRegular(databasePath, true) || !assertOwnedRegular(commitPath, true) || !assertOwnedRegular(manifestPath, true)) return false;

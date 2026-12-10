@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { sanitizeBridgeResult } from '../src/bridge/contracts.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createSessionAdapter } from '../src/sources/sessions.mjs';
 import { createMutationCoordinator } from '../src/sources/mutation-coordinator.mjs';
@@ -100,6 +101,73 @@ test('Session navigation accepts the host transport request identity without exp
     sessionId: 'fictional-navigation-session',
     sourceReference: reference
   });
+});
+
+test('a native retention archive remains visible in the catalog and cannot open native Chat', async () => {
+  const metadata = metadataFixture();
+  const boundary = pluginSessionBoundary();
+  const adapter = createSessionAdapter({ topicId: 'topic-session', metadata, ...boundary });
+  const primary = (await adapter.create({ logicalOperationId: randomUUID(), isPrimary: true })).value.sourceReference;
+  const linked = (await adapter.create({ logicalOperationId: randomUUID() })).value.sourceReference;
+  const nativePrimary = boundary.entries.get(primary.externalSourceId);
+  nativePrimary.archivedAt = Date.now();
+
+  const catalog = await adapter.list();
+  const { conversations } = sanitizeBridgeResult('command-center.v1.sessions.browse', {
+    schemaVersion: catalog.schemaVersion, topicId: catalog.topicId, conversations: catalog.conversations
+  });
+  assert.equal(conversations.find(row => row.referenceId === primary.referenceId).availability, 'native-archived');
+  assert.equal(conversations.find(row => row.referenceId === linked.referenceId).availability, undefined);
+  await assert.rejects(adapter.navigate({ referenceId: primary.referenceId, nativeChat: true }), /archived/i);
+  assert.equal((await adapter.navigate({ referenceId: primary.referenceId })).sessionKey, primary.externalSourceId);
+  assert.equal((await adapter.navigate({ referenceId: linked.referenceId, nativeChat: true })).sessionKey, linked.externalSourceId);
+
+  delete nativePrimary.archivedAt;
+  assert.equal((await adapter.list()).conversations.find(row => row.isPrimary).availability, undefined);
+  assert.equal((await adapter.navigate({ referenceId: primary.referenceId, nativeChat: true })).sessionKey, primary.externalSourceId);
+});
+
+test('native Chat reads only the persisted key and rechecks its exact generation and archive state', async () => {
+  const metadata = metadataFixture();
+  const reference = { referenceId: 'session:exact', topicId: 'topic-session', sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: 'agent:main:original' };
+  const sessionKey = 'agent:main:linked';
+  const sessionId = 'linked-generation';
+  metadata.refs.push(reference);
+  let locator = sessionKey;
+  metadata.getSourceLocator = () => ({ locator });
+  const openState = { referenceId: reference.referenceId, sessionId, status: 'open' };
+  metadata.setSessionState(openState);
+  let entries = [{ sessionKey, entry: { sessionId } }];
+  let afterRead = () => {};
+  const adapter = createSessionAdapter({
+    topicId: reference.topicId,
+    metadata,
+    sessionStore: {
+      resolveStorePath(_pattern, { agentId }) {
+        assert.equal(agentId, 'main');
+        return 'fictional.sqlite';
+      },
+      listSessionEntries() { assert.fail('Native Chat should not scan the Session roster.'); },
+      async withSessionEntriesAsync(params, consume) {
+        assert.deepEqual(params, { stores: [{ agentId: 'main', storePath: 'fictional.sqlite', sessionKeys: [sessionKey] }] });
+        const result = consume(entries);
+        afterRead();
+        return result;
+      }
+    }
+  });
+  const navigate = () => adapter.navigate({ referenceId: reference.referenceId, nativeChat: true });
+  assert.equal((await navigate()).sessionKey, sessionKey);
+  entries = [{ sessionKey, entry: { sessionId, archivedAt: 47 } }];
+  await assert.rejects(navigate(), /archived/i);
+  entries = [{ sessionKey, entry: { sessionId: 'replacement-generation' } }];
+  await assert.rejects(navigate(), /missing or replaced/i);
+  entries = [{ sessionKey, entry: { sessionId } }];
+  afterRead = () => metadata.setSessionState({ ...openState, status: 'closed' });
+  await assert.rejects(navigate(), /closed/i);
+  metadata.setSessionState(openState);
+  afterRead = () => { locator = 'agent:main:replacement'; };
+  await assert.rejects(navigate(), /identity changed/i);
 });
 
 test('Session create/history/send use exact linked keys without transcript inheritance', async () => {

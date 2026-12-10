@@ -2,8 +2,8 @@ import { SourceServiceError } from '../sources/errors.mjs';
 
 // The native host supplies these connection facts, never request params. Keep
 // its captured respond path, which independently fences host auth generations.
-export function captureHistoryReadAuthority({ client, context, signal }) {
-  const refused = () => { throw new SourceServiceError('unauthenticated', 'The authenticated history read is no longer current.'); };
+export function captureOperatorReadAuthority({ client, context, signal }) {
+  const refused = () => { throw new SourceServiceError('unauthenticated', 'The authenticated read is no longer current.'); };
   if (!client || typeof client.connId !== 'string' || !client.connId || !client.connect || !context) refused();
   const connect = client.connect;
   const connectionSignal = client.connectionSignal;

@@ -12,15 +12,19 @@
     "test:reader-mvp": "node scripts/test-reader-mvp.mjs"
   },
   "devDependencies": {
+    "@solidjs/compiler": "2.0.4",
+    "@solidjs/web": "2.0.5",
     "dompurify": "3.4.15",
+    "esbuild": "0.28.2",
     "markdown-it": "15.0.2",
-    "openclaw": "2026.9.5",
+    "openclaw": "file:./openclaw-current.tgz",
     "pdfjs-dist": "6.3.289",
     "playwright": "1.63.0",
-    "playwright-core": "1.63.0"
+    "playwright-core": "1.63.0",
+    "solid-js": "2.0.5"
   },
   "peerDependencies": {
-    "openclaw": "2026.9.5"
+    "openclaw": "2026.12.3"
   },
   "commandCenter": {
     "runtimeCapability": {
@@ -68,12 +72,12 @@
         }
       },
       "host": {
-        "range": "=2026.9.5",
-        "commit": "21f1ca697532a9bd9e9cc46322a598a31435de15"
+        "range": "=2026.12.3",
+        "commit": "ee45048b5f2910ee23958b0ea6f8d40e69e8e230"
       },
       "pluginApi": {
         "package": "openclaw",
-        "range": "=2026.9.5"
+        "range": "=2026.12.3"
       },
       "commandCenterSchema": {
         "readable": {
@@ -100,7 +104,7 @@
       "./dist/plugin.mjs"
     ],
     "compat": {
-      "pluginApi": "=2026.9.5"
+      "pluginApi": "=2026.12.3"
     }
   }
 }

@@ -1,3 +1,4 @@
+import { openTopicDetails } from './support/native-topic-workspace.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { FIRST_LIVE_FEATURES } from '../src/native-ui/release-scope.mjs';
 const noteAuthoring = { timeout: 30000, skip: !FIRST_LIVE_FEATURES.noteWrite && 'Deferred #220: Note editing/creation; not first-live acceptance.' };
 const topicProvisioning = { timeout: 30000, skip: !FIRST_LIVE_FEATURES.topicProvisioning && 'Deferred #221: Topic creation; not first-live acceptance.' };
 
-async function fixture(run) {
+async function fixture(run, { viewport } = {}) {
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional native host</title><main id="mount"></main></html>'); return; }
     const vendor = { '/vendor/markdown-it.mjs': '../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', '/vendor/purify.es.mjs': '../node_modules/dompurify/dist/purify.es.mjs' }[req.url];
@@ -22,13 +23,14 @@ async function fixture(run) {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport });
     page.setDefaultTimeout(3000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async () => {
       const plugin = (await import('/entry.mjs')).default;
       const lifetime = new AbortController(); const registrations = new Map(); const subscribers = new Set();
       window.posts = []; window.requests = []; window.opened = []; window.mode = 'success';
+      window.workboard = {};
       window.recovery = { status: 'clear' };
       window.notes = [{ path: 'brief.md', revision: 'r1', text: 'Authoritative brief', sourceReference: { topicId: '11111111-1111-4111-8111-111111111111', referenceId: 'note:brief' } }, { path: 'other.md', revision: 'r1', text: 'Other Note', sourceReference: { topicId: '11111111-1111-4111-8111-111111111111', referenceId: 'note:other' } }];
       const topic = { topicId: '11111111-1111-4111-8111-111111111111', name: 'Fictional project', revision: 4, usable: true, lifecycle: 'active', sourceReferences: [{ topicId: '11111111-1111-4111-8111-111111111111', referenceId: 'folder:fictional', sourceSystem: 'obsidian', sourceKind: 'note_folder' }] };
@@ -36,8 +38,8 @@ async function fixture(run) {
       const host = {
         signal: lifetime.signal, connection: { connected: true, canRead: true, canWrite: true }, redact: (text) => text,
         subscribe: (fn) => { subscribers.add(fn); return () => subscribers.delete(fn); },
-        sessions: { openChat: (value) => window.opened.push(value) },
-        navigation: { openPage: (target) => {
+        sessions: { open: (value) => window.opened.push(value) },
+        navigation: { pageHref: target => `/plugins/command-center/${target.id}?${new URLSearchParams(Object.entries(target.params).map(([key, value]) => [`p.${key}`, value]))}`, openPage: (target) => {
           scope?.abort(); view?.dispose(); scope = new AbortController();
           // The real host creates a distinct authority object for each mounted view.
           const scopedHost = { ...host, signal: AbortSignal.any([lifetime.signal, scope.signal]) };
@@ -46,6 +48,11 @@ async function fixture(run) {
         } },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
+          if (method === 'command-center.v1.pool-log.restock') {
+            const card = window.workboard[params.poolLogEntryId] ??= { ...params, status: 'todo', id: 'fictional-card-id' };
+            if (window.loseWorkboardAck) { window.loseWorkboardAck = false; throw new Error('Fictional lost Workboard response'); }
+            return { result: { cardId: card.id } };
+          }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('sessions.create')) {
             window.recovery = { status: 'unknown', logicalOperationId: params.logicalOperationId,
@@ -68,8 +75,12 @@ async function fixture(run) {
             const bytes = new TextEncoder().encode(note.text);
             return { result: { ...note, contentEncoding: 'identity', contentBase64: btoa(String.fromCharCode(...bytes)), byteOffset: 0, nextOffset: bytes.length, totalBytes: bytes.length, complete: true } };
           }
-          if (method.endsWith('sessions.browse')) return { result: { topicId: topic.topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-session', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-session', status: 'open', isPrimary: false }] } };
+          if (method.endsWith('sessions.browse')) return { result: { topicId: topic.topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-session', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-session', status: 'open', isPrimary: false, ...(window.linkedConversationTitle ? { displayName: window.linkedConversationTitle } : {}) }] } };
           if (method.endsWith('sessions.navigate') || method.endsWith('sessions.resolve-native')) {
+            if (method.endsWith('sessions.resolve-native') && window.delayNativeResolve) {
+              window.delayNativeResolve = false;
+              await new Promise(resolve => { window.finishNativeResolve = resolve; });
+            }
             if (window.navigationFailure) throw new Error('Native Chat is temporarily unavailable.');
             const sessionKey = params.referenceId === 'session:primary' ? 'agent:fictional:primary' : 'agent:fictional:new';
             if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey } };
@@ -101,15 +112,16 @@ async function fixture(run) {
             result = { action: body.action, topicId: body.topicId, referenceId: status === 'applied' ? window.createdReferenceId ?? 'note:created' : body.referenceId, path: body.path, ...(status === 'applied' ? { revision: 'created-r1' } : {}) };
             return { status: 200, body: JSON.stringify({ schemaVersion: 1, status, logicalOperationId: body.logicalOperationId, result }) };
           }
-          if (body.action === 'notes.edit.reconcile') {
+          if (['notes.edit.reconcile', 'notes.pool-log.edit.reconcile'].includes(body.action)) {
             const note = window.notes.find((note) => note.sourceReference.referenceId === body.referenceId);
             const status = window.reconcileStatus ?? 'applied';
             result = { action: body.action, topicId: body.topicId, referenceId: body.referenceId, path: body.path, ...(status === 'applied' ? { revision: note.revision } : {}) };
             return { status: 200, body: JSON.stringify({ schemaVersion: 1, status, logicalOperationId: body.logicalOperationId, result }) };
           }
-          if (body.action === 'notes.edit') {
+          if (['notes.edit', 'notes.pool-log.edit'].includes(body.action)) {
             const note = window.notes.find((note) => note.sourceReference.referenceId === body.referenceId);
             note.text = new TextDecoder().decode(Uint8Array.from(atob(body.contentBase64), (c) => c.charCodeAt(0))); note.revision = 'r2';
+            if (window.mode === 'lost-after-apply') throw new Error('Connection lost after saving');
             result = { action: body.action, topicId: body.topicId, referenceId: body.referenceId, path: body.path, revision: note.revision };
           } else if (body.action === 'create') result = { value: { status: 'applied', topicId: body.topicId } };
           else {
@@ -122,7 +134,7 @@ async function fixture(run) {
       };
       window.stop = plugin.activate(host);
       window.replaceActivation = () => { scope?.abort(); view?.dispose(); window.stop(); window.stop = plugin.activate(host); window.navigate('topic'); };
-      window.navigate = (id) => host.navigation.openPage({ id, params: { topicId: topic.topicId } });
+      window.navigate = (id, props = {}) => host.navigation.openPage({ id, params: { topicId: topic.topicId, ...props } });
       window.setPresented = (presented) => view.update({ ...context, presented });
       window.updateTopic = (topicId) => { context = { ...context, props: { topicId } }; view.update(context); };
       window.changeTopicPolicy = (patch) => { Object.assign(topic, patch); window.navigate('topic'); };
@@ -134,6 +146,103 @@ async function fixture(run) {
     await page.evaluate(() => window.dispose());
   } finally { await browser?.close(); await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); }
 }
+
+test('a routine opens the exact Pool Log Note and keeps general Note authoring unavailable', () => fixture(async page => {
+  const entries = Array.from({ length: 53 }, (_, index) => ({
+    id: `39d8ecc7-8388-4581-85db-${String(index).padStart(12, '0')}`,
+    at: new Date(Date.UTC(2026, 6, 1 + index)).toISOString(),
+    kind: index < 52 ? 'treatment' : 'check',
+    additions: index < 52 ? [{ product: 'Fictional product', amount: 1.25, unit: 'mL' }] : []
+  }));
+  const currentLog = ['# Pool', '', '```pool-log', ...entries.map(entry => JSON.stringify(entry)), '```', ''].join('\n');
+  await page.evaluate(text => {
+    window.notes[0].text = text;
+    window.navigate('topic', { routineSourceReferenceId: 'note:brief' });
+  }, currentLog);
+  const history = page.getByRole('region', { name: 'Pool treatment history' });
+  await history.getByText('Check — no treatment').waitFor();
+  const dates = history.locator('time');
+  assert.equal(await dates.count(), 25);
+  assert.equal(await dates.first().getAttribute('datetime'), entries.at(-1).at);
+  await history.getByRole('button', { name: 'Show older entries' }).click();
+  await history.getByRole('button', { name: 'Show older entries' }).click();
+  assert.equal(await dates.count(), entries.length);
+  assert.equal(await dates.last().getAttribute('datetime'), entries[0].at);
+  assert.equal(await page.getByRole('button', { name: 'Save Note', exact: true }).isVisible(), false);
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await page.getByRole('region', { name: 'Note source' }).getByText(/pool-log/u).waitFor();
+  assert.equal(await page.getByRole('region', { name: 'Note source' }).textContent(), currentLog);
+  await page.evaluate(() => window.navigate('topic', { routineSourceReferenceId: 'note:missing' }));
+  await page.getByText('The routine’s Note is unavailable in this Topic.').waitFor();
+  assert.equal(await page.getByRole('region', { name: 'Pool treatment history' }).count(), 0);
+}));
+
+test('a phone Pool Log records a check, backdates two additions, and reconciles a correction without replay', () => fixture(async page => {
+  await page.getByRole('heading', { name: 'Fictional project' }).waitFor();
+  await page.evaluate(() => {
+    window.notes[0].text = '# Pool\n\n```pool-log\n```\n';
+    window.linkedConversationTitle = 'Pool — replace the chlorinator';
+    window.navigate('topic', { routineSourceReferenceId: 'note:brief' });
+  });
+  const history = page.getByRole('region', { name: 'Pool treatment history' });
+  await history.getByRole('button', { name: 'Log pool check or treatment' }).click();
+  assert.equal(await page.locator('.pool-log-form').evaluate(form => form.scrollWidth <= form.clientWidth), true);
+  await history.getByRole('button', { name: 'Save log entry' }).click();
+  await history.getByText('Check — no treatment').waitFor();
+  await history.getByRole('button', { name: 'Log pool check or treatment' }).click();
+  await history.getByLabel('Date and time').fill('2025-10-04T14:30');
+  await history.getByLabel('Water was checked').uncheck();
+  for (const [product, amount, unit] of [['Fictional chlorine', '2.5', 'mL'], ['Fictional acid', '1.25', 'mL']]) {
+    await history.getByRole('button', { name: 'Add a product' }).click();
+    const row = history.getByRole('group', { name: 'Product added' }).last();
+    await row.getByLabel('Product name').fill(product);
+    await row.getByLabel('Amount').fill(amount);
+    await row.getByLabel('Unit').fill(unit);
+  }
+  await history.getByRole('button', { name: 'Save log entry' }).click();
+  await history.getByText('Fictional acid · 1.25 mL').waitFor();
+  await history.getByRole('button', { name: /Correct entry from/ }).last().click();
+  await history.getByRole('group', { name: 'Product added' }).last().getByLabel('Amount').fill('1.5');
+  await page.evaluate(() => { window.mode = 'lost-after-apply'; });
+  await history.getByRole('button', { name: 'Save log entry' }).click();
+  await page.getByRole('button', { name: 'Check save outcome' }).click();
+  await history.getByText('Fictional acid · 1.5 mL').waitFor();
+  assert.equal(await history.getByText('Fictional acid · 1.25 mL').count(), 0);
+  const posts = await page.evaluate(() => window.posts.map(post => post.body).filter(body => body.action.startsWith('notes.pool-log.')));
+  assert.deepEqual(posts.map(post => post.action), ['notes.pool-log.edit', 'notes.pool-log.edit', 'notes.pool-log.edit', 'notes.pool-log.edit.reconcile']);
+  assert.deepEqual(posts[3], { ...posts[2], action: 'notes.pool-log.edit.reconcile' });
+  assert.equal(posts[2].poolLogEntryId, posts[1].poolLogEntryId);
+  await history.getByRole('button', { name: /Correct entry from/ }).last().click();
+  const amount = history.getByRole('group', { name: 'Product added' }).last().getByLabel('Amount');
+  await amount.fill('3');
+  await page.evaluate(() => { window.mode = 'conflict'; });
+  await history.getByRole('button', { name: 'Save log entry' }).click();
+  await history.getByText(/newer authoritative state conflicts/i).waitFor();
+  assert.equal(await amount.inputValue(), '3');
+  await history.getByText('Fictional acid · 1.5 mL').waitFor();
+  assert.equal(await page.evaluate(() => window.posts.filter(post => post.body.action === 'notes.pool-log.edit').length), 4);
+  await history.getByRole('button', { name: 'Cancel' }).click();
+  await page.evaluate(() => { window.loseWorkboardAck = true; });
+  const restock = history.getByRole('button', { name: 'Create restock to-do' });
+  await restock.click();
+  await history.getByText('Workboard did not confirm the to-do. You can retry this same entry.').waitFor();
+  await restock.click();
+  await history.getByText('Linked restock to-do is in Workboard.').waitFor();
+  const workboard = await page.evaluate(() => ({ cards: Object.values(window.workboard), requests: window.requests.filter(request => request.method.endsWith('pool-log.restock')) }));
+  assert.equal(workboard.cards.length, 1);
+  assert.equal(workboard.cards[0].status, 'todo');
+  assert.deepEqual(workboard.requests, [{ method: 'command-center.v1.pool-log.restock', params: workboard.requests[0].params }, workboard.requests[0]]);
+  const sourceParams = Object.fromEntries([...new URL(workboard.cards[0].sourceUrl).searchParams].map(([key, value]) => [key.slice(2), value]));
+  assert.equal(sourceParams.poolLogEntryId, posts[2].poolLogEntryId);
+  await page.evaluate(params => window.navigate('topic', params), sourceParams);
+  await history.getByText('Linked entry').waitFor();
+  await history.getByText('Fictional acid · 1.5 mL').waitFor();
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Pool — replace the chlorinator' }).click();
+  await page.waitForFunction(() => window.opened.length > 0);
+  assert.ok(await page.evaluate(() => window.requests.some(request => request.method.endsWith('sessions.resolve-native') && request.params.referenceId === 'session:new' && request.params.expectedSessionId === 'new-session')));
+  await history.getByText('Fictional acid · 1.5 mL').waitFor();
+}, { viewport: { width: 320, height: 800 } }));
 
 test('uncertain Note creation checks the original operation without replay and retains newer local text across remount', noteAuthoring, () => fixture(async (page) => {
   await page.getByRole('textbox', { name: 'New Note path (required)' }).fill('nested/new.md');
@@ -287,6 +396,7 @@ test('native Note saves use the authoritative revision and preserve edits typed 
 }));
 
 test('native Conversation creation uses authenticated Session dispatch and its exact domain receipt before opening Chat', { timeout: 30000 }, () => fixture(async (page) => {
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Fictional discussion');
   await page.getByRole('button', { name: 'Create Conversation' }).focus();
   await page.keyboard.press('Enter');
@@ -322,11 +432,14 @@ test('healthy native Sessions remain usable when Notes are unavailable', { timeo
     window.changeTopicPolicy({ usable: false, recovery: [{ referenceId: 'folder:fictional', sourceKind: 'note_folder', state: 'required' }] });
   });
   await page.getByText('Notes capability is unavailable.', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+  assert.equal(await page.getByRole('searchbox', { name: 'Filter filenames' }).isDisabled(), true);
+  assert.equal(await page.getByText('0 Topic files available.', { exact: true }).isVisible(), false);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isEnabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
-  await page.getByRole('button', { name: 'Open Topic in Chat' }).focus();
+  await page.getByRole('button', { name: 'Continue Chat' }).focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.opened.length === 1);
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Discussion without Notes');
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.waitForFunction(() => window.opened.length === 2);
@@ -346,7 +459,8 @@ test('healthy native Notes remain usable when Sessions require recovery', { time
   await page.getByRole('button', { name: 'Read brief.md' }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="Note content"]')?.textContent === 'Authoritative brief');
   assert.equal(await page.getByRole('region', { name: 'Note content', exact: true }).innerText(), 'Authoritative brief');
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+  await openTopicDetails(page);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
 }));
@@ -354,11 +468,12 @@ test('healthy native Notes remain usable when Sessions require recovery', { time
 test('refused Conversation creation does not strand a pending Notes catalog', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.delayBrowse = true; window.mode = 'conflict'; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.getByRole('status').filter({ hasText: 'creation outcome is unknown' }).waitFor();
   await page.evaluate(() => window.finishBrowse());
   await page.getByRole('button', { name: 'Read brief.md' }).waitFor();
-  await page.getByRole('status').filter({ hasText: /^Notes 1–2 of 2/ }).waitFor();
+  await page.getByRole('button', { name: 'Read other.md', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Check creation outcome' }).isEnabled(), true);
   assert.equal(await page.evaluate(() => window.requests.filter(request => request.method.endsWith('sessions.create')).length), 1);
@@ -368,7 +483,7 @@ test('refused Conversation creation does not strand a pending Notes catalog', { 
 test('failed native Chat navigation does not strand a pending Notes catalog', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.delayBrowse = true; window.navigationFailure = true; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
-  await page.getByRole('button', { name: 'Open Topic in Chat' }).click();
+  await page.getByRole('button', { name: 'Continue Chat' }).click();
   await page.getByText('Native Chat is temporarily unavailable.', { exact: true }).waitFor();
   await page.evaluate(() => window.finishBrowse());
   await page.getByRole('button', { name: 'Read brief.md' }).click();
@@ -378,11 +493,65 @@ test('failed native Chat navigation does not strand a pending Notes catalog', { 
   assert.deepEqual(await page.evaluate(() => window.opened), []);
 }));
 
+for (const automaticRead of ['remembered selection', 'evidence link']) {
+  test(`automatic ${automaticRead} cannot cancel an explicit native Chat handoff`, { timeout: 30000 }, () => fixture(async (page) => {
+    await page.getByRole('button', { name: 'Read brief.md', exact: true }).click();
+    await page.getByRole('region', { name: 'Note content', exact: true }).getByText('Authoritative brief', { exact: true }).waitFor();
+    await page.evaluate(read => {
+      window.delayBrowse = true;
+      window.delayNativeResolve = true;
+      const props = read === 'evidence link'
+        ? { sourceReferenceId: 'note:brief', sourcePath: 'brief.md', evidenceSourceVersion: 'r1' }
+        : {};
+      window.navigate('topic', props);
+    }, automaticRead);
+    await page.waitForFunction(() => window.finishBrowse);
+    await page.getByRole('button', { name: 'Continue Chat', exact: true }).click();
+    await page.waitForFunction(() => window.finishNativeResolve);
+
+    // Let the catalog's synthetic response and promise continuations settle
+    // before the explicitly requested Chat target finishes resolving.
+    await page.evaluate(async () => {
+      window.finishBrowse();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await page.getByRole('button', { name: 'Read brief.md', exact: true }).waitFor();
+    await page.evaluate(async () => {
+      window.finishNativeResolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(await page.evaluate(() => window.opened), [
+      { sessionKey: 'agent:fictional:primary', agentId: 'fictional' }
+    ]);
+  }));
+}
+
+test('ordinary Note restoration and later explicit Note selection still work', { timeout: 30000 }, () => fixture(async (page) => {
+  const reader = page.getByRole('region', { name: 'Note content', exact: true });
+  await page.getByRole('button', { name: 'Read brief.md', exact: true }).click();
+  await reader.getByText('Authoritative brief', { exact: true }).waitFor();
+  await page.evaluate(() => window.navigate('topic'));
+  await reader.getByText('Authoritative brief', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(request => request.method.endsWith('notes.read') && request.params.path === 'brief.md').length), 2);
+
+  await page.evaluate(() => { window.delayNativeResolve = true; });
+  await page.getByRole('button', { name: 'Continue Chat', exact: true }).click();
+  await page.waitForFunction(() => window.finishNativeResolve);
+  await page.getByRole('button', { name: 'Read other.md', exact: true }).click();
+  await reader.getByText('Other Note', { exact: true }).waitFor();
+  await page.evaluate(async () => {
+    window.finishNativeResolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  assert.deepEqual(await page.evaluate(() => window.opened), []);
+}));
+
 for (const transition of ['write permission loss', 'read permission loss', 'disposal', 'Topic switch']) {
 test(`pending Notes cannot restore Session controls after ${transition}`, { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.delayBrowse = true; window.navigate('topic'); });
   await page.waitForFunction(() => window.finishBrowse);
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isEnabled(), true);
+  await openTopicDetails(page);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isEnabled(), true);
   const requestsBeforeTransition = await page.evaluate(() => window.posts);
   await page.evaluate(async (transition) => {
@@ -395,12 +564,12 @@ test(`pending Notes cannot restore Session controls after ${transition}`, { time
   }, transition);
   if (transition === 'write permission loss') {
     assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
-    assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isEnabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isEnabled(), true);
   } else {
     assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
     if (transition === 'disposal') assert.equal(await page.locator('#mount').innerText(), '');
-    else assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+    else assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
   }
   assert.deepEqual(await page.evaluate(() => window.posts), requestsBeforeTransition);
   assert.equal(await page.evaluate(() => window.requests.filter(request => request.method.endsWith('sessions.create')).length), 0);
@@ -414,7 +583,7 @@ test('a stale Topic response cannot restore controls after switching to an inval
   await page.evaluate(() => window.updateTopic('22222222-2222-4222-8222-222222222222'));
   await page.getByText('The exact Topic is unavailable.', { exact: true }).waitFor();
   await page.evaluate(async () => { window.finishTopic(); await new Promise((resolve) => setTimeout(resolve, 0)); });
-  assert.equal(await page.getByRole('button', { name: 'Open Topic in Chat' }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Read brief.md' }).count(), 0);
 }));
@@ -469,6 +638,7 @@ test('a conflicting draft keeps its base revision until explicit discard and nev
 
 test('a later Note selection cancels navigation from a pending Conversation creation', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.mode = 'delay'; });
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Delayed discussion');
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.waitForFunction(() => window.finishPost);
@@ -564,10 +734,12 @@ test('a multi-megabyte UTF-8 Note uses the bounded HTTP body and remains editabl
 
 test('creation disposal retains an unknown operation and does not create a duplicate on remount', { timeout: 30000 }, () => fixture(async (page) => {
   await page.evaluate(() => { window.mode = 'delay'; });
+  await openTopicDetails(page);
   await page.getByRole('textbox', { name: 'Conversation label' }).fill('Interrupted Conversation');
   await page.getByRole('button', { name: 'Create Conversation' }).click();
   await page.waitForFunction(() => window.finishPost);
   await page.evaluate(() => { window.navigate('topics'); window.navigate('topic'); });
+  await openTopicDetails(page);
   await page.getByText(/Conversation creation outcome is unknown/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
   assert.equal(await page.getByRole('textbox', { name: 'Conversation label' }).inputValue(), 'Interrupted Conversation');

@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse } from '../../src/browser-evidence.mjs';
 import { assertKeyboardFocus, tabTo } from './keyboard-navigation.mjs';
-import { assertNativeFormattedNote } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, resolveNativeManageTopicsLink, selectNativeSidebarView } from './native-topic-workspace.mjs';
 import { requestAuthenticatedGateway } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
@@ -82,7 +82,7 @@ async function requireExactFocus(page, target, label) {
 
 // Called only after the shared native owner admits the pinned host, imports the
 // exact revisioned entry and mounts its real page. It owns no alternate runtime.
-export async function exerciseNativeKeyboardStates({ page, world, host: initialHost, fixture, native, signal, restartHost, reopenPage, browserGuard }) {
+export async function exerciseNativeKeyboardStates({ page, world, host: initialHost, fixture, native, signal, restartHost, reopenPage, browserGuard, workspaceOnly = false }) {
   page.setDefaultTimeout(30_000);
   const progress = phase => console.log(`native-keyboard-progress=${JSON.stringify({ phase })}`);
   let host = initialHost;
@@ -167,17 +167,16 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     await button(`Read ${fixture.notePath}`).waitFor();
   };
   const returnFromChat = async () => {
-    const returnLink = page
-      .locator('openclaw-app-sidebar [data-sidebar-entry="plugin:command-center/topics"]')
-      .getByRole('link', { name: 'Manage Topics', exact: true });
+    const returnLink = await resolveNativeManageTopicsLink(page, press);
     await press(returnLink);
     await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
-    // Native sidebar navigation retains its invoker; it does not call the
-    // plugin view's optional focus() hook. Verify that contract, then traverse
-    // into the mounted page without a programmatic focus correction.
-    await requireExactFocus(page, returnLink, 'Native return must retain visible focus on its exact navigation link');
-    await tabTo(button('Refresh Topics'));
-    await requireExactFocus(page, button('Refresh Topics'), 'The mounted Topics page must remain keyboard reachable');
+    const refreshTopics = button('Refresh Topics');
+    await announced(nativePage, '1 Topics. Conversations open in native Chat.');
+    if (!await refreshTopics.evaluate(node => node.getRootNode().activeElement === node)) {
+      await requireExactFocus(page, returnLink, 'Native return may retain its visible navigation invoker');
+      await tabTo(refreshTopics);
+    }
+    await requireExactFocus(page, refreshTopics, 'The mounted Topics page must retain useful keyboard focus');
     await openNotes();
   };
   const readNote = async () => {
@@ -191,7 +190,12 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   const actionResponse = action => observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === actionPath && response.request().postDataJSON()?.action === action, { timeout: 30_000 }));
   const appliedReceipt = async (observed, action, original) => {
-    assert.equal(hasSuccessfulBrowserResponse(observed), true, `Actual native HTTP ${action} must succeed`);
+    if (!hasSuccessfulBrowserResponse(observed)) {
+      const response = observed.value;
+      const data = await response?.json().catch(() => null);
+      const code = typeof data?.code === 'string' && /^[a-z0-9-]{1,80}$/u.test(data.code) ? data.code : null;
+      throw new Error(`Native HTTP ${action} did not settle successfully: ${JSON.stringify({ observed: observed.observed, status: response?.status() ?? null, code })}`);
+    }
     const requestHeaders = observed.value.request().headers();
     assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
     assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
@@ -217,8 +221,16 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     const value = await observed.value.json();
     assert.equal(value.status, 'acknowledged'); assert.equal(value.logicalOperationId, receipt.logicalOperationId);
     assert.equal(value.result.referenceId, receipt.result.referenceId);
-    await ready(() => createButton().isEnabled());
+    await openTopicDetails(nativePage, press);
+  await ready(() => createButton().isEnabled());
   };
+
+  const keyboardEvidence = () => ({
+    schemaVersion: 2, viewport: page.viewportSize(), keyboardOnly: true,
+    forcedColors: audits.every(audit => audit.forcedColors), reducedMotion: audits.every(audit => audit.reducedMotion),
+    focusRestored, announcements: announcements.every(value => value.trim().length > 0),
+    colorIndependent: audits.every(audit => audit.colorIndependent), noPageOverflow: audits.every(audit => audit.noPageOverflow), states
+  });
 
   assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 });
   const topics = await gatewayRead('command-center.v1.topics.list');
@@ -244,10 +256,16 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await complete('note-reader');
   const primary = await exactConversation(fixture.sessionReferenceId, 1);
   assert.equal(primary.sessionKey, fixture.sessionKey); assert.equal(primary.sessionId, fixture.sessionId);
-  await press(button('Open Topic in Chat'));
+  await press(button('Continue Chat'));
   await verifyChat(primary);
   await complete('native-chat-handoff', chatPane);
   await returnFromChat();
+  if (workspaceOnly) {
+    assert.deepEqual(states, ['topics-navigation', 'notes-list', 'note-reader', 'native-chat-handoff']);
+    assert.ok(announcements.length >= states.length);
+    return { ...keyboardEvidence(), nativeReturnFocusVerified: true };
+  }
+  await openTopicDetails(nativePage, press);
 
   await ready(() => createButton().isEnabled());
   const label = 'Fictional keyboard Conversation';
@@ -261,16 +279,19 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   const created = await exactConversation(first.receipt.result.referenceId, 2);
   assert.notEqual(created.sessionId, fixture.sessionId);
   await verifyChat(created);
-  await returnFromChat();
-  await announced(creation, first.input.logicalOperationId);
-  assert.equal(await createButton().isDisabled(), true);
   // Creation is authoritative before the host roster necessarily finishes
-  // reconciling its new native row. Wait for that exact row so a sidebar
-  // replacement cannot discard focus during the composed Tab traversal.
-  await ready(() => page.locator('openclaw-app-sidebar [data-session-key]').evaluateAll(
+  // reconciling its new native row. Verify it before returning through Pages,
+  // which owns a different sidebar view and may unmount the roster.
+  const sidebar = page.locator('openclaw-app-sidebar:visible').first();
+  await selectNativeSidebarView(sidebar, 'sessions', press);
+  await ready(() => sidebar.locator('[data-session-key]').evaluateAll(
     (rows, sessionKey) => rows.some(row => row.getAttribute('data-session-key') === sessionKey),
     created.sessionKey
   ));
+  await returnFromChat();
+  await openTopicDetails(nativePage, press);
+  await announced(creation, first.input.logicalOperationId);
+  assert.equal(await createButton().isDisabled(), true);
   await tabTo(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
   await complete('conversation-create');
   // Release only the exact owned applied receipt before a second deliberate ID.
@@ -325,6 +346,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     await press(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
     await verifyChat(recoveredTarget);
     await returnFromChat();
+    await openTopicDetails(nativePage, press);
     await acknowledge(recovered.receipt);
     assert.equal(intercepted, 1, 'Check/open/acknowledge must never submit another create');
   } finally { await page.unroute(`**${actionPath}`, loseCreationReply); }
@@ -375,15 +397,17 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     assert.equal(currentNotes.notes.length, 1);
     assert.equal(currentNotes.notes[0].sourceReference.referenceId, originalNote.sourceReference.referenceId);
     assert.equal(currentNotes.notes[0].revision, originalNote.revision);
+    await openTopicDetails(nativePage, press);
     await announced(creation, /unavailable|recovery|write access|refused/iu);
     assert.equal(await createButton().isDisabled(), true);
     if (state === 'source-unavailable') {
-      await press(button('Open Topic in Chat'));
-      const navigationStatus = nativePage.locator('.reader-status').filter({ hasText: /capability.*unavailable/iu });
-      await navigationStatus.waitFor();
-      const value = await navigationStatus.textContent();
-      assert.ok(value?.trim(), 'A failed Chat handoff must expose an exact readable status');
-      announcements.push(value);
+      const continueChat = button('Continue Chat');
+      assert.equal(await continueChat.isDisabled(), true);
+      const descriptionId = await continueChat.getAttribute('aria-describedby');
+      assert.ok(descriptionId, 'An unavailable Chat destination needs an accessible explanation');
+      const navigationStatus = nativePage.locator(`[id=${JSON.stringify(descriptionId)}]`);
+      await navigationStatus.filter({ hasText: /^Chat is unavailable for this Topic\.$/u }).waitFor();
+      announcements.push(await navigationStatus.textContent());
       assert.equal(await chatPane.count(), 0);
     } else {
       const inspection = actionResponse('conversations.creation.inspect');
@@ -423,10 +447,5 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   }
   assert.equal(states.length, 8); assert.equal(new Set(states).size, 8);
   assert.ok(announcements.length >= 8);
-  return {
-    schemaVersion: 2, viewport: page.viewportSize(), keyboardOnly: true,
-    forcedColors: audits.every(audit => audit.forcedColors), reducedMotion: audits.every(audit => audit.reducedMotion),
-    focusRestored, announcements: announcements.every(value => value.trim().length > 0),
-    colorIndependent: audits.every(audit => audit.colorIndependent), noPageOverflow: audits.every(audit => audit.noPageOverflow), states
-  };
+  return keyboardEvidence();
 }

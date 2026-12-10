@@ -266,7 +266,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
-    'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
+    'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
+    'conversation-plan.mjs', 'conversation-plan-workspace.mjs', 'intake-coverage.mjs', 'intake-review.mjs',
+    'topic-source-navigation.mjs', 'topic-overview.mjs', 'release-scope.mjs']);
   function readKnowledgeFixture({ actionId, payload }) {
     const primary = statements.get(payload.id);
     const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
@@ -416,9 +418,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('response', response => {
+      if (!response.ok()) pageErrors.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    });
     page.setDefaultTimeout(12000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor();
+    await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor()
+      .catch(async error => {
+        throw new Error([error.message, ...pageErrors, await page.locator('main').innerText()].join('\n'), { cause: error });
+      });
     await page.getByText('Choose Topic files', { exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Load Topic files' }).click();
     await page.getByLabel('Verified Topic file').selectOption({ label: 'Manuals/Fictional pump.pdf' });
@@ -1047,7 +1057,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const readSavingsDashboard = options => host.authenticatedGatewayRequest('command-center.v1.dashboard.get', savingsDashboard, options);
     assert.deepEqual((await readSavingsDashboard()).result.savingsReviews, [{ topicId, dueOn: reviewDay, due: true }]);
     assert.deepEqual((await readSavingsDashboard({ profileId: 'fictional-other-operator' })).result.savingsReviews, []);
-    assert.equal((await readSavingsDashboard({ profileId: null })).result.savingsReviews, undefined);
+    await assert.rejects(readSavingsDashboard({ profileId: null }), error => error.code === 'unauthenticated');
     await page.reload();
     await summary.getByText(/Review due · 1 coming up/).waitFor();
     const portal = `http://127.0.0.1:${server.address().port}`;
@@ -1058,7 +1068,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.goto(`${portal}/?planner&topicId=${topicId}`);
     await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor();
     await page.goto(`${portal}/?dashboard`);
-    await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor();
+    await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor()
+      .catch(async error => {
+        throw new Error([error.message, ...pageErrors, await page.locator('main').innerText()].join('\n'), { cause: error });
+      });
     await savingsAgenda.getByRole('button', { name: 'Review savings for Fictional supplier panel', exact: true }).press('Enter');
     await savings.getByRole('button', { name: 'Mark review complete today' }).waitFor();
     assert.equal(await summary.evaluate(node => node === document.activeElement), true);
@@ -2271,8 +2284,12 @@ test('started plugin keeps authenticated Topic reads alive across Session delete
 
 test('native manifest uses the supported asset declaration while routes stay registered through the authenticated plugin API', async () => {
   const manifest = JSON.parse(await readFile(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.controlUi).sort(), ['entry']);
+  assert.deepEqual(Object.keys(manifest.controlUi), ['entry']);
   assert.equal(manifest.controlUi.entry, 'dist/native-ui/entry.mjs');
+  const retainedRoutes = [
+    '/plugins/command-center/api/topics/actions',
+    '/plugins/command-center/api/topic/actions'
+  ];
   assert.deepEqual(manifest.contracts.gatewayMethodDispatch, ['authenticated-request']);
   const host = fakePublishedApi(path.join(os.tmpdir(), 'fictional-native-registration'));
   delete host.api.session;
@@ -2283,17 +2300,26 @@ test('native manifest uses the supported asset declaration while routes stay reg
     assert.equal(route.match, 'exact');
   }
   assert.ok(host.routes.some((route) => route.path === '/plugins/command-center/api/topic/actions'));
+  for (const path of retainedRoutes) {
+    const registered = host.routes.filter(route => route.path === path);
+    assert.equal(registered.length, 1, `the declared native HTTP capability must have exactly one registered owner: ${path}`);
+    assert.equal(registered[0].auth, 'gateway');
+    assert.equal(registered[0].match, 'exact');
+  }
 });
 
-test('new Topic Conversations use the configured model while retaining the production default', () => {
+test('new Topic Conversations retain the configured model and runtime', () => {
   const configured = fakePublishedApi(path.join(os.tmpdir(), 'fictional-session-model-configured'), { pluginConfig: { conversationModel: 'fixture/fixture-model' } });
   plugin.register(configured.api);
   assert.equal(configured.sessionCatalogs.length, 1);
   assert.deepEqual(configured.sessionCatalogs[0].resolveCreateSession(), { model: 'fixture/fixture-model', agentRuntime: 'openclaw' });
+});
 
+test('new Topic Conversations leave model resolution to OpenClaw when unset', () => {
   const defaults = fakePublishedApi(path.join(os.tmpdir(), 'fictional-session-model-default'));
   plugin.register(defaults.api);
-  assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { model: 'openai/gpt-5.6-luna', agentRuntime: 'openclaw' });
+  assert.equal(defaults.sessionCatalogs.length, 1);
+  assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { agentRuntime: 'openclaw' });
 });
 
 test('production first-live plugin keeps deferred analysis unavailable without dispatch', async () => {
@@ -2584,7 +2610,23 @@ test('built package processes a mixed email through registered Note-save, captur
     builtPlugin.register(host.api); const service = host.services[0]; await service.start();
     const source = { sourceKind: 'email', sourceExternalId: 'fictional-built-message', sourceVersion: 'change-key-built-19' };
     const extraction = { schemaVersion: 1, proposedTopic: 'Fictional built home', notePath: 'Inbox/built-message.md', knowledgeMarkdown: '# Fictional built reference\n', knowledgeOutcomeId: 'reference-built', obligations: [{ obligationId: 'pay-built', title: 'Pay fictional built invoice', provenance: 'explicit', classification: 'obligation' }, { obligationId: 'reply-built', title: 'Reply with fictional built reference', provenance: 'explicit', classification: 'obligation' }, { obligationId: 'choose-built', title: 'Choose fictional built window', provenance: 'inferred', classification: 'decision' }] };
-    const invokeTool = async (name, params) => host.tools.get(name)().execute(randomUUID(), params);
+    const invokeTool = async (name, params) => {
+      const registration = host.tools.get(name);
+      assert.ok(registration, `Missing registered tool ${name}`);
+      let tool;
+      if (name === 'command_center_plan_intake_source') {
+        assert.deepEqual(Object.keys(registration).sort(), ['contextVersion', 'create']);
+        assert.equal(registration.contextVersion, 2);
+        assert.equal(typeof registration.create, 'function');
+        // Email accounting does not acquire Native Chat invocation authority.
+        tool = registration.create({});
+      } else {
+        assert.equal(typeof registration, 'function');
+        tool = registration();
+      }
+      assert.equal(tool.name, name);
+      return tool.execute(randomUUID(), params);
+    };
     const resolved = await invokeTool('command_center_resolve_source_topic', { topicName: extraction.proposedTopic });
     await invokeTool('command_center_plan_intake_source', { ...source, checkpoint: 'page-1:fictional-built-message', observedAt: '2026-09-22T01:00:00.000Z', processorVersion: 'fictional-built-processor-v1', acceptedExtraction: extraction, outcomes: [{ outcomeId: 'pay-built', kind: 'obligation' }, { outcomeId: 'reply-built', kind: 'obligation' }, { outcomeId: 'choose-built', kind: 'decision' }, { outcomeId: 'reference-built', kind: 'information' }], enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } });
     const saved = await invokeTool('command_center_save_source_note', { topicId: resolved.details.topicId, noteFolderReferenceId: resolved.details.noteFolderReferenceId, ...source, path: extraction.notePath, markdown: extraction.knowledgeMarkdown });

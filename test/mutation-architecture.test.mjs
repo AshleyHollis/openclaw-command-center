@@ -68,10 +68,10 @@ test('native HTTP actions require one catalogue owner, including reconcile-only 
   assert.ok(auditMutationArchitecture({ ...options, httpCommands: [...complete, { route, action: 'notes.delete', owner: 'notes', mode: 'write' }] }).some((error) => error.includes('unregistered HTTP action')));
 });
 
-test('architecture checks the current native manifest and actual closed HTTP action vocabularies', async () => {
+test('architecture checks the exact Gateway routes and actual closed HTTP action vocabularies', async () => {
   const result = await checkMutationArchitecture(new URL('../', import.meta.url));
-  assert.equal(result.httpRoutes, 0);
-  assert.equal(result.httpActions, 0);
+  assert.equal(result.httpRoutes, 2);
+  assert.ok(result.httpActions > 0);
 });
 
 test('new native routes and invalid HTTP ownership cannot evade the catalogue', () => {
