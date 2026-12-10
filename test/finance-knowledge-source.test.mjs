@@ -92,6 +92,29 @@ test('combines selected statement coverage without treating export rows as cover
   await assert.rejects(loadFinanceSpending({ ...options, sources: [{ ...first, accounts: [] }] }), /outside the selected statement coverage/);
 });
 
+test('retains verified recurring charges when spending needs a longer comparison window', () => {
+  const through = '2026-10-20';
+  const ledger = (accountId, coverage) => ({
+    accounts: [{ accountId, coverage }],
+    records: ['2026-08-02', '2026-09-02', '2026-10-02'].map((date, index) => ({
+      id: date, accountId, date, description: 'Example Music', amountCents: -1500, kind: 'expense',
+      sourceReference: { export: locator, record: index + 1 }
+    }))
+  });
+  const sources = [
+    ledger('fictional-covered-account', [{ from: '2026-08-01', through }]),
+    ledger('fictional-gapped-account', [
+      { from: '2026-08-01', through: '2026-08-20' }, { from: '2026-09-01', through }
+    ])
+  ];
+  const report = projectFinanceSpending({ month: '2026-10', through, sources });
+  assert.equal(report.status, 'partial');
+  assert.deepEqual(report.categories, []);
+  assert.deepEqual(report.recurring.map(candidate => [candidate.accountId, candidate.nextAvoidableOn, candidate.monthlyCents]),
+    [['fictional-covered-account', '2026-11-02', 1500]]);
+  assert.deepEqual(report.recurring[0].evidence.map(item => item.sourceReference), sources[0].records.map(row => row.sourceReference));
+});
+
 test('rejects conflicting statement identities before using partial coverage as later-charge evidence', () => {
   const accounts = [{ accountId: 'fictional-account', coverage: [{ from: '2026-10-01', through: '2026-11-30' }] }];
   const initial = { id: 'fictional-posting', accountId: 'fictional-account', date: '2026-10-12', kind: 'expense',
