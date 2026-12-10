@@ -332,18 +332,50 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   if (await keyHeader.getAttribute('aria-sort') !== 'ascending') await keyHeader.getByRole('button').click();
   if (await keyHeader.getAttribute('aria-sort') !== 'ascending') await keyHeader.getByRole('button').click();
   assert.equal(await keyHeader.getAttribute('aria-sort'), 'ascending');
-  const expectedKeys = [...expectedSessions.keys()].sort((left, right) => left.localeCompare(right));
-  const keysOnPage = () => roster.locator('tr.session-data-row input[type="checkbox"]').evaluateAll(inputs => inputs.map(input => input.getAttribute('aria-label').replace(/^Select session: /, '')));
+  const expectedKeys = await page.evaluate(keys => keys.sort((left, right) => left.localeCompare(right)), [...expectedSessions.keys()]);
+  const table = roster.locator('.data-table-container');
+  const rowsInWindow = () => table.locator('tr.session-data-row').evaluateAll(rows => rows.map(row => ({
+    index: Number(row.getAttribute('aria-rowindex')) - 2,
+    key: row.querySelector('input[type="checkbox"]').getAttribute('aria-label').replace(/^Select session: /, '')
+  })));
+  const scrollWindow = (move) => table.evaluate((element, shouldAdvance) => {
+    element.scrollTop = shouldAdvance ? element.scrollTop + Math.max(1, element.clientHeight * 0.7) : 0;
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
+      element.scrollHeight - element.scrollTop - element.clientHeight <= 1
+    ))));
+  }, move);
   const allKeys = [];
   const pageCounts = [];
   for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
     onProgress(`roster-page-${pageIndex}`);
     const expectedPage = expectedKeys.slice(pageIndex * 50, (pageIndex + 1) * 50);
-    await ready(async () => JSON.stringify(await keysOnPage()) === JSON.stringify(expectedPage));
+    await ready(async () => (await rowsInWindow()).some(row => row.index === 0 && row.key === expectedPage[0]));
     if (pageIndex === 1) observations.conversationNextPageMs = now() - started;
-    const actual = await keysOnPage();
-    pageCounts.push(actual.length); allKeys.push(...actual);
+
+    // The native table keeps the first and last rows mounted and windows the
+    // rest. Walk the real scroll container and check each rendered position.
+    const readback = new Map();
+    for (let move = 0; move <= expectedPage.length; move += 1) {
+      for (const row of await rowsInWindow()) {
+        assert.equal(row.key, expectedPage[row.index], 'The rendered native roster position differs from the authorized order');
+        readback.set(row.index, row.key);
+      }
+      if (readback.size === expectedPage.length) break;
+      const reachedBottom = await scrollWindow(true);
+      if (reachedBottom) {
+        for (const row of await rowsInWindow()) {
+          assert.equal(row.key, expectedPage[row.index]);
+          readback.set(row.index, row.key);
+        }
+        break;
+      }
+    }
+    const actual = Array.from({ length: expectedPage.length }, (_, index) => readback.get(index));
+    assert.deepEqual(actual, expectedPage);
+    pageCounts.push(readback.size);
+    allKeys.push(...actual);
     if (pageIndex < 2) {
+      await scrollWindow(false);
       started = now();
       await roster.getByRole('button', { name: 'Next', exact: true }).click();
     }
