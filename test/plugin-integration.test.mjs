@@ -172,9 +172,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
   const market = { area: 'Fictional North', channel: 'pickup' };
   const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
-  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [], policies } = {}) => {
-    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, policies, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
-      usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: 'Fictional usual store' } },
+  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [], policies, selectedStore } = {}) => {
+    const productMarket = selectedStore ? { ...market, store: selectedStore } : market;
+    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, policies, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market: productMarket,
+      usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: selectedStore ?? 'Fictional usual store' } },
       offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
         listingUrl: 'https://grocer.example.test/products/fictional-soda' },
       { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } },
@@ -183,6 +184,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
   statements.set('fictional-savings-record', savingsSource(650));
+  statements.set('fictional-store-specific-savings', savingsSource(650, { selectedStore: 'Fictional North shop', otherOffers: [
+    { ...offer, provider: 'Fictional nearby store', cents: 200, market: { ...market, store: 'Fictional North branch' } }
+  ] }));
   statements.set('fictional-savings-preview', savingsSource(500, { policies: [{
     name: 'Fictional home policy', renewalOn: localDay(8),
     current: { provider: 'Fictional Mutual', premiumCents: 120000, excessCents: 50000, cover: ['Storm', 'Flood'], endsOn: localDay(7) },
@@ -237,10 +241,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const deliveryMarket = { ...market, channel: 'delivery' };
   const riceDelivery = { ...riceOffer, market: { ...riceOffer.market, channel: 'delivery' }, deliveryFeeCents: 700 };
   equipmentEvidence('fictional-grocery-offers', 'fictional-grocery-offers.json', JSON.stringify({
-    schemaVersion: 1, products: [{ ...ricePack, name: 'Fictional bagged rice', quantity: 1, market,
+    schemaVersion: 1, products: [{ ...ricePack, name: 'Fictional bagged rice', quantity: 1, market: riceOffer.market,
       usual: { ...riceOffer, cents: 375 },
       offers: [{ ...riceOffer, evidence: 'fictional-rice-original', multibuy: { packCount: 2, totalCents: 500, maxBundles: 1 } },
-        { ...riceOffer, provider: 'Fictional out-of-area offer', cents: 100, market: { ...riceOffer.market, area: 'Other area' } }]
+        { ...riceOffer, provider: 'Fictional out-of-area offer', cents: 100, market: { ...riceOffer.market, area: 'Other area' } },
+        { ...riceOffer, provider: 'Fictional other store offer', cents: 90, market: { ...riceOffer.market, store: 'Fictional nearby branch' } }]
     }, { ...ricePack, name: 'Fictional delivery rice', quantity: 1, market: deliveryMarket,
       usual: { ...riceDelivery, cents: 375 }, offers: [riceDelivery] }]
   }));
@@ -1032,6 +1037,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await insuranceOption.getByText(/Expired/).waitFor();
     await savings.getByLabel('Savings review date', { exact: true }).fill(localDay(0));
     await insuranceTable.waitFor();
+    await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-store-specific-savings');
+    await savings.getByRole('button', { name: 'Find savings attachments' }).click();
+    await savings.getByRole('button', { name: 'Load savings options' }).click();
+    await savings.getByText('Selected store · Fictional North shop · Fictional North · pickup', { exact: true }).waitFor();
+    await savings.getByText('$4.50 estimated saving', { exact: true }).waitFor();
+    const nearbyOffer = savings.getByRole('listitem').filter({ hasText: 'Fictional nearby store' });
+    await nearbyOffer.getByText('Price scope does not match the selected store and fulfilment', { exact: true }).waitFor();
+    assert.equal(await nearbyOffer.getByText(/estimated saving/).count(), 0);
+    assert.equal(await nearbyOffer.getByRole('link', { name: 'Open offer evidence', exact: true }).count(), 1);
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
     assert.equal(await savings.getByRole('button', { name: 'Watch this attachment' }).count(), 0);
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();
@@ -1226,6 +1240,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await groceryOffers.getByText('$2.50 below the usual price', { exact: true }).waitFor();
     await groceryOffers.getByText('Multi-buy applies to 2 of 2 packs.', { exact: true }).waitFor();
     assert.equal(await groceryOffers.getByText('Fictional out-of-area offer', { exact: true }).count(), 0);
+    assert.equal(await groceryOffers.getByText('Fictional other store offer', { exact: true }).count(), 0);
     const grocerySource = groceryOffers.getByRole('link', { name: 'Open offer evidence', exact: true });
     assert.equal(new URL(await grocerySource.getAttribute('href')).searchParams.get('p.record'), 'fictional-rice-original');
     await groceryOffers.getByLabel('Savings Review product', { exact: true }).selectOption({ label: 'Fictional delivery rice · 2 × 125 g' });
@@ -1235,7 +1250,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor();
     const shoppingDate = page.getByLabel('Shopping date', { exact: true });
     await shoppingDate.fill(localDay(2));
-    await groceryOffers.getByText(/No verified offer for these packs/).waitFor();
+    await groceryOffers.getByText('No verified offer for these packs at the selected store on the shopping date.', { exact: true }).waitFor();
     assert.equal(await grocerySource.count(), 0);
     await shoppingDate.fill(localDay(0));
     await groceryOffers.getByText('$5.00 for 2 packs', { exact: true }).waitFor();
