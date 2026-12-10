@@ -42,8 +42,9 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     intervals.set(accountId, [...coverage].sort((a, b) => a.from.localeCompare(b.from)));
   }
   const allCovered = periods.map(period => intervals.size > 0 && [...intervals.values()].every(coverage => coversFinanceWindow(coverage, period)));
-  if (!allCovered.every(Boolean)) return { status: 'partial', periods: periods.map((period, i) => ({ ...period, covered: allCovered[i] })), categories: [] };
+  const completeComparison = allCovered.every(Boolean);
 
+  // Partial history can still supply subscription evidence, so check identities before aggregating.
   const seen = new Map();
   const byCategory = new Map();
   let unclassifiedCount = 0;
@@ -58,7 +59,7 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
       continue;
     }
     seen.set(key, signature);
-    if (row.kind === 'other') continue;
+    if (!completeComparison || row.kind === 'other') continue;
     const index = periods.findIndex(period => row.date >= period.from && row.date <= period.through);
     if (index === -1) continue;
     if (row.kind === 'unclassified') { unclassifiedCount += 1; continue; }
@@ -77,6 +78,8 @@ export function compareFinanceSpending({ month, through, accounts, transactions 
     else payeeTotal.prior += amount;
     payeeTotal.charges.push(charge);
   }
+  if (!completeComparison) return { status: 'partial', periods: periods.map((period, i) => ({ ...period, covered: allCovered[i] })), categories: [] };
+
   const newestFirst = (a, b) => b.date.localeCompare(a.date);
   const categories = Array.from(byCategory, ([name, { totals, charges, payees }]) => ({
     id: name, name, currentCents: totals[0], previousCents: totals[1],
