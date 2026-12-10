@@ -194,6 +194,8 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await date.press('ArrowRight');
     await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
     await forecast.getByText('Buy later · Available cash $600.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    await forecast.getByText('No projected cash movements on this date.', { exact: true }).waitFor();
+    await forecast.getByText('Optional purchase · -$150.00', { exact: true }).waitFor();
     await forecast.getByLabel('Forecast period', { exact: true }).selectOption('horizon');
     assert.equal(await date.getAttribute('aria-valuetext'), '2026-12-20');
     await date.press('End');
@@ -218,6 +220,8 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await comparison.selectOption('buy-later-with-cancellations');
     await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
     await forecast.getByText('Buy later and cancel selected subscriptions · Available cash $600.00 · Saved toward goal $130.00', { exact: true }).waitFor();
+    await forecast.getByText('Avoided charge · Fictional Streaming · +$30.00', { exact: true }).waitFor();
+    await forecast.getByText('Contribution to savings goal · -$30.00', { exact: true }).waitFor();
     await page.evaluate(() => {
       window.chartCancellations.push({ id: 'unknown', name: 'Fictional Undated', date: '', cents: 500 });
       window.refreshCashChart();

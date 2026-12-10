@@ -7,7 +7,7 @@ import { createFinancePlanDrafts } from '../src/native-ui/finance-topic-page.mjs
 const assumptions = {
   asOf: '2026-10-20', cashCents: 100_000, monthlyCashCents: 50_000,
   goal: { targetCents: 600_000, savedCents: 180_000, monthlyCents: 42_000 },
-  bills: [{ date: '2026-11-11', cents: 70_000, annual: true }, { cents: 20_000 }]
+  bills: [{ name: 'Fictional annual insurance', date: '2026-11-11', cents: 70_000, annual: true }, { cents: 20_000 }]
 };
 
 test('compares separate purchase scenarios against dated recurring commitments and restricted savings', () => {
@@ -23,6 +23,14 @@ test('compares separate purchase scenarios against dated recurring commitments a
   assert.equal(expected.undatedBills, 1);
   assert.equal(expected.timeline.filter(event => event.date.endsWith('-11-11')).length, 5);
   assert.equal(expected.timeline.find(point => point.date === '2026-11-11').goalCents, 180_000);
+  assert.deepEqual(expected.timeline.find(point => point.date === '2027-11-11').activity, [
+    { label: 'Fictional annual insurance', cents: -70_000 }
+  ]);
+  assert.deepEqual(now.timeline[0].activity, [{ label: 'Optional purchase', cents: -80_000 }]);
+  assert.deepEqual(expected.timeline[0].activity, []);
+  for (const [previous, point] of expected.timeline.slice(1).map((point, index) => [expected.timeline[index], point])) {
+    assert.equal(point.activity.reduce((sum, entry) => sum + entry.cents, 0), point.cashCents - previous.cashCents);
+  }
 });
 
 test('identifies funded and blocked goals and clamps calendar dates without shifting later months', () => {
@@ -39,7 +47,7 @@ test('identifies funded and blocked goals and clamps calendar dates without shif
 
 test('applies monthly and annual cancellations only on their first avoidable dates and preserves the expected plan', () => {
   const expected = projectFinanceCash(assumptions);
-  const music = { date: '2026-11-08', cents: 7_500 };
+  const music = { name: 'Fictional Music', date: '2026-11-08', cents: 7_500 };
   const annual = { date: '2027-04-01', cents: 42_000, annual: true };
   const withMusic = projectFinanceCash({ ...assumptions, cancellations: [music] });
   const both = projectFinanceCash({ ...assumptions, cancellations: [music, annual] });
@@ -48,6 +56,10 @@ test('applies monthly and annual cancellations only on their first avoidable dat
   assert.equal(both.fundedOn, '2027-06-20');
   assert.deepEqual(both.timeline[0], expected.timeline[0]);
   assert.equal(both.timeline.find(point => point.date === '2026-11-08').goalCents, 187_500);
+  assert.deepEqual(both.timeline.find(point => point.date === '2026-11-08').activity, [
+    { label: 'Avoided charge · Fictional Music', cents: 7_500 },
+    { label: 'Contribution to savings goal', cents: -7_500 }
+  ]);
   assert.equal(both.timeline.filter(point => point.date.endsWith('-04-01')).length, 5);
   assert.equal(projectFinanceCash({ ...assumptions, cancellations: [{ ...annual, date: '2026-10-19' }] }).fundedOn, expected.fundedOn);
 });
