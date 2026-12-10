@@ -86,6 +86,52 @@ jobs:
           await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
           await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
           NODE
+      - name: Trace authenticated catalog readiness without changing deadlines
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          test_file = Path('test/support/first-live-native-journey.mjs')
+          source = test_file.read_text(encoding='utf-8')
+          def replace_once(before, after):
+              global source
+              assert source.count(before) == 1, before
+              source = source.replace(before, after, 1)
+          replace_once('readNativeControlUiReadiness({ world, signal }) {', 'readNativeControlUiReadiness({ world, signal, observe = () => {} }) {')
+          replace_once("    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;", """    const entry = catalog?.plugins?.find(candidate => candidate.pluginId === 'command-center');
+              observe({ state: entry?.revision ? 'catalog-ready' : 'catalog-missing-revision',
+                catalogSize: catalog?.plugins?.length ?? null, present: Boolean(entry) });
+              return !!entry?.revision;""")
+          replace_once('    if (isGatewayStartupPending(error)) return false;', """    if (isGatewayStartupPending(error)) {
+                observe({ state: 'gateway-startup-pending' });
+                return false;
+              }""")
+          replace_once('  const startedAt = Date.now();\n  const record = value => {', """  const startedAt = Date.now();
+            let lastCatalogObservation;
+            const observe = details => {
+              const key = JSON.stringify(details);
+              if (key === lastCatalogObservation) return;
+              lastCatalogObservation = key;
+              console.log('life-catalog-readiness=' + JSON.stringify({ generation: host.generations.length, elapsedMs: Date.now() - startedAt, ...details }));
+            };
+            const record = value => {""")
+          replace_once('probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal })', '''async probeSignal => {
+              const ready = await readNativeControlUiReadiness({ world, signal: probeSignal, observe });
+              if (!ready && !migrationProbed && lastCatalogObservation?.includes('catalog-missing-revision')) {
+                migrationProbed = true;
+                const reply = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+                  method: 'command-center.v1.migration.status', params: { schemaVersion: 1 }, responseTimeoutMs: 1500, signal: probeSignal })
+                  .then(value => {
+                    const status = value?.result ?? value;
+                    return { responded: true, complete: status.complete === true };
+                  }, () => ({ responded: false }));
+                console.log('life-catalog-migration-probe=' + JSON.stringify({ generation: host.generations.length, ...reply }));
+              }
+              return ready;
+            }''')
+          replace_once('  // admission opens. Probe the read-only route before issuing any mutations.', '''  // admission opens. Probe the read-only route before issuing any mutations.
+            let migrationProbed = false;''')
+          test_file.write_text(source, encoding='utf-8')
+          PY
       - name: Run full synthetic scale and check the immutable budget
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
@@ -112,5 +158,6 @@ jobs:
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
           node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
+
 
 
