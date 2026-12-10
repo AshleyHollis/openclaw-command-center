@@ -2,13 +2,14 @@
 """Prepare a private pinned Messenger catalogue from an extracted directory and ZIP."""
 
 import argparse
-from collections import Counter
-from contextlib import contextmanager
+from collections import Counter, deque
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -226,36 +227,92 @@ def copy_media(source, root, name):
     return {"path": name, "sha256": checksum.hexdigest(), "bytes": expected}
 
 
+def is_message_part(part, title):
+    return (isinstance(part, dict) and isinstance(part.get("participants"), list)
+            and isinstance(part.get("messages"), list) and isinstance(part.get(title), str)
+            and all(isinstance(row, dict) for row in part["messages"]))
+
+
+def encrypted_message_parts(source, graph):
+    unclassified = {}
+    graph.executescript("""
+        CREATE TABLE candidates (name TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE references_to_json (source TEXT, target TEXT, PRIMARY KEY(source, target)) WITHOUT ROWID;
+        CREATE INDEX references_by_target ON references_to_json(target);
+    """)
+    for name in sorted(source.entries):
+        if not name.endswith(".json"):
+            continue
+        try:
+            _, part = read_part(source, name)
+        except PreparationError as error:
+            if str(error) not in {"message-part-size-limit", "invalid-message-json"}:
+                raise
+            unclassified[name] = str(error)
+            continue
+        if not isinstance(part, dict) or not {"threadName", "messages", "participants"} & part.keys():
+            continue
+        if not is_message_part(part, "threadName"):
+            unclassified[name] = "invalid-message-part"
+            continue
+        graph.execute("INSERT INTO candidates VALUES (?)", (name,))
+        graph.executemany("INSERT OR IGNORE INTO references_to_json VALUES (?, ?)", (
+            (name, member) for row in part["messages"] for literal in media_refs(row, source.format)
+            if (member := relative_name(literal, dot=True)) in source.entries and member.endswith(".json")
+        ))
+
+    pending = {name for name, in graph.execute("SELECT name FROM candidates")}
+    incoming = Counter(dict(graph.execute("""
+        SELECT target, count(*) FROM references_to_json INDEXED BY references_by_target
+        WHERE EXISTS (SELECT 1 FROM candidates WHERE name = target) GROUP BY target
+    """)))
+    roots = deque(name for name in pending if incoming[name] == 0)
+    parts = []
+    def targets(name):
+        return (target for target, in graph.execute("SELECT target FROM references_to_json WHERE source = ?", (name,)))
+
+    # Unreferenced parts establish the media role of their direct targets.
+    # Discard the targets' own links: the contents of media cannot claim other parts.
+    while roots:
+        name = roots.popleft()
+        parts.append(name)
+        classified = {name} | {target for target in targets(name) if target in pending}
+        pending.difference_update(classified)
+        for member in classified:
+            for target in targets(member):
+                if target not in pending:
+                    continue
+                incoming[target] -= 1
+                if incoming[target] == 0:
+                    roots.append(target)
+    if pending:
+        reject("ambiguous-json-member")
+    return sorted(parts), unclassified
+
+
 def prepare_source(source, output):
     root = output / source.root_name
     root.mkdir(mode=0o700)
     threads = {}
     media = {}
     staged_parts = {}
-    unclassified_json = {}
     stats = Counter()
     accounts = source.format == "accounts-center"
-    for name in sorted(source.entries):
+    if accounts:
+        parts, unclassified_json = sorted(source.entries), {}
+    else:
+        # The graph's edges can outnumber threads by orders of magnitude in an
+        # archive. Keep them in private staging instead of retaining them in RAM.
+        with tempfile.TemporaryDirectory(dir=output) as scratch:
+            with closing(sqlite3.connect(Path(scratch) / "roles.sqlite")) as graph:
+                parts, unclassified_json = encrypted_message_parts(source, graph)
+    for name in parts:
         match = ACCOUNT_PART.search(name) if accounts else None
-        if (accounts and not match) or (not accounts and not name.endswith(".json")):
+        if accounts and not match:
             continue
-        try:
-            data, part = read_part(source, name)
-        except PreparationError as error:
-            if accounts or str(error) not in {"message-part-size-limit", "invalid-message-json"}:
-                raise
-            # A ZIP attachment can have a JSON extension without being a message part.
-            unclassified_json[name] = str(error)
-            continue
-        if not accounts and not (isinstance(part, dict) and {"threadName", "messages", "participants"} & part.keys()):
-            continue
+        data, part = read_part(source, name)
         title = "title" if accounts else "threadName"
-        if (not isinstance(part, dict) or not isinstance(part.get("participants"), list)
-                or not isinstance(part.get("messages"), list) or not isinstance(part.get(title), str)
-                or not all(isinstance(row, dict) for row in part["messages"])):
-            if not accounts:
-                unclassified_json[name] = "invalid-message-part"
-                continue
+        if not is_message_part(part, title):
             reject("invalid-message-part")
         participant_names = [person.get("name") if isinstance(person, dict) else None for person in part["participants"]] if accounts else part["participants"]
         if len(participant_names) > 512 or len(json.dumps(participant_names, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 32 * 1024:
@@ -359,7 +416,7 @@ def main():
     except PreparationError as error:
         print("Messenger preparation failed (" + str(error) + ").", file=sys.stderr)
         return 1
-    except (OSError, UnicodeError, ValueError, RuntimeError, zipfile.BadZipFile):
+    except (OSError, UnicodeError, ValueError, RuntimeError, sqlite3.Error, zipfile.BadZipFile):
         print("Messenger preparation failed (source-or-output-unavailable).", file=sys.stderr)
         return 1
     return 0
