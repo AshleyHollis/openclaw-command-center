@@ -1,7 +1,8 @@
 import { retailerCollectionTargets } from './savings-comparison.mjs';
 import { eligibleRetailerNodes } from './retailer-nodes.mjs';
+import { createNativeTopicNavigation } from './topic-navigation.mjs';
 
-export function mountSavingsCollectionSettings({ node, button, field, onChange, host, signal, readable }) {
+export function mountSavingsCollectionSettings({ node, button, field, onChange, host, signal, readable, topicId }) {
   const root = node('details');
   const form = node('fieldset');
   const status = node('p');
@@ -25,6 +26,11 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   let nodes = [];
   let nodeLoad = 0;
   let listingNodes = false;
+  let collectionSettings;
+  const navigation = createNativeTopicNavigation(host);
+  const supportsChat = typeof host.dock?.openSession === 'function' || typeof host.sessions?.open === 'function';
+  const chatStatus = node('p');
+  chatStatus.setAttribute('role', 'status');
 
   const save = button('Save daily collection settings', () => {
     if (!form.disabled && select.reportValidity() && desktop.reportValidity() && time.reportValidity() &&
@@ -35,6 +41,30 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   });
   const remove = button('Remove collection settings', () => onChange({ action: 'remove-collection' }));
   const refresh = button('Refresh Computer Use nodes', () => void loadNodes());
+  const reviewSchedule = button('Review daily schedule in Chat', () => void openScheduleChat());
+
+  async function openScheduleChat() {
+    const current = collectionSettings;
+    if (!current?.source?.agent || !current.nodeId || !readable()) return;
+    const identity = JSON.stringify(current);
+    chatStatus.textContent = 'Opening the Topic Conversation…';
+    try {
+      await navigation.openPrimary(topicId, {
+        agentId: current.source.agent,
+        assertCurrent() {
+          signal.throwIfAborted();
+          if (JSON.stringify(collectionSettings) !== identity) throw new Error('The saved collection changed. Review the current settings.');
+        },
+        dock: { label: 'Daily retailer schedule', context: { page: 'Savings Review', detail: {
+          Request: 'Review the saved daily retailer schedule',
+          Time: current.localTime + ' ' + current.timeZone
+        } } }
+      });
+      if (!signal.aborted) chatStatus.textContent = '';
+    } catch (error) {
+      if (!signal.aborted && error?.name !== 'AbortError') chatStatus.textContent = host.redact(error.message);
+    }
+  }
 
   function renderNodes(selectedId = desktop.value || savedNodeId) {
     const prompt = node('option', 'Choose a node');
@@ -81,13 +111,14 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
 
   form.append(node('legend', 'Edge source and daily time'), field('Watched retailer listing', select),
     field('Computer Use node for Edge', desktop), field('Daily collection time', time), zone, save);
-  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form, remove);
+  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form, reviewSchedule, chatStatus, remove);
   root.addEventListener('toggle', () => { if (root.open) void loadNodes(); }, { signal });
   renderNodes();
   return {
     root,
     sync({ watched, current, saved, zoneName, writable }) {
       const key = JSON.stringify([watched, current?.locator.sha256, saved]);
+      collectionSettings = saved;
       if (key !== priorKey) {
         priorKey = key;
         source = watched;
@@ -121,6 +152,8 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
       selectionHelp.hidden = options.length > 0;
       form.hidden = options.length === 0;
       form.disabled = !writable || !timeZone;
+      reviewSchedule.hidden = !savedNodeId || !supportsChat;
+      reviewSchedule.disabled = !writable;
       remove.hidden = !saved;
       remove.disabled = !writable;
     }

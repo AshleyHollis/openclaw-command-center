@@ -15,6 +15,7 @@ import { topicNoteMaintenanceToolFactory } from './maintenance/tool.mjs';
 import { commitmentCaptureToolFactory } from './open-loops/commitment-tool.mjs';
 import { capacityReviewToolFactory } from './open-loops/capacity-review-tool.mjs';
 import { retailerObservationToolFactory } from './open-loops/retailer-observation-tool.mjs';
+import { retailerScheduleToolFactory, retailerScheduleToolName } from './open-loops/retailer-schedule-tool.mjs';
 import { sourceTopicResolverToolFactory, sourceNoteCaptureToolFactory, sourceCommitmentCaptureToolFactory, intakeReceiptToolFactory, intakeSourcePlanToolFactory, intakeSourceAccountToolFactory, intakeOutcomeToolFactory } from './open-loops/source-intake-tool.mjs';
 import { pendingClarificationToolFactory, interpretClarificationToolFactory } from './open-loops/clarification-tool.mjs';
 import { briefingPublishToolFactory } from './daily-workspace/briefing-tool.mjs';
@@ -299,6 +300,9 @@ export default definePluginEntry({
       }
     }), { name: 'command_center_publish_briefing', optional: true });
     api.registerTool(retailerObservationToolFactory(), { name: 'command_center_prepare_retailer_refresh', optional: true });
+    api.registerTool({ contextVersion: 2, create: retailerScheduleToolFactory({
+      review: (input, authority) => service.financeRetailerScheduleReview(input, authority)
+    }) }, { name: retailerScheduleToolName, optional: true });
     registerConversationCaptureHook(api);
     // The host exposes the same subscription contract in both its current
     // flat SDK form and its nested facade form. Prefer the facade where it is

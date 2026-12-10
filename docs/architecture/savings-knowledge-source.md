@@ -39,6 +39,8 @@ In Finances, open **Watched deals and insurance renewals**. Load a verified JSON
 
 ## Publish a refresh
 
+Use **Review daily schedule in Chat** to open the Topic's primary Conversation for the watched Knowledge agent. Ask Life to review the saved daily retailer schedule. The optional `command_center_review_retailer_schedule` tool reads the current operator's exact Topic binding, saved node, listing, watch digest and local schedule. It returns the details for review within that owner Conversation.
+
 Life can use the optional `command_center_prepare_retailer_refresh` tool with an exact watched attachment and a retained observation. The watched product must specify the checked store and have a single matching offer for the exact listing, pack and fulfilment. Supply the original attachment text and digest, the shopping timezone, the observed time, and the retained observation's record and digest. A current in-scope observation with verified price and stock returns the candidate bytes, attachment digest and filename. Stale, different-store and incomplete observations produce a status for the run.
 
 Preparation uses the supplied evidence. The collection owner must verify the selected Edge target and retained evidence. The publishing owner must recheck the current watched attachment and Knowledge record at commit.

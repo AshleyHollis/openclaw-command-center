@@ -16,10 +16,13 @@ export function createNativeTopicNavigation(host) {
     try { return await host.request(method, params); }
     catch (error) { assertCurrent(current); throw error; }
   }
-  async function open({ topicId, referenceId, expectedSessionId, expectedSessionKey }, current = ++generation) {
+  async function open({ topicId, referenceId, expectedSessionId, expectedSessionKey }, current = ++generation, options = {}) {
       const target = await resolve({ topicId, referenceId, expectedSessionId }, current);
       if (expectedSessionKey && target.sessionKey !== expectedSessionKey) throw new Error('The authoritative Conversation changed after this result was created.');
-      host.sessions.open(target);
+      if (options.agentId && target.agentId !== options.agentId) throw new Error('The Topic Conversation belongs to a different agent than the watched Knowledge source.');
+      options.assertCurrent?.();
+      if (options.dock && typeof host.dock?.openSession === 'function') host.dock.openSession({ ...options.dock, ...target });
+      else host.sessions.open(target);
       return Object.freeze({ referenceId, sessionId: expectedSessionId });
   }
   async function resolve({ topicId, referenceId, expectedSessionId }, current = ++generation) {
@@ -66,12 +69,12 @@ export function createNativeTopicNavigation(host) {
   return Object.freeze({
     cancel() { generation += 1; },
     open: (input) => open(input),
-    async openPrimary(topicId) {
+    async openPrimary(topicId, options) {
       requireIdentity(topicId);
       assertCurrentConnection();
       const current = ++generation;
       const primary = await selectOpenConversation(topicId, null, current);
-      return open({ topicId, referenceId: primary.referenceId, expectedSessionId: primary.sessionId }, current);
+      return open({ topicId, referenceId: primary.referenceId, expectedSessionId: primary.sessionId }, current, options);
     },
     async openPreferred(topicId, preferred) {
       requireIdentity(topicId);
