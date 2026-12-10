@@ -371,7 +371,7 @@ export async function readNativeControlUiReadiness({ world, signal }) {
   }
 }
 
-async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, bootstrapPath = runtimeCapability.bootstrap.path }) {
+async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, bootstrapPath = runtimeCapability.bootstrap.path, migrationDeadlineMs = 180_000 }) {
   const startedAt = Date.now();
   const record = value => {
     if (!observations) return;
@@ -390,7 +390,7 @@ async function waitForNativeControlUiReadiness({ world, host, signal, scale, obs
         return isCommandCenterMigrationReady(databasePath);
       },
       host.earlyExit,
-      { deadlineMs: 180_000, delayMs: 250, signal }
+      { deadlineMs: migrationDeadlineMs, delayMs: 250, signal }
     );
   }
   let attempt = 0;
@@ -878,7 +878,7 @@ export async function exerciseNativeWorkspaceKeyboardJourney({ descriptor, build
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, keyboard: true, keyboardWorkspaceOnly: true });
 }
 
-export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, keyboardWorkspaceOnly = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, diagnosticBoundary }) {
+export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, keyboardWorkspaceOnly = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, scaleSetupDeadlineMs, diagnosticBoundary }) {
   if (scaleDiagnostic) assert.equal(process.env.COMMAND_CENTER_CAPTURE_PERFORMANCE_BASELINE, undefined);
   const scaleNow = scaleDiagnostic ? () => 0 : () => performance.now();
   const progressStarted = performance.now();
@@ -936,7 +936,8 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let pluginCatalog;
       progress('initial-readiness');
       // Startup-only diagnosis and measured scale use this exact owner.
-      await waitForNativeControlUiReadiness({ world, host, signal, scale, bootstrapPath, observations: scale ? startupObservations : undefined });
+      await waitForNativeControlUiReadiness({ world, host, signal, scale, bootstrapPath,
+        observations: scale ? startupObservations : undefined, migrationDeadlineMs: scaleSetupDeadlineMs });
       await waitForConsecutiveReadiness(async () => {
         try {
           pluginCatalog = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'plugins.controlUi.list', signal });

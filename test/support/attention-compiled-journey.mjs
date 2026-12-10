@@ -112,6 +112,10 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
     config.plugins.allow = [...new Set([...config.plugins.allow, 'workboard'])];
     config.plugins.entries.workboard = { enabled: true };
     config.agents.defaults.userTimezone = 'Australia/Brisbane';
+    if (process.env.COMMAND_CENTER_REHEARSAL_LOG_DIR) {
+      const logDirectory = await mkdtemp(path.join(process.env.COMMAND_CENTER_REHEARSAL_LOG_DIR, 'attention-log-'));
+      config.logging = { file: path.join(logDirectory, 'gateway.log') };
+    }
     await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
     let host, browser, page, controlUiBuildId, admissionFailureObservation, notificationReceiver, notificationTarget;
     const attentionUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'attention', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });

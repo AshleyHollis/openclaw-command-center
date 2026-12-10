@@ -2525,13 +2525,20 @@ test('mounts the built plugin through the isolated authenticated external tab', 
     const journey = nativeDiagnostic === 'historical-backfill-owner' ? exerciseNativeHistoricalBackfillJourney : nativeDiagnostic === 'diagnostic-scale-startup' ? exerciseNativeScaleStartup : nativeDiagnostic === 'native-topic-chat-handoff' ? exerciseNativeTopicChatHandoffJourney : nativeDiagnostic === 'native-topic-notes-workspace' ? exerciseNativeTopicNotesWorkspaceJourney : nativeDiagnostic === 'native-topic-files-workspace' ? exerciseNativeTopicFilesWorkspaceJourney : nativeDiagnostic === 'installed-history-workspace' ? exerciseNativeHistoryWorkspaceJourney : nativeDiagnostic === 'topic-notes-visual' ? exerciseNativeTopicNotesVisualJourney : nativeDiagnostic === 'topic-document-tools' ? exerciseNativeTopicToolsJourney : nativeDiagnostic === 'conversation-plan-native-owner' ? exerciseNativeConversationPlanJourney : nativeDiagnostic === 'conversation-plan-result-review' ? exerciseNativeResultReviewJourney : scale ? exerciseNativeScaleJourney : workspaceKeyboard ? exerciseNativeWorkspaceKeyboardJourney : keyboard ? exerciseNativeKeyboardJourney : exerciseNativeControlUiActivation;
     let evidence;
     try {
-      evidence = await runBoundedAcceptanceSlice(nativeDiagnostic, (signal) => journey({ descriptor, buildReceipt, signal,
+      // The standalone self-hosted job owns its wall deadline. Initial
+      // migration seeds the corpus and is outside the measured restart.
+      const standalone = scale && process.env.COMMAND_CENTER_STANDALONE_SCALE_SETUP === '1';
+      const runJourney = signal => journey({ descriptor, buildReceipt, signal,
+        scaleSetupDeadlineMs: standalone ? 360_000 : undefined,
         onDiagnostic: diagnostic => testContext.diagnostic(`acceptance-startup-diagnostic=${JSON.stringify(diagnostic)}`),
         onScaleProgress: progress => testContext.diagnostic(`acceptance-scale-progress=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...progress })}`),
-        onFinalization: finalization => testContext.diagnostic(`acceptance-finalization=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...finalization })}`) }),
-      scale || keyboard || workspaceKeyboard || nativeDiagnostic === 'native-control-ui-activation' || nativeDiagnostic === 'historical-backfill-owner' || nativeDiagnostic === 'conversation-plan-result-review'
-        ? { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 }
-        : undefined);
+        onFinalization: finalization => testContext.diagnostic(`acceptance-finalization=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, ...finalization })}`) });
+      evidence = standalone
+        ? await withDeadline('standalone sealed scale run', runJourney, 540_000, testContext.signal)
+        : await runBoundedAcceptanceSlice(nativeDiagnostic, runJourney,
+          scale || keyboard || workspaceKeyboard || nativeDiagnostic === 'native-control-ui-activation' || nativeDiagnostic === 'historical-backfill-owner' || nativeDiagnostic === 'conversation-plan-result-review'
+            ? { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 }
+            : undefined);
     } catch (error) {
       testContext.diagnostic(`acceptance-scenario-failure=${JSON.stringify({ schemaVersion: 1, scenario: nativeDiagnostic, errors: boundedAcceptanceErrors(error) })}`);
       throw error;
