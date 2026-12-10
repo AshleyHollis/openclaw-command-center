@@ -9,6 +9,10 @@
 
 .cc-finance h1, .cc-finance h2, .cc-finance h3 { line-height: 1.2; }
 .cc-finance h1, .cc-finance h2 { margin-block: 0 .4rem; }
+.cc-finance button:enabled {
+  background: Canvas;
+  color: CanvasText;
+}
 .cc-finance-grid { display: grid; gap: 1.25rem; }
 .cc-finance-grid > section {
   min-inline-size: 0;
@@ -217,10 +221,6 @@
 .cc-savings-comparison ul { padding-inline-start: 1.4rem; }
 .cc-savings-comparison li p { margin-block: .35rem; }
 .cc-savings-comparison .cc-savings-upcoming ul { list-style: none; padding-inline-start: 0; }
-.cc-savings-collection button:enabled {
-  background: Canvas;
-  color: CanvasText;
-}
 .cc-savings-upcoming li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
 
 .cc-policy-cost-table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
