@@ -3,7 +3,8 @@ import test from 'node:test';
 import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, savingsRefreshLabel, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
 
 const product = { productId: 'example-soda', unit: 'ml', size: 250, count: 4 };
-const deal = (provider, cents, overrides = {}) => ({ ...product, provider, cents, checkedOn: '2026-10-18', expiresOn: '2026-10-22', available: true, ...overrides });
+const defaultMarket = { area: 'Fictional North', channel: 'pickup', store: 'Fictional store' };
+const deal = (provider, cents, overrides = {}) => ({ ...product, provider, cents, market: defaultMarket, checkedOn: '2026-10-18', expiresOn: '2026-10-22', available: true, ...overrides });
 const current = { provider: 'Example Mutual', premiumCents: 120_000, excessCents: 50_000, cover: ['Storm', 'Flood'], exclusions: [], endsOn: '2026-11-05' };
 const quote = { provider: 'Example Cover', premiumCents: 98_000, excessCents: 80_000, cover: ['Storm'], exclusions: ['Flood'],
   checkedOn: '2026-10-18', expiresOn: '2026-10-22', startsOn: '2026-11-08' };
@@ -71,7 +72,7 @@ test('keeps a retailer price tied to its checked shopping area and channel', () 
       listingUrl: 'https://grocer.example.test/products/example-soda' }),
     deal('Different area', 300, { market: { ...area, area: 'Fictional South', store: 'Example South' } }),
     deal('Different channel', 200, { market: { ...area, channel: 'delivery', store: 'Example online' } }),
-    deal('Public price', 100)] }] };
+    deal('Public price', 100, { market: null })] }] };
   const parsed = parseSavingsComparisons(JSON.stringify(fixture));
   const offers = compareWatchedProduct(parsed.products[0], '2026-10-20');
   assert.deepEqual(offers.map(offer => [offer.provider, offer.savingCents]), [
@@ -81,6 +82,23 @@ test('keeps a retailer price tied to its checked shopping area and channel', () 
   assert.deepEqual(savingsReviewTiming(parsed, '2026-10-20').timely.map(row => row.name), ['Example soda · Local offer']);
   fixture.products[0].offers[0].listingUrl = 'javascript:alert(0)';
   assert.throws(() => parseSavingsComparisons(JSON.stringify(fixture)), /HTTPS link/);
+});
+
+test('keeps unscoped and unavailable baseline prices visible without recommending the saving', () => {
+  const [item] = input.products;
+  const scenarios = [
+    { usual: { ...item.usual, market: null }, offer: deal('Unscoped offer', 400, { market: null }), expectedTotal: null },
+    { usual: { ...item.usual, available: false }, offer: deal('Available offer', 400), expectedTotal: 1200 },
+    { usual: { ...item.usual, available: null }, offer: deal('Available offer', 400), expectedTotal: 1200 }
+  ];
+  for (const { usual, offer, expectedTotal } of scenarios) {
+    const comparison = parseSavingsComparisons(JSON.stringify({ schemaVersion: 1, products: [{ ...item, usual, offers: [offer] }] }));
+    const [price] = compareWatchedProduct(comparison.products[0], '2026-10-20');
+    assert.equal(price.cents, 400);
+    assert.equal(price.totalCents, expectedTotal);
+    assert.equal(price.savingCents, null);
+    assert.deepEqual(savingsReviewTiming(comparison, '2026-10-20').timely, []);
+  }
 });
 
 test('parses a published update with an exact predecessor and supports older comparison records', () => {

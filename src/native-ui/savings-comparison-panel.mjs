@@ -91,6 +91,7 @@ export function mountSavingsComparisonPanel(doc, context) {
     quantity.addEventListener('input', refresh);
     refresh();
     section.append(node('h4', item.name), node('p', `Watched pack ${pack(item)} Â· Usual price ${money(item.usual.cents)} at ${item.usual.provider}`),
+      node('p', 'Usual price · ' + checkDate(item.usual) + ' · ' + availability(item.usual)),
       ...(item.market ? [node('p', `Shopping area Â· ${market(item)}`)] : []),
       ...(item.usual.market ? [node('p', `Usual price checked at ${market(item.usual)}`)] : []),
       source(item.usual.evidence, 'Open usual price evidence'), label, options);
