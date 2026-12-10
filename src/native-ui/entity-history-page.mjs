@@ -672,13 +672,18 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
       function renderWork(heading, items) {
         if (!items?.length) return;
         const list = element('ul');
-        for (const item of items) {
+        const labels = items.map(item => item.sourcePath && items.some(other => other !== item && other.title === item.title)
+          ? item.title + ' · ' + item.sourcePath : item.title);
+        for (const [index, item] of items.entries()) {
+          const label = labels[index];
+          const workLabel = labels.indexOf(label) !== labels.lastIndexOf(label) ? label + ' · ' + item.loopId.slice(-8) : label;
           const due = item.dueAt ?? item.dueDate;
           const native = item.workboard?.availability === 'available' ? ' · Workboard ' + item.workboard.status
             : item.workboard ? ' · Workboard status unavailable' : '';
-          const row = element('li', item.title + ' · ' + item.state + (due ? ' · ' + due : '') + native);
+          const row = element('li', workLabel + ' · ' + item.state + (due ? ' · ' + due : '') + native);
+          row.style.overflowWrap = 'anywhere';
           const details = button('Open work');
-          details.setAttribute('aria-label', 'Open work for ' + item.title);
+          details.setAttribute('aria-label', 'Open work for ' + workLabel);
           details.addEventListener('click', () => void openWork(item), { signal: active });
           row.append(' ', details);
           list.append(row);

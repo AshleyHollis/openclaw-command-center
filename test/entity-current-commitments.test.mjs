@@ -281,6 +281,8 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   }
   const details = await read({ entityId, workId: corrected.loopId });
   assert.equal(details.work?.dueDate, '2026-12-20');
+  assert.equal(details.work.sourcePath, filed.path);
+  assert.deepEqual(details.work.filedDocument, { entityId, referenceId: filed.referenceId, associationRevision: 1 });
   const bounded = await read({ entityId });
   assert.deepEqual(bounded.currentCommitments.map(work => work.loopId), [corrected, ...documentLoops.slice(0, 11)].map(loop => loop.loopId));
   assert.deepEqual(bounded.currentCommitments[0], details.work);

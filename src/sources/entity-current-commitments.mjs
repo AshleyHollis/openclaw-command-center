@@ -156,7 +156,7 @@ export async function prepareEntityCurrentCommitments({ entityId, workId, metada
           if (nativeVisible && native?.status === 'done') return [];
           const document = visible.find(({ source }) => source.document)?.source.document;
           return [{ ...currentCommitmentRow(current),
-            ...(document ? { filedDocument: { entityId: document.entityId, referenceId: document.referenceId,
+            ...(document ? { sourcePath: document.path, filedDocument: { entityId: document.entityId, referenceId: document.referenceId,
               associationRevision: document.revision } } : {}),
             ...(native ? { workboard: nativeVisible ? native : { availability: 'unavailable' } } : {}) }];
         });

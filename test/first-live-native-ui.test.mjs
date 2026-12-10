@@ -51,6 +51,35 @@ test('Entity history and affiliation review distinguish exact same-name records'
   assert.equal(intent.companyId, 'fictional-company');
 }));
 
+test('similar filed invoice commitments identify and open their own work', { timeout: 30000 }, () => fixture(async page => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.evaluate(async () => {
+    const { mountEntityHistory } = await import('/native-ui/entity-history-page.mjs');
+    const commitments = ['Porch', 'Deck'].map(project => ({
+      loopId: 'fixture-' + project.toLowerCase(), title: 'Review the invoice', state: 'confirmed',
+      dueDate: '2026-12-10', sourcePath: 'Documents/' + project + '/invoice.pdf',
+      filedDocument: { entityId: 'fixture-company', referenceId: 'fixture-file-' + project, associationRevision: 1 }
+    }));
+    window.workReads = [];
+    mountEntityHistory(document.querySelector('#mount'), {
+      entities: [{ entityId: 'fixture-company', label: 'Fictional Company', kind: 'company' }],
+      read(input) {
+        if (input.workId) {
+          window.workReads.push(input.workId);
+          return { work: commitments.find(work => work.loopId === input.workId) };
+        }
+        return { rows: [], currentCommitments: commitments, cursor: null };
+      },
+      readFiledDocument: async () => ({})
+    });
+  });
+  await page.getByRole('heading', { name: 'Current commitments', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Open work for Review the invoice.*Porch\/invoice\.pdf/u }).count(), 1);
+  await page.getByRole('button', { name: /Open work for Review the invoice.*Deck\/invoice\.pdf/u }).press('Enter');
+  await page.getByRole('button', { name: 'Open filed original', exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.workReads), ['fixture-deck']);
+}));
+
 test('Entity history can continue a selected source at a narrow viewport', { timeout: 30000 }, () => fixture(async page => {
   await page.setViewportSize({ width: 390, height: 820 });
   await page.evaluate(async () => {
