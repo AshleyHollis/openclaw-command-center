@@ -127,6 +127,49 @@ test('a native retention archive remains visible in the catalog and cannot open 
   assert.equal((await adapter.navigate({ referenceId: primary.referenceId, nativeChat: true })).sessionKey, primary.externalSourceId);
 });
 
+test('native Chat reads only the persisted key and rechecks its exact generation and archive state', async () => {
+  const metadata = metadataFixture();
+  const reference = { referenceId: 'session:exact', topicId: 'topic-session', sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: 'agent:main:original' };
+  const sessionKey = 'agent:main:linked';
+  const sessionId = 'linked-generation';
+  metadata.refs.push(reference);
+  let locator = sessionKey;
+  metadata.getSourceLocator = () => ({ locator });
+  const openState = { referenceId: reference.referenceId, sessionId, status: 'open' };
+  metadata.setSessionState(openState);
+  let entries = [{ sessionKey, entry: { sessionId } }];
+  let afterRead = () => {};
+  const adapter = createSessionAdapter({
+    topicId: reference.topicId,
+    metadata,
+    sessionStore: {
+      resolveStorePath(_pattern, { agentId }) {
+        assert.equal(agentId, 'main');
+        return 'fictional.sqlite';
+      },
+      listSessionEntries() { assert.fail('Native Chat should not scan the Session roster.'); },
+      async withSessionEntriesAsync(params, consume) {
+        assert.deepEqual(params, { stores: [{ agentId: 'main', storePath: 'fictional.sqlite', sessionKeys: [sessionKey] }] });
+        const result = consume(entries);
+        afterRead();
+        return result;
+      }
+    }
+  });
+  const navigate = () => adapter.navigate({ referenceId: reference.referenceId, nativeChat: true });
+  assert.equal((await navigate()).sessionKey, sessionKey);
+  entries = [{ sessionKey, entry: { sessionId, archivedAt: 47 } }];
+  await assert.rejects(navigate(), /archived/i);
+  entries = [{ sessionKey, entry: { sessionId: 'replacement-generation' } }];
+  await assert.rejects(navigate(), /missing or replaced/i);
+  entries = [{ sessionKey, entry: { sessionId } }];
+  afterRead = () => metadata.setSessionState({ ...openState, status: 'closed' });
+  await assert.rejects(navigate(), /closed/i);
+  metadata.setSessionState(openState);
+  afterRead = () => { locator = 'agent:main:replacement'; };
+  await assert.rejects(navigate(), /identity changed/i);
+});
+
 test('Session create/history/send use exact linked keys without transcript inheritance', async () => {
   const metadata = metadataFixture();
   const calls = [];

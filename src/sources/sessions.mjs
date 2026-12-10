@@ -333,7 +333,7 @@ export class SessionAdapter {
     assertNoUnexpectedKeys(input, ['schemaVersion', 'referenceId', 'sessionReferenceId', 'requestId', 'nativeChat'], 'Session navigation request');
     if (input.nativeChat !== undefined && typeof input.nativeChat !== 'boolean') throw sourceError('invalid-request', 'nativeChat must be a boolean.');
     const reference = this.resolveReference(input);
-    const { state, exact } = await this.resolveStableState(reference.referenceId);
+    const { state, exact } = await this.resolveStableState(reference.referenceId, { selectExactKey: input.nativeChat === true });
     if (input.nativeChat === true && state.status !== 'open') throw sourceError('read-only', 'Closed Conversations are read-only. Reopen the Conversation before opening native Chat.');
     if (input.nativeChat === true && isNativeArchived(exact.row)) throw sourceError('read-only', 'OpenClaw has archived this Conversation. Restore it in Sessions before opening Chat.');
     return Object.freeze({ schemaVersion: 1, status: 'applied', sessionKey: exact.sessionKey, sessionId: state.sessionId, sourceReference: reference });
@@ -354,15 +354,26 @@ export class SessionAdapter {
     return Array.isArray(listing) ? listing : listing?.sessions ?? listing?.items ?? [];
   }
 
-  async resolveExact(input = {}, { catalogRows } = {}) {
+  async resolveExact(input = {}, { catalogRows, selectExactKey = false } = {}) {
     const reference = this.resolveReference(input);
     const state = this.metadata?.getSessionState?.(reference.referenceId);
     const sessionKey = effectiveSourceLocator(this.metadata, reference);
     if (!state?.sessionId) throw sourceError('source-recovery', 'The linked Session does not have an exact persisted identity.');
-    const rows = catalogRows ?? await this.authoritativeRows();
-    const matches = rows.filter((row) => responseKey(row) === sessionKey && responseSessionId(row) === state.sessionId);
-    if (matches.length !== 1) throw sourceError('source-recovery', 'The exact authoritative Session is missing or replaced.');
-    return { sessionKey, sessionId: state.sessionId, row: matches[0] };
+    const matchExact = (rows) => {
+      const matches = rows.filter((row) => responseKey(row) === sessionKey && responseSessionId(row) === state.sessionId);
+      if (matches.length !== 1) throw sourceError('source-recovery', 'The exact authoritative Session is missing or replaced.');
+      return { sessionKey, sessionId: state.sessionId, row: matches[0] };
+    };
+    if (selectExactKey && typeof this.sessionStore?.withSessionEntriesAsync === 'function' && typeof this.sessionStore.resolveStorePath === 'function') {
+      const agentId = 'main';
+      const storePath = this.sessionStore.resolveStorePath(undefined, { agentId });
+      if (typeof storePath !== 'string' || !storePath.trim()) throw sourceError('capability-unavailable', 'The host Session store locator is unavailable.');
+      // The published selection checks the exact persisted key against the
+      // current store without materializing unrelated Conversation rows.
+      return this.sessionStore.withSessionEntriesAsync({ stores: [{ agentId, storePath, sessionKeys: [sessionKey] }] },
+        (entries) => matchExact(entries.map(({ sessionKey, entry }) => ({ sessionKey, ...(entry ?? {}) }))));
+    }
+    return matchExact(catalogRows ?? await this.authoritativeRows());
   }
 }
 
