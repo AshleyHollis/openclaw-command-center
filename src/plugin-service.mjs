@@ -1,5 +1,6 @@
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
+import { previewInsuranceSchedule } from './open-loops/insurance-schedule-preview.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
@@ -878,6 +879,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         ...metadata.getSavingsWatch({ topicId, principalId }, assertCurrent), today: savingsToday(),
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }));
+    },
+    financeInsuranceSchedulePreview({ topicId, expectedRevision, expectedTopicRevision, recordId, sha256, policyIndex, checkOn }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
+        const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
+        const currentSource = () => {
+          const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+          if (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision ||
+              (api.config?.agents?.defaults?.userTimezone ?? 'UTC') !== timeZone) {
+            throw new SourceServiceError('conflict', 'The Topic or watched sources changed. Refresh them before reviewing.');
+          }
+          const matches = state.sources.filter(item => item.recordId === recordId && item.sha256 === sha256);
+          if (matches.length !== 1) throw new SourceServiceError('not-applied', 'Watch the exact insurance comparison before reviewing its check.');
+          return matches[0];
+        };
+        return previewInsuranceSchedule({ source: currentSource(), policyIndex, checkOn, timeZone, now: () => new Date() }, {
+          request: runtime.requestFinanceKnowledge, assertCurrent: currentSource, signal: runtime.signal
+        });
+      });
     },
     financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {

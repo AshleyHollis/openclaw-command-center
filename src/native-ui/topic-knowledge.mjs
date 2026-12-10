@@ -50,8 +50,9 @@ export function createTopicKnowledgeReader(host, signal) {
       if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(id) || !sameKnowledgeScope(scope, await readScope())) {
         throw new Error('The selected Knowledge record is unavailable.');
       }
-      await recordDetail(id, false);
+      const { record } = await recordDetail(id, false);
       if (!sameKnowledgeScope(scope, await readScope())) throw new Error('The selected Knowledge store changed.');
+      return record;
     },
     attachment: input => query('attachment', input)
   };
