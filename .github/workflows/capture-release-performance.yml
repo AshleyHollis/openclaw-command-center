@@ -183,7 +183,6 @@ jobs:
           await appendFile(process.env.GITHUB_ENV, [
             'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor),
             'COMMAND_CENTER_NATIVE_PACKAGE_SHA256=' + process.env.COMMAND_CENTER_NATIVE_PACKAGE_SHA256,
-            'COMMAND_CENTER_CONTROLLER_SOURCE_ROOT=' + descriptor.checkout,
             'SCALE_MEASUREMENT_PATH=' + expected,
             ''
           ].join('\n'));

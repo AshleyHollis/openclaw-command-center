@@ -79,12 +79,14 @@ export function createEntityFiledDocumentOwner({ metadata, prepareOriginal, veri
         return { document: descriptor(binding) };
       } finally { lease.close(); }
     },
-    async prepareHistory(entityId, query, runtime) {
+    async prepareHistory(entityId, { kind, since, until, ...query }, runtime) {
       const list = () => {
-        const candidates = metadata.listEntityFiledDocuments(entityId, { ...query, limit: query.limit + 1 });
+        const ownerQuery = { ...query, limit: query.limit + 1 };
+        const candidates = metadata.listEntityFiledDocuments(entityId, { ...ownerQuery, kind, since, until });
         const window = query.sourceOffset === undefined ? candidates : candidates.slice(0, query.limit);
+        const bounds = kind || since || until ? metadata.listEntityFiledDocuments(entityId, ownerQuery) : candidates;
         return { items: window.filter(item => !isUnresolved(item)),
-          limited: candidates.length > query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
+          limited: bounds.length > query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
       };
       const selected = list();
       const items = selected.items.slice(0, query.limit);

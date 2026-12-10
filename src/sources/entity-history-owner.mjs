@@ -421,8 +421,9 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     const list = () => {
       const candidates = metadata.listEntityMessengerHistory(entityId, { limit: limit + 1, since, until, sourceOffset });
       const window = sourceOffset === undefined ? candidates : candidates.slice(0, limit);
+      const bounds = since || until ? metadata.listEntityMessengerHistory(entityId, { limit: limit + 1 }) : candidates;
       return { items: window.filter(item => !metadata.isEntitySlotUnresolved(slots.messenger(item))),
-        limited: candidates.length > limit, ...(sourceOffset === undefined ? {} : { candidates }) };
+        limited: bounds.length > limit, ...(sourceOffset === undefined ? {} : { candidates }) };
     };
     const selected = list();
     const threads = new Map();
@@ -456,14 +457,16 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     };
   }
 
-  async function prepareEmailHistory(entityId, query, runtime) {
+  async function prepareEmailHistory(entityId, { kind, since, until, ...query }, runtime) {
     const { assertCurrent } = runtime;
     const members = new Set(Array.isArray(entityId) ? entityId : [entityId]);
     const list = () => {
-      const candidates = metadata.listEntityEmailHistory(entityId, { ...query, includeQuoteContext: true, includeCompany: true });
+      const ownerQuery = { ...query, includeQuoteContext: true, includeCompany: true };
+      const candidates = metadata.listEntityEmailHistory(entityId, { ...ownerQuery, kind, since, until });
       const window = query.sourceOffset === undefined ? candidates : candidates.slice(0, Math.max(0, query.limit - 1));
+      const bounds = query.limit > 0 && (kind || since || until) ? metadata.listEntityEmailHistory(entityId, ownerQuery) : candidates;
       return { items: window.filter(item => !metadata.isEntitySlotUnresolved(slots.email(item))),
-        limited: query.limit > 0 && candidates.length === query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
+        limited: query.limit > 0 && bounds.length === query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
     };
     const listAffiliations = () => metadata.listEntityAffiliations(entityId).filter(item =>
       ![item.personId, item.companyId].some(id => metadata.isEntitySlotUnresolved(slots.affiliation(item, id))));

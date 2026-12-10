@@ -201,6 +201,11 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     || opening || openingWork)) throw historyError();
   const sourceWindow = source !== undefined;
   const includesSource = name => !sourceWindow || source === name;
+  const matchesFilter = row => (!kind || row.kind === kind) && (!since || row.date >= since)
+    && (!until || row.date && row.date <= until);
+  const showOriginalGaps = !kind && !since && !until;
+  const filteredSourceRows = read => sourceWindow && read && !showOriginalGaps
+    ? { rows: read.rows.filter(matchesFilter), limited: read.limited } : read;
   const cursorKeys = sourceWindow ? ['snapshot', 'offset', 'sourceOffset'] : ['snapshot', 'offset'];
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize
       || !Number.isInteger(offset) || offset < 0
@@ -259,18 +264,20 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
       retained = true;
       return { isVisible: () => currentlyVisible().length > 0, close };
     }
-    const query = { kind, since, until, ...(sourceWindow ? { sourceOffset } : {}) };
+    // Advance source pages over the same bounded link windows for every date
+    // and kind filter. Apply those filters only after verifying originals.
+    const query = sourceWindow ? { sourceOffset } : { kind, since, until };
     if (!opening && !openingWork && prepareEmailHistory) {
       emailHistory = await prepareEmailHistory({ ...query, limit: includesSource('email') ? maxSourceHistoryRows + 1 : 0 });
     }
     if (!opening && !openingWork && prepareMessengerHistory && includesSource('messenger')) {
-      messengerHistory = await prepareMessengerHistory({ ...query, limit: maxSourceHistoryRows });
+      messengerHistory = await prepareMessengerHistory({ ...query, kind, limit: maxSourceHistoryRows });
     }
     if (!opening && !openingWork && prepareFiledDocuments && includesSource('filed-documents')) {
       filedDocumentHistory = await prepareFiledDocuments({ ...query, limit: maxSourceHistoryRows });
     }
     if (!opening && !openingWork && prepareSmsHistory && includesSource('sms')) {
-      smsHistory = await prepareSmsHistory({ ...query, limit: maxSourceHistoryRows });
+      smsHistory = await prepareSmsHistory({ ...query, kind, since, until, limit: maxSourceHistoryRows });
     }
     if (!opening && prepareCommitments) commitments = await prepareCommitments(input.workId);
     await assertKnowledgeCurrent?.();
@@ -300,12 +307,11 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
         recordId: binding.recordId, recordHash: binding.recordHash,
         startLine: binding.startLine, endLine: binding.endLine, claim };
     }).sort(compareRows);
-    const filedDocuments = filedDocumentHistory?.read();
+    const filedDocuments = filteredSourceRows(filedDocumentHistory?.read());
     const confirmedReferences = new Set(filedDocuments?.rows.map(row => row.filedDocument.referenceId));
     const duplicateBindings = new Set(visible.filter(({ binding }) => binding.sourceKind === 'document' &&
       confirmedReferences.has(binding.referenceId)).map(({ binding }) => binding.id));
-    const rows = admitted.filter(row => !sourceWindow && !duplicateBindings.has(row.id)
-      && (!kind || row.kind === kind) && (!since || row.date >= since) && (!until || row.date && row.date <= until))
+    const rows = admitted.filter(row => !sourceWindow && !duplicateBindings.has(row.id) && matchesFilter(row))
       .map(({ claim: _protectedClaim, ...row }) => row);
     const claims = input.claimScope === undefined ? undefined : projectAuthorizedEntityClaims(admitted, input.claimScope);
     const currentCommitments = commitments?.read();
@@ -324,7 +330,7 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
         ...(emailHistory?.relationships() ?? [])
       ]
     };
-    const email = emailHistory?.read();
+    const email = filteredSourceRows(emailHistory?.read());
     const emailRows = email?.rows ?? [];
     if (sourceWindow) {
       rows.push(...emailRows.map(({ documentRevision, ...row }) => row),
@@ -332,20 +338,19 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     } else {
       rows.push(...groupQuoteCopies(emailRows, filedDocuments?.rows ?? [], listQuoteCopies));
     }
-    const messenger = messengerHistory?.();
+    const messenger = filteredSourceRows(messengerHistory?.());
     const sms = smsHistory?.();
     if (!kind || kind === 'message') rows.push(...(messenger?.rows ?? []));
     rows.push(...(sms?.rows ?? []));
     rows.sort(compareRows);
     // A filtered gap could reveal the date or kind of an unreadable original.
-    const showOriginalGaps = !kind && !since && !until;
     const coverage = emailHistory || prepareMessengerHistory || filedDocuments || prepareSmsHistory ? [
       messenger ? confirmedCoverage('messenger', messenger.rows, messenger.limited, showOriginalGaps && messenger.partial)
         : { source: 'messenger', scope: 'unknown', ...(messengerCoverageReason ? { reason: messengerCoverageReason } : {}) },
       confirmedCoverage('filed-documents', [
         ...(filedDocuments?.rows ?? []),
         ...visible.filter(({ binding }) => !sourceWindow && binding.sourceKind === 'document' && !duplicateBindings.has(binding.id)
-          && (!kind || kind === binding.kind) && (!since || binding.date >= since) && (!until || binding.date && binding.date <= until))
+          && matchesFilter(binding))
           .map(({ binding }) => binding)
       ], filedDocuments?.limited, showOriginalGaps && filedDocuments?.partial),
       sms ? { ...confirmedCoverage('sms', sms.rows, sms.limited), retainedSearch: sms.retainedSearch,
@@ -361,9 +366,9 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     const sourceHasMore = sourceWindow && coverage?.[0]?.limited === true;
     if (input.cursor && offset === rows.length && sourceHasMore) {
       const [previous, readPrevious] = {
-        email: [email, () => emailHistory.read()],
-        'filed-documents': [filedDocuments, () => filedDocumentHistory.read()],
-        messenger: [messenger, () => messengerHistory()],
+        email: [email, () => filteredSourceRows(emailHistory.read())],
+        'filed-documents': [filedDocuments, () => filteredSourceRows(filedDocumentHistory.read())],
+        messenger: [messenger, () => filteredSourceRows(messengerHistory())],
         sms: [sms, () => smsHistory()]
       }[source];
       const { cursor: _cursor, ...nextInput } = input;

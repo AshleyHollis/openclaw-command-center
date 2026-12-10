@@ -23,7 +23,7 @@ export function createConversationPlanOwner({ metadata, nativeRequest, readSourc
     if (!card?.id || automation?.tenant !== intent.tenant || (automation.boardId ?? 'default') !== intent.boardId || automation.idempotencyKey !== intent.idempotencyKey || !Number.isFinite(card.updatedAt)) fail('conflict', 'Native card identity, scope or revision differs.');
     return card;
   }
-  async function observe(binding, principalId) {
+  async function observe(binding, principalId, write) {
     const input = binding.input;
     await source(input, principalId, false);
     const response = await nativeRequest('workboard.cards.list', { boardId: input.destination.boardId });
@@ -35,11 +35,11 @@ export function createConversationPlanOwner({ metadata, nativeRequest, readSourc
     const card = exact(candidates[0], binding);
     if (!binding.cardId) {
       if (card.title !== binding.createIntent.title || card.notes !== binding.createIntent.notes) fail('conflict', 'Native admission does not match the accepted plan.');
-      metadata.bindConversationPlan(input.source, card.id, () => fence(input, principalId));
+      if (write) metadata.bindConversationPlan(input.source, card.id, () => fence(input, principalId, true));
     }
     let attention = { availability: 'unavailable', eligible: false, reason: 'Explicit human-request owner is not qualified.' };
     if (readHumanRequests) {
-      attention = await readHumanRequests(card, () => fence(input, principalId));
+      attention = await readHumanRequests(card, () => fence(input, principalId), { verify: !write });
       await source(input, principalId, false);
       const current = await nativeRequest('workboard.cards.list', { boardId: input.destination.boardId });
       await source(input, principalId, false);
@@ -49,8 +49,9 @@ export function createConversationPlanOwner({ metadata, nativeRequest, readSourc
       // pending request resolution before any user response; CC only navigates.
       const requests = (attention.requests ?? []).filter(request => request.kind === 'requested-result-review' && request.expiresAtMs === null || request.expiresAtMs > Date.now());
       attention = { ...attention, requests, eligible: attention.eligible === true && requests.length > 0 };
-      if (projectHumanRequests) {
-        attention = await projectHumanRequests({ input, card, principalId, observation: attention, assertCurrent: () => fence(input, principalId) });
+      if (write && projectHumanRequests) {
+        fence(input, principalId, true);
+        attention = await projectHumanRequests({ input, card, principalId, observation: attention, assertCurrent: () => fence(input, principalId, true) });
         await source(input, principalId, false);
         const final = await nativeRequest('workboard.cards.list', { boardId: input.destination.boardId });
         await source(input, principalId, false);
@@ -69,7 +70,7 @@ export function createConversationPlanOwner({ metadata, nativeRequest, readSourc
     const input = validatePlan(request), principalId = fence(input, undefined, true);
     await source(input, principalId, true);
     const binding = metadata.reserveConversationPlan(input, principalId, () => fence(input, principalId, true));
-    if (binding.cardId) return observe(binding, principalId);
+    if (binding.cardId) return observe(binding, principalId, true);
     try {
       const response = await nativeRequest('workboard.cards.create', binding.createIntent, { source: binding.input.source, assertCurrent: () => fence(binding.input, principalId, true) });
       await source(binding.input, principalId, true);
@@ -80,15 +81,19 @@ export function createConversationPlanOwner({ metadata, nativeRequest, readSourc
       if (!['timeout', 'delivery-unknown', 'unavailable'].includes(error.code)) throw error;
       // Recovery reads only; uncertainty never dispatches another execution.
     }
-    return observe(metadata.getConversationPlan(binding.input.source), principalId);
+    return observe(metadata.getConversationPlan(binding.input.source), principalId, true);
   }
-  async function reconcile(request) {
-    const input = validatePlan(request), principalId = fence(input);
+  async function readAccepted(request, write) {
+    const input = validatePlan(request), principalId = fence(input, undefined, write);
     const binding = metadata.getConversationPlan(input.source);
     const operation = metadata.getOperation(input.logicalOperationId);
     const accepted = operation?.operationKind === 'conversation-plan.track.v1' ? JSON.parse(operation.resultIdentity) : null;
     if (!binding || !accepted || planDigest(input) !== planDigest(accepted.input) || binding.principalId !== principalId || accepted.principalId !== principalId) fail('intent-mismatch', 'Reconciliation requires the exact original accepted intent.');
-    return observe(binding, principalId);
+    return observe(binding, principalId, write);
   }
-  return Object.freeze({ track, reconcile });
+  return Object.freeze({
+    track,
+    read: request => readAccepted(request, false),
+    reconcile: request => readAccepted(request, true)
+  });
 }

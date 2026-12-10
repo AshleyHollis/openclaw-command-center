@@ -24,7 +24,7 @@ test('fictional rendered plan uses real CC journal owner, preserves draft/focus 
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional plan review</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:1rem/1.5 system-ui;max-width:70ch;margin:2rem auto;padding:1rem}button{margin:.25rem;padding:.65rem}section{border:1px solid;padding:1rem;overflow-wrap:anywhere}</style><label>Native unsent draft<textarea id="native-draft">Unsent fictional draft</textarea></label><main id="mount"></main></html>'); return; }
     if (req.url === '/conversation-plan.mjs') { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(new URL('../src/native-ui/conversation-plan.mjs', import.meta.url))); return; }
     if (req.url === '/conversation-plan-workspace.mjs') { res.setHeader('content-type', 'text/javascript'); res.end(await readFile(new URL('../src/native-ui/conversation-plan-workspace.mjs', import.meta.url))); return; }
-    if (['/track', '/reconcile'].includes(req.url) && req.method === 'POST') {
+    if (['/track', '/reconcile', '/read'].includes(req.url) && req.method === 'POST') {
       let body = ''; for await (const chunk of req) body += chunk;
       try { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(await owner[req.url.slice(1)](JSON.parse(body)))); }
       catch (error) { res.statusCode = 409; res.end(JSON.stringify({ code: error.code })); } return;
@@ -76,7 +76,7 @@ test('fictional rendered plan uses real CC journal owner, preserves draft/focus 
       async request(method, params) {
         const action = method.split('.').at(-1);
         if (action === 'messages') return { result: { messages: [{ source: input.source, text: 'Draft a planting plan, then compare the budget.' }] } };
-        const response = await fetch(`/${action === 'list' ? 'reconcile' : action}`, { method: 'POST', body: JSON.stringify(action === 'list' ? input : params.input) });
+        const response = await fetch(`/${action === 'list' ? 'read' : action}`, { method: 'POST', body: JSON.stringify(action === 'list' ? input : params.input) });
         const result = await response.json(); if (!response.ok) throw Object.assign(new Error('failed'), result);
         return { result: action === 'list' ? { rows: [result], coverage: 'tracked-plans-only' } : result };
       } };
@@ -116,15 +116,18 @@ test('requested result review opens the exact native card; stale and revoked rev
   const page = await browser.newPage(); await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.evaluate(async () => {
     const { mountConversationPlanWorkspace } = await import('/conversation-plan-workspace.mjs');
-    const human = { id: 'result-review:fictional', kind: 'requested-result-review', createdAtMs: 1000, expiresAtMs: null, requestRevision: 'immutable-native-snapshot', episodeId: 'episode-1', episodeRevision: 1 };
+    const human = { id: 'result-review:fictional', kind: 'requested-result-review', createdAtMs: 1000, expiresAtMs: null, requestRevision: 'immutable-native-snapshot' };
     const row = { availability: 'available', input: { logicalOperationId: 'fictional-operation', destination: { tenantId: 'fictional', boardId: 'garden' }, snapshot: { outcome: 'Review the planting plan' } }, card: { id: 'card-1', status: 'review', sessionKey: 'session-1', runId: 'run-1' }, progress: { availability: 'available', status: 'succeeded' }, attention: { eligible: true, requests: [human] } };
+    const receipt = { ...human, episodeId: 'episode-1', episodeRevision: 1 };
+    const withReceipt = { ...row, attention: { eligible: true, requests: [receipt] } };
     window.requests = []; window.opened = []; window.chat = []; window.mode = 'current'; window.life = new AbortController();
     window.host = { connection: { connected: true, canRead: true, canWrite: true }, subscribe(callback) { window.accessChanged = callback; return () => {}; }, navigation: { openPage: target => window.opened.push(target) }, sessions: { open: target => window.chat.push(target) }, async request(method) {
       window.requests.push(method);
       if (method.endsWith('.list')) return { result: { rows: [row], coverage: 'tracked-plans' } };
       if (!method.endsWith('.reconcile')) throw new Error('No native execution or resolution allowed');
-      if (window.mode === 'delay') return new Promise(resolve => { window.release = () => resolve({ result: row }); });
-      return { result: window.mode === 'stale' ? { ...row, attention: { eligible: false, requests: [] } } : row };
+      if (window.mode === 'delay') return new Promise(resolve => { window.release = () => resolve({ result: withReceipt }); });
+      if (window.mode === 'stale') return { result: { ...row, attention: { eligible: true, requests: [{ ...receipt, requestRevision: 'replaced-native-snapshot' }] } } };
+      return { result: withReceipt };
     } };
     document.querySelector('#draft').focus();
     window.workspace = mountConversationPlanWorkspace(document.querySelector('main'), { host: window.host, signal: window.life.signal });

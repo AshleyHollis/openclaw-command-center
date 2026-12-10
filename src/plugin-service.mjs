@@ -29,7 +29,7 @@ import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
 import { createBillActionAdapter } from './open-loops/bill-actions.mjs';
 import { createConversationPlanOwner } from './conversation-plans/owner.mjs';
 import { createConversationPlanSource } from './conversation-plans/source.mjs';
-import { readPlanHumanRequests, verifyPlanHumanRequest } from './conversation-plans/human-requests.mjs';
+import { readPlanHumanRequests, readVerifiedPlanHumanRequests, verifyPlanHumanRequest } from './conversation-plans/human-requests.mjs';
 import { createPlanRequestEpisodeOwner } from './conversation-plans/request-episodes.mjs';
 import { createNativePlanTranscriptAdapter, nativePlanSourceSelection } from './conversation-plans/native-source.mjs';
 import { createNativePlanGatewayAdapter } from './conversation-plans/native-gateway.mjs';
@@ -208,7 +208,10 @@ export function createMetadataService(api) {
       verifyRequest: ({ card, request, known, requestLink, assertCurrent }) => verifyPlanHumanRequest({ card, request, known, requestLink, nativeRequest: runtime.nativeRequest, assertCurrent }) }) : null;
     const owner = createConversationPlanOwner({ metadata, nativeRequest: (method, params, options) => method === 'workboard.cards.create' ? nativeGateway.create(params, options) : runtime.nativeRequest(method, params, options),
       projectHumanRequests: requestEpisodes ? requestEpisodes.project : async () => ({ availability: 'unavailable', eligible: false, requests: [], unavailableCount: 0, resultReviewAvailability: 'unqualified' }),
-      readHumanRequests: (card, assertCurrent) => readPlanHumanRequests({ card, nativeRequest: runtime.nativeRequest, assertCurrent }),
+      readHumanRequests: (card, assertCurrent, { verify }) => {
+        const readRequests = verify ? readVerifiedPlanHumanRequests : readPlanHumanRequests;
+        return readRequests({ card, nativeRequest: runtime.nativeRequest, assertCurrent });
+      },
       // Native retains transcript identity under its writer lock. This closure
       // checks CC ownership only and must never query the paused source worker.
       readSource: source.readSource, assertSourceCurrent: origin => source.inspect(origin, false, { nativeIdentity: false }),
@@ -224,7 +227,7 @@ export function createMetadataService(api) {
         for (const binding of metadata.listConversationPlans()) {
           if (binding.principalId !== runtime.principalId) continue;
           if (input.topicId && input.topicId !== binding.input.source.topicId) continue;
-          try { rows.push(await owner.reconcile(binding.input)); } catch { unavailableCount++; }
+          try { rows.push(await owner.read(binding.input)); } catch { unavailableCount++; }
         }
         assertCurrent();
         const currentRows = rows.filter(row => { try { if (!row.input) { unavailableCount++; return false; } source.inspect(row.input.source); return true; } catch { unavailableCount++; return false; } });

@@ -13,7 +13,7 @@ function requestIdentity(request) {
 }
 
 // This adapter owns no executor/queue/response API. It publishes references
-// through current plan reads, reusing existing Attention episode transactions.
+// during authorized plan tracking or reconciliation, using existing Attention episode transactions.
 export function createPlanRequestEpisodeOwner({ metadata, attention, verifyRequest, now = Date.now }) {
   if (!metadata?.getConversationPlan || !attention?.ownerEpisodes || typeof verifyRequest !== 'function') throw new TypeError('Existing plan, Attention and native request owners are required.');
   let proofs = publicationContexts.get(attention);

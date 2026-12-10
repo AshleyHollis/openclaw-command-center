@@ -48,3 +48,17 @@ export async function readPlanHumanRequests({ card, nativeRequest, assertCurrent
     assertCurrent(); return { availability: resultReviews.requests.length ? 'partial' : 'unavailable', eligible: resultReviews.requests.length > 0, requests: resultReviews.requests, resultReviewAvailability: resultReviews.availability };
   }
 }
+
+export async function readVerifiedPlanHumanRequests(input) {
+  const observation = await readPlanHumanRequests(input);
+  const requests = [];
+  let unavailableCount = 0;
+  for (const request of observation.requests) {
+    const proof = await verifyPlanHumanRequest({ ...input, request });
+    input.assertCurrent();
+    if (proof.availability !== 'available') unavailableCount++;
+    else if (proof.state === 'pending') requests.push(proof.request);
+  }
+  return { ...observation, availability: unavailableCount ? requests.length ? 'partial' : 'unavailable' : observation.availability,
+    eligible: requests.length > 0, requests };
+}

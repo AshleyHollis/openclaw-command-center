@@ -1162,7 +1162,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
     });
     const older = await call({ ...query, filter: { ...query.filter, until: '2026-12-04' } }, readHistory);
     assert.deepEqual(older.coverage.find(entry => entry.source === source), {
-      source, scope: 'confirmed-links', visibleCount: 2, from: '2026-12-04', through: '2026-12-04'
+      source, scope: 'confirmed-links', visibleCount: 2, from: '2026-12-04', through: '2026-12-04', limited: true
     });
     const onlyDay = { ...query, limit: 12, filter: { ...query.filter, source, since: '2026-12-05', until: '2026-12-05' } };
     let page = await call(onlyDay, readHistory);
@@ -1196,6 +1196,23 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const nextWindow = await call({ ...sparse, cursor: emptyWindow.cursor }, readHistory);
   assert.equal(nextWindow.rows.length, 1);
   assert.equal(nextWindow.cursor.sourceOffset, 48);
+  for (const file of crowdedFiles.slice(0, 48)) file.removed = true;
+  for (const [query, source] of [[timeline, 'messenger'], [companyTimeline, 'filed-documents']]) {
+    for (const filterSource of [undefined, source]) {
+      const filter = { kind: query.filter.kind, ...(filterSource ? { source: filterSource } : {}) };
+      const readDay = day => call({ ...query, filter: { ...filter, since: day, until: day } }, readHistory);
+      const withdrawnOnDay = await readDay('2026-12-05');
+      const nothingOnDay = await readDay('2026-12-06');
+      const coverage = result => result.coverage.find(entry => entry.source === source);
+      if (filterSource) {
+        assert.deepEqual(withdrawnOnDay.rows, []);
+        assert.deepEqual(coverage(withdrawnOnDay), coverage(nothingOnDay));
+        assert.equal(withdrawnOnDay.cursor.sourceOffset, nothingOnDay.cursor.sourceOffset);
+      } else {
+        assert.equal(coverage(withdrawnOnDay).limited, coverage(nothingOnDay).limited);
+      }
+    }
+  }
   for (const offset of [0, 20, 40]) {
     const smsPage = await call({ schemaVersion: 1, offset, snapshotRevision: multi.snapshotRevision }, listSms);
     for (const item of smsPage.items.slice(0, Math.min(20, 50 - offset))) {
