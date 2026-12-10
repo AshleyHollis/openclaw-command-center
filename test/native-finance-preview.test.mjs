@@ -25,7 +25,15 @@ const comparison = {
 const report = {
   coverage: 'Fictional exports cover 1–20 October.',
   goal: { name: 'Workshop upgrade', savedCents: 180_000, targetCents: 600_000, monthlyCents: 42_000 },
-  spending: compareFinanceSpending(comparison),
+  spending: compareFinanceSpending({ ...comparison, transactions: [
+    ...comparison.transactions,
+    ...['07', '08', '09', '10'].map(month => ({
+      ...transaction(`classes-${month}`, `2026-${month}-04`, 'Leisure', 1_200), description: 'Example Classes'
+    })),
+    { ...transaction('extra-class', '2026-10-12', 'Leisure', 1_200), description: 'Example Classes' },
+    { ...transaction('class-refund', '2026-10-14', 'Leisure', 200, 'refund'), description: 'Example Classes' },
+    { ...transaction('new-payee', '2026-10-15', 'Leisure', 1_500), description: 'Example Event' }
+  ] }),
   opportunities: [
     { id: 'music', name: 'Example Music', cents: 3_000, monthlyCents: 3_000, monthEnd: true, nextAvoidableOn: '2026-11-30', lastSeen: '2026-10-31' },
     { id: 'reading', name: 'Example Reading', cents: 14_400, annual: true, nextAvoidableOn: '2027-05-01', lastSeen: '2026-05-01' }
@@ -115,9 +123,22 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await payee.press('Enter');
     const history = page.locator('details').filter({ has: payee });
     await history.getByText('$124.00 this month · $83.00 three-month average', { exact: true }).waitFor();
+    await history.getByText('One charge appears in each comparison period.', { exact: true }).waitFor();
+    const breakdown = history.getByRole('table', { name: 'Charges and refunds in the compared periods' });
+    await breakdown.getByRole('row', { name: '2026-10 1 $124.00 $0.00' }).waitFor();
+    await breakdown.getByRole('row', { name: '2026-09 1 $83.00 $0.00' }).waitFor();
     await history.getByRole('listitem').filter({ hasText: '2026-09-14' }).getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
     assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2', 'fictional-household-09']);
     await payee.press('Enter');
+    await page.getByRole('button', { name: /Leisure/ }).press('Enter');
+    const classes = page.getByText('Example Classes · +$10.00', { exact: true });
+    await classes.press('Enter');
+    await page.locator('details').filter({ has: classes }).getByRole('row', { name: '2026-10 2 $12.00 $2.00' }).waitFor();
+    const firstCharge = page.getByText('Example Event · +$15.00', { exact: true });
+    await firstCharge.press('Enter');
+    const event = page.locator('details').filter({ has: firstCharge });
+    await event.getByText('Charges appear only in the current comparison period.', { exact: true }).waitFor();
+    await event.getByRole('row', { name: '2026-09 0 — $0.00' }).waitFor();
     const music = page.getByRole('checkbox', { name: /Example Music/ });
     await music.press('Space');
     assert.match(await page.getByRole('status').textContent(), /\$360\.00 estimated per year/);

@@ -50,6 +50,46 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   }
   const differenceFor = row => row.currentCents - row.baselineCents;
   const signed = difference => `${difference > 0 ? '+' : ''}${money(difference)}`;
+  function payeeBreakdown(charges) {
+    const periods = report.spending.periods.map(({ from, through }) => ({
+      from, through, count: 0, cents: 0, refunds: 0
+    }));
+    for (const charge of charges) {
+      const period = periods.find(({ from, through }) => charge.date >= from && charge.date <= through);
+      if (!period) continue;
+      if (charge.amountCents < 0) period.refunds -= charge.amountCents;
+      else if (charge.amountCents > 0) {
+        period.count += 1;
+        period.cents += charge.amountCents;
+      }
+    }
+    const table = element('table');
+    table.className = 'cc-finance-payee-periods';
+    table.append(element('caption', 'Charges and refunds in the compared periods'));
+    const head = table.createTHead().insertRow();
+    for (const label of ['Month', 'Charges', 'Avg. charge', 'Refunds']) {
+      const column = element('th', label);
+      column.scope = 'col';
+      head.append(column);
+    }
+    const body = table.createTBody();
+    for (const period of periods) {
+      const row = body.insertRow();
+      const month = element('th', period.from.slice(0, 7));
+      month.scope = 'row';
+      row.append(month, element('td', String(period.count)),
+        element('td', period.count ? money(Math.round(period.cents / period.count)) : '—'),
+        element('td', money(period.refunds)));
+    }
+    const [current, ...previous] = periods;
+    if (current.count && previous.every(period => period.count === 0)) {
+      return [element('p', 'Charges appear only in the current comparison period.'), table];
+    }
+    if (periods.every(period => period.count === 1)) {
+      return [element('p', 'One charge appears in each comparison period.'), table];
+    }
+    return [table];
+  }
   function showCategory(category) {
     for (const [id, button] of categoryButtons) button.setAttribute('aria-pressed', String(id === category.id));
     const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month · ${money(category.baselineCents)} three-month average`);
@@ -62,7 +102,8 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
         detail.append(element('summary', `${payee.name} · ${signed(differenceFor(payee))}`));
         listen(detail, 'toggle', () => {
           if (detail.open && detail.children.length === 1) {
-            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} three-month average`), chargeList(payee.charges));
+            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} three-month average`),
+              ...payeeBreakdown(payee.charges), chargeList(payee.charges));
           }
         });
         sourceList.append(detail);
