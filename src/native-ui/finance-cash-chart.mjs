@@ -10,7 +10,7 @@ export function createFinanceCashChart(doc, signal) {
   };
   const chart = element('section');
   chart.className = 'cc-finance-cash-chart';
-  chart.setAttribute('aria-label', 'First-year cash and savings chart');
+  chart.setAttribute('aria-label', 'Cash and savings forecast chart');
   const canvas = element('canvas');
   canvas.width = 680;
   canvas.height = 220;
@@ -28,24 +28,52 @@ export function createFinanceCashChart(doc, signal) {
   legend.className = 'cc-finance-chart-legend';
   const savingsLegend = element('span', 'Saved toward goal');
   legend.append(element('span', 'Available cash'), savingsLegend);
+  const scenarioLegend = element('p');
+  scenarioLegend.className = 'cc-finance-chart-scenario-legend';
+  const horizon = element('select');
+  horizon.setAttribute('aria-label', 'Forecast period');
+  const firstYear = element('option', 'First year');
+  firstYear.value = 'firstYear';
+  const fiveYears = element('option', 'Five years');
+  fiveYears.value = 'horizon';
+  horizon.append(firstYear, fiveYears);
+  const horizonLabel = element('label', 'Forecast period');
+  horizonLabel.append(horizon);
+  const comparison = element('select');
+  comparison.setAttribute('aria-label', 'Compare with');
+  const comparisonLabel = element('label', 'Compare with');
+  comparisonLabel.append(comparison);
+  const controls = element('div');
+  controls.className = 'cc-finance-chart-controls';
+  controls.append(horizonLabel, comparisonLabel);
   const dateControl = element('input');
   dateControl.type = 'range';
   dateControl.min = '0';
   const dateLabel = element('label', 'Inspect projection date');
   dateLabel.append(dateControl);
   const values = element('output');
-  chart.append(element('h3', 'First-year forecast'), legend, plot, dateLabel, values);
+  const alternateValues = element('output');
+  chart.append(element('h3', 'Cash and savings forecast'), controls, legend, scenarioLegend, plot, dateLabel, values, alternateValues);
 
+  let expected;
+  let alternatives = [];
+  let alternate;
   let points = [];
   let includingGoal = false;
   let index = 0;
+  function describeValues(point, label) {
+    const details = [label, `Available cash ${money(point.cashCents)}`];
+    if (includingGoal) details.push(`Saved toward goal ${money(point.goalCents)}`);
+    return details.join(' · ');
+  }
   function draw() {
     const point = points[index];
-    const details = [point.date, `Available cash ${money(point.cashCents)}`];
-    if (includingGoal) details.push(`Saved toward goal ${money(point.goalCents)}`);
-    values.value = details.join(' · ');
+    values.value = describeValues(point.expected, alternate ? `${point.date} · Expected plan` : point.date);
+    alternateValues.hidden = !alternate;
+    if (alternate) alternateValues.value = describeValues(point.alternate, alternate.label);
     dateControl.setAttribute('aria-valuetext', point.date);
-    const amounts = points.flatMap(value => includingGoal ? [value.cashCents, value.goalCents] : [value.cashCents]);
+    const amounts = points.flatMap(point => (alternate ? [point.expected, point.alternate] : [point.expected])
+      .flatMap(value => includingGoal ? [value.cashCents, value.goalCents] : [value.cashCents]));
     const minimum = Math.min(0, ...amounts);
     const maximum = Math.max(0, ...amounts);
     highest.textContent = money(maximum);
@@ -65,23 +93,49 @@ export function createFinanceCashChart(doc, signal) {
     context.moveTo(x(point.date), 3);
     context.lineTo(x(point.date), canvas.height - 3);
     context.stroke();
-    const series = [['cashCents', '#387cbd']];
-    if (includingGoal) series.push(['goalCents', '#9652a6']);
-    for (const [field, color] of series) {
-      context.strokeStyle = context.fillStyle = color;
-      context.lineWidth = 4;
-      context.beginPath();
-      context.moveTo(x(points[0].date), y(points[0][field]));
-      for (let position = 1; position < points.length; position += 1) {
-        const value = points[position];
-        context.lineTo(x(value.date), y(points[position - 1][field]));
-        context.lineTo(x(value.date), y(value[field]));
+    const metrics = [['cashCents', '#387cbd']];
+    if (includingGoal) metrics.push(['goalCents', '#9652a6']);
+    for (const series of alternate ? ['expected', 'alternate'] : ['expected']) {
+      context.setLineDash(series === 'alternate' ? [8, 6] : []);
+      for (const [field, color] of metrics) {
+        context.strokeStyle = context.fillStyle = color;
+        context.lineWidth = 4;
+        context.beginPath();
+        context.moveTo(x(points[0].date), y(points[0][series][field]));
+        for (let position = 1; position < points.length; position += 1) {
+          const value = points[position];
+          context.lineTo(x(value.date), y(points[position - 1][series][field]));
+          context.lineTo(x(value.date), y(value[series][field]));
+        }
+        context.stroke();
+        context.beginPath();
+        context.arc(x(point.date), y(point[series][field]), 5, 0, Math.PI * 2);
+        context.fill();
       }
-      context.stroke();
-      context.beginPath();
-      context.arc(x(point.date), y(point[field]), 5, 0, Math.PI * 2);
-      context.fill();
     }
+    context.setLineDash([]);
+  }
+
+  function updatePoints() {
+    const date = points[index]?.date;
+    alternate = alternatives.find(scenario => scenario.id === comparison.value);
+    scenarioLegend.hidden = !alternate;
+    if (alternate) scenarioLegend.textContent = `Solid lines · Expected plan. Dashed lines · ${alternate.label}.`;
+    const planned = expected.timeline;
+    const preview = alternate?.projection.timeline ?? planned;
+    const last = expected[horizon.value];
+    const dates = [...new Set([...planned, ...preview].map(point => point.date))].filter(day => day <= last).sort();
+    let planPoint = 0;
+    let previewPoint = 0;
+    points = dates.map(day => {
+      while (planned[planPoint + 1]?.date <= day) planPoint += 1;
+      while (preview[previewPoint + 1]?.date <= day) previewPoint += 1;
+      return { date: day, expected: planned[planPoint], alternate: preview[previewPoint] };
+    });
+    index = Math.max(0, (date ? dates.filter(day => day <= date).length : 1) - 1);
+    dateControl.max = String(points.length - 1);
+    dateControl.value = String(index);
+    draw();
   }
 
   dateControl.addEventListener('input', event => {
@@ -89,19 +143,27 @@ export function createFinanceCashChart(doc, signal) {
     index = dateControl.valueAsNumber;
     draw();
   }, { signal });
+  controls.addEventListener('input', event => { event.stopPropagation(); updatePoints(); }, { signal });
   return {
     element: chart,
-    update(projection, goal) {
+    update(projection, goal, scenarios = []) {
       chart.hidden = !projection;
       if (!projection) return;
-      const date = points[index]?.date;
-      points = projection.timeline.filter(point => point.date <= projection.firstYear);
+      const selected = comparison.value;
+      expected = projection;
+      alternatives = scenarios;
+      const expectedOnly = element('option', 'Expected plan only');
+      expectedOnly.value = '';
+      comparison.replaceChildren(expectedOnly, ...alternatives.map(({ id, label }) => {
+        const option = element('option', label);
+        option.value = id;
+        return option;
+      }));
+      comparison.value = alternatives.some(scenario => scenario.id === selected) ? selected : '';
+      comparisonLabel.hidden = alternatives.length === 0;
       includingGoal = Boolean(goal);
       savingsLegend.hidden = !includingGoal;
-      index = Math.max(0, points.findIndex(point => point.date === date));
-      dateControl.max = String(points.length - 1);
-      dateControl.value = String(index);
-      draw();
+      updatePoints();
     }
   };
 }

@@ -168,6 +168,11 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
     const rows = [describe('Expected plan', expected, upper, goal)];
+    const scenarios = [];
+    const describeScenario = (id, label, projection, upperProjection) => {
+      scenarios.push({ id, label, projection });
+      return describe(label, projection, upperProjection, goal);
+    };
     if (shoppingPlans.some(plan => plan.actual?.paidOn <= start)) {
       rows.push(node('p', 'Use starting cash after actual shopping spend paid on or before the start date.'));
     }
@@ -179,8 +184,9 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       const bill = sourceBills.preview;
       const payment = billPayment(bill);
       if (entered.has(billKey(bill.title, payment))) overlapping.push(bill.title);
-      else rows.push(describe(`Include ${bill.title}`, projectFinanceCash({ ...inputs, bills: [...expectedBills, payment] }),
-        projectFinanceCash({ ...inputs, bills: [...upperBills, payment] }), goal));
+      else rows.push(describeScenario('include-bill', `Include ${bill.title}`,
+        projectFinanceCash({ ...inputs, bills: [...expectedBills, payment] }),
+        projectFinanceCash({ ...inputs, bills: [...upperBills, payment] })));
     }
     if (overlapping.length) rows.push(node('p', `These bills match commitments already counted by title, amount and date · ${overlapping.join(', ')}`));
     if ([...sourceBills.included, sourceBills.preview].some(bill => bill && bill.dueOn < start)) {
@@ -196,20 +202,20 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     }
     const cost = amount(purchase.input);
     if (Number.isSafeInteger(cost) && cost > 0) {
-      for (const [label, date] of [['Buy now', start], ['Buy later', later.input.value]]) {
+      for (const [id, label, date] of [['buy-now', 'Buy now', start], ['buy-later', 'Buy later', later.input.value]]) {
         if (!date || date < start || date > expected.horizon) continue;
         const option = { cents: cost, date };
-        rows.push(describe(label, projectFinanceCash({ ...inputs, bills: expectedBills, purchase: option }),
-          projectFinanceCash({ ...inputs, bills: upperBills, purchase: option }), goal));
+        rows.push(describeScenario(id, label, projectFinanceCash({ ...inputs, bills: expectedBills, purchase: option }),
+          projectFinanceCash({ ...inputs, bills: upperBills, purchase: option })));
       }
     }
     const selected = readCancellations();
     const dated = selected.filter(charge => charge.date && charge.date >= start && charge.date <= expected.horizon);
-    const previews = dated.map(charge => [`Cancel ${charge.name}`, [charge]]);
-    if (dated.length > 1) previews.push(['Cancel selected subscriptions', dated]);
-    for (const [label, cancellations] of previews) {
+    const previews = dated.map(charge => [`cancel:${charge.id}`, `Cancel ${charge.name}`, [charge]]);
+    if (dated.length > 1) previews.push(['cancel-selected', 'Cancel selected subscriptions', dated]);
+    for (const [id, label, cancellations] of previews) {
       const projection = projectFinanceCash({ ...inputs, bills: expectedBills, cancellations });
-      const preview = describe(label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations }), goal);
+      const preview = describeScenario(id, label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations }));
       if (expected.fundedOn && projection.fundedOn && projection.fundedOn < expected.fundedOn) {
         const days = (parseFinanceDate(expected.fundedOn) - parseFinanceDate(projection.fundedOn)) / 86_400_000;
         preview.append(node('p', `${days} ${days === 1 ? 'day' : 'days'} sooner than the expected plan`));
@@ -220,7 +226,7 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
     if (later.input.value > expected.horizon) rows.push(node('p', `The later purchase falls after ${expected.horizon}.`));
     summary.replaceChildren(...rows);
-    chart.update(expected, goal);
+    chart.update(expected, goal, scenarios);
     const table = node('table');
     const head = node('thead');
     const heading = node('tr');

@@ -136,16 +136,18 @@ test('Finance preview links evidence and compares independent scenarios at deskt
 
     await page.evaluate(async () => {
       const { mountFinanceCashPanel } = await import('/finance-cash-panel.mjs');
-      const { panel } = mountFinanceCashPanel(document, {
+      window.chartCancellations = [];
+      const cash = mountFinanceCashPanel(document, {
         signal: new AbortController().signal,
         readGoal: () => ({ name: 'Fictional renovation', savedCents: 10000, monthlyCents: 5000, targetCents: 3000000 }),
-        readCancellations: () => [],
+        readCancellations: () => window.chartCancellations,
         draft: { start: '2026-12-01', available: '1000', monthly: '100',
           bills: [{ name: 'Fictional invoice', cost: '250', date: '2026-12-15' }] }
       });
-      document.querySelector('main').append(panel);
+      window.refreshCashChart = cash.render;
+      document.querySelector('main').append(cash.panel);
     });
-    const forecast = page.getByRole('region', { name: 'First-year cash and savings chart' });
+    const forecast = page.getByRole('region', { name: 'Cash and savings forecast chart' });
     const date = forecast.getByRole('slider', { name: 'Inspect projection date' });
     await forecast.getByText('2026-12-01 · Available cash $1,000.00 · Saved toward goal $100.00', { exact: true }).waitFor();
     await date.press('ArrowRight');
@@ -155,6 +157,32 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     assert.equal(await date.getAttribute('aria-valuetext'), '2027-12-01');
     await page.getByText('First-year cash and savings timeline', { exact: true }).press('Enter');
     await page.getByRole('row', { name: '2027-12-01 $1,350.00 $700.00' }).waitFor();
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('150');
+    await page.getByLabel('Later purchase date', { exact: true }).fill('2026-12-20');
+    const comparison = forecast.getByLabel('Compare with', { exact: true });
+    await comparison.selectOption('buy-later');
+    await date.press('Home');
+    await date.press('ArrowRight');
+    await date.press('ArrowRight');
+    await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    await forecast.getByText('Buy later · Available cash $600.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    await forecast.getByLabel('Forecast period', { exact: true }).selectOption('horizon');
+    assert.equal(await date.getAttribute('aria-valuetext'), '2026-12-20');
+    await date.press('End');
+    assert.equal(await date.getAttribute('aria-valuetext'), '2031-12-01');
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('');
+    assert.equal(await comparison.isVisible(), false);
+    assert.equal(await date.getAttribute('aria-valuetext'), '2031-12-01');
+    await page.evaluate(() => {
+      window.chartCancellations = [{ id: 'fictional-streaming', name: 'Fictional Streaming', date: '2026-12-20', cents: 3000 }];
+      window.refreshCashChart();
+    });
+    await comparison.selectOption('cancel:fictional-streaming');
+    await date.press('Home');
+    await date.press('ArrowRight');
+    await date.press('ArrowRight');
+    await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    await forecast.getByText('Cancel Fictional Streaming · Available cash $750.00 · Saved toward goal $130.00', { exact: true }).waitFor();
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       const bounds = await forecast.boundingBox();
