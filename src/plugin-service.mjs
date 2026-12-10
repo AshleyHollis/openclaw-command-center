@@ -879,6 +879,31 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }));
     },
+    financeRetailerScheduleReview({ agentId, sessionId, sessionKey }, authority) {
+      return withFinancePlan({ financePlanAuthority: authority }, async (metadata, principalId, assertCurrent) => {
+        const sources = sourceService;
+        if (!sources) throw new SourceServiceError('capability-unavailable', 'The Topic Conversation owner is unavailable.');
+        assertCurrent();
+        const binding = await sources.sessionTopicContext({ sessionKey });
+        assertCurrent();
+        if (binding.status !== 'bound' || binding.sessionId !== sessionId ||
+            metadata.getSessionState(binding.referenceId)?.status !== 'open') {
+          throw new SourceServiceError('not-applied', 'This Conversation is no longer linked to an active Topic.');
+        }
+        const watch = metadata.getSavingsWatch({ topicId: binding.topicId, principalId }, assertCurrent);
+        const saved = watch.retailerCollection;
+        if (!saved?.nodeId) throw new SourceServiceError('not-applied', 'Save the listing, Computer Use node and time in Savings Review first.');
+        if (saved.source.agent !== agentId) throw new SourceServiceError('not-applied', 'Open a Topic Conversation for the agent that owns the watched Knowledge source.');
+        const [hour, minute] = saved.localTime.split(':').map(Number);
+        return {
+          status: 'ready-for-review', topicId: binding.topicId, settingsRevision: watch.revision,
+          listing: { productId: saved.productId, unit: saved.unit, size: saved.size, count: saved.count, listingUrl: saved.listingUrl,
+            area: saved.area, store: saved.store, channel: saved.channel },
+          nodeId: saved.nodeId, source: saved.source, localTime: saved.localTime,
+          schedule: { kind: 'cron', expr: `${minute} ${hour} * * *`, tz: saved.timeZone, staggerMs: 0 }
+        };
+      });
+    },
     financeSavingsWatchSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input

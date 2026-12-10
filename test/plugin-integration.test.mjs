@@ -281,7 +281,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
-    'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'retailer-nodes.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'retailer-nodes.mjs', 'topic-navigation.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
@@ -323,7 +323,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           const query = new URLSearchParams(location.search);
           const signal=new AbortController().signal;
           const callbacks = new Set();
-          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,subscribe(callback){
+          const host={signal,connection:{connected:true,canRead:true,canWrite:true},redact: text=>text,
+          dock:{openSession(target){window.fixtureRetailerDockTarget=target;}},subscribe(callback){
             callbacks.add(callback);
             return () => callbacks.delete(callback);
           },navigation:{openPage(target){
@@ -358,6 +359,19 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'node.list') {
           response.setHeader('content-type', 'application/json');
           response.end(JSON.stringify(nodeList()));
+          return;
+        }
+        if (method === 'command-center.v1.sessions.browse' && params.topicId === topicId) {
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify({ result: { topicId, conversations: [
+            { referenceId: 'fictional-retailer-topic-session', sessionId: 'fictional-retailer-chat', status: 'open', isPrimary: true }
+          ] } }));
+          return;
+        }
+        if (method === 'command-center.v1.sessions.resolve-native' && params.referenceId === 'fictional-retailer-topic-session') {
+          assert.equal(params.expectedSessionId, 'fictional-retailer-chat');
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify({ result: { sessionKey: 'agent:fictional-agent:dashboard:retailer' } }));
           return;
         }
         if (method === 'command-center.v1.notes.browse' && params.topicId === topicId) {
@@ -1104,6 +1118,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(await listingChoice.evaluate(node => node.selectedIndex), 1);
     await desktopChoice.locator('option[value="fictional-edge-node"]').waitFor({ state: 'attached' });
     assert.equal(await desktopChoice.inputValue(), 'fictional-edge-node');
+    await collection.getByRole('button', { name: 'Review daily schedule in Chat', exact: true }).press('Enter');
+    await page.waitForFunction(() => window.fixtureRetailerDockTarget?.sessionKey === 'agent:fictional-agent:dashboard:retailer');
+    assert.deepEqual(await page.evaluate(() => window.fixtureRetailerDockTarget), {
+      label: 'Daily retailer schedule',
+      context: { page: 'Savings Review', detail: { Request: 'Review the saved daily retailer schedule', Time: '08:15 UTC' } },
+      sessionKey: 'agent:fictional-agent:dashboard:retailer', agentId: 'fictional-agent'
+    });
+    assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
     edgeConnected = false;
     await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
     await collection.getByText(/The saved node is unavailable/).waitFor();
