@@ -1,9 +1,31 @@
-import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
+import { projectFinanceCash, cashProjectionMonths, financeMonthFrom } from './finance-cash-projection.mjs';
 import { createFinanceCashChart } from './finance-cash-chart.mjs';
 import { createFinanceSubscriptionImpact } from './finance-subscription-impact.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
+
+const dayMillis = 86_400_000;
+const count = (value, unit) => `${value} ${unit}${value === 1 ? '' : 's'}`;
+
+function fundingWait(start, fundedOn) {
+  const startDate = parseFinanceDate(start);
+  const fundedDate = parseFinanceDate(fundedOn);
+  const calendarMonths = (fundedDate.getUTCFullYear() - startDate.getUTCFullYear()) * 12
+    + fundedDate.getUTCMonth() - startDate.getUTCMonth();
+  const fullMonths = calendarMonths - Number(financeMonthFrom(startDate, calendarMonths) > fundedOn);
+  const days = (fundedDate - parseFinanceDate(financeMonthFrom(startDate, fullMonths))) / dayMillis;
+  return [fullMonths ? count(fullMonths, 'month') : '', days || !fullMonths ? count(days, 'day') : ''].filter(Boolean).join(' and ');
+}
+
+function fundingChange(expected, alternative) {
+  if (!expected && !alternative) return '';
+  if (!expected) return 'Funds the goal within five years.';
+  if (!alternative) return 'Pushes funding beyond the five-year projection.';
+  const days = (parseFinanceDate(alternative) - parseFinanceDate(expected)) / dayMillis;
+  return days === 0 ? 'Same funding date as the expected plan.'
+    : `${count(Math.abs(days), 'day')} ${days < 0 ? 'sooner' : 'later'} than the expected plan`;
+}
 
 export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, signal, draft, updateDraft }) {
   const node = (tag, text) => {
@@ -55,6 +77,8 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const add = node('button', 'Add a bill or commitment');
   add.type = 'button';
   const bills = [];
+  const goalSummary = node('section');
+  goalSummary.className = 'cc-finance-goal-summary';
   const result = node('div');
   const summary = node('div');
   summary.setAttribute('role', 'status');
@@ -105,6 +129,24 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     render();
   }
 
+  function renderGoal(goal, start, projection) {
+    goalSummary.hidden = !goal;
+    goalSummary.replaceChildren();
+    if (!goal) return;
+    const remaining = Math.max(0, goal.targetCents - goal.savedCents);
+    const progress = node('progress');
+    progress.max = goal.targetCents;
+    progress.value = Math.min(goal.savedCents, goal.targetCents);
+    progress.setAttribute('aria-label', `Saved toward ${goal.name}`);
+    progress.setAttribute('aria-valuetext', `${money(goal.savedCents)} of ${money(goal.targetCents)} saved`);
+    const timing = remaining === 0 ? 'Goal already funded.'
+      : !projection ? 'Enter your cash assumptions to estimate the wait.'
+        : projection.fundedOn ? `Estimated wait from the projection start · ${fundingWait(start, projection.fundedOn)}`
+          : `Still ${money(goal.targetCents - projection.timeline.at(-1).goalCents)} short after five years at the expected amounts.`;
+    goalSummary.append(node('h3', goal.name), progress,
+      node('p', `${money(goal.savedCents)} saved of ${money(goal.targetCents)} · ${money(remaining)} to go`), node('p', timing));
+  }
+
   function describe(label, projection, upper, goal) {
     const row = node('section');
     row.setAttribute('aria-label', label);
@@ -127,13 +169,14 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     const monthlyCashCents = amount(monthly.input);
     timeline.replaceChildren(timelineLabel);
     timeline.hidden = true;
+    const goal = readGoal();
     if (!start || ![cashCents, monthlyCashCents].every(Number.isSafeInteger)) {
+      renderGoal(goal);
       summary.textContent = 'Enter a start date, available cash and monthly cash after regular costs to see your projection.';
       chart.update(null);
       subscriptionImpact.update(null);
       return;
     }
-    const goal = readGoal();
     const expectedBills = [];
     const upperBills = [];
     const unresolved = [];
@@ -178,11 +221,15 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     const inputs = { asOf: start, cashCents, monthlyCashCents, goal, confirmedCancellations };
     const expected = projectFinanceCash({ ...inputs, bills: expectedBills });
     const upper = projectFinanceCash({ ...inputs, bills: upperBills });
+    renderGoal(goal, start, expected);
     const rows = [describe('Expected plan', expected, upper, goal)];
     const scenarios = [];
     const describeScenario = (id, label, projection, upperProjection) => {
       scenarios.push({ id, label, projection });
-      return describe(label, projection, upperProjection, goal);
+      const row = describe(label, projection, upperProjection, goal);
+      const change = fundingChange(expected.fundedOn, projection.fundedOn);
+      if (goal && change) row.append(node('p', change));
+      return row;
     };
     if (shoppingPlans.some(plan => plan.actual?.paidOn <= start)) {
       rows.push(node('p', 'Use starting cash after actual shopping spend paid on or before the start date.'));
@@ -231,12 +278,7 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if (dated.length > 1) previews.push(['cancel-selected', 'Cancel selected subscriptions', dated]);
     for (const [id, label, cancellations] of previews) {
       const projection = projectFinanceCash({ ...inputs, bills: expectedBills, cancellations });
-      const preview = describeScenario(id, label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations }));
-      if (expected.fundedOn && projection.fundedOn && projection.fundedOn < expected.fundedOn) {
-        const days = (parseFinanceDate(expected.fundedOn) - parseFinanceDate(projection.fundedOn)) / 86_400_000;
-        preview.append(node('p', `${days} ${days === 1 ? 'day' : 'days'} sooner than the expected plan`));
-      }
-      rows.push(preview);
+      rows.push(describeScenario(id, label, projection, projectFinanceCash({ ...inputs, bills: upperBills, cancellations })));
     }
     if (dated.length < selected.length) rows.push(node('p', 'Enter a first avoidable charge within the projection for each selected subscription.'));
     if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
@@ -272,7 +314,7 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const heading = node('h2', 'Cash projection');
   heading.tabIndex = -1;
   const compareHeading = node('h3', 'Compare an optional purchase');
-  panel.append(heading, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
+  panel.append(heading, goalSummary, node('p', 'Enter available cash separately from money already set aside. Use monthly cash after regular income and bills, then list additional commitments once. Cash and goal contributions update monthly on the start day, with dated commitments applied before contributions. Preview subscriptions already included in those costs. Their savings start on the first avoidable charge and go toward the goal when cash is available.'),
     asOf.label, available.label, monthly.label, entries, confirmed, confirmedStatus, shopping, shoppingStatus, add, compareHeading,
     purchaseStatus, purchaseSource, researchComparison, purchase.label, later.label, result);
   panel.addEventListener('input', event => {

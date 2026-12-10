@@ -171,6 +171,10 @@ test('Finance preview links evidence and compares independent scenarios at deskt
       window.setCashCancellationCandidates = cash.setCancellationCandidates;
       document.querySelector('main').append(cash.panel);
     });
+    const goalProgress = page.getByRole('progressbar', { name: 'Saved toward Fictional renovation' });
+    await goalProgress.waitFor();
+    assert.equal(await goalProgress.getAttribute('aria-valuetext'), '$100.00 of $30,000.00 saved');
+    await page.getByText('Still $26,900.00 short after five years at the expected amounts.', { exact: true }).waitFor();
     const forecast = page.getByRole('region', { name: 'Cash and savings forecast chart' });
     const date = forecast.getByRole('slider', { name: 'Inspect projection date' });
     await forecast.getByText('2026-12-01 · Available cash $1,000.00 · Saved toward goal $100.00', { exact: true }).waitFor();
@@ -233,6 +237,15 @@ test('Finance preview links evidence and compares independent scenarios at deskt
         { id: 'after-horizon', name: 'Fictional Far Future', date: '2031-12-02', cents: 600 }
       ]);
     });
+    await page.getByText('$100.00 saved of $300.00 · $200.00 to go', { exact: true }).waitFor();
+    await page.getByText('Estimated wait from the projection start · 4 months', { exact: true }).waitFor();
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('900');
+    await page.getByRole('region', { name: 'Buy now', exact: true })
+      .getByText('30 days later than the expected plan', { exact: true }).waitFor();
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('30000');
+    await page.getByRole('region', { name: 'Buy now', exact: true })
+      .getByText('Pushes funding beyond the five-year projection.', { exact: true }).waitFor();
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('');
     await page.getByText('Subscription impact on your savings goal', { exact: true }).press('Enter');
     const impact = page.getByRole('table', { name: 'Expected funding date 2027-04-01' });
     await impact.getByRole('row', { name: 'Fictional Streaming 2026-12-20 $360.00 2027-03-01 31 days sooner', exact: true }).waitFor();
@@ -246,6 +259,12 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     assert.equal(await comparison.isVisible(), false);
     const impactBounds = await impact.boundingBox();
     assert.ok(impactBounds.x >= 0 && impactBounds.x + impactBounds.width <= 320);
+    await page.evaluate(() => {
+      window.cashGoalTarget = 10000;
+      window.refreshCashChart();
+    });
+    await page.getByText('Goal already funded.', { exact: true }).waitFor();
+    assert.equal(await goalProgress.getAttribute('value'), '10000');
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       const bounds = await forecast.boundingBox();
