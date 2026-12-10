@@ -119,7 +119,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
       if (!canWrite() || busy) return;
       busy = true;
       choose.disabled = true;
-      notice.textContent = 'Loading Topicsâ€¦';
+      notice.textContent = 'Loading Topics…';
       try {
         const topics = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
         if (!canWrite()) return;
@@ -169,7 +169,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
       busy = true;
       check.disabled = true;
       retry.disabled = true;
-      notice.textContent = action === 'apply' ? 'Assigning and resumingâ€¦' : 'Checking the recorded assignmentâ€¦';
+      notice.textContent = action === 'apply' ? 'Assigning and resuming…' : 'Checking the recorded assignment…';
       try {
         const response = await requestMutation('command-center.v1.intake-resume.' + action, operation);
         if (!active(pending)) return;
@@ -228,7 +228,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     const inspect = button('Inspect receipt', async () => {
       if (!active(pending) || inspect.disabled) return;
       inspect.disabled = true;
-      detail.replaceChildren(element('p', 'Loading receiptâ€¦'));
+      detail.replaceChildren(element('p', 'Loading receipt…'));
       try {
         const receipt = await getReceipt(row);
         if (!active(pending)) return;
@@ -297,7 +297,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     clearRows();
     prior.replaceChildren();
     controls.replaceChildren();
-    status.textContent = 'Loading Intake reviewâ€¦';
+    status.textContent = 'Loading Intake review…';
     try {
       const params = { schemaVersion: 1, limit: 20 };
       if (filter.value) params.reason = filter.value;

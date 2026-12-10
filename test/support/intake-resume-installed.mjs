@@ -142,7 +142,9 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   await review.getByRole('combobox').selectOption('unresolved-topic', { timeout: 15_000 });
   const entry = review.getByRole('listitem').filter({ hasText: before.selected.summary });
   await entry.getByRole('button', { name: 'Inspect receipt for ' + before.selected.summary, exact: true }).click({ timeout: 30_000 });
-  await captureWalkthrough(page, visuals, '03-intake-exact-receipt');
+  const exactReceipt = entry.getByText(`${before.selected.summary} · Topic ownership needs review.`, { exact: true });
+  await exactReceipt.waitFor({ timeout: 30_000 });
+  await captureWalkthrough(page, visuals, '03-intake-exact-receipt', exactReceipt);
   await entry.getByRole('button', { name: 'Choose Topic', exact: true }).click({ timeout: 30_000 });
   await entry.getByRole('combobox').selectOption(topic.topicId, { timeout: 15_000 });
   await entry.getByRole('button', { name: 'Assign and resume', exact: true }).click({ timeout: 30_000 });
