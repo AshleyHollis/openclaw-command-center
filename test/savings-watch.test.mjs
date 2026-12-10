@@ -213,12 +213,16 @@ test('retailer activation approval survives restart and stays bound to the revie
     assert.deepEqual(read(admitted), won);
     let beforeTool;
     let afterTool;
+    const nativeReceipts = [];
     registerRetailerActivationGate({ on(name, handler, options) {
       assert.deepEqual(options.matcher, ['automations', 'cron']);
       if (name === 'before_tool_call') beforeTool = handler;
       else if (name === 'after_tool_call') afterTool = handler;
       else assert.fail(name);
-    } }, read, (identity, receipt) => store.recordRetailerScheduleReceipt(identity, receipt, assertCurrent));
+    } }, read, (identity, receipt) => {
+      nativeReceipts.push(receipt);
+      return store.recordRetailerScheduleReceipt(identity, receipt, assertCurrent);
+    });
     const job = retailerScheduleDeclaration(won);
     assert.equal(job.enabled, false);
     assert.equal(job.id, won.runId);
@@ -284,12 +288,15 @@ test('retailer activation approval survives restart and stays bound to the revie
     actual = receipt;
     const result = details => ({ ...add, toolName: 'automations', toolCallId: 'fictional-add', runId: won.runId, result: { details } });
     afterTool(result({ created: false, job: receipt }), admitted);
-    afterTool(result({ created: true, job: { ...receipt, owner: { sessionKey: 'agent:main:unrelated' } } }), admitted);
+    afterTool(result({ ...receipt, owner: { sessionKey: 'agent:main:unrelated' } }), admitted);
+    afterTool(result({ ...receipt, updatedAtMs: createdAtMs + 1 }), admitted);
+    assert.deepEqual(nativeReceipts, []);
     assert.equal(exactReceipt(), null);
     store.close();
     store = open();
     assert.deepEqual(await recover(), { status: 'staged', configRevision: receipt.configRevision });
-    afterTool(result({ created: true, job: receipt }), admitted);
+    afterTool(result(receipt), admitted);
+    assert.deepEqual(nativeReceipts, [{ jobId: receipt.id, configRevision: receipt.configRevision }]);
     store.close();
     store = open();
     assert.deepEqual(exactReceipt(), { jobId: receipt.id, configRevision: receipt.configRevision, runId: won.runId });
