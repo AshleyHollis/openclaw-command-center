@@ -60,11 +60,13 @@ async function fixture(run) {
         },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
-          if (method.endsWith('entity-history.list')) return { result: { configured: true, entities: structuredClone(window.entityCatalogue) } };
+          if (method.endsWith('entity-history.list')) return { result: { configured: true,
+            entityListTruncated: Boolean(window.entitySearch), entities: structuredClone(params.query ? window.entitySearch : window.entityCatalogue) } };
           if (method.endsWith('entity-history.read')) return { result: { rows: [], ...(window.resolution ? { resolution: window.resolution } : {}) } };
           if (method.endsWith('entity-identity.review.preview')) {
             const digest = 'sha256:' + 'a'.repeat(64);
-            const members = window.entityCatalogue.filter(entity => [params.survivor.entityId, params.absorbed.entityId].includes(entity.entityId));
+            const members = (window.entityReviewMembers ?? window.entityCatalogue)
+              .filter(entity => [params.survivor.entityId, params.absorbed.entityId].includes(entity.entityId));
             const plan = { selection: structuredClone(params), planDigest: digest, protectedDecisionIds: [], effects: [] };
             const context = { members, effects: [] };
             window.latestEntityPreview = { plan, members, context, pending: window.previousRequest ?? null };
@@ -362,15 +364,24 @@ test('Entity History previews a selected merge, reconciles its request, and open
     window.loseEntityResponse = true;
     window.entityCatalogue = [
       { entityId: 'first-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2, reviewTopology: { revision: 0, merged: false } },
-      { entityId: 'second-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3, reviewTopology: { revision: 2, merged: false } },
       { entityId: 'company-fictional', label: 'Fictional Company', kind: 'company', entityRevision: 1, reviewTopology: { revision: 0, merged: false } }
     ];
+    const second = { entityId: 'second-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3,
+      reviewTopology: { revision: 2, merged: false } };
+    window.entitySearch = [second, ...window.entityCatalogue,
+      { ...second, entityId: 'merged-fictional', label: 'Fictional merged', reviewTopology: { revision: 1, merged: true } }];
+    window.entityReviewMembers = [...window.entityCatalogue, second];
     window.mountEntityHistory();
   });
   await page.getByText('Review a merge', { exact: true }).click();
   const chooser = page.getByRole('combobox', { name: 'Entity to combine with Fictional Cedar' });
-  assert.deepEqual(await chooser.locator('option').allTextContents(), ['Choose an Entity', 'Fictional Rowan']);
-  await chooser.selectOption('second-fictional');
+  assert.deepEqual(await chooser.locator('option').allTextContents(), ['Choose an Entity']);
+  const search = page.getByRole('searchbox', { name: 'Find confirmed Entity to merge', exact: true });
+  await search.fill('Rowan');
+  await search.press('Enter');
+  await page.getByRole('button', { name: 'Use Fictional Rowan', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /^Use /u }).count(), 1);
+  await page.getByRole('button', { name: 'Use Fictional Rowan', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Preview merge', exact: true }).click();
   await page.getByText('Keep Fictional Cedar as the surviving Entity.', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);
@@ -394,11 +405,17 @@ test('Entity History previews a selected merge, reconciles its request, and open
 test('Entity History previews separation of the exact active merge and updates its pending review', () => fixture(async page => {
   await page.evaluate(() => {
     window.pendingEntityReviews = [];
-    window.entityCatalogue = [
-      { entityId: 'absorbed-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3, reviewTopology: { revision: 3, merged: true } },
-      { entityId: 'surviving-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2, reviewTopology: { revision: 1, merged: true } }
-    ];
-    window.resolution = { mergeId: 'fictional-active-merge', mergeRevision: 1, survivorEntityId: 'surviving-fictional', absorbedEntityId: 'absorbed-fictional' };
+    const absorbed = { entityId: 'absorbed-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3,
+      reviewTopology: { revision: 3, merged: true } };
+    const survivor = { entityId: 'surviving-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2,
+      reviewTopology: { revision: 1, merged: true } };
+    window.entityCatalogue = [absorbed];
+    window.entityReviewMembers = [absorbed, survivor];
+    window.resolution = { mergeId: 'fictional-active-merge', mergeRevision: 1, survivorEntityId: 'surviving-fictional',
+      absorbedEntityId: 'absorbed-fictional', members: {
+        survivor: { entityId: survivor.entityId, entityRevision: survivor.entityRevision, topologyRevision: survivor.reviewTopology.revision },
+        absorbed: { entityId: absorbed.entityId, entityRevision: absorbed.entityRevision, topologyRevision: absorbed.reviewTopology.revision }
+      } };
     window.previousRequest = { requestId: 'fictional-pending-separation', requestRevision: 5, planDigest: 'sha256:' + 'b'.repeat(64) };
     window.mountEntityHistory();
   });

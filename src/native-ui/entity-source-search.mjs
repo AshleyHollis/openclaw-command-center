@@ -1,6 +1,6 @@
 import { entityReviewNames } from './entity-review-cards.mjs';
 
-export function createEntitySourceSearch({ document, signal, select, entities, truncated, request, current, label, kind }) {
+export function createEntitySourceSearch({ document, signal, select, entities, truncated, request, current, label, kind, eligible }) {
   let selected;
   const find = () => selected?.entityId === select.value ? selected : entities.find(entity => entity.entityId === select.value);
   if (!truncated) return { find };
@@ -46,7 +46,7 @@ export function createEntitySourceSearch({ document, signal, select, entities, t
       const result = await request('command-center.v1.entity-history.list', { query });
       if (!active()) return;
       const matches = result.entities.filter(item => item.entityId && Number.isSafeInteger(item.entityRevision)
-        && (!kind || item.kind === kind));
+        && (!kind || item.kind === kind) && (!eligible || eligible(item)));
       if (!matches.length) {
         status.textContent = 'No confirmed matches in these results.';
         return;

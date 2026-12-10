@@ -1,24 +1,28 @@
 import { entityReviewEvidence, entityReviewNames } from './entity-review-cards.mjs';
+import { createEntitySourceSearch } from './entity-source-search.mjs';
 
 const previewMethod = 'command-center.v1.entity-identity.review.preview';
 const confirmMethod = 'command-center.v1.entity-identity.confirm';
 const reconcileMethod = 'command-center.v1.entity-identity.review.reconcile';
 
-const reference = entity => ({ entityId: entity.entityId, entityRevision: entity.entityRevision,
+const reference = entity => entity && ({ entityId: entity.entityId, entityRevision: entity.entityRevision,
   topologyRevision: entity.reviewTopology.revision });
 const sameMember = (left, right) => left?.entityId === right.entityId && left.entityRevision === right.entityRevision
   && left.topologyRevision === right.topologyRevision;
 
-export function createEntityReviewComposer({ document, entities, entityId, resolution, signal, current, request, openReview }) {
+export function createEntityReviewComposer({ document, entities, entityId, resolution, catalogueLimited, signal, current, request, openReview }) {
   const entity = entities.find(choice => choice.entityId === entityId && choice.reviewTopology);
   if (!entity) return null;
   const separating = Boolean(resolution);
-  const survivor = separating ? entities.find(choice => choice.entityId === resolution.survivorEntityId && choice.reviewTopology?.merged) : entity;
-  const absorbed = separating && entities.find(choice => choice.entityId === resolution.absorbedEntityId && choice.reviewTopology?.merged);
+  const survivor = separating ? resolution.members?.survivor
+    ?? reference(entities.find(choice => choice.entityId === resolution.survivorEntityId && choice.reviewTopology?.merged)) : reference(entity);
+  const absorbed = separating && (resolution.members?.absorbed
+    ?? reference(entities.find(choice => choice.entityId === resolution.absorbedEntityId && choice.reviewTopology?.merged)));
   if (separating ? !survivor || !absorbed : entity.reviewTopology.merged) return null;
-  const choices = separating ? [] : entities.filter(choice => choice.entityId && choice.entityId !== entityId
-    && choice.kind === entity.kind && choice.reviewTopology && !choice.reviewTopology.merged);
-  if (!separating && !choices.length) return null;
+  const eligible = choice => choice.entityId && choice.entityId !== entityId && choice.reviewTopology
+    && Number.isSafeInteger(choice.reviewTopology.revision) && !choice.reviewTopology.merged;
+  const choices = separating ? [] : entities.filter(choice => choice.kind === entity.kind && eligible(choice));
+  if (!separating && !choices.length && !catalogueLimited) return null;
   const action = separating ? 'preview-separation' : 'preview-merge';
   const name = entityReviewNames(entities.filter(choice => choice.entityId));
   const element = (tag, value) => {
@@ -58,6 +62,10 @@ export function createEntityReviewComposer({ document, entities, entityId, resol
   let pending;
   let busy = false;
   let view = 0;
+  const search = createEntitySourceSearch({ document, signal, select: other, entities: choices,
+    truncated: !separating && catalogueLimited, request: (method, params) => request(method, { schemaVersion: 1, ...params }),
+    current: () => allowed() && !pending && !busy, label: 'Find confirmed Entity to merge', kind: entity.kind, eligible });
+  if (search.panel) controls.prepend(search.panel);
 
   function open(requestId) {
     if (openReview) result.append(button('Open review in Attention', () => {
@@ -99,9 +107,9 @@ export function createEntityReviewComposer({ document, entities, entityId, resol
     }
   }
   async function load() {
-    const second = separating ? absorbed : choices.find(choice => choice.entityId === other.value);
+    const second = separating ? absorbed : reference(search.find());
     if (!allowed() || pending || !second) return;
-    const selection = { schemaVersion: 1, action, survivor: reference(survivor), absorbed: reference(second),
+    const selection = { schemaVersion: 1, action, survivor, absorbed: second,
       ...(separating ? { mergeId: resolution.mergeId, mergeRevision: resolution.mergeRevision } : {}) };
     const generation = ++view;
     result.replaceChildren();

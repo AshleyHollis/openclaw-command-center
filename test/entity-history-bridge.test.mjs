@@ -215,6 +215,10 @@ test('reviewed merges and separations preserve separate claims and their protect
     entityId: first.entityId, entityRevision: 1, expectedRevision: null }, runtime);
   assert.equal(sender.associationRevision, 1);
   const mergedHistory = await owner.read({ entityId: second.entityId }, runtime);
+  assert.deepEqual(mergedHistory.resolution.members, {
+    survivor: member(second, 1),
+    absorbed: member(first, 1)
+  });
   assert.deepEqual(mergedHistory.claims.current.map(item => [item.value, item.preferred]).sort(), [['555-0102', false], ['555-0103', true]]);
   assert.deepEqual((await owner.read({ entityId: first.entityId }, runtime)).claims, mergedHistory.claims);
   assert.equal((await owner.read({ entityId: second.entityId, originalId: 'first office' }, runtime)).text, 'Fictional first office');

@@ -648,6 +648,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
       if (!append && reviewComposer && entity.entityId) {
         const reviewView = reviewGeneration;
         const composer = createEntityReviewComposer({ document, entities, entityId: entity.entityId, resolution: page.resolution,
+          catalogueLimited: Boolean(entityListTruncated || catalogQuery),
           signal: active, ...reviewComposer, current: () => !active.aborted && reviewView === reviewGeneration && reviewComposer.canWrite() });
         if (composer) topologyReview.append(composer);
       }

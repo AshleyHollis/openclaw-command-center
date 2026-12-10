@@ -868,22 +868,35 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         const topology = metadata.getEntityTopology(entityId);
         let destination = link;
         let other;
+        let otherTopology;
         if (topology?.active) {
           const { survivorEntityId, absorbedEntityId, mergeId, mergeRevision } = topology;
           const otherId = entityId === survivorEntityId ? absorbedEntityId : survivorEntityId;
           const candidate = metadata.getEntityKnowledgeLink(otherId);
           if (await verifyKnowledgeLink(candidate, runtime)) {
             other = candidate;
+            otherTopology = metadata.getEntityTopology(otherId);
+            if (!otherTopology?.active || otherTopology.mergeId !== mergeId || otherTopology.mergeRevision !== mergeRevision) {
+              throw sourceError('conflict', 'The selected Entity merge changed. Refresh to continue.');
+            }
             if (otherId === survivorEntityId) destination = other;
             members = [survivorEntityId, absorbedEntityId];
-            resolution = { mergeId, mergeRevision, survivorEntityId, absorbedEntityId };
+            const member = (entry, state) => ({ entityId: entry.entityId, entityRevision: entry.entityRevision,
+              topologyRevision: state.topologyRevision });
+            const selectedMember = member(link, topology);
+            const otherMember = member(other, otherTopology);
+            resolution = { mergeId, mergeRevision, survivorEntityId, absorbedEntityId, members: {
+              survivor: entityId === survivorEntityId ? selectedMember : otherMember,
+              absorbed: entityId === absorbedEntityId ? selectedMember : otherMember
+            } };
           } else if (entityId === absorbedEntityId) throw unavailable();
         }
         assertCurrent = () => {
           runtime.assertCurrent();
           if (!isDeepStrictEqual(metadata.getEntityKnowledgeLink(entityId), link)
             || !isDeepStrictEqual(metadata.getEntityTopology(entityId), topology)
-            || other && !isDeepStrictEqual(metadata.getEntityKnowledgeLink(other.entityId), other)) {
+            || other && (!isDeepStrictEqual(metadata.getEntityKnowledgeLink(other.entityId), other)
+              || !isDeepStrictEqual(metadata.getEntityTopology(other.entityId), otherTopology))) {
             throw sourceError('conflict', 'The selected Entity changed. Refresh to continue.');
           }
         };
