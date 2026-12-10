@@ -303,9 +303,12 @@ export default definePluginEntry({
         return matches.length === 1 ? matches[0].sessionKey : undefined;
       }
     }), { name: 'command_center_publish_briefing', optional: true });
-    api.registerTool({ contextVersion: 2, create: retailerObservationToolFactory({ capture: registerRetailerCapture(api) }) },
+    api.registerTool({ contextVersion: 2, create: retailerObservationToolFactory({ capture: registerRetailerCapture(api, {
+      authorize: input => service.verifyScheduledRetailerCapture(input)
+    }) }) },
       { name: 'command_center_prepare_retailer_refresh', optional: true });
-    registerRetailerActivationGate(api, identity => service.currentRetailerActivation(identity));
+    registerRetailerActivationGate(api, identity => service.currentRetailerActivation(identity),
+      (identity, receipt) => service.recordRetailerScheduleReceipt(identity, receipt));
     registerConversationCaptureHook(api);
     // The host exposes the same subscription contract in both its current
     // flat SDK form and its nested facade form. Prefer the facade where it is

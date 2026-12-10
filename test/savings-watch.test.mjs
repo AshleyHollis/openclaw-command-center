@@ -211,11 +211,13 @@ test('retailer activation approval survives restart and stays bound to the revie
     const admitted = { ...currentRun, runId: competitor.logicalOperationId };
     assert.deepEqual(read(admitted), won);
     let beforeTool;
+    let afterTool;
     registerRetailerActivationGate({ on(name, handler, options) {
-      assert.equal(name, 'before_tool_call');
       assert.deepEqual(options.matcher, ['automations', 'cron']);
-      beforeTool = handler;
-    } }, read);
+      if (name === 'before_tool_call') beforeTool = handler;
+      else if (name === 'after_tool_call') afterTool = handler;
+      else assert.fail(name);
+    } }, read, (identity, receipt) => store.recordRetailerScheduleReceipt(identity, receipt, assertCurrent));
     const job = retailerScheduleDeclaration(won);
     assert.equal(job.enabled, false);
     assert.deepEqual(job.schedule, { kind: 'cron', expr: '15 8 * * *', tz: 'Australia/Brisbane', staggerMs: 0 });
@@ -242,7 +244,9 @@ test('retailer activation approval survives restart and stays bound to the revie
     assert.equal(dispatches[0].params.idempotencyKey, won.runId);
     await assert.rejects(submitRetailerSchedule(won, fence, async () => ({ ok: true, payload: { runId: 'unrelated' } })), { code: 'unknown' });
 
-    const receipt = { ...job, id: 'fictional-retailer-job', configRevision: 'fictional-schedule-revision' };
+    const receipt = { ...job, id: 'fictional-retailer-job', configRevision: 'fictional-schedule-revision',
+      owner: { sessionKey: parent.sessionKey } };
+    const exactReceipt = () => store.getRetailerScheduleReceipt(won, assertCurrent);
     let listed = [];
     let actual = receipt;
     const gateway = { async request(method, params) {
@@ -254,13 +258,28 @@ test('retailer activation approval survives restart and stays bound to the revie
       assert.deepEqual(params, { id: receipt.id });
       return actual;
     } };
-    assert.deepEqual(await readStagedRetailerSchedule(won, gateway, fence), { status: 'pending' });
+    const status = () => readStagedRetailerSchedule(won, gateway, fence, exactReceipt);
+    assert.deepEqual(await status(), { status: 'pending' });
     listed = [receipt];
-    assert.deepEqual(await readStagedRetailerSchedule(won, gateway, fence), { status: 'staged' });
+    await assert.rejects(status(), { code: 'unknown' });
+    const result = details => ({ ...add, toolName: 'automations', toolCallId: 'fictional-add', runId: won.runId, result: { details } });
+    afterTool(result({ created: false, job: receipt }), admitted);
+    afterTool(result({ created: true, job: { ...receipt, owner: { sessionKey: 'agent:main:unrelated' } } }), admitted);
+    assert.equal(exactReceipt(), null);
+    afterTool(result({ created: true, job: receipt }), admitted);
+    afterTool(result({ created: true, job: receipt }), admitted);
+    store.close();
+    store = open();
+    assert.deepEqual(exactReceipt(), { jobId: receipt.id, configRevision: receipt.configRevision, runId: won.runId });
+    assert.deepEqual(store.getRetailerScheduleBinding(receipt.id, assertCurrent), { approval: won, receipt: exactReceipt() });
+    assert.equal(store.getRetailerScheduleBinding('fictional-unrelated-job', assertCurrent), null);
+    assert.deepEqual(await status(), { status: 'staged' });
+    actual = { ...receipt, configRevision: 'fictional-changed-revision' };
+    await assert.rejects(status(), { code: 'conflict' });
     actual = { ...receipt, enabled: true };
-    await assert.rejects(readStagedRetailerSchedule(won, gateway, fence), { code: 'conflict' });
+    await assert.rejects(status(), { code: 'conflict' });
     listed.push({ ...receipt, id: 'fictional-competing-job' });
-    await assert.rejects(readStagedRetailerSchedule(won, gateway, fence), { code: 'conflict' });
+    await assert.rejects(status(), { code: 'conflict' });
     assert.throws(() => read({ ...admitted, sessionKey: 'agent:main:dashboard:fictional-other' }), { code: 'unauthenticated' });
     assert.throws(() => read({ ...admitted, sessionId: 'fictional-rebound' }), { code: 'unauthenticated' });
     await assert.rejects(prepare({ ...competitor, principalId: 'fictional-other' }), { code: 'conflict' });
@@ -268,6 +287,7 @@ test('retailer activation approval survives restart and stays bound to the revie
     await save(2, { action: 'collect-daily', collection: { ...collection, localTime: '09:10' }, source });
     assert.throws(() => read(admitted), { code: 'conflict' });
     assert.equal(store.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent), null);
+    assert.throws(() => store.getRetailerScheduleBinding(receipt.id, assertCurrent), { code: 'conflict' });
     assert.equal(beforeTool(add, admitted)?.block, true);
     assert.deepEqual(await prepare(competitor), won, 'A stale replay still describes its original intent.');
     const replaced = await prepare({ ...command, expectedRevision: 3 });

@@ -40,7 +40,24 @@ export async function submitRetailerSchedule(approval, assertCurrent, dispatch) 
   }
 }
 
-export async function readStagedRetailerSchedule(approval, gateway, assertCurrent) {
+function matchingRetailerJob(job, expected) {
+  return typeof job?.id === 'string' && Boolean(job.id) &&
+    typeof job.configRevision === 'string' && Boolean(job.configRevision) &&
+    job.owner?.sessionKey === expected.sessionKey &&
+    ['name', 'declarationKey', 'enabled', 'sessionKey', 'sessionTarget', 'wakeMode', 'schedule']
+      .every(key => isDeepStrictEqual(job[key], expected[key])) &&
+    job.delivery?.mode === expected.delivery.mode &&
+    ['kind', 'message', 'toolsAllow'].every(key => isDeepStrictEqual(job.payload?.[key], expected.payload[key]));
+}
+
+export function assertRunnableRetailerJob(job, binding) {
+  const expected = { ...retailerScheduleDeclaration(binding.approval), enabled: true };
+  if (job?.id !== binding.receipt.jobId || !matchingRetailerJob(job, expected) || job.reauthorizationRequired === true) {
+    throw sourceError('unauthenticated', 'The enabled native job no longer matches the approved retailer check.');
+  }
+}
+
+export async function readStagedRetailerSchedule(approval, gateway, assertCurrent, receipt) {
   const expected = retailerScheduleDeclaration(approval);
   assertCurrent();
   const found = await gateway.request('cron.list', { includeDisabled: true, query: expected.name });
@@ -55,17 +72,20 @@ export async function readStagedRetailerSchedule(approval, gateway, assertCurren
   }
   const job = await gateway.request('cron.get', { id: matches[0].id });
   assertCurrent();
-  if (!job || job.id !== matches[0].id || !job.configRevision ||
-      ['name', 'declarationKey', 'enabled', 'sessionKey', 'sessionTarget', 'wakeMode', 'schedule']
-        .some(key => !isDeepStrictEqual(job[key], expected[key])) ||
-      job.delivery?.mode !== expected.delivery.mode ||
-      ['kind', 'message', 'toolsAllow'].some(key => !isDeepStrictEqual(job.payload?.[key], expected.payload[key]))) {
+  if (job?.id !== matches[0].id || !matchingRetailerJob(job, expected)) {
     throw sourceError('conflict', 'The native job differs from this reviewed disabled schedule.');
+  }
+  const admitted = receipt();
+  if (!admitted) throw sourceError('unknown', 'The native job is present and its creation receipt is unverified.');
+  if (job.id !== admitted.jobId || job.configRevision !== admitted.configRevision) {
+    throw sourceError('conflict', 'The native job changed after the approved staging turn.');
   }
   return { status: 'staged' };
 }
 
-export function registerRetailerActivationGate(api, readApproval) {
+const addCommand = job => ({ action: 'add', position: 1, job });
+
+export function registerRetailerActivationGate(api, readApproval, recordReceipt) {
   if (typeof api.on !== 'function') return;
   const refused = { block: true, blockReason: 'The native schedule must match the current reviewed Life activation.' };
   api.on('before_tool_call', (event, context) => {
@@ -85,7 +105,21 @@ export function registerRetailerActivationGate(api, readApproval) {
     if (!approval) return lifeRequest ? refused : undefined;
     const job = retailerScheduleDeclaration(approval);
     const plan = { action: 'plan', names: [job.name] };
-    const add = { action: 'add', position: 1, job };
+    const add = addCommand(job);
     if (!isDeepStrictEqual(input, plan) && !isDeepStrictEqual(input, add)) return refused;
+  }, { matcher: ['automations', 'cron'] });
+  api.on('after_tool_call', (event, context) => {
+    const { sessionKey, sessionId, runId } = context ?? {};
+    const observed = event.result?.details;
+    if (!sessionKey || !sessionId || !runId || !event.toolCallId ||
+        (event.runId && event.runId !== runId) || event.error || observed?.created !== true ||
+        event.params?.action !== 'add' || !observed.job?.name?.startsWith(jobPrefix)) return;
+    const identity = { sessionKey, sessionId, runId };
+    const approval = readApproval(identity);
+    if (!approval) return;
+    const expected = retailerScheduleDeclaration(approval);
+    if (isDeepStrictEqual(event.params, addCommand(expected)) && matchingRetailerJob(observed.job, expected)) {
+      recordReceipt(identity, { jobId: observed.job.id, configRevision: observed.job.configRevision });
+    }
   }, { matcher: ['automations', 'cron'] });
 }

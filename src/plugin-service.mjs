@@ -1,6 +1,6 @@
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
-import { readStagedRetailerSchedule, submitRetailerSchedule } from './open-loops/retailer-activation.mjs';
+import { assertRunnableRetailerJob, readStagedRetailerSchedule, submitRetailerSchedule } from './open-loops/retailer-activation.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
@@ -141,6 +141,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
   let releaseNoteFilesystemCoordinator;
   let releaseTopicMaintenanceOwners;
   let recoveryOnly = false;
+  let getRetailerCron;
   const closeActivation = () => {
     if (clarificationWorkerTimer) clearTimeout(clarificationWorkerTimer);
     clarificationWorkerTimer = undefined;
@@ -163,6 +164,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     attentionService?.close?.();
     metadataService?.close();
     metadataService = undefined;
+    getRetailerCron = undefined;
     sourceService = undefined;
     attentionService = undefined;
     dashboardService = undefined;
@@ -575,6 +577,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const stateDir = api.runtime.state.resolveStateDir(process.env);
       const gatewayAvailable = typeof api.runtime?.gateway?.request === 'function';
       const serviceCronAvailable = typeof context.getCron === 'function';
+      if (serviceCronAvailable) getRetailerCron = () => context.getCron();
       const sessionCatalogAvailable = typeof api.runtime?.agent?.session?.listSessionEntries === 'function';
       const configured = api.pluginConfig?.sourceCapabilities ?? {};
       const capabilities = {
@@ -887,6 +890,45 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         if (metadata !== metadataService || recoveryOnly) throw new SourceServiceError('unavailable', 'The retailer activation changed.');
       });
     },
+    recordRetailerScheduleReceipt(identity, receipt) {
+      const metadata = metadataService;
+      const assertCurrent = () => {
+        if (!metadata || metadata !== metadataService || recoveryOnly) throw new SourceServiceError('unavailable', 'The retailer activation changed.');
+      };
+      assertCurrent();
+      return metadata.recordRetailerScheduleReceipt(identity, receipt, assertCurrent);
+    },
+    async verifyScheduledRetailerCapture({ jobId, agentId, nodeId, watchedSha256 }) {
+      const metadata = metadataService;
+      const sources = sourceService;
+      const assertCurrent = () => {
+        if (!metadata || !sources || metadata !== metadataService || sources !== sourceService || recoveryOnly) {
+          throw new SourceServiceError('unauthenticated', 'The retailer approval is unavailable.');
+        }
+      };
+      const read = () => {
+        assertCurrent();
+        const bound = metadata.getRetailerScheduleBinding(jobId, assertCurrent);
+        const collection = bound?.approval.collection;
+        if (!collection || collection.source.agent !== agentId || collection.source.sha256 !== watchedSha256 || collection.nodeId !== nodeId) {
+          throw new SourceServiceError('unauthenticated', 'This native run does not own the approved node and watched attachment.');
+        }
+        return bound;
+      };
+      const bound = read();
+      const activation = bound.approval;
+      const cron = getRetailerCron?.();
+      if (typeof cron?.getWithRevision !== 'function') {
+        throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable for retailer capture.');
+      }
+      const parent = await sources.sessionsNavigate({ topicId: activation.topicId, referenceId: activation.parent.referenceId, nativeChat: true });
+      const job = await cron.getWithRevision(jobId);
+      if (getRetailerCron?.() !== cron || read().approval.runId !== activation.runId ||
+          parent.sessionId !== activation.parent.sessionId || parent.sessionKey !== activation.parent.sessionKey) {
+        throw new SourceServiceError('unauthenticated', 'The native retailer job or Primary Conversation changed.');
+      }
+      assertRunnableRetailerJob(job, bound);
+    },
     financeRetailerScheduleStatus({ topicId }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
         const approval = metadata.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent);
@@ -896,7 +938,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
             throw new SourceServiceError('conflict', 'The approved retailer schedule changed.');
           }
         };
-        return readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed);
+        return readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed,
+          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent));
       });
     },
     financeRetailerScheduleStage({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId }, runtime) {
@@ -934,7 +977,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
             throw new SourceServiceError('conflict', 'The approved retailer schedule changed.');
           }
         };
-        const native = await readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed);
+        const native = await readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed,
+          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent));
         if (native.status === 'staged') return native;
         if (recovered) {
           // Reuse the same reviewed run and refresh live evidence before

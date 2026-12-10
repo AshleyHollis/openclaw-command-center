@@ -3,7 +3,7 @@ import { sourceError } from '../sources/errors.mjs';
 
 const captureLifetimeMs = 10 * 60_000;
 const maximumPendingCaptures = 32;
-const scheduledKey = /^agent:[^:]+:cron:[^:]+:run:[^:]+$/u;
+const scheduledKey = /^agent:([^:]+):cron:([^:]+):run:([^:]+)$/u;
 const edgeNames = new Set(['edge', 'microsoft-edge', 'msedge', 'msedge-exe']);
 export const retailerObservationToolName = 'command_center_prepare_retailer_refresh';
 const sessionIdentity = context => context?.sessionKey + '\0' + context?.sessionId;
@@ -22,7 +22,7 @@ function currentSession(context) {
   return sessionIdentity(context);
 }
 
-export function registerRetailerCapture(api, { now = () => new Date() } = {}) {
+export function registerRetailerCapture(api, { now = () => new Date(), authorize } = {}) {
   const runs = new Map();
   const invocations = new Map();
   const find = context => {
@@ -45,13 +45,22 @@ export function registerRetailerCapture(api, { now = () => new Date() } = {}) {
     }
     return invocation.runId;
   }
+  async function checkApproval(context, input) {
+    if (!authorize) return;
+    const target = scheduledKey.exec(context.sessionKey);
+    if (!target || target[3] !== context.sessionId) {
+      throw sourceError('unauthenticated', 'The native occurrence does not own this capture Session.');
+    }
+    await authorize({ agentId: target[1], jobId: target[2], nodeId: input.nodeId, watchedSha256: input.watchedSha256 });
+    currentSession(context);
+  }
 
   if (typeof api.on === 'function') {
     api.on('before_tool_call', (event, context) => {
       const run = find(context);
       if (event.toolName === retailerObservationToolName) {
         const input = event.params;
-        if (!run && input?.action === undefined && input?.captureRef === undefined) return;
+        if (!run && !authorize && input?.action === undefined && input?.captureRef === undefined) return;
         if (context?.trigger !== 'cron' || !scheduledKey.test(context?.sessionKey ?? '') || !event.toolCallId || !event.runId) return;
         const time = now().getTime();
         for (const [key, invocation] of invocations) {
@@ -104,7 +113,8 @@ export function registerRetailerCapture(api, { now = () => new Date() } = {}) {
 
   return {
     isArmed: context => Boolean(find(context)),
-    begin(context, toolCallId, { nodeId, watchedSha256 }) {
+    needsCapture: context => Boolean(authorize && scheduledKey.test(context?.sessionKey ?? '')),
+    async begin(context, toolCallId, { nodeId, watchedSha256 }) {
       if (typeof api.on !== 'function') throw sourceError('capability-unavailable', 'Native capture hooks are unavailable.');
       const runId = takeInvocation(context, toolCallId);
       const key = sessionIdentity(context);
@@ -112,6 +122,7 @@ export function registerRetailerCapture(api, { now = () => new Date() } = {}) {
           typeof watchedSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(watchedSha256)) {
         throw sourceError('invalid-request', 'Supply the exact approved node and watched comparison digest.');
       }
+      await checkApproval(context, { nodeId, watchedSha256 });
       const time = now().getTime();
       for (const [id, run] of runs) {
         if (run.expiresAt <= time) runs.delete(id);
@@ -127,9 +138,10 @@ export function registerRetailerCapture(api, { now = () => new Date() } = {}) {
       runs.set(key, { runId, nodeId, watchedSha256, edgeWindows: new Set(), expiresAt: time + captureLifetimeMs });
       return { outcome: 'capture-ready' };
     },
-    receipt(context, toolCallId) {
+    async receipt(context, toolCallId) {
       const runId = takeInvocation(context, toolCallId);
       const run = find(context);
+      if (run?.runId === runId) await checkApproval(context, run);
       const capture = run?.runId === runId ? run.capture : undefined;
       return capture ? { outcome: 'capture-observed', ...capture } : { outcome: 'capture-unavailable' };
     }

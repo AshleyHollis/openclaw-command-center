@@ -90,7 +90,18 @@ test('withholds candidates for moved, ambiguous, stale and unverified observatio
 test('binds scheduled preparation to the current native Edge window capture', async () => {
   const hooks = new Map();
   let now = new Date('2026-10-24T17:00:00.000Z');
-  const capture = registerRetailerCapture({ on: (name, hook) => hooks.set(name, hook) }, { now: () => now });
+  let approved = true;
+  const nodeId = 'fictional-edge-node';
+  const watchedSha256 = input().watchedSha256;
+  const capture = registerRetailerCapture({ on: (name, hook) => hooks.set(name, hook) }, {
+    now: () => now,
+    async authorize(scope) {
+      if (!approved || scope.jobId !== 'daily-retailer' || scope.agentId !== 'fictional' ||
+          scope.nodeId !== nodeId || scope.watchedSha256 !== watchedSha256) {
+        throw Object.assign(new Error('Fictional schedule approval is unavailable.'), { code: 'unauthenticated' });
+      }
+    }
+  });
   const context = { sessionKey: 'agent:fictional:cron:daily-retailer:run:fictional-occurrence', sessionId: 'fictional-occurrence',
     assertInvocationCurrent() {} };
   let invocation = 0;
@@ -100,10 +111,15 @@ test('binds scheduled preparation to the current native Edge window capture', as
     const tool = retailerObservationToolFactory({ now: () => now, capture })(contextForTool);
     return (await tool.execute(toolCallId, input)).details;
   };
-  const nodeId = 'fictional-edge-node';
-  const watchedSha256 = input().watchedSha256;
+  assert.equal((await invoke(input())).outcome, 'capture-unavailable');
+  await assert.rejects(invoke({ action: 'begin-capture', nodeId, watchedSha256 }, {
+    ...context, sessionKey: 'agent:fictional:cron:copied-job:run:fictional-occurrence'
+  }), { code: 'unauthenticated' });
+  await assert.rejects(invoke({ action: 'begin-capture', nodeId, watchedSha256 }, {
+    ...context, sessionId: 'another-occurrence'
+  }), { code: 'unauthenticated' });
   assert.equal((await invoke({ action: 'begin-capture', nodeId, watchedSha256 })).outcome, 'capture-ready');
-  await assert.rejects(invoke({ action: 'begin-capture', nodeId: 'another-node', watchedSha256 }), { code: 'conflict' });
+  await assert.rejects(invoke({ action: 'begin-capture', nodeId: 'another-node', watchedSha256 }), { code: 'unauthenticated' });
 
   const observedContext = { ...context, trigger: 'cron' };
   let call = 0;
@@ -139,6 +155,9 @@ test('binds scheduled preparation to the current native Edge window capture', as
   assert.equal(prepared.outcome, 'candidate');
   assert.deepEqual(await invoke(request), prepared);
   assert.deepEqual(JSON.parse(prepared.candidateText).products[0].offers[0].capture, receipt);
+  approved = false;
+  await assert.rejects(invoke(request), { code: 'unauthenticated' });
+  approved = true;
 
   assert.equal((await invoke({ action: 'capture-status' }, { ...context, sessionId: 'different-occurrence' })).outcome, 'capture-unavailable');
   assert.equal((await invoke({ action: 'capture-status' }, context, 'different-run')).outcome, 'capture-unavailable');

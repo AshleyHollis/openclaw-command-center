@@ -97,11 +97,11 @@ export function retailerObservationToolFactory({ now = () => new Date(), capture
           throw sourceError('invalid-request', 'Supply only the inputs for the requested capture action.');
         }
         if (input.action === 'begin-capture' || input.action === 'capture-status' || input.captureRef !== undefined ||
-            capture?.isArmed(context)) {
+            capture?.isArmed(context) || capture?.needsCapture?.(context)) {
           if (!capture) throw sourceError('capability-unavailable', 'Native retailer capture is unavailable.');
-          if (input.action === 'begin-capture') result = capture.begin(context, toolCallId, input);
+          if (input.action === 'begin-capture') result = await capture.begin(context, toolCallId, input);
           else {
-            const { outcome, ...receipt } = capture.receipt(context, toolCallId);
+            const { outcome, ...receipt } = await capture.receipt(context, toolCallId);
             if (input.action === 'capture-status' || outcome !== 'capture-observed') result = { outcome, ...receipt };
             else {
               if (input.captureRef !== receipt.captureRef || input.watchedSha256 !== receipt.watchedSha256 ||
