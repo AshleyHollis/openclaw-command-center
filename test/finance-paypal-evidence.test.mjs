@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { indexPayPalBankEvidence, matchingPayPalBankEvidence, parsePayPalEvidence } from '../src/native-ui/finance-paypal-evidence.mjs';
+import { indexPayPalBankEvidence, matchingPayPalBankEvidence, parsePayPalEvidence, projectPayPalReports } from '../src/native-ui/finance-paypal-evidence.mjs';
 
 const headers = 'Date,Name,Type,Status,Currency,Amount,Fees,Total,Transaction ID';
 const entry = '"8/10/2026","Example counterparty, Inc.",Payment,Completed,AUD,"-1,202.50",0.00,"-1,202.50",fictional-paypal-1';
@@ -39,4 +39,24 @@ test('shows only same-day same-amount AUD bank candidates with exact evidence', 
     { type: 'Payment Refund' }, { type: 'Currency Conversion' }, { netCents: null }, { date: '2026-11-01' }]) {
     assert.deepEqual(matchingPayPalBankEvidence({ ...payment, ...change }, index), []);
   }
+});
+
+
+test('groups agreeing PayPal reports by provider identity while retaining conflicting and unidentified rows', () => {
+  const [base] = parsePayPalEvidence(headers + '\n' + entry, 'dmy');
+  const first = { locator: { id: 'fictional-original' }, scope: {}, entries: [base, { ...base, id: '', rowNumber: 3 }] };
+  const second = { locator: { id: 'fictional-update' }, scope: {}, entries: [
+    { ...base, rowNumber: 6, amounts: base.amounts.map(amount => ({ ...amount, value: amount.value.replace(',', '') })) },
+    { ...base, rowNumber: 7, status: 'Reversed' },
+    { ...base, rowNumber: 8, id: 'another-transaction' },
+    { ...base, rowNumber: 9, id: '' }
+  ] };
+  const [sameId, firstMissing, distinctId, secondMissing] = projectPayPalReports([first, second]);
+  assert.deepEqual(sameId.map(version => [version.entry.status, version.originals.map(item => [item.locator.id, item.rowNumber])]), [
+    ['Completed', [['fictional-original', 2], ['fictional-update', 6]]],
+    ['Reversed', [['fictional-update', 7]]]
+  ]);
+  assert.equal(distinctId[0].entry.id, 'another-transaction');
+  assert.equal(firstMissing[0].originals.length, 1);
+  assert.equal(secondMissing[0].originals.length, 1);
 });
