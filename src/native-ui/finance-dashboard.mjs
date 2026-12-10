@@ -3,7 +3,8 @@ export const formatFinanceMoney = cents => dollars.format(cents / 100);
 const money = formatFinanceMoney;
 
 /** Mount a Finance view from an already authorized report. Scenario controls are local. */
-export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange, openProjection, openSubscriptionImpact }) {
+export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange,
+  openProjection, openSubscriptionImpact, previewSpendingReduction }) {
   const document = container.ownerDocument;
   const events = new AbortController();
   const listen = (node, type, callback) => node.addEventListener(type, callback, { signal: events.signal });
@@ -97,6 +98,13 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
     for (const [id, button] of categoryButtons) button.setAttribute('aria-pressed', String(id === category.id));
     const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month · ${money(category.baselineCents)} three-month average`);
     sourceList.replaceChildren(element('h3', `${category.name} transactions`), summary);
+    if (previewSpendingReduction && category.currentCents > 0) {
+      const preview = element('button', 'Preview a spending cut');
+      preview.type = 'button';
+      preview.setAttribute('aria-label', `Preview a spending cut for ${category.name}`);
+      listen(preview, 'click', () => previewSpendingReduction(category));
+      sourceList.append(preview);
+    }
     const payees = (category.payees ?? []).filter(row => differenceFor(row) !== 0);
     if (payees.length) {
       sourceList.append(element('h4', 'Changes by payee'));

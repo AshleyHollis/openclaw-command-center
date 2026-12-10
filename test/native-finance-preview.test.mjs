@@ -110,14 +110,17 @@ test('Finance preview links evidence and compares independent scenarios at deskt
       const { mountFinanceDashboard } = await import('/finance-dashboard.mjs');
       window.sources = [];
       window.view = mountFinanceDashboard(document.querySelector('main'), fixture, {
-        openSource: source => window.sources.push(source), onCancellationChange: selected => { window.cancellations = selected; }
+        openSource: source => window.sources.push(source), onCancellationChange: selected => { window.cancellations = selected; },
+        previewSpendingReduction: category => { window.previewCategory = category; }
       });
     }, report);
-    const household = page.getByRole('button', { name: /Household/ });
+    const household = page.getByRole('button', { name: /^Household/ });
     assert.equal(await household.getAttribute('aria-pressed'), 'true');
-    await page.getByRole('button', { name: /Transport/ }).press('Enter');
+    await page.getByRole('button', { name: /^Transport/ }).press('Enter');
     assert.equal(await household.getAttribute('aria-pressed'), 'false');
     await household.press('Enter');
+    await page.getByRole('button', { name: 'Preview a spending cut for Household', exact: true }).press('Enter');
+    assert.equal(await page.evaluate(() => window.previewCategory.name), 'Household');
     await page.getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
     assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2']);
     const payee = page.getByText('Example Supply Co · +$41.00', { exact: true });
@@ -131,7 +134,7 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await history.getByRole('listitem').filter({ hasText: '2026-09-14' }).getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
     assert.deepEqual(await page.evaluate(() => window.sources), ['fictional-charge-r2', 'fictional-household-09']);
     await payee.press('Enter');
-    await page.getByRole('button', { name: /Leisure/ }).press('Enter');
+    await page.getByRole('button', { name: /^Leisure/ }).press('Enter');
     const classes = page.getByText('Example Classes · +$10.00', { exact: true });
     await classes.press('Enter');
     await page.locator('details').filter({ has: classes }).getByRole('row', { name: '2026-10 2 $12.00 $2.00' }).waitFor();
@@ -168,6 +171,9 @@ test('Finance preview links evidence and compares independent scenarios at deskt
           bills: [{ name: 'Fictional invoice', cost: '250', date: '2026-12-15' }] }
       });
       window.refreshCashChart = cash.render;
+      window.openSpendingReduction = cash.previewSpendingReduction;
+      window.keepSpendingPreview = cash.keepSpendingPreview;
+      window.readCashDraft = cash.readDraft;
       window.setCashCancellationCandidates = cash.setCancellationCandidates;
       document.querySelector('main').append(cash.panel);
     });
@@ -243,6 +249,23 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     });
     await page.getByText('$100.00 saved of $300.00 · $200.00 to go', { exact: true }).waitFor();
     await page.getByText('Estimated wait from the projection start · 4 months', { exact: true }).waitFor();
+    const unchangedDraft = await page.evaluate(() => window.readCashDraft());
+    await page.evaluate(() => window.openSpendingReduction(window.previewCategory));
+    const reduction = page.getByLabel('Monthly spending reduction (AUD)', { exact: true });
+    assert.ok(await reduction.evaluate(field => field === field.ownerDocument.activeElement && field.value === ''));
+    await reduction.fill('50');
+    const reducedPlan = page.getByRole('region', { name: 'Reduce Household spending', exact: true });
+    await reducedPlan.getByText('59 days sooner than the expected plan', { exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText('Goal funding · 2027-04-01', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.readCashDraft()), unchangedDraft);
+    await comparison.selectOption('reduce-spending');
+    await date.press('Home');
+    await date.press('ArrowRight');
+    await date.press('ArrowRight');
+    await forecast.getByText('Reduced spending · Household · +$50.00', { exact: true }).waitFor();
+    await page.evaluate(() => window.keepSpendingPreview([]));
+    assert.equal(await reduction.isVisible(), false);
+    assert.equal(await reducedPlan.count(), 0);
     await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('900');
     await page.getByRole('region', { name: 'Buy now', exact: true })
       .getByText('30 days later than the expected plan', { exact: true }).waitFor();

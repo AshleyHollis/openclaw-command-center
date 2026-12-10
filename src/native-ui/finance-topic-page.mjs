@@ -262,6 +262,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   }
   function renderSpending(opportunities) {
     clearReport();
+    const spendingCategories = currentSpending?.status === 'conflict' ? [] : currentSpending?.categories ?? [];
+    cashPanel.keepSpendingPreview(spendingCategories);
     if (!currentSpending) {
       cancellations.clear();
       cashPanel.setCancellationCandidates([]);
@@ -272,6 +274,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       cancellations,
       openProjection: cashPanel.focus,
       openSubscriptionImpact: cashPanel.focusSubscriptionImpact,
+      previewSpendingReduction: spendingCategories.length ? cashPanel.previewSpendingReduction : undefined,
       onCancellationChange(selected, candidates) {
         cancellations.clear();
         for (const entry of selected) cancellations.set(entry.id, entry);

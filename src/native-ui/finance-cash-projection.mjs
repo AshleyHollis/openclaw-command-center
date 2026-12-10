@@ -11,7 +11,8 @@ export function financeMonthFrom(date, offset, day = date.getUTCDate()) {
 }
 
 /** Project end-of-day available cash and transfers to a single savings goal in whole cents. */
-export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bills = [], purchase, cancellations = [], confirmedCancellations = [] }) {
+export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bills = [], purchase, cancellations = [],
+  confirmedCancellations = [], spendingReduction }) {
   const start = parseFinanceDate(asOf);
   const horizon = financeMonthFrom(start, cashProjectionMonths);
   const firstYear = financeMonthFrom(start, 12);
@@ -63,10 +64,12 @@ export function projectFinanceCash({ asOf, cashCents, monthlyCashCents, goal, bi
   let low = { date: asOf, cashCents };
   const timeline = [];
   for (const [date, change] of [...changes].sort(([left], [right]) => left.localeCompare(right))) {
-    availableCents += change.cash + change.avoided + (change.monthly ? monthlyCashCents : 0);
+    const cut = change.monthly ? spendingReduction?.cents ?? 0 : 0;
+    availableCents += change.cash + change.avoided + cut + (change.monthly ? monthlyCashCents : 0);
     if (change.monthly && monthlyCashCents) change.activity.push({ label: 'Monthly cash after regular costs', cents: monthlyCashCents });
+    if (cut) change.activity.push({ label: `Reduced spending · ${spendingReduction.name}`, cents: cut });
     if ((change.monthly || change.avoided) && goal && !fundedOn) {
-      const planned = (change.monthly ? goal.monthlyCents : 0) + change.avoided;
+      const planned = (change.monthly ? goal.monthlyCents : 0) + change.avoided + cut;
       const contribution = Math.min(Math.max(availableCents, 0), planned, goal.targetCents - goalCents);
       availableCents -= contribution;
       goalCents += contribution;
