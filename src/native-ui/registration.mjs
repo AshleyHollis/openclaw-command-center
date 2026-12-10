@@ -320,11 +320,13 @@ function deferredPage(label, loadMount) {
     void loadMount().then(mount => {
       if (signal.aborted) return;
       const restoreFocus = status.getRootNode().activeElement === status;
+      status.remove();
       view = mount(container, context, ...mountArgs);
       if (restoreFocus) view.focus?.();
     }).catch(error => {
       if (signal.aborted) return;
       status.textContent = `${label} is unavailable.`;
+      container.replaceChildren(status);
       context.reportError?.(error);
     });
     return {
