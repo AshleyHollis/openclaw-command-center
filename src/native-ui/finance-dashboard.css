@@ -195,6 +195,8 @@
 .cc-finance-cash .cc-finance-cash-chart label { display: grid; margin-inline: 0; }
 .cc-finance-cash .cc-finance-cash-chart [hidden] { display: none; }
 .cc-finance-cash-chart output { display: block; margin-block-end: .6rem; }
+.cc-finance-chart-activity { overflow-wrap: anywhere; }
+.cc-finance-chart-activity :is(h4, p, ul) { margin-block: .25rem .5rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
 .cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }
 .cc-finance-subscription-impact { margin-block: .75rem; }

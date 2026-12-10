@@ -53,7 +53,9 @@ export function createFinanceCashChart(doc, signal) {
   dateLabel.append(dateControl);
   const values = element('output');
   const alternateValues = element('output');
-  chart.append(element('h3', 'Cash and savings forecast'), controls, legend, scenarioLegend, plot, dateLabel, values, alternateValues);
+  const activity = element('div');
+  activity.className = 'cc-finance-chart-activity';
+  chart.append(element('h3', 'Cash and savings forecast'), controls, legend, scenarioLegend, plot, dateLabel, values, alternateValues, activity);
 
   let expected;
   let alternatives = [];
@@ -72,6 +74,9 @@ export function createFinanceCashChart(doc, signal) {
     alternateValues.hidden = !alternate;
     if (alternate) alternateValues.value = describeValues(point.alternate, alternate.label);
     dateControl.setAttribute('aria-valuetext', point.date);
+    activity.replaceChildren();
+    showActivity('Expected plan activity', point.expected, point.date);
+    if (alternate) showActivity(`${alternate.label} activity`, point.alternate, point.date);
     const amounts = points.flatMap(point => (alternate ? [point.expected, point.alternate] : [point.expected])
       .flatMap(value => includingGoal ? [value.cashCents, value.goalCents] : [value.cashCents]));
     const minimum = Math.min(0, ...amounts);
@@ -114,6 +119,19 @@ export function createFinanceCashChart(doc, signal) {
       }
     }
     context.setLineDash([]);
+  }
+
+  function showActivity(label, balance, date) {
+    activity.append(element('h4', label));
+    if (balance.date !== date || !balance.activity.length) {
+      activity.append(element('p', 'No projected cash movements on this date.'));
+      return;
+    }
+    const list = element('ul');
+    for (const entry of balance.activity) {
+      list.append(element('li', `${entry.label} · ${entry.cents > 0 ? '+' : ''}${money(entry.cents)}`));
+    }
+    activity.append(list);
   }
 
   function updatePoints() {

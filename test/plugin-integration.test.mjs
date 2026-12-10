@@ -778,7 +778,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       ['Transport', 'Fictional second vendor', secondEvidence, '-$75.00', 390]
     ]) {
       await page.setViewportSize({ width, height: 844 });
-      await page.getByRole('button', { name: new RegExp(category) }).press('Enter');
+      await page.getByRole('button', { name: new RegExp('^' + category) }).press('Enter');
       const charge = page.getByRole('button', { name: 'Open source for ' + vendor, exact: true }).first();
       await charge.press('Enter');
       await evidencePanel.getByText(attachment.filename + ' · CSV row 1', { exact: true }).waitFor();
@@ -797,11 +797,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.setViewportSize(originalViewport);
     await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
     await evidencePanel.getByRole('link').waitFor();
-    const household = page.getByRole('button', { name: /Household/ });
+    const household = page.getByRole('button', { name: /^Household/ });
     await household.press('Enter');
     await evidencePanel.getByRole('button', { name: 'Back to spending', exact: true }).press('Enter');
     assert.ok(await household.evaluate(node => node.getRootNode().activeElement === node));
-    await page.getByRole('button', { name: /Transport/ }).press('Enter');
+    await page.getByRole('button', { name: /^Transport/ }).press('Enter');
     const heldEvidence = Promise.withResolvers();
     const releaseEvidence = Promise.withResolvers();
     const deliveredEvidence = Promise.withResolvers();
@@ -835,7 +835,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       releaseEvidence.resolve();
       await page.unroute('**/rpc', pauseEvidence);
     }
-    await page.getByRole('button', { name: /Transport/ }).press('Enter');
+    await page.getByRole('button', { name: /^Transport/ }).press('Enter');
     sameRecordFiles[1] = { ...statement(['second-edited,2026-10-05,fixture-account-b,-95.00,Fictional replacement vendor,debit,Transport,expense']),
       filename: secondEvidence.filename };
     await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
