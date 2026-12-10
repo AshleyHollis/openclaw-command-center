@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { verifySubscriptionChargeEvidence } from '../src/open-loops/finance-subscription-evidence.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { projectFinanceCash } from '../src/native-ui/finance-cash-projection.mjs';
 import { projectFinanceSpending } from '../src/native-ui/finance-knowledge-source.mjs';
@@ -45,11 +46,23 @@ test('keeps reviewed charges private and retries only the original revision', as
     assert.throws(() => store.saveSubscriptionReview({ ...keep, input: cancelled }, current), { code: 'conflict' });
     assert.throws(() => store.saveSubscriptionReview({ ...later, input: { ...cancelled, ambiguous: true } }, current), { code: 'invalid-request' });
     const observation = { ...keep, expectedRevision: 2, logicalOperationId: randomUUID(),
-      input: { id: basis.id, date: '2026-11-10', cents: 8200, evidence: basis.evidence } };
-    const observed = store.observeSubscriptionCharge(observation, current);
+      input: { id: basis.id, date: '2026-11-10', cents: 8200, evidence: basis.evidence,
+        scope: { agent: 'fictional-agent', vault: 'fictional-vault' } } };
+    const { scope: _scope, ...legacyInput } = observation.input;
+    await assert.rejects(store.observeSubscriptionCharge({ ...observation, input: legacyInput }, current), { code: 'invalid-request' });
+    await assert.rejects(store.observeSubscriptionCharge(observation, current), { code: 'capability-unavailable' });
+    await assert.rejects(store.observeSubscriptionCharge(observation, current, async () => { throw new Error('The original was replaced.'); }), /replaced/);
+    assert.equal(store.getOperation(observation.logicalOperationId), null);
+    assert.equal(store.listSubscriptionReviews(owner, current).reviews[0].revision, 2);
+    let allowed = true;
+    await assert.rejects(store.observeSubscriptionCharge(observation, () => {
+      if (!allowed) throw new Error('Fixture authority revoked during evidence read');
+    }, async () => { allowed = false; }), /revoked during evidence read/);
+    assert.equal(store.getOperation(observation.logicalOperationId), null);
+    const observed = await store.observeSubscriptionCharge(observation, current, async exact => assert.deepEqual(exact, observation.input));
     store.close();
     store = open();
-    assert.deepEqual(store.observeSubscriptionCharge(observation, current), observed);
+    assert.deepEqual(await store.observeSubscriptionCharge(observation, current), observed);
     const review = store.listSubscriptionReviews(owner, current).reviews[0];
     assert.equal(review.choice, 'cancelled');
     assert.equal(review.laterCharge.cents, 8200);
@@ -58,6 +71,46 @@ test('keeps reviewed charges private and retries only the original revision', as
     store.close();
     await rm(stateDir, { recursive: true, force: true });
   }
+});
+
+test('verifies the current original debit through Knowledge and preserves undecided identities', async () => {
+  const scope = { agent: 'fictional-agent', vault: 'fictional-vault' };
+  let active = scope;
+  let source;
+  let removeAfterRead = false;
+  function evidence(text) {
+    const bytes = Buffer.from(text);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    source = { sha256, verified: true, path: 'fictional.csv', filename: 'fictional.csv', bytes };
+    return { recordId: 'fictional-statement', sha256, row: 1 };
+  }
+  const header = 'transaction_id,date,account,amount,description,direction,kind,payee';
+  const input = { id: basis.id, date: '2026-11-10', cents: 8200, scope, evidence: evidence(header +
+    '\nlater,2026-11-10,fictional-account,-82.00,Example Older Description,debit,expense,Example Music') };
+  const verify = item => verifySubscriptionChargeEvidence(item, { assertCurrent: current, async request(method, { pluginId, actionId, payload }) {
+    assert.equal(method, 'plugins.sessionAction');
+    assert.equal(pluginId, 'knowledge');
+    if (actionId === 'status') return { ok: true, result: { store: 'ready', ...active } };
+    assert.equal(payload.id, 'fictional-statement');
+    if (actionId === 'record_detail') return { ok: true, result: { record: { id: payload.id }, sourceFiles: source ? [{ evidence: source }] : [] } };
+    assert.equal(actionId, 'attachment');
+    assert.equal(payload.path, source.path);
+    assert.equal(payload.sha256, source.sha256);
+    const result = { sha256: source.sha256, offset: 0, size: source.bytes.length, nextOffset: null,
+      data: source.bytes.toString('base64') };
+    if (removeAfterRead) source = undefined;
+    return { ok: true, result };
+  } });
+  assert.deepEqual(await verify(input), scope);
+  active = { ...scope, vault: 'fictional-other' };
+  await assert.rejects(verify(input), { code: 'not-applied' });
+  active = scope;
+  removeAfterRead = true;
+  await assert.rejects(verify(input), { code: 'not-applied' });
+  removeAfterRead = false;
+  const reviewOnly = evidence('10/11/2026,-82.00,Example Music');
+  await assert.rejects(verify(input), { code: 'not-applied' });
+  await assert.rejects(verify({ ...input, evidence: reviewOnly }), /does not identify an exact account debit/);
 });
 
 test('hides unchanged choices and brings back changed or due suggestions', () => {

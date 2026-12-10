@@ -1,3 +1,4 @@
+import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { extractSelectedDocumentText } from './open-loops/selected-document-text.mjs';
 import { createAttentionService } from './attention/service.mjs';
@@ -183,13 +184,17 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       authority.assertCurrent();
       if (metadata !== metadataService) throw new SourceServiceError('unavailable', 'The Cash Plan activation changed.');
     };
-    try { return operation(metadata, authority.principalId, assertCurrent); }
-    catch (error) {
-      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'not-applied', 'conflict'].includes(error.code)) {
+    const report = error => {
+      if (error instanceof CommandCenterMetadataError &&
+          ['invalid-request', 'not-found', 'not-applied', 'conflict', 'capability-unavailable'].includes(error.code)) {
         throw new SourceServiceError(error.code, error.message);
       }
       throw error;
-    }
+    };
+    try {
+      const result = operation(metadata, authority.principalId, assertCurrent);
+      return typeof result?.then === 'function' ? Promise.resolve(result).catch(report) : result;
+    } catch (error) { return report(error); }
   }
   function savingsToday(instant = new Date()) {
     const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
@@ -755,7 +760,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     financeSubscriptionObserve({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.observeSubscriptionCharge({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
-      }, assertCurrent));
+      }, assertCurrent, observed => verifySubscriptionChargeEvidence(observed, {
+        request: runtime.requestStatementKnowledge, assertCurrent, signal: runtime.signal
+      })));
     },
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);

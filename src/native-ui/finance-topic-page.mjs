@@ -241,7 +241,9 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     }));
   }
   async function requireCurrentStore() {
-    if (sameKnowledgeScope(knowledgeScope, await knowledge.scope())) return;
+    const active = await knowledge.scope();
+    if (sameKnowledgeScope(knowledgeScope, active)) return;
+    knowledgeScope = active;
     candidates = [];
     attachments.replaceChildren();
     discardSources();
@@ -272,7 +274,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     if (!through.input.value || !sources.length) {
       currentSpending = undefined;
       paypal.setBankSources(sources, knowledgeScope);
-      if (subscriptionControls) subscriptionControls.setStatement();
+      if (subscriptionControls) subscriptionControls.setStatement(undefined, knowledgeScope);
       else renderSpending([]);
       return;
     }
@@ -283,7 +285,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     }) }));
     currentSpending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
     paypal.setBankSources(sources, knowledgeScope, currentSpending.status === 'conflict');
-    if (subscriptionControls) subscriptionControls.setStatement(currentSpending);
+    if (subscriptionControls) subscriptionControls.setStatement(currentSpending, knowledgeScope);
     else renderSpending(currentSpending.recurring);
   }
   const inspect = action('Find CSV attachments', async () => {
@@ -296,8 +298,9 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     const selectedScope = await knowledge.scope();
     if (version !== selectionVersion) return;
     requireSelectionScope(selection, selectedScope);
-    if (knowledgeScope && !sameKnowledgeScope(knowledgeScope, selectedScope)) discardSources();
+    const previousScope = knowledgeScope;
     knowledgeScope = selectedScope;
+    if (previousScope && !sameKnowledgeScope(previousScope, selectedScope)) discardSources();
     const found = await knowledge.attachments(selection.id, '.csv');
     if (version !== selectionVersion) return;
     await requireCurrentStore();

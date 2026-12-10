@@ -65,19 +65,23 @@ export function installSubscriptionReviews(service, { mutate, inspect, fail, ope
     assertCurrent();
     return { reviews: choices(row) };
   });
-  function write({ topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId }, assertCurrent, kind, input, change) {
+  function command(db, { topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId }, kind, input) {
+    const id = key(topicId, principalId);
+    const intent = digest([kind, id, expectedRevision, expectedTopicRevision, input]);
+    const receipt = operation(db, logicalOperationId);
+    if (receipt && (receipt.operation_kind !== kind || receipt.intent_digest !== intent)) {
+      fail('conflict', 'This operation belongs to another subscription review.');
+    }
+    return { id, intent, replay: receipt ? { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at } : null };
+  }
+
+  function write(request, assertCurrent, kind, input, change) {
+    const { topicId, expectedRevision, expectedTopicRevision, logicalOperationId } = request;
     return mutate(null, db => {
       assertCurrent();
       const topic = activeTopic(db, topicId);
-      const id = key(topicId, principalId);
-      const intent = digest([kind, id, expectedRevision, expectedTopicRevision, input]);
-      const receipt = operation(db, logicalOperationId);
-      if (receipt) {
-        if (receipt.operation_kind !== kind || receipt.intent_digest !== intent) {
-          fail('conflict', 'This operation belongs to another subscription review.');
-        }
-        return { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at };
-      }
+      const { id, intent, replay } = command(db, request, kind, input);
+      if (replay) return replay;
       if (topic.revision !== expectedTopicRevision) fail('conflict', 'The Topic changed. Reopen Finances before saving.');
       const row = operation(db, id);
       const reviews = choices(row);
@@ -114,19 +118,34 @@ export function installSubscriptionReviews(service, { mutate, inspect, fail, ope
     });
   };
 
-  service.observeSubscriptionCharge = (request, assertCurrent) => {
+  service.observeSubscriptionCharge = async (request, assertCurrent, verifyEvidence) => {
     let input;
     try {
-      const { id, date, cents, evidence } = request.input;
-      if (Object.keys(request.input).length !== 4 || typeof id !== 'string' || !id || id.length > 700 ||
+      const { id, date, cents, evidence, scope } = request.input;
+      if (Object.keys(request.input).length !== (scope === undefined ? 4 : 5) || typeof id !== 'string' || !id || id.length > 700 ||
           !Number.isSafeInteger(cents) || cents <= 0 || cents > 900_000_000_000) throw new TypeError('Invalid charge.');
-      input = { id, date: fullDate(date), cents, evidence: normalizeEvidence(evidence) };
+      if (scope !== undefined && (!scope || typeof scope !== 'object' || Object.keys(scope).length !== 2 ||
+          ![scope.agent, scope.vault].every(value => typeof value === 'string' && value.trim() && value.length <= 300))) {
+        throw new TypeError('Invalid statement scope.');
+      }
+      input = { id, date: fullDate(date), cents, evidence: normalizeEvidence(evidence),
+        ...(scope === undefined ? {} : { scope: { agent: scope.agent, vault: scope.vault } }) };
     } catch { return fail('invalid-request', 'Identify the exact later charge.'); }
+    const replay = inspect(db => {
+      assertCurrent();
+      activeTopic(db, request.topicId);
+      return command(db, request, subscriptionChargeReceipt, input).replay;
+    });
+    if (replay) return replay;
+    if (!input.scope) fail('invalid-request', 'Select the statement in its current Knowledge store before recording the charge.');
+    if (typeof verifyEvidence !== 'function') fail('capability-unavailable', 'Current Knowledge statement evidence is unavailable.');
+    const verifiedScope = await verifyEvidence(input);
     return write(request, assertCurrent, subscriptionChargeReceipt, input, prior => {
       if (prior?.choice !== 'cancelled' || input.date < prior.effectiveOn || (prior.laterCharge && input.date <= prior.laterCharge.date)) {
         fail('not-applied', 'The later charge does not change the saved review.');
       }
-      return { ...prior, laterCharge: { date: input.date, cents: input.cents, evidence: input.evidence } };
+      return { ...prior, laterCharge: { date: input.date, cents: input.cents, evidence: input.evidence,
+        ...(verifiedScope ? { scope: verifiedScope } : {}) } };
     });
   };
 }

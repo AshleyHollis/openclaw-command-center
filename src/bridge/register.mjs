@@ -322,6 +322,20 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
           }
           runtime = { financePlanAuthority: authority };
+          if (method === 'command-center.v1.finance-plan.subscription-observe' &&
+              scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+            const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+            runtime = { ...runtime, signal, async requestStatementKnowledge(nativeMethod, nativeParams) {
+              authority.assertCurrent();
+              if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||
+                  !['status', 'record_detail', 'attachment'].includes(nativeParams.actionId)) {
+                throw new SourceServiceError('invalid-request', 'Use the exact Knowledge statement reader.');
+              }
+              const result = await gateway.request(nativeMethod, nativeParams);
+              authority.assertCurrent();
+              return result;
+            } };
+          }
         }
         if (method.startsWith('command-center.v1.mailbox.')) {
           const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';

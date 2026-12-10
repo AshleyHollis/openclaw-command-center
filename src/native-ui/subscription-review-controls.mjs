@@ -1,3 +1,4 @@
+import { sameKnowledgeScope } from './topic-knowledge.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { projectSubscriptionReviews, sameSubscriptionBasis } from './subscription-review.mjs';
 
@@ -68,6 +69,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
   const observations = new Map();
   const readable = () => !signal.aborted && host.connection.connected && host.connection.canRead;
   let wasReadable = readable();
+  let statementScope;
   const selected = () => ({ candidate: opportunities.find(item => item.id === picker.value), saved: reviews.get(picker.value) });
   const canWrite = () => readable() && host.connection.canWrite && ready && !busy;
 
@@ -118,7 +120,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       const { debit } = state;
       context.append(node('p', `A charge of ${money(debit.cents)} posted on ${debit.date} after the recorded cancellation. The expected plan excludes the savings while you review.`));
       if (debit.sourceReference) context.append(button('Open later charge source', () => openSource(debit.sourceReference)));
-      else if (debit.evidence) context.append(button('Open later charge source', () => void openRecordedSource(item.id, debit.evidence)));
+      else if (debit.evidence) context.append(button('Open later charge source', () => void openRecordedSource(item.id, debit.evidence, debit.scope)));
     }
     if (isCancelled) context.append(node('p', 'Confirm only after the provider has stopped the recurring charge.'));
     const source = candidate?.evidence?.at(-1)?.sourceReference;
@@ -126,10 +128,10 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
     else if (saved) context.append(button('Open reviewed charge source', () => void openRecordedSource(item.id, saved.evidence)));
   }
 
-  async function openRecordedSource(id, evidence) {
+  async function openRecordedSource(id, evidence, scope) {
     const epoch = connectionEpoch;
     const stillSelected = () => readable() && connectionEpoch === epoch && picker.value === id;
-    try { await openSavedSource(evidence, stillSelected); }
+    try { await openSavedSource(evidence, stillSelected, scope); }
     catch (error) {
       if (stillSelected()) say(host.redact(error.message || 'The saved charge evidence is unavailable.'));
     }
@@ -168,7 +170,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       const evidence = exactEvidence(debit);
       if (review.choice !== 'cancelled' || !evidence || debit.date < review.effectiveOn ||
           (review.laterCharge && debit.date <= review.laterCharge.date)) continue;
-      const input = { id: review.id, date: debit.date, cents: debit.cents, evidence };
+      const input = { id: review.id, date: debit.date, cents: debit.cents, evidence, ...(statementScope ? { scope: statementScope } : {}) };
       const key = JSON.stringify([review.revision, input]);
       const existing = observations.get(review.id);
       if (existing?.inFlight || (existing?.key === key && !retry)) continue;
@@ -185,13 +187,14 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
         const { revision, updatedAt } = response.result ?? response;
         if (revision !== review.revision + 1) throw new Error('The later charge receipt could not be verified.');
         if (reviews.get(review.id)?.revision === review.revision) {
-          reviews.set(review.id, { ...review, revision, updatedAt, laterCharge: { date: input.date, cents: input.cents, evidence } });
+          reviews.set(review.id, { ...review, revision, updatedAt, laterCharge: { date: input.date, cents: input.cents, evidence, ...(input.scope ? { scope: input.scope } : {}) } });
         }
         observations.delete(review.id);
         say('Later charge recorded for review.');
       } catch (error) {
         if (epoch !== connectionEpoch || !readable()) return;
-        say(host.redact(error.message || 'The later charge is visible here. Reload saved reviews to retry recording it.'));
+        const message = host.redact(error.message || 'The later charge is visible here. Reload saved reviews to retry recording it.');
+        say(error.code === 'not-applied' ? message + ' This temporary pause applies while this statement is open. Review the charge and update the saved decision if it belongs to this subscription.' : message);
         if (['conflict', 'not-applied', 'invalid-request', 'not-found', 'unauthenticated', 'capability-unavailable'].includes(error.code)) {
           // A rejection has no receipt. Suppress retries until a fresh read
           // has established the current review version.
@@ -291,7 +294,11 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
   void load();
   return {
     area,
-    setStatement(spending) {
+    setStatement(spending, scope) {
+      if (scope) {
+        if (statementScope && !sameKnowledgeScope(statementScope, scope)) latestDebits.clear();
+        statementScope = scope;
+      }
       opportunities = spending?.recurring ?? [];
       // Keep contrary evidence for this active view after the operator removes
       // an export. Only offer links present in the current statement view.
