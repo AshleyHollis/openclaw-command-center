@@ -1,3 +1,4 @@
+import { compareGroceryOffers } from '../src/native-ui/cooking-offer-comparison.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseCookingSource, planGroceries } from '../src/native-ui/cooking-plan.mjs';
@@ -41,4 +42,24 @@ test('keeps unknown or conflicting stock and stale or unavailable price checks o
     ['known', 'stale'], ['conflict', 'unknown'], ['known', 'unavailable'], ['unknown', 'unknown']
   ]);
   assert.throws(() => parseCookingSource('{"schemaVersion":2}', source), /version 1/);
+});
+
+test('compares explicitly selected grocery packs at the shopping date and respects multi-buy limits', () => {
+  const market = { area: 'Fictional North', store: 'Fictional store', channel: 'pickup' };
+  const pack = { productId: 'fictional-rice', size: 125, count: 2, unit: 'g' };
+  const offer = { ...pack, checkedOn: '2026-10-18', expiresOn: '2026-10-21', market, available: true, cents: 320 };
+  const product = { ...pack, market, usual: { ...offer, cents: 375 }, offers: [
+    { ...offer, multibuy: { packCount: 2, totalCents: 500, maxBundles: 1 } },
+    { ...offer, cents: 100, market: { ...market, area: 'Other area' } }
+  ] };
+  const needed = { unit: 'g', missing: 810_000 };
+  const result = compareGroceryOffers(needed, product, '2026-10-20');
+  assert.equal(result.quantity, 4);
+  assert.equal(result.offers.length, 1);
+  assert.equal(result.offers[0].totalCents, 1140);
+  assert.equal(result.offers[0].savingCents, 360);
+  assert.equal(result.offers[0].eligiblePacks, 2);
+  assert.deepEqual(compareGroceryOffers(needed, product, '2026-10-22'), { quantity: 4, offers: [] });
+  assert.equal(compareGroceryOffers({ ...needed, unit: 'ml' }, product, '2026-10-20'), null);
+  assert.equal(compareGroceryOffers({ ...needed, missing: null }, product, '2026-10-20'), null);
 });

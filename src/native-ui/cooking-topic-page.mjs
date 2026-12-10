@@ -1,6 +1,7 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, readVerifiedKnowledgeText, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { parseCookingSource, planGroceries } from './cooking-plan.mjs';
+import { mountCookingOfferComparison } from './cooking-offer-comparison.mjs';
 import { mountShoppingPlanControls } from './shopping-plan-controls.mjs';
 
 export function mountLinkedCookingTopicPage(container, context) {
@@ -53,6 +54,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   const shopping = Number.isSafeInteger(topicRevision) ? mountShoppingPlanControls(doc, {
     host, signal, topicId: context.props.topicId, topicName, topicRevision, today: shop.value, selectedPlan: context.props.shoppingPlanId
   }) : null;
+  const offerComparison = mountCookingOfferComparison(doc, { host, signal });
   const sources = node('ul');
   const mealList = node('div');
   const inventory = node('details');
@@ -141,6 +143,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     const prices = getEntries('prices');
     const selectedMeals = meals.map(id => recipes.find(recipe => recipe.id === id)).filter(Boolean);
     const list = planGroceries({ meals: selectedMeals, pantry, prices, shopOn: shop.value });
+    offerComparison.update(list.items, shop.value, knowledgeScope);
     const stockLeft = new Map(list.items.map(item => [item.key, item.remaining]));
     renderInventory(pantry, stockLeft);
     const remainingPantry = pantry.map(item => stockLeft.has(item.key) ? { ...item, quantity: stockLeft.get(item.key) } : item);
@@ -321,7 +324,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Cooking and Pantry · ${topicName}`), node('h2', 'Kitchen sources'),
     field('Knowledge record ID or link', record), find, field('Verified kitchen attachment', files), load, status, sources,
     node('h2', 'Recipes and pantry'), readinessPicker, pantryContext, choices, noRecipes, inventory,
-    node('h2', 'Meal plan'), mealList, addMeal, node('h2', 'Grocery list'), field('Shopping date', shop), summary, report);
+    node('h2', 'Meal plan'), mealList, addMeal, node('h2', 'Grocery list'), field('Shopping date', shop), summary, report, offerComparison.panel);
   if (shopping) page.append(shopping.area);
   container.replaceChildren(page);
   renderMeals();
