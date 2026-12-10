@@ -85,7 +85,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     host, signal, topicId, topicRevision, node, button, readable, writable,
     settings: () => ({ revision, cadence, available: !busy && !pending })
   });
-  const collection = mountSavingsCollectionSettings({ node, button, field, onChange: change, host, signal, readable });
+  const collection = mountSavingsCollectionSettings({ node, button, field, onChange: change, host, signal, readable, topicId, topicRevision });
   root.append(settings, status, upcoming, form, nativeReminder.root, collection.root, reload, retry, list);
 
   function sync() {
@@ -113,7 +113,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     retry.hidden = !pending;
     retry.disabled = !writable() || busy;
     nativeReminder.sync();
-    collection.sync({ watched: alreadyWatched ? source : null, current: selected, saved: retailerCollection, zoneName: timeZone, writable: canChange() });
+    collection.sync({ watched: alreadyWatched ? source : null, current: selected, saved: retailerCollection,
+      zoneName: timeZone, writable: canChange(), revision: busy || pending ? undefined : revision });
     list.replaceChildren(...entries.map(entry => {
       const item = node('li');
       const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));

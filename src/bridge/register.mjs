@@ -289,6 +289,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.finance-plan.shopping-plans': (service, params, runtime) => service.financeShoppingPlans(params, runtime),
   'command-center.v1.finance-plan.shopping-plan-save': (service, params, runtime) => service.financeShoppingPlanSave(params, runtime),
   'command-center.v1.finance-plan.savings-watch': (service, params, runtime) => service.financeSavingsWatch(params, runtime),
+  'command-center.v1.finance-plan.retailer-schedule-preview': (service, params, runtime) => service.financeRetailerSchedulePreview(params, runtime),
   'command-center.v1.finance-plan.savings-watch-save': (service, params, runtime) => service.financeSavingsWatchSave(params, runtime),
   'command-center.v1.finance-plan.savings-reminder': (service, params, runtime) => service.financeSavingsReminder(params, runtime),
   'command-center.v1.finance-plan.savings-reminder-save': (service, params, runtime) => service.financeSavingsReminderSave(params, runtime),
@@ -409,13 +410,14 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
           }
           runtime = { financePlanAuthority: authority };
-          const readsKnowledge = method === 'command-center.v1.finance-plan.subscription-observe' ||
+          const previewsCollection = method === 'command-center.v1.finance-plan.retailer-schedule-preview';
+          const readsKnowledge = previewsCollection || method === 'command-center.v1.finance-plan.subscription-observe' ||
             (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
           if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
             const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
-            if (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
-                params.input.collection?.nodeId !== undefined) {
+            if (previewsCollection || (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
+                params.input.collection?.nodeId !== undefined)) {
               runtime.listRetailerNodes = async () => {
                 authority.assertCurrent();
                 const nodes = await gateway.request('node.list', {});

@@ -879,6 +879,27 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }));
     },
+    financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {
+      return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {
+        const currentSettings = () => {
+          const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+          if (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision) {
+            throw new SourceServiceError('conflict', 'The Topic or saved collection settings changed. Refresh watched sources before reviewing.');
+          }
+          return state.retailerCollection;
+        };
+        const collection = currentSettings();
+        if (!collection?.nodeId) throw new SourceServiceError('not-applied', 'Save a listing, Computer Use node and time before reviewing the schedule.');
+        const { source, count, size, unit, store, area, channel, listingUrl, localTime, timeZone } = collection;
+        const { productName, nodeName } = await verifyRetailerCollection({ action: 'collect-daily', source, collection }, {
+          request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent: currentSettings, signal: runtime.signal
+        });
+        currentSettings();
+        const [hour, minute] = localTime.split(':').map(Number);
+        return { revision: expectedRevision, productName, count, size, unit, store, area, channel, listingUrl, nodeName,
+          localTime, timeZone, cron: `${minute} ${hour} * * *` };
+      });
+    },
     financeSavingsWatchSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input

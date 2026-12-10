@@ -1,7 +1,7 @@
 import { retailerCollectionTargets } from './savings-comparison.mjs';
 import { eligibleRetailerNodes } from './retailer-nodes.mjs';
 
-export function mountSavingsCollectionSettings({ node, button, field, onChange, host, signal, readable }) {
+export function mountSavingsCollectionSettings({ node, button, field, onChange, host, signal, readable, topicId, topicRevision }) {
   const root = node('details');
   const form = node('fieldset');
   const status = node('p');
@@ -25,6 +25,12 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   let nodes = [];
   let nodeLoad = 0;
   let listingNodes = false;
+  let reviewRevision;
+  let reviewing = false;
+  let reviewGeneration = 0;
+  const reviewStatus = node('p');
+  reviewStatus.setAttribute('role', 'status');
+  const reviewDetails = node('div');
 
   const save = button('Save daily collection settings', () => {
     if (!form.disabled && select.reportValidity() && desktop.reportValidity() && time.reportValidity() &&
@@ -35,6 +41,37 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   });
   const remove = button('Remove collection settings', () => onChange({ action: 'remove-collection' }));
   const refresh = button('Refresh Computer Use nodes', () => void loadNodes());
+  const review = button('Review daily schedule', () => void loadSchedule());
+
+  async function loadSchedule() {
+    if (review.disabled || !readable()) return;
+    const generation = ++reviewGeneration;
+    const current = () => readable() && generation === reviewGeneration;
+    reviewing = review.disabled = true;
+    reviewDetails.replaceChildren();
+    reviewStatus.textContent = 'Checking the saved listing and Computer Use node…';
+    try {
+      const response = await host.request('command-center.v1.finance-plan.retailer-schedule-preview', {
+        schemaVersion: 1, topicId, expectedTopicRevision: topicRevision, expectedRevision: reviewRevision
+      });
+      if (!current()) return;
+      const { productName, count, size, unit, store, area, channel, listingUrl, nodeName, localTime, timeZone } = response.result ?? response;
+      const link = node('a', 'Open retailer listing');
+      link.href = listingUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      reviewDetails.replaceChildren(
+        node('p', `${productName} · ${count} × ${size} ${unit} · ${store} · ${area} · ${channel}`),
+        node('p', `Daily at ${localTime} (${timeZone}) on ${nodeName}.`),
+        link
+      );
+      reviewStatus.textContent = 'Listing and node verified. Daily collection is awaiting activation.';
+    } catch (error) {
+      if (current()) reviewStatus.textContent = host.redact(error.message || 'The daily schedule could not be verified.');
+    } finally {
+      if (current()) reviewing = review.disabled = false;
+    }
+  }
 
   function renderNodes(selectedId = desktop.value || savedNodeId) {
     const prompt = node('option', 'Choose a node');
@@ -81,12 +118,12 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
 
   form.append(node('legend', 'Edge source and daily time'), field('Watched retailer listing', select),
     field('Computer Use node for Edge', desktop), field('Daily collection time', time), zone, save);
-  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form, remove);
+  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form, review, reviewStatus, reviewDetails, remove);
   root.addEventListener('toggle', () => { if (root.open) void loadNodes(); }, { signal });
   renderNodes();
   return {
     root,
-    sync({ watched, current, saved, zoneName, writable }) {
+    sync({ watched, current, saved, zoneName, writable, revision }) {
       const key = JSON.stringify([watched, current?.locator.sha256, saved]);
       if (key !== priorKey) {
         priorKey = key;
@@ -111,6 +148,14 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
         nodeStatus.textContent = '';
         renderNodes();
       }
+      const nextRevision = readable() && savedNodeId && Number.isSafeInteger(topicRevision) ? revision : undefined;
+      if (reviewRevision !== nextRevision) {
+        reviewRevision = nextRevision;
+        reviewGeneration += 1;
+        reviewing = false;
+        reviewStatus.textContent = '';
+        reviewDetails.replaceChildren();
+      }
       refresh.disabled = !readable() || listingNodes;
       timeZone = zoneName;
       zone.textContent = timeZone ? `Time zone · ${timeZone}` : '';
@@ -121,6 +166,8 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
       selectionHelp.hidden = options.length > 0;
       form.hidden = options.length === 0;
       form.disabled = !writable || !timeZone;
+      review.hidden = !savedNodeId;
+      review.disabled = !Number.isSafeInteger(reviewRevision) || reviewing;
       remove.hidden = !saved;
       remove.disabled = !writable;
     }

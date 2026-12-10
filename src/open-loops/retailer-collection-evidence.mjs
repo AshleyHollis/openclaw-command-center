@@ -24,7 +24,8 @@ export async function verifyRetailerCollection({ action, source, collection }, {
     throw changed();
   }
   assertCurrent();
-  if (!retailerCollectionTargets(data).some(({ target }) => Object.keys(target).every(key => target[key] === collection[key]))) {
+  const matchingListing = retailerCollectionTargets(data).find(({ target }) => Object.keys(target).every(key => target[key] === collection[key]));
+  if (!matchingListing) {
     throw new SourceServiceError('not-applied', action === 'replace'
       ? 'This version changes the retailer listing or shopping scope. Remove collection settings before replacing the watch.'
       : 'The listing, pack or shopping scope does not match the watched attachment.');
@@ -33,8 +34,10 @@ export async function verifyRetailerCollection({ action, source, collection }, {
     if (typeof listNodes !== 'function') throw new SourceServiceError('capability-unavailable', 'The authenticated Computer Use node list is unavailable.');
     const nodes = eligibleRetailerNodes(await listNodes());
     assertCurrent();
-    if (!nodes.some(node => node.nodeId === collection.nodeId)) {
+    const node = nodes.find(item => item.nodeId === collection.nodeId);
+    if (!node) {
       throw new SourceServiceError('not-applied', 'Choose a connected node with approved Computer Use commands.');
     }
+    return { productName: matchingListing.name, nodeName: node.name };
   }
 }

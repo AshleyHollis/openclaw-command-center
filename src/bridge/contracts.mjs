@@ -62,6 +62,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.finance-plan.bills',
   'command-center.v1.finance-plan.shopping-plans',
   'command-center.v1.finance-plan.savings-watch',
+  'command-center.v1.finance-plan.retailer-schedule-preview',
   'command-center.v1.finance-plan.savings-reminder',
   'command-center.v1.finance-plan.subscription-reviews',
   'command-center.v1.supplier-outbound.purchases',
@@ -313,6 +314,11 @@ function actionResultSchema(method) {
     }
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
+    if (method.endsWith('.retailer-schedule-preview')) {
+      const fields = { revision, productName: string, count: integer, size: integer, unit: string, store: string,
+        area: string, channel: string, listingUrl: string, nodeName: string, localTime: string, timeZone: string, cron: string };
+      return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    }
     if (method.endsWith('.savings-watch')) {
       const sourceFields = { recordId: string, sha256: string, agent: string, vault: string };
       const source = { type: 'object', additionalProperties: false, properties: sourceFields, required: Object.keys(sourceFields) };
@@ -683,6 +689,7 @@ const required = Object.freeze({
   'command-center.v1.finance-plan.shopping-plans': ['topicId'],
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
+  'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-reminder': ['topicId'],
   'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
@@ -821,6 +828,7 @@ const fields = Object.freeze({
   'command-center.v1.finance-plan.shopping-plans': ['topicId'],
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
+  'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-reminder': ['topicId'],
   'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],

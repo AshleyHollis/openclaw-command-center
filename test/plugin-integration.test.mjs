@@ -1087,6 +1087,20 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
     const settingsRequest = watchSaves.find(saved => saved.input.action === 'collect-daily');
     assert.equal(settingsRequest.input.collection.nodeId, 'fictional-edge-node');
+    const reviewDailySchedule = collection.getByRole('button', { name: 'Review daily schedule', exact: true });
+    await reviewDailySchedule.press('Enter');
+    await collection.getByText('Daily at 08:15 (UTC) on Fictional Edge desktop.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('link', { name: 'Open retailer listing' }).getAttribute('href'),
+      settingsRequest.input.collection.listingUrl);
+    const scheduleRequest = { schemaVersion: 1, topicId: settingsRequest.topicId,
+      expectedTopicRevision: settingsRequest.expectedTopicRevision, expectedRevision: settingsRequest.expectedRevision + 1 };
+    const schedulePreview = params => host.authenticatedGatewayRequest('command-center.v1.finance-plan.retailer-schedule-preview', params);
+    assert.equal((await schedulePreview(scheduleRequest)).result.cron, '15 8 * * *');
+    await assert.rejects(schedulePreview({ ...scheduleRequest, expectedRevision: scheduleRequest.expectedRevision - 1 }), { code: 'conflict' });
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.retailer-schedule-preview',
+      scheduleRequest, { profileId: 'fictional-other-operator' }), { code: 'conflict' });
+    await assert.rejects(schedulePreview({ ...scheduleRequest, nodeId: 'fixture-forged-node' }), { code: 'invalid-request' });
+    assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
     const forgedSettings = { ...settingsRequest, logicalOperationId: randomUUID(), expectedRevision: settingsRequest.expectedRevision + 1,
       input: { ...settingsRequest.input, collection: { ...settingsRequest.input.collection, store: 'Fictional unrelated branch' } } };
     await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', forgedSettings),
@@ -1108,10 +1122,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
     await collection.getByText(/The saved node is unavailable/).waitFor();
     assert.equal(await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).isDisabled(), true);
+    await reviewDailySchedule.press('Enter');
+    await collection.getByText('Choose a connected node with approved Computer Use commands.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('link', { name: 'Open retailer listing' }).count(), 0);
     edgeConnected = true;
     await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
     await desktopChoice.locator('option[value="fictional-edge-node"]').waitFor({ state: 'attached' });
     assert.equal(await desktopChoice.inputValue(), 'fictional-edge-node');
+    await reviewDailySchedule.press('Enter');
+    await collection.getByText('Daily at 08:15 (UTC) on Fictional Edge desktop.', { exact: true }).waitFor();
     const reviewDay = new Date().toISOString().slice(0, 10);
     const nextReviewDay = new Date(Date.parse(`${reviewDay}T00:00:00Z`) + 14 * 86_400_000).toISOString().slice(0, 10);
     await savings.getByLabel('First review').fill(reviewDay);
