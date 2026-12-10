@@ -221,3 +221,11 @@
   .cc-policy-cost-table th, .cc-policy-cost-table td { font-size: inherit; }
   .cc-policy-cost-table th, .cc-policy-cost-table td, .cc-policy-cost-table button { padding-inline: .125rem; }
 }
+
+.cc-finance-statement-evidence {
+  margin-block: 1rem;
+  padding: .75rem;
+  border: 1px solid GrayText;
+  overflow-wrap: anywhere;
+}
+.cc-finance-statement-evidence h3 { margin-block-start: 0; }

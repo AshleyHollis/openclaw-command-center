@@ -18,7 +18,7 @@ function reportLabel(name, entries) {
   return name + ' \u00b7 ' + (first === last ? 'Entries dated ' + first : 'Entries dated ' + first + ' to ' + last);
 }
 
-export function mountPayPalEvidence(doc, { host, signal }) {
+export function mountPayPalEvidence(doc, { host, signal, openBankSource }) {
   const pageUrl = doc.defaultView.location.href;
   const node = (tag, text) => {
     const element = doc.createElement(tag);
@@ -115,8 +115,9 @@ export function mountPayPalEvidence(doc, { host, signal }) {
         row.append(node('p', 'Possible bank matches for the same day and AUD amount'), group);
         for (const { accountId, description, sourceReference } of candidates) {
           const item = node('li');
-          item.append(accountId + ' \u00b7 ' + description + ' \u00b7 ',
+          item.append(accountId + ' \u00b7 ' + description + ' \u00b7 ' + sourceReference.export.path + ' \u00b7 ',
             sourceLink(sourceReference.export, bankScope, 'Open bank CSV row ' + sourceReference.record));
+          if (openBankSource) item.append(' ', button('View exact bank row', () => openBankSource(sourceReference)));
           group.append(item);
         }
       }

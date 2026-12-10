@@ -126,6 +126,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     ['fictional-music-disputed', statement(['music-later,2026-10-12,fictional-subscriptions,-95.00,Example Music,debit,Entertainment,expense'])],
     ['fictional-music-later', statement(['music-later,2026-11-10,fictional-subscriptions,-82.00,Example Music,debit,Entertainment,expense'])]
   ]);
+  const firstEvidence = { ...statement(['first,2026-10-05,fixture-account-a,-125.00,Fictional first vendor,debit,Household,expense']),
+    filename: 'fictional-first.csv' };
+  const secondEvidence = { ...statement(['second,2026-10-05,fixture-account-b,-75.00,Fictional second vendor,debit,Transport,expense']),
+    filename: 'fictional-second.csv' };
+  const sameRecordFiles = [firstEvidence, secondEvidence];
+  statements.set('fictional-shared-bank-record', firstEvidence);
   const anzBytes = Buffer.from('3/7/2026,-15.50,"Fictional merchant, West",Example account,Example payee,12.34,Example note,10.10');
   statements.set('fictional-anz-extended', { bytes: anzBytes, sha256: createHash('sha256').update(anzBytes).digest('hex'),
     filename: 'fictional-anz-extended.csv' });
@@ -231,7 +237,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   statements.set('fictional-kitchen-other', { bytes: alternateKitchen, sha256: createHash('sha256').update(alternateKitchen).digest('hex'),
     filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-knowledge-source.mjs',
-    'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
+    'finance-statement-evidence.mjs', 'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
     'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
@@ -283,7 +289,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
           const { actionId, payload } = params;
           const primary = statements.get(payload.id);
-          const files = primary ? [primary, ...(payload.id === 'fictional-savings-record' ? appendedSavingsSources : [])] : [];
+          const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
+            : primary ? [primary, ...(payload.id === 'fictional-savings-record' ? appendedSavingsSources : [])] : [];
           const filenameOf = file => file.filename ?? 'fictional-statement.csv';
           const file = files.find(entry => payload.sha256 === entry.sha256 && payload.path === filenameOf(entry));
           let result;
@@ -637,6 +644,37 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Refresh bills', exact: true }).click();
     await expectedPlan.getByText(`Lowest first-year cash $400.00 on ${paymentOn}`, { exact: true }).waitFor();
     await page.getByText('Linked bills excluded from the projection', { exact: true }).waitFor();
+    const evidencePanel = page.getByRole('region', { name: 'Statement evidence', exact: true });
+    await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-shared-bank-record');
+    await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
+    await page.getByText('2 verified CSV attachments found.', { exact: true }).waitFor();
+    for (const [file, account] of [['fictional-first.csv', 'fixture-account-a'], ['fictional-second.csv', 'fixture-account-b']]) {
+      await page.getByLabel('Verified CSV attachment', { exact: true }).selectOption({ label: file });
+      await page.getByRole('button', { name: 'Read selected CSV', exact: true }).press('Enter');
+      await page.getByLabel(account + ' statement from', { exact: true }).fill('2026-07-01');
+      await page.getByLabel(account + ' statement through', { exact: true }).fill('2026-10-20');
+      await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+    }
+    for (const [category, vendor, attachment, cents] of [
+      ['Household', 'Fictional first vendor', firstEvidence, '-$125.00'],
+      ['Transport', 'Fictional second vendor', secondEvidence, '-$75.00']
+    ]) {
+      await page.getByRole('button', { name: new RegExp(category) }).press('Enter');
+      await page.getByRole('button', { name: 'Open source for ' + vendor, exact: true }).first().press('Enter');
+      await evidencePanel.getByText(attachment.filename + ' · CSV row 1', { exact: true }).waitFor();
+      await evidencePanel.getByText('2026-10-05 · ' + cents + ' · ' + vendor, { exact: true }).waitFor();
+      await evidencePanel.getByText('Attachment version', { exact: true }).press('Enter');
+      await evidencePanel.getByText(attachment.filename + ' · SHA-256 ' + attachment.sha256, { exact: true }).waitFor();
+      const original = evidencePanel.getByRole('link', { name: 'Open Knowledge source record for CSV row 1', exact: true });
+      assert.equal(new URL(await original.getAttribute('href')).searchParams.get('p.record'), 'fictional-shared-bank-record');
+    }
+    sameRecordFiles[1] = { ...statement(['second-edited,2026-10-05,fixture-account-b,-95.00,Fictional replacement vendor,debit,Transport,expense']),
+      filename: secondEvidence.filename };
+    await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
+    await evidencePanel.getByText('The original statement version is unavailable. Select the statement again.', { exact: true }).waitFor();
+    assert.equal(await evidencePanel.getByRole('link').count(), 0);
+    await page.getByRole('button', { name: /Remove statement fictional-first.csv/ }).press('Enter');
+    await page.getByRole('button', { name: /Remove statement fictional-second.csv/ }).press('Enter');
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-anz-extended');
     await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
     await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
@@ -691,6 +729,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(new URL(await bankLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-music-first');
     assert.equal(new URL(await paymentLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-paypal-source');
     assert.equal(await paypal.getByRole('link', { name: /Open bank CSV row/ }).count(), 1);
+    await paypal.getByRole('button', { name: 'View exact bank row', exact: true }).press('Enter');
+    await evidencePanel.getByText('fictional-statement.csv · CSV row 5', { exact: true }).waitFor();
+    await evidencePanel.getByText('2026-10-08 · -$15.50 · PAYPAL *EXAMPLE', { exact: true }).waitFor();
     await paypal.getByText('The selected PayPal rows disagree for this transaction ID.', { exact: true }).first().waitFor();
     await paypal.getByRole('button', { name: 'Next PayPal entries' }).press('Enter');
     await paypal.getByText('Showing 26 to 28 of 28 entries', { exact: true }).waitFor();
