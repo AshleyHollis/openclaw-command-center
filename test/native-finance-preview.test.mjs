@@ -191,6 +191,14 @@ test('Finance preview links evidence and compares independent scenarios at deskt
       return { x: bounds.width * (8 + 664 * daysFromStart / 365) / 680, y: bounds.height / 2 };
     };
     await forecast.getByText('2026-12-01 · Available cash $1,000.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    const legend = forecast.locator('.cc-finance-chart-legend span');
+    assert.deepEqual(await legend.evaluateAll(items => items.map(item => {
+      const marker = getComputedStyle(item, '::before');
+      return [item.textContent, marker.borderRadius, marker.clipPath];
+    })), [
+      ['Available cash', '50%', 'none'],
+      ['Saved toward goal', '0px', 'polygon(50% 0px, 100% 50%, 50% 100%, 0px 50%)']
+    ]);
     await plot.click({ position: await positionForFirstYear(14) });
     assert.equal(await date.getAttribute('aria-valuetext'), '2026-12-15');
     await forecast.getByText('Fictional invoice · -$250.00', { exact: true }).waitFor();
