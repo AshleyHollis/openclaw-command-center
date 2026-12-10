@@ -80,3 +80,53 @@ test('commits private watch and cadence settings atomically and retains exact re
     await rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test('retailer collection preferences follow only the exact watched source and survive restart', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'life-collection-settings-'));
+  const open = () => openCommandCenterMetadataService({ stateDir });
+  let store = open();
+  try {
+    const topic = store.createTopic({ topicId: 'fictional-shopping', paraCategory: 'area', lifecycle: 'active' });
+    const owner = { topicId: topic.topicId, principalId: 'fictional-operator' };
+    const read = (scope = owner) => store.getSavingsWatch(scope, assertCurrent);
+    const command = (revision, input) => ({ ...owner, expectedTopicRevision: topic.revision, expectedRevision: revision,
+      logicalOperationId: randomUUID(), input });
+    const save = (revision, input) => store.saveSavingsWatch(command(revision, input), assertCurrent);
+    const collection = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4,
+      listingUrl: 'https://grocer.example.test/products/fictional-soda', area: 'Fictional North', store: 'Fictional shop',
+      channel: 'pickup', localTime: '08:15', timeZone: 'Australia/Brisbane' };
+    const collect = { action: 'collect-daily', source, collection };
+    assert.throws(() => save(0, collect), { code: 'conflict' });
+    save(0, { action: 'watch', source });
+    assert.throws(() => save(1, { ...collect, collection: { ...collection, listingUrl: 'http://grocer.example.test/example' } }), { code: 'invalid-request' });
+    assert.throws(() => save(1, { ...collect, collection: { ...collection, localTime: '24:00' } }), { code: 'invalid-request' });
+    const saveSettings = command(1, collect);
+    let checks = 0;
+    assert.throws(() => store.saveSavingsWatch(saveSettings, () => {
+      if (++checks === 2) throw new Error('Fixture authority revoked');
+    }), /authority revoked/);
+    assert.equal(read().retailerCollection, undefined);
+    assert.equal(store.getOperation(saveSettings.logicalOperationId), null);
+    const receipt = store.saveSavingsWatch(saveSettings, assertCurrent);
+    const nextVersion = { ...source, sha256: 'b'.repeat(64) };
+    save(2, { action: 'replace', source: nextVersion, previousSource: source });
+    store.close();
+    store = open();
+    assert.deepEqual(store.saveSavingsWatch(saveSettings, assertCurrent), receipt);
+    assert.throws(() => store.saveSavingsWatch({ ...saveSettings, input: { ...collect, collection: { ...collection, localTime: '09:00' } } }, assertCurrent), { code: 'conflict' });
+    assert.deepEqual(read().retailerCollection, { ...collection, source: nextVersion });
+    assert.equal(read({ ...owner, principalId: 'fictional-other' }).retailerCollection, undefined);
+    assert.throws(() => save(3, collect), { code: 'conflict' });
+    save(3, { action: 'cadence', anchorOn: '2028-01-01', everyDays: 14 });
+    save(4, { action: 'remove-collection' });
+    assert.equal(read().retailerCollection, undefined);
+    assert.deepEqual(read().sources, [nextVersion]);
+    assert.equal(read().cadence.everyDays, 14);
+    save(5, { ...collect, source: nextVersion });
+    save(6, { action: 'unwatch', source: nextVersion });
+    assert.equal(read().retailerCollection, undefined);
+  } finally {
+    store.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

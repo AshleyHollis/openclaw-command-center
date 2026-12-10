@@ -1,5 +1,6 @@
 import { createTopicKnowledgeReader, knowledgeRecordUrl, readVerifiedKnowledgeText, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewDue, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
+import { mountSavingsCollectionSettings } from './savings-collection-settings.mjs';
 
 const identity = ({ agent, vault, recordId, sha256 }) => JSON.stringify([agent, vault, recordId, sha256]);
 const watchedVersion = ({ scope, locator }) => ({ ...scope, recordId: locator.id, sha256: locator.sha256 });
@@ -28,6 +29,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   interval.value = '30';
   const field = (name, input) => {
     const label = node('label', name);
+    input.setAttribute('aria-label', name);
     label.append(input);
     return label;
   };
@@ -46,6 +48,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   let revision;
   let today = localDay;
   let cadence;
+  let retailerCollection;
+  let timeZone;
   let pending;
   let selected;
   let entries = [];
@@ -81,7 +85,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     host, signal, topicId, topicRevision, node, button, readable, writable,
     settings: () => ({ revision, cadence, available: !busy && !pending })
   });
-  root.append(settings, status, upcoming, form, nativeReminder.root, reload, retry, list);
+  const collection = mountSavingsCollectionSettings({ node, button, field, onChange: change });
+  root.append(settings, status, upcoming, form, nativeReminder.root, collection.root, reload, retry, list);
 
   function sync() {
     const dueOn = savedSavingsReviewDue(cadence);
@@ -108,6 +113,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     retry.hidden = !pending;
     retry.disabled = !writable() || busy;
     nativeReminder.sync();
+    collection.sync({ watched: alreadyWatched ? source : null, current: selected, saved: retailerCollection, today, zoneName: timeZone, writable: canChange() });
     list.replaceChildren(...entries.map(entry => {
       const item = node('li');
       const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));
@@ -192,6 +198,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       if (!owned(run)) return;
       revision = saved.revision;
       cadence = saved.cadence;
+      retailerCollection = saved.retailerCollection;
+      timeZone = saved.timeZone;
       today = saved.today ?? localDay;
       first.value = cadence?.anchorOn ?? today;
       interval.value = String(cadence?.everyDays ?? 30);
@@ -235,7 +243,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       else {
         generation += 1;
         busy = false;
-        revision = cadence = pending = selected = undefined;
+        revision = cadence = retailerCollection = timeZone = pending = selected = undefined;
         entries = [];
         status.textContent = 'Connect with read access to open watched sources.';
       }

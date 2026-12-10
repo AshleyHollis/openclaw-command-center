@@ -874,7 +874,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     financeSavingsWatch({ topicId }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => ({
-        ...metadata.getSavingsWatch({ topicId, principalId }, assertCurrent), today: savingsToday()
+        ...metadata.getSavingsWatch({ topicId, principalId }, assertCurrent), today: savingsToday(),
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }));
     },
     financeSavingsWatchSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {

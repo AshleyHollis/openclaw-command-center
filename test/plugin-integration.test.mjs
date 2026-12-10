@@ -183,7 +183,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       ...otherOffers] }] }));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
-  statements.set('fictional-savings-record', savingsSource(650));
+  const watchedStore = 'Fictional North shop';
+  statements.set('fictional-savings-record', savingsSource(650, { selectedStore: watchedStore }));
   statements.set('fictional-store-specific-savings', savingsSource(650, { selectedStore: 'Fictional North shop', otherOffers: [
     { ...offer, provider: 'Fictional nearby store', cents: 200, market: { ...market, store: 'Fictional North branch' } }
   ] }));
@@ -273,7 +274,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
-    'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
@@ -1056,6 +1057,26 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}` }).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Open comparison for .*unscoped listing/ }).count(), 0);
     assert.deepEqual(watchSaves[0], watchSaves[1]);
+    const collection = savings.locator('details').filter({ has: page.getByText('Daily retailer collection', { exact: true }) });
+    await collection.locator('summary').press('Enter');
+    await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
+    const listingChoice = collection.getByLabel('Watched retailer listing', { exact: true });
+    await listingChoice.waitFor();
+    assert.equal(await listingChoice.locator('option').count(), 2);
+    await listingChoice.selectOption({ label: 'Fictional Soda · 4 × 250 ml · Fictional North shop · Fictional North · pickup' });
+    await collection.getByLabel('Daily collection time', { exact: true }).fill('08:15');
+    const schedulerBeforeCollection = structuredClone([...scheduler.jobs]);
+    await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).press('Enter');
+    const collectionSaved = collection.getByText(/Collection settings saved.*Daily at 08:15 UTC.*Awaiting activation/);
+    await collectionSaved.waitFor();
+    assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
+    await page.reload();
+    if (!await savings.evaluate(node => node.open)) await summary.click();
+    await collection.locator('summary').click();
+    await collectionSaved.waitFor();
+    await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
+    assert.equal(await collection.getByLabel('Daily collection time', { exact: true }).inputValue(), '08:15');
+    assert.equal(await listingChoice.evaluate(node => node.selectedIndex), 1);
     const reviewDay = new Date().toISOString().slice(0, 10);
     const nextReviewDay = new Date(Date.parse(`${reviewDay}T00:00:00Z`) + 14 * 86_400_000).toISOString().slice(0, 10);
     await savings.getByLabel('First review').fill(reviewDay);
@@ -1120,7 +1141,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await nativeReminder.getByText('Native Reminder paused.', { exact: true }).waitFor();
     assert.equal(scheduler.jobs.get(active.id)?.enabled, false);
     await summary.getByText(/1 coming up/).waitFor();
-    statements.set('fictional-savings-record', savingsSource(400));
+    statements.set('fictional-savings-record', savingsSource(400, { selectedStore: watchedStore }));
     await page.reload();
     await savings.getByText('fictional-savings-record · Saved version unavailable').waitFor();
     assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
@@ -1140,7 +1161,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(await savings.getByRole('button', { name: /Review available version/ }).count(), 0);
     const savedDigest = statements.get('fictional-savings-record').sha256;
     const appendRefresh = (name, cents, predecessor, observedOn) => appendedSavingsSources.push(savingsSource(cents, {
-      filename: `${name}.${savedDigest}.savings-refresh.json`, refresh: { replacesSha256: predecessor, observedOn }
+      filename: `${name}.${savedDigest}.savings-refresh.json`, selectedStore: watchedStore, refresh: { replacesSha256: predecessor, observedOn }
     }));
     appendRefresh('Fictional latest comparison', 300, savedDigest, reviewDay);
     appendRefresh('Fictional alternate comparison', 350, savedDigest, new Date(Date.parse(reviewDay) - 86_400_000).toISOString().slice(0, 10));
@@ -1173,12 +1194,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
     await page.reload();
     await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
+    await collection.locator('summary').click();
+    await collectionSaved.waitFor();
     assert.equal(await savings.getByRole('button', { name: /Review update from/ }).count(), 0);
     await openUpdateFromKnowledge('Fictional alternate comparison');
     await refusedUpdate.waitFor();
     assert.equal(await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).count(), 0);
     await savings.getByRole('button', { name: 'Stop watching Fictional latest comparison' }).click();
     await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('button', { name: 'Remove collection settings' }).count(), 0);
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     await page.goto(`http://127.0.0.1:${server.address().port}/?cooking&topicId=${kitchenTopicId}`);

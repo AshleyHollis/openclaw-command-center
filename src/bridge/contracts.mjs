@@ -314,11 +314,15 @@ function actionResultSchema(method) {
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
     if (method.endsWith('.savings-watch')) {
+      const sourceFields = { recordId: string, sha256: string, agent: string, vault: string };
+      const source = { type: 'object', additionalProperties: false, properties: sourceFields, required: Object.keys(sourceFields) };
+      const collectionFields = { source, productId: string, unit: string, size: integer, count: integer,
+        listingUrl: string, area: string, store: string, channel: string, localTime: string, timeZone: string };
       return { type: 'object', additionalProperties: false, properties: {
         revision: { type: 'integer', minimum: 0 },
-        today: string,
-        sources: { type: 'array', items: { type: 'object', additionalProperties: false,
-          properties: { recordId: string, sha256: string, agent: string, vault: string }, required: ['recordId', 'sha256', 'agent', 'vault'] } },
+        today: string, timeZone: string,
+        sources: { type: 'array', items: source },
+        retailerCollection: { type: 'object', additionalProperties: false, properties: collectionFields, required: Object.keys(collectionFields) },
         cadence: { type: ['object', 'null'], additionalProperties: false,
           properties: { anchorOn: string, everyDays: integer, reviewedOn: nullableString }, required: ['anchorOn', 'everyDays', 'reviewedOn'] }
       }, required: ['revision', 'sources', 'cadence'] };
