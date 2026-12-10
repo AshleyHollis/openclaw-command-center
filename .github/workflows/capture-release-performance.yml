@@ -55,7 +55,7 @@ jobs:
           node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
           import { execFileSync } from 'node:child_process';
-          import { appendFile, cp, readFile, writeFile } from 'node:fs/promises';
+          import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
           import path from 'node:path';
           import { verifyPluginArtifact } from './src/plugin-artifact.mjs';
           import { readBuiltReceipt } from './src/build.mjs';
@@ -65,7 +65,8 @@ jobs:
           const expectedReceipt = JSON.parse(await readFile(path.join(artifacts, 'receipt.json'), 'utf8'));
           if (expectedReceipt.sourceCommit !== 'e72626aa0cf6d09c7d708608d3acfea51490f538' ||
               expectedReceipt.archive.sha256 !== '837f5d219fcf3a7b80582aacb6e3e3ae1d1808c7f69a8ae93ec34a66751d444c') throw new Error('Unexpected Command Center release candidate');
-          const unpacked = path.join(process.env.RUNNER_TEMP, 'verified-life-package');
+          const verificationRoot = await mkdtemp(path.join(process.env.RUNNER_TEMP, 'life-package-private-'));
+          const unpacked = path.join(verificationRoot, 'verified-life-package');
           await verifyPluginArtifact({ archivePath: path.join(artifacts, 'command-center.tgz'), expectedReceipt, destinationDirectory: unpacked });
           await cp(path.join(unpacked, 'dist'), 'dist', { recursive: true, force: false, errorOnExist: true });
           if ((await readBuiltReceipt()).digest !== expectedReceipt.buildDigest) throw new Error('Installed package digest differs');
@@ -111,3 +112,4 @@ jobs:
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
           node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
+
