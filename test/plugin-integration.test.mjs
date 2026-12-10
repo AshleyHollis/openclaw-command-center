@@ -61,6 +61,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const outlookAppointment = { ...outlookMessage, id: 'ExampleAppointment', subject: 'Fictional email appointment',
     webLink: 'https://outlook.office.com/mail/inbox/id/ExampleAppointment',
     body: { contentType: 'text', content: 'Your fictional maintenance visit is confirmed. Booking EX-2.' } };
+  const outlookCallConfirmation = { ...outlookMessage, id: 'ExampleCallConfirmation', subject: 'Email confirmation fictional-visit-43',
+    body: { contentType: 'text', content: 'Booking fictional-visit-43 is confirmed.' },
+    webLink: 'https://outlook.office.com/mail/inbox/id/ExampleCallConfirmation' };
   const outlookQuoteReply = { ...outlookMessage, id: 'ExampleQuoteReply', subject: 'Fictional confirmation EX-15',
     webLink: 'https://outlook.office.com/mail/inbox/id/ExampleQuoteReply',
     body: { contentType: 'text', content: 'We confirm quote EX-15 for $360.00 AUD.' },
@@ -69,8 +72,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   let quoteReplyAvailable = true;
   const mailboxReader = createGraphMailboxReader({ loadAccessToken: async () => 'demo-seven', async fetchGraph(url) {
     if (url.pathname === '/v1.0/me') return Response.json({ id: outlookGrant.mailboxId });
-    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage, outlookAppointment, outlookQuoteReply] });
+    if (url.pathname.endsWith('/messages')) return Response.json({ value: [outlookMessage, outlookAppointment, outlookQuoteReply, outlookCallConfirmation] });
     if (url.pathname.endsWith('/ExampleAppointment')) return Response.json(outlookAppointment);
+    if (url.pathname.endsWith('/ExampleCallConfirmation')) return Response.json(outlookCallConfirmation);
     if (url.pathname.endsWith('/ExampleQuoteReply')) return quoteReplyAvailable ? Response.json(outlookQuoteReply) : new Response(null, { status: 404 });
     return Response.json(outlookMessage);
   } });
@@ -1224,6 +1228,35 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Back to Planner', exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Agenda', exact: true }).click();
     await page.getByText(/appointment · Example maintenance appointment/).waitFor();
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.getByText('Incoming email', { exact: true }).press('Enter');
+    await page.getByLabel('Mailbox', { exact: true }).selectOption(outlookGrant.id);
+    await page.getByLabel('Folder', { exact: true }).selectOption('ExampleFolder');
+    await page.getByLabel('From date (UTC)', { exact: true }).fill('2026-10-01');
+    await page.getByLabel('Through date (UTC)', { exact: true }).fill('2026-10-10');
+    await page.getByRole('button', { name: 'Find messages', exact: true }).press('Enter');
+    await page.getByLabel('Message', { exact: true }).selectOption({ label: 'Email confirmation fictional-visit-43 · shop@example.test · 2026-10-05' });
+    await page.getByRole('button', { name: 'Review selected message', exact: true }).press('Enter');
+    await page.getByLabel('Outcome for this email').selectOption('appointment-confirmed');
+    const linkBooking = page.getByLabel('Planner appointment', { exact: true });
+    await linkBooking.selectOption({ value: '0' });
+    assert.match(await linkBooking.locator('option:checked').textContent(), /Link fictional-booking-desk.*Example maintenance appointment.*fictional-visit-43/);
+    await page.getByText(/Call to fictional-booking-desk · fictional-provider/).waitFor();
+    assert.equal(await page.getByLabel('Booking confirmation reference', { exact: true }).inputValue(), 'fictional-visit-43');
+    await page.getByLabel('Confirmed start (local time)', { exact: true }).fill(slotLabel(1));
+    await page.getByLabel('Confirmed end (local time, optional)', { exact: true }).fill(slotLabel(2));
+    const verifyProvider = page.getByLabel('I verified that this email is from the provider that booked the call', { exact: true });
+    await verifyProvider.check();
+    await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
+    await page.getByText(/Confirmed appointment in Planner/).waitFor();
+    const linkedVisit = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.get', { schemaVersion: 1, loopId: visits[0].item.loopId });
+    assert.equal(linkedVisit.evidence.length, bookingDetail.evidence.length + 1);
+    assert.ok(linkedVisit.evidence.some(item => item.originalEmailUrl === outlookCallConfirmation.webLink));
+    dashboard = (await host.authenticatedGatewayRequest('command-center.v1.dashboard.get', dashboardRequest)).result;
+    assert.equal(dashboard.openLoops.workspace.agenda.filter(entry => entry.kind === 'appointment' && entry.at === visits[0].at).length, 1);
+    await page.getByRole('button', { name: 'Open appointment in Planner', exact: true }).press('Enter');
+    await bookingHeading.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('appointment'), visits[0].item.loopId);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByText('Incoming email', { exact: true }).press('Enter');
     await page.getByLabel('Mailbox', { exact: true }).selectOption(outlookGrant.id);

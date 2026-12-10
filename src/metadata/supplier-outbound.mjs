@@ -3,6 +3,7 @@ import { normalizeLoop, normalizeObservation } from '../open-loops/contracts.mjs
 import { supplierCaseLoopId, supplierCaseSubject, supplierMailboxNamespace } from '../open-loops/message-intake.mjs';
 import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
 import { confirmedAppointmentSubject, newConfirmedAppointment } from '../open-loops/confirmed-appointment.mjs';
+import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
 
 export function installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader }) {
   function existing(db, intent) {
@@ -283,6 +284,27 @@ export function installSupplierOutbound(service, { mutate, inspect, fail, storeO
       .run(receipt.outcome, JSON.stringify({ intent, result }), receipt.version, updatedAt, intent.operationId);
     assertCurrent();
     return Object.freeze({ status: 'applied', operationId: intent.operationId, ...result });
+  });
+
+  service.listCallAppointmentTargets = ({ topicId, principalId, loopId = null }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const rows = db.prepare(`SELECT appointment.loop_id AS loopId, appointment.title, appointment.due_at AS startsAt,
+      appointment.revision, json_extract(journal.result_identity, '$.result.receipt.booking.id') AS confirmationId,
+      json_extract(journal.result_identity, '$.intent.draft.provider') AS provider,
+      json_extract(journal.result_identity, '$.intent.draft.recipient') AS recipient
+      FROM operation_journal journal
+      JOIN open_loops appointment ON appointment.loop_id = json_extract(journal.result_identity, '$.result.loopId')
+      WHERE journal.operation_kind = ? AND journal.state = 'applied' AND journal.result_status = 'appointment-booked'
+      AND appointment.topic_id = ? AND appointment.state = 'confirmed' AND appointment.expected_event = ?
+      AND json_extract(journal.result_identity, '$.intent.draft.topicId') = ?
+      AND json_extract(journal.result_identity, '$.intent.principalId') = ?
+      AND (? IS NULL OR appointment.loop_id = ?)
+      ORDER BY appointment.due_at DESC, journal.updated_at DESC, journal.logical_operation_id`)
+      .all(supplierOutboundKind, topicId, confirmedAppointmentEvent, topicId, principalId, loopId, loopId);
+    const appointments = new Map();
+    for (const row of rows) if (!appointments.has(row.loopId) && row.confirmationId) appointments.set(row.loopId, row);
+    assertCurrent();
+    return [...appointments.values()];
   });
 
   function publishAppointment(db, { draft }, receipt, { observationId }, system, updatedAt) {

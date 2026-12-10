@@ -97,8 +97,15 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   confirmation.maxLength = 300;
   const startsAt = input('datetime-local', true);
   const endsAt = input('datetime-local');
+  const appointmentTarget = node('select');
+  appointmentTarget.required = true;
+  const appointmentTargetField = field('Planner appointment', appointmentTarget);
+  const appointmentContext = node('p');
+  const verifiedProvider = input('checkbox');
+  const verifiedProviderField = field('I verified that this email is from the provider that booked the call', verifiedProvider);
+  const selectedAppointment = () => appointmentTargets[Number.parseInt(appointmentTarget.value, 10)];
   const appointmentFields = node('div');
-  appointmentFields.append(field('Booking confirmation reference', confirmation), field('Confirmed start (local time)', startsAt),
+  appointmentFields.append(appointmentTargetField, appointmentContext, verifiedProviderField, field('Booking confirmation reference', confirmation), field('Confirmed start (local time)', startsAt),
     field('Confirmed end (local time, optional)', endsAt));
   let appointmentLoopId;
   const planner = button('Open appointment in Planner', () => {
@@ -118,6 +125,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   let reviewed;
   let reviewedOriginal;
   let availableTargets = [];
+  let appointmentTargets = [];
   let pending;
   let busy = false;
   let generation = 0;
@@ -151,6 +159,13 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     void run('review', { scope: searchScope, message }, value => {
       reviewed = { message, reviewDigest: value.reviewDigest, topicRevision: value.topicRevision };
       reviewedOriginal = { sender: value.sender, subject: value.subject };
+      appointmentTargets = value.appointments ?? [];
+      appointmentTarget.replaceChildren(option('', 'Choose how to record this booking'), option('new', 'Create a new appointment'),
+        ...appointmentTargets.map((target, index) => {
+          const choice = option(String(index), `Link ${target.recipient} · ${target.title} · ${target.confirmationId} · ${target.provider} · ${new Date(target.startsAt).toLocaleString()}${target.senderStatus === 'differs' ? ' · Sender differs' : target.senderStatus === 'unverified' ? ' · Verify sender' : ''}`);
+          choice.disabled = target.senderStatus === 'differs';
+          return choice;
+        }));
       linkRequest.checked = Boolean(value.matchedRequest);
       matchedSubject.textContent = value.matchedRequest?.subject ?? '';
       if (value.matchedRequest?.quote) {
@@ -181,14 +196,19 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
         deadlineAt: deadline.value ? new Date(deadline.value).toISOString() : null
       });
       if (kind === 'appointment-confirmed') {
+        if (appointmentTargets.length && !appointmentTarget.reportValidity()) return;
         if (!confirmation.reportValidity() || !startsAt.reportValidity() || !endsAt.reportValidity()) return;
         if (endsAt.value && new Date(endsAt.value) <= new Date(startsAt.value)) {
           status.textContent = 'Enter a confirmed end after the appointment start.';
           endsAt.focus();
           return;
         }
+        const target = selectedAppointment();
+        if (target?.senderStatus === 'unverified' && !verifiedProvider.reportValidity()) return;
         Object.assign(decision, { confirmationId: confirmation.value, startsAt: new Date(startsAt.value).toISOString(),
-          endsAt: endsAt.value ? new Date(endsAt.value).toISOString() : null });
+          endsAt: endsAt.value ? new Date(endsAt.value).toISOString() : null,
+          ...(target ? { existingAppointment: { loopId: target.loopId, revision: target.revision,
+            ...(target.senderStatus === 'unverified' && verifiedProvider.checked ? { verifiedProvider: true } : {}) } } : {}) });
       }
       if (kind === 'quote-confirmed') {
         if (!confirmedAmount.reportValidity() || !paymentOn.reportValidity()) return;
@@ -236,6 +256,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     outcome.value = 'activity';
     confirmQuote.remove();
     availableTargets = [];
+    appointmentTargets = [];
+    appointmentTarget.replaceChildren();
+    verifiedProvider.checked = false;
     financeTarget.replaceChildren();
     matchedQuote.textContent = confirmedAmount.value = paymentOn.value = '';
     caseId.value = amount.value = deadline.value = quoteReference.value = confirmation.value = startsAt.value = endsAt.value = '';
@@ -260,13 +283,19 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     review.disabled = !messages.value || !searchScope;
     preview.hidden = !reviewed && !pending;
     for (const control of [outcome, caseId, linkRequest, amount, deadline, quoteReference, prepare, confirmation, startsAt, endsAt,
-      confirmedAmount, paymentOn, financeTarget]) control.disabled = busy || Boolean(pending) || !writable();
+      confirmedAmount, paymentOn, financeTarget, appointmentTarget, verifiedProvider]) control.disabled = busy || Boolean(pending) || !writable();
     const hasCase = ['support-waiting', 'quote'].includes(outcome.value);
     matchedSubject.hidden = linkRequestField.hidden = !hasCase || !matchedSubject.textContent;
     caseField.hidden = !hasCase || linkRequest.checked;
     quoteFields.hidden = outcome.value !== 'quote';
     confirmedQuoteFields.hidden = outcome.value !== 'quote-confirmed';
     appointmentFields.hidden = outcome.value !== 'appointment-confirmed';
+    appointmentTargetField.hidden = !appointmentTargets.length;
+    const target = selectedAppointment();
+    appointmentContext.hidden = !target;
+    appointmentContext.textContent = target ? `Call to ${target.recipient} · ${target.provider} · ${new Date(target.startsAt).toLocaleString()}` : '';
+    verifiedProviderField.hidden = target?.senderStatus !== 'unverified';
+    verifiedProvider.required = !verifiedProviderField.hidden;
     record.disabled = busy || (!reviewed && !pending) || !writable();
     record.textContent = pending ? 'Retry recording outcome' : 'Record reviewed outcome';
     reload.disabled = !readable() || busy || Boolean(pending);
@@ -321,6 +350,12 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   for (const field of [folder, from, through]) listen(field, 'change', clearSelection);
   listen(messages, 'change', clearPreview);
   listen(outcome, 'change', sync);
+  listen(appointmentTarget, 'change', () => {
+    const target = selectedAppointment();
+    verifiedProvider.checked = false;
+    if (target && !confirmation.value) confirmation.value = target.confirmationId;
+    sync();
+  });
   listen(linkRequest, 'change', sync);
   const unsubscribe = host.subscribe(() => {
     if (!readable()) {

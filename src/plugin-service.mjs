@@ -76,6 +76,7 @@ function publicOpenLoopEvidence(observation, metadata, mailboxGrants = []) {
     historicalBaseline: observation.historicalBaseline,
     ...(observation.topicId ? { topicId: observation.topicId } : {}),
     ...Object.fromEntries(publicEvidenceFields.filter(key => observation.facts[key] !== undefined).map(key => [key, observation.facts[key]])),
+    ...(observation.facts.appointmentProviderVerifiedBy ? { appointmentProviderVerifiedByOperator: true } : {}),
     ...(emailReader ? { originalEmailStatus: emailReader.status, ...(emailReader.webLink ? { originalEmailUrl: emailReader.webLink } : {}) } : {}),
     ...(typeof observation.facts.sourceAvailable === 'boolean'
       ? { sourceAvailable: observation.facts.sourceAvailable }

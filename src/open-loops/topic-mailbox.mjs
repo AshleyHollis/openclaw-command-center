@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { SourceServiceError } from '../sources/errors.mjs';
 import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
-import { createScopedMailboxIntake } from './scoped-mailbox-intake.mjs';
+import { createScopedMailboxIntake, scopedMailboxOperationId } from './scoped-mailbox-intake.mjs';
 import { confirmedAppointmentEvent } from './appointment-call.mjs';
+import { bookingSenderStatus, hasBookingReference } from './confirmed-appointment.mjs';
 import { outlookMailboxGrantRevision } from './graph-supplier-provider.mjs';
 import { hasQuoteReference } from './supplier-outbound.mjs';
 
@@ -37,13 +38,24 @@ function decision(input, topicId) {
       object(input, ['kind', 'caseId']);
       return { kind: input.kind, topicId, caseId: input.caseId === null ? null : idText(input.caseId) };
     case 'appointment-confirmed': {
-      object(input, ['kind', 'confirmationId', 'startsAt', 'endsAt']);
+      const fields = ['kind', 'confirmationId', 'startsAt', 'endsAt'];
+      if (Object.hasOwn(input, 'existingAppointment')) fields.push('existingAppointment');
+      const { existingAppointment } = object(input, fields);
+      let appointmentTarget;
+      if (existingAppointment !== undefined) {
+        const fields = ['loopId', 'revision'];
+        if (Object.hasOwn(existingAppointment ?? {}, 'verifiedProvider')) fields.push('verifiedProvider');
+        const { loopId, revision, verifiedProvider } = object(existingAppointment, fields);
+        if (idText(loopId) !== loopId || !Number.isSafeInteger(revision) || revision < 1 ||
+            (Object.hasOwn(existingAppointment, 'verifiedProvider') && verifiedProvider !== true)) invalid();
+        appointmentTarget = { loopId, revision, ...(verifiedProvider ? { verifiedProvider } : {}) };
+      }
       const appointmentAt = toInstant(input.startsAt);
       const endsAt = input.endsAt === null ? null : toInstant(input.endsAt);
       if (endsAt && endsAt <= appointmentAt) invalid();
       const appointmentId = idText(input.confirmationId);
       return { kind: input.kind, topicId, caseId: appointmentId, appointmentId,
-        appointmentAt, plannerSlot: { endsAt } };
+        appointmentAt, plannerSlot: { endsAt }, ...(appointmentTarget ? { appointmentTarget } : {}) };
     }
     case 'quote': {
       object(input, ['kind', 'caseId', 'amount', 'deadlineAt']);
@@ -81,6 +93,13 @@ const publicMessage = value => ({
 function previewDigest(principalId, topicId, scope, record, matched) {
   return digest([principalId, topicId, scope.accountBinding, scope.folders, scope.sinceUtc, scope.beforeUtc,
     record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt, record.inReplyTo, matched?.operationId]);
+}
+
+function recordedMailboxOutcome(result) {
+  return { disposition: result.disposition, association: result.association, observationId: result.observation.observationId,
+    ...(result.loop ? { loopId: result.loop.loopId, state: result.loop.state } : {}),
+    ...(result.loop?.expectedEvent === confirmedAppointmentEvent
+      ? { appointment: { startsAt: result.loop.dueAt, hasConflict: result.loop.attention?.reason === 'evidence-conflict' } } : {}) };
 }
 
 /** The Topic grant and the reviewed Outlook message both have to survive the awaited provider read. */
@@ -142,7 +161,10 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       assertCurrent();
       if (!record) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
       const matched = matchReply(binding, record, assertCurrent);
-      return { ...publicMessage(record), excerpt: record.excerpt, reviewDigest: previewDigest(principalId, topicId, scope, record, matched),
+      const appointments = metadata.listCallAppointmentTargets({ topicId, principalId }, assertCurrent)
+        .filter(({ confirmationId }) => hasBookingReference(record, confirmationId)).slice(0, 25)
+        .map(appointment => ({ ...appointment, senderStatus: bookingSenderStatus(appointment.recipient, record.sender) }));
+      return { ...publicMessage(record), excerpt: record.excerpt, ...(appointments.length ? { appointments } : {}), reviewDigest: previewDigest(principalId, topicId, scope, record, matched),
         topicRevision: topic.revision, ...(matched ? { matchedRequest: { subject: matched.subject,
           ...(matched.quoteCents && hasQuoteReference(record, matched.quoteReference)
             ? { quote: { reference: matched.quoteReference, cents: matched.quoteCents } } : {}) } } : {}) };
@@ -155,7 +177,8 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       const scope = parseGraphMailboxSelection(rawScope);
       const accepted = decision(outcome, topicId);
       const confirmingQuote = accepted?.kind === 'quote-confirmed';
-      const { binding, assertCurrent, assertGrant, assertActiveGrant } = authorize(scope, topicRevision, confirmingQuote);
+      const { binding, assertCurrent, assertGrant, assertActiveGrant } = authorize(scope, topicRevision,
+        confirmingQuote || Boolean(accepted?.appointmentTarget));
       async function readReviewed(reviewedScope, identity) {
         const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
         assertCurrent();
@@ -202,7 +225,28 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
           throw error;
         }
       }
+      const identity = selected(message);
       const fence = { topicId, revision: topicRevision, assertCurrent: assertGrant };
+      const appointmentTarget = accepted?.appointmentTarget;
+      if (appointmentTarget) {
+        fence.appointmentTarget = { ...appointmentTarget, principalId };
+        fence.appointmentLinkReceipt = {
+          owner: digest([topicId, principalId, outlookMailboxGrantRevision(binding)]),
+          intent: digest([topicRevision, scope, identity, reviewDigest, accepted.appointmentId, accepted.appointmentAt,
+            accepted.plannerSlot.endsAt, appointmentTarget.loopId, appointmentTarget.revision, appointmentTarget.verifiedProvider === true])
+        };
+      }
+      const replayAppointment = () => {
+        if (!appointmentTarget) return null;
+        const operationId = scopedMailboxOperationId('microsoft-graph', scope.accountBinding, identity);
+        try {
+          const replay = metadata.replayLinkedAppointmentMail(operationId, fence.appointmentLinkReceipt, assertActiveGrant);
+          return replay ? recordedMailboxOutcome({ ...replay, disposition: 'duplicate', association: 'matched' }) : null;
+        } catch (error) {
+          if (error.code === 'open-loop-intent-mismatch') fail('conflict', error.message);
+          throw error;
+        }
+      };
       const intake = createScopedMailboxIntake({
         metadata,
         mailbox: {
@@ -215,6 +259,9 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
             if (accepted?.plannerSlot && !/^[^\s@]+@[^\s@]+$/u.test(record.sender)) {
               fail('not-applied', 'The original does not identify an appointment sender. Record it as reference evidence instead.');
             }
+            if (accepted?.appointmentTarget && !hasBookingReference(record, accepted.appointmentId)) {
+              fail('not-applied', 'The reviewed Outlook message does not show this booking reference. Open the original before linking it.');
+            }
             return { ...record, evidenceSelectors: ['message'], accepted: accepted?.plannerSlot
               ? { ...accepted, plannerSlot: { ...accepted.plannerSlot, sender: record.sender } }
               : accepted?.caseId === null ? { ...accepted, caseId: matched.caseId } : accepted };
@@ -223,20 +270,26 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
         }
       });
       let result;
-      try { result = await intake.intake({ scope, topicId, message: selected(message), signal,
-        intakeFence: fence }); }
-      catch (error) {
+      try {
+        const replay = replayAppointment();
+        if (replay) return replay;
+        assertCurrent();
+        result = await intake.intake({ scope, topicId, message: identity, signal, intakeFence: fence });
+      } catch (error) {
+        if (['mailbox-message-unavailable', 'not-found', 'unavailable', 'conflict'].includes(error.code)) {
+          const replay = replayAppointment();
+          if (replay) return replay;
+        }
         if (error.code === 'mailbox-message-unavailable') fail('not-found', 'The selected Outlook message is unavailable in this scope.');
-        if (['mailbox-message-replaced', 'mailbox-admission-stale', 'open-loop-intent-mismatch'].includes(error.code)) {
+        if (['conflict', 'not-applied'].includes(error.code)) fail(error.code, error.message);
+        if (['open-loop-clarification-pending', 'open-loop-follow-up-pending'].includes(error.code)) fail('conflict', error.message);
+        if (['mailbox-message-replaced', 'mailbox-admission-stale', 'open-loop-intent-mismatch', 'open-loop-stale-revision'].includes(error.code)) {
           fail('conflict', 'This reviewed Outlook message changed or was already recorded with a different outcome.');
         }
         throw error;
       }
       assertCurrent();
-      return { disposition: result.disposition, association: result.association, observationId: result.observation.observationId,
-        ...(result.loop ? { loopId: result.loop.loopId, state: result.loop.state } : {}),
-        ...(result.loop?.expectedEvent === confirmedAppointmentEvent
-          ? { appointment: { startsAt: result.loop.dueAt, hasConflict: result.loop.attention?.reason === 'evidence-conflict' } } : {}) };
+      return recordedMailboxOutcome(result);
     }
   };
 }

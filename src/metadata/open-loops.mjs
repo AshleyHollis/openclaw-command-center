@@ -50,7 +50,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
     try {
       // Prepared Note bytes are private effect intent, never part of a replayed
       // user-decision response or a public bridge result.
-      const { supportingNoteIntent: _privateIntent, ...result } = JSON.parse(row.result_json);
+      const { supportingNoteIntent: _privateIntent, appointmentLinkReceipt: _appointmentLinkReceipt, ...result } = JSON.parse(row.result_json);
       return freeze(result);
     } catch { fail('open-loop-receipt-invalid'); }
   }
@@ -328,7 +328,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       const pendingFollowUp = followUpIntent(db, logicalOperationId, operationKind, changed?.loop);
       const noteTarget = supportingNoteTarget(db, operationKind, changed?.loop);
       const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
-        ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}) }, updatedAt);
+        ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}),
+        ...(intakeFence?.appointmentLinkReceipt ? { appointmentLinkReceipt: intakeFence.appointmentLinkReceipt } : {}) }, updatedAt);
       if (intakeFence?.reader && observation.topicId && observation.source.kind === 'email') {
         storeOutlookReader(db, observation, logicalOperationId, intakeFence.reader);
       }
@@ -336,6 +337,20 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       return result;
     });
   };
+  service.replayLinkedAppointmentMail = (logicalOperationId, expected, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const row = db.prepare("SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ? AND state = 'applied'")
+      .get(logicalOperationId, CHANGE_OPERATION);
+    if (!row) return null;
+    const { appointmentLinkReceipt, ...result } = JSON.parse(row.result_json);
+    if (appointmentLinkReceipt?.owner !== expected.owner) return null;
+    if (appointmentLinkReceipt.intent !== expected.intent) {
+      fail('open-loop-intent-mismatch', 'This Outlook message has a different recorded appointment association.');
+    }
+    assertCurrent();
+    return freeze(result);
+  });
+
   service.replayOpenLoopChange = input => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent']);
     if (value.schemaVersion !== 1) fail('open-loop-intent-invalid');

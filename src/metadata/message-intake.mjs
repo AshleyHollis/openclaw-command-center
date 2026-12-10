@@ -1,5 +1,6 @@
 import { planMessageIntake } from '../open-loops/message-intake.mjs';
 import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
+import { bookingSenderStatus } from '../open-loops/confirmed-appointment.mjs';
 
 export function installMessageIntake(service, { ErrorType }) {
   const fail = (code, message = code) => { throw new ErrorType(code, message); };
@@ -85,14 +86,37 @@ export function installMessageIntake(service, { ErrorType }) {
     const plan = planMessageIntake(input.message);
     const { digest: _observationDigest, ...observation } = plan.observation;
     const operationKind = 'message-intake';
+    const target = fence?.appointmentTarget;
+    const intent = target ? { message: input.message, appointmentTarget: target, linkReceipt: fence.appointmentLinkReceipt } : input.message;
     fence?.assertCurrent();
-    const replay = service.replayOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent: input.message });
+    const replay = service.replayOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent });
     if (replay) return Object.freeze({ ...replay, disposition: 'duplicate' });
+    if (target && plan.loop?.expectedEvent !== confirmedAppointmentEvent) fail('not-applied', 'Select a reviewed appointment confirmation.');
     if (!plan.loop) {
-      const changed = service.applyOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent: input.message, expectedRevision: 0, observation, loop: null, updatedAt: plan.observation.observedAt }, fence);
+      const changed = service.applyOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind, intent, expectedRevision: 0, observation, loop: null, updatedAt: plan.observation.observedAt }, fence);
       return Object.freeze({ schemaVersion: 1, disposition: 'informational', observation: changed.observation, loop: null });
     }
-    const existing = service.findOpenLoopBySubject(plan.loop.kind, plan.loop.stableSubjectId);
+    let existing;
+    if (target) {
+      const [call] = service.listCallAppointmentTargets({ topicId: fence.topicId, principalId: target.principalId,
+        loopId: target.loopId }, fence.assertCurrent);
+      if (!call || call.revision !== target.revision) {
+        fail('conflict', 'The selected Planner appointment changed or is unavailable. Review the email again.');
+      }
+      const slot = observation.facts.supplierEvent.plannerSlot;
+      const senderStatus = bookingSenderStatus(call.recipient, slot.sender);
+      if (call.confirmationId !== observation.facts.appointmentConfirmationId || senderStatus === 'differs') {
+        fail('not-applied', 'The reviewed reference or sender does not match the selected call booking. Keep the email as separate evidence if needed.');
+      }
+      if (senderStatus === 'unverified') {
+        if (!target.verifiedProvider) fail('not-applied', 'Verify that the Outlook sender is the provider that booked the call before linking it.');
+        observation.facts = { ...observation.facts, appointmentProviderVerifiedBy: target.principalId };
+      }
+      existing = service.getOpenLoop(target.loopId);
+      if (existing?.revision !== target.revision) fail('conflict', 'The selected Planner appointment changed. Review the email again.');
+    } else {
+      existing = service.findOpenLoopBySubject(plan.loop.kind, plan.loop.stableSubjectId);
+    }
     const appointment = existing && plan.loop.expectedEvent === confirmedAppointmentEvent
       ? reconcileAppointment(existing, plan.loop, observation) : null;
     const loop = appointment?.loop ?? (existing ? merge(existing, plan.loop, plan.observation, input.message.disposition) : plan.loop);
@@ -102,7 +126,7 @@ export function installMessageIntake(service, { ErrorType }) {
       schemaVersion: 1,
       logicalOperationId: rootId,
       operationKind,
-      intent: input.message,
+      intent,
       expectedRevision: existing?.revision ?? 0,
       observation,
       loop,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createGraphMailboxReader } from '../src/open-loops/graph-mailbox-reader.mjs';
 import { createTopicMailbox } from '../src/open-loops/topic-mailbox.mjs';
+import { createSupplierOutbound, reviewSupplierOutbound } from '../src/open-loops/supplier-outbound.mjs';
 import { scopedMailboxReaderIdentity } from '../src/open-loops/email-reader-locator.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { projectCapacityWorkspace } from '../src/open-loops/capacity-workspace.mjs';
@@ -40,7 +41,7 @@ function fixture() {
       { ...current, id: 'Foreign', parentFolderId: 'Other_Folder' },
       { ...current, id: 'Future', receivedDateTime: '2026-10-20T00:00:00Z' }], '@odata.nextLink': 'https://example.test/never-follow' });
     await beforeResponse();
-    return Response.json(current);
+    return current ? Response.json(current) : new Response(null, { status: 404 });
   } });
   return { reader, events, replace(value) { current = value; }, account(value) { account = value; },
     before(value) { beforeResponse = value; } };
@@ -175,5 +176,135 @@ test('keeps one confirmed appointment across Outlook retries and records conflic
   } finally {
     metadata.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('links reviewed Outlook evidence to a confirmed call and preserves one exact Planner appointment', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'life-link-appointment-'));
+  const open = () => openCommandCenterMetadataService({ stateDir: root });
+  let metadata = open();
+  try {
+    const topic = metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
+    const acceptedAt = '2026-10-07T01:25:00.000Z';
+    const booking = { id: 'Fictional-call-18', type: 'Maintenance visit', startsAt: '2026-10-19T23:00:00.000Z',
+      endsAt: '2026-10-20T00:00:00.000Z', feeCents: 2500, currency: 'AUD', disclosures: [] };
+    const callDraft = { topicId, expectedTopicRevision: topic.revision, kind: 'appointment-call',
+      provider: 'fictional-call-provider', mailboxBinding: 'fictional-booking-desk', recipient: message.from.emailAddress.address,
+      subject: 'Fictional confirmed maintenance call', body: 'Ask for a fictional maintenance visit.',
+      sendAfter: '2026-10-07T01:00:00Z', sendBefore: '2026-10-07T02:00:00Z', attachments: [],
+      appointment: { requestId: 'Fictional appointment request', type: booking.type, slotFrom: booking.startsAt,
+        slotTo: booking.endsAt, maxFeeCents: 2500, disclosures: [] } };
+    const provider = {
+      dispatch: () => assert.fail('The appointment used email dispatch'),
+      reconcile: () => assert.fail('The fixture returned a current receipt'),
+      callAppointment(intent, controls) {
+        controls.beforeCall();
+        controls.approveBooking(booking);
+        return { operationId: intent.operationId, intentDigest: intent.intentDigest, provider: intent.draft.provider,
+          outcome: 'appointment-booked', id: 'Fictional call receipt', version: 'Fixture-v1', caseId: 'Fictional call case',
+          acceptedAt, booking };
+      }
+    };
+    const book = draft => {
+      const approved = reviewSupplierOutbound(draft, { principalId, logicalOperationId: randomUUID() });
+      const calls = createSupplierOutbound({ metadata, clock: () => acceptedAt, provider });
+      return calls.send({ operationId: approved.operationId, approvedDigest: approved.intentDigest, draft: approved.draft },
+        { principalId, isCurrent: () => true });
+    };
+    const result = await book(callDraft);
+    assert.equal(result.status, 'applied');
+    const original = metadata.getOpenLoop(result.loopId);
+    const graph = fixture();
+    let grants = [binding];
+    const mailbox = (owner = principalId) => createTopicMailbox({ reader: graph.reader, getBindings: () => grants,
+      metadata, topicId, principalId: owner, current() {} });
+    const email = { ...message, id: 'Fictional_call_confirmation', subject: 'Confirmation Fictional-call-18',
+      body: { contentType: 'text', content: 'Fictional-call-18 is confirmed for the maintenance visit.' } };
+    async function prepare(record, override = {}) {
+      graph.replace(record);
+      const selected = { scope, message: { externalId: record.id, version: record.changeKey } };
+      const review = await mailbox().review(selected);
+      return { review, input: { ...selected, reviewDigest: review.reviewDigest, topicRevision: review.topicRevision,
+        outcome: { kind: 'appointment-confirmed', confirmationId: booking.id, startsAt: booking.startsAt, endsAt: booking.endsAt,
+          existingAppointment: { loopId: original.loopId, revision: original.revision }, ...override } } };
+    }
+    const unrelated = await prepare({ ...email, id: 'Fictional_unrelated', subject: 'No booking reference',
+      body: { contentType: 'text', content: 'A separate fictional message.' } });
+    assert.equal(unrelated.review.appointments, undefined);
+    await assert.rejects(mailbox().record(unrelated.input), { code: 'not-applied' });
+    const extended = await prepare({ ...email, id: 'Fictional_extended', subject: 'Booking Fictional-call-18-SECOND',
+      body: { contentType: 'text', content: 'Confirmation for Fictional-call-18_2, Fictional-call-18.3, Fictional-call-18é, Fictional-call-18\u0301, Fictional-call-18+TAIL or Fictional-call-18:ITEM.' } });
+    assert.equal(extended.review.appointments, undefined);
+    await assert.rejects(mailbox().record(extended.input), { code: 'not-applied' });
+    const foreign = await prepare({ ...email, id: 'Fictional_foreign', from: { emailAddress: { address: 'other@example.test' } } });
+    assert.equal(foreign.review.appointments[0].senderStatus, 'differs');
+    await assert.rejects(mailbox().record(foreign.input), { code: 'not-applied' });
+    const { review, input } = await prepare(email);
+    assert.deepEqual(review.appointments, [{ loopId: original.loopId, title: original.title, startsAt: booking.startsAt,
+      revision: original.revision, confirmationId: booking.id, provider: callDraft.provider, recipient: callDraft.recipient, senderStatus: 'matches' }]);
+    const otherOwner = 'fictional-other-operator';
+    grants = [{ ...binding, principalId: otherOwner }];
+    const otherReview = await mailbox(otherOwner).review({ scope, message: input.message });
+    assert.equal(otherReview.appointments, undefined);
+    await assert.rejects(mailbox(otherOwner).record({ ...input, reviewDigest: otherReview.reviewDigest }), { code: 'conflict' });
+    grants = [binding];
+    graph.before(() => { grants = []; });
+    await assert.rejects(mailbox().record(input), { code: 'unauthenticated' });
+    graph.before(() => {});
+    grants = [binding];
+    assert.deepEqual(metadata.getOpenLoop(original.loopId).evidenceObservationIds, original.evidenceObservationIds);
+    const [saved, retry] = await Promise.all([mailbox().record(input), mailbox().record(input)]);
+    assert.equal(saved.loopId, original.loopId);
+    assert.equal(retry.loopId, original.loopId);
+    assert.ok([saved.disposition, retry.disposition].includes('duplicate'));
+    assert.equal(saved.appointment.hasConflict, false);
+    metadata.close();
+    metadata = open();
+    graph.replace(null);
+    const readsBeforeRetry = graph.events.length;
+    const reopened = await mailbox().record(input);
+    assert.equal(graph.events.length, readsBeforeRetry);
+    assert.equal(reopened.disposition, 'duplicate');
+    assert.equal(reopened.observationId, saved.observationId);
+    const storedEmail = metadata.getOpenLoopObservation(saved.observationId);
+    const locator = metadata.getEmailReaderLocator(scopedMailboxReaderIdentity(binding.mailboxId, email.parentFolderId, storedEmail.source),
+      email.changeKey);
+    assert.equal(locator.webLink, webLink);
+    const changed = await prepare({ ...email, id: 'Fictional_changed_slot' }, { startsAt: '2026-10-22T23:00:00.000Z', endsAt: null });
+    await assert.rejects(mailbox().record(changed.input), { code: 'conflict' });
+    graph.replace(email);
+    await assert.rejects(mailbox().record({ ...input, outcome: { ...input.outcome, startsAt: '2026-10-18T23:00:00.000Z' } }),
+      { code: 'conflict' });
+    graph.replace({ ...email, id: 'Fictional_changed_slot' });
+    const found = changed.review.appointments[0];
+    const conflict = await mailbox().record({ ...changed.input,
+      outcome: { ...changed.input.outcome, existingAppointment: { loopId: found.loopId, revision: found.revision } } });
+    assert.deepEqual(conflict.appointment, { startsAt: booking.startsAt, hasConflict: true });
+    const [only] = metadata.listOpenLoops();
+    assert.equal(metadata.listOpenLoops().length, 1);
+    assert.equal(only.loopId, original.loopId);
+    assert.equal(only.attention.reason, 'evidence-conflict');
+    assert.deepEqual([...only.evidenceObservationIds].sort(), [...original.evidenceObservationIds, saved.observationId, conflict.observationId].sort());
+    assert.deepEqual(projectCapacityWorkspace([only], { now: acceptedAt }).agenda.map(entry => [entry.kind, entry.at]),
+      [['appointment', booking.startsAt]]);
+
+    const byPhone = await book({ ...callDraft, provider: 'fictional-phone-provider', recipient: '+12025550112' });
+    const phoneLoop = metadata.getOpenLoop(byPhone.loopId);
+    assert.notEqual(phoneLoop.loopId, only.loopId);
+    const target = { loopId: phoneLoop.loopId, revision: phoneLoop.revision };
+    const phoneEmail = await prepare({ ...email, id: 'Fictional_phone_confirmation',
+      from: { emailAddress: { address: 'appointments@example.test' } } }, { existingAppointment: target });
+    assert.equal(phoneEmail.review.appointments.find(item => item.loopId === only.loopId).senderStatus, 'differs');
+    assert.equal(phoneEmail.review.appointments.find(item => item.loopId === phoneLoop.loopId).senderStatus, 'unverified');
+    await assert.rejects(mailbox().record(phoneEmail.input), { code: 'not-applied' });
+    const verified = await mailbox().record({ ...phoneEmail.input,
+      outcome: { ...phoneEmail.input.outcome, existingAppointment: { ...target, verifiedProvider: true } } });
+    assert.equal(verified.loopId, phoneLoop.loopId);
+    assert.equal(metadata.getOpenLoopObservation(verified.observationId).facts.appointmentProviderVerifiedBy, principalId);
+    assert.deepEqual(metadata.getOpenLoop(only.loopId), only);
+    assert.equal(metadata.listOpenLoops().length, 2);
+  } finally {
+    metadata.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
