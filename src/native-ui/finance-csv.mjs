@@ -52,15 +52,19 @@ export function parseFinanceDate(value) {
   return date;
 }
 
+const anzDate = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u;
+
 function anzRecords(rows, sourceReference) {
   const occurrences = new Map();
   return rows.map((row, index) => {
     const [dateText, amountText, rawDescription, ...extra] = row;
-    const parts = /^(\d{2})\/(\d{2})\/(\d{4})$/u.exec(dateText.trim());
-    if (!parts || !amountText?.trim() || !rawDescription?.trim() || extra.some(field => field.trim())) {
+    const parts = anzDate.exec(dateText.trim());
+    // The eight-column export may populate ancillary fields. Date, signed amount and narrative keep their original positions.
+    const unexpectedFields = row.length !== 8 && extra.some(field => field.trim());
+    if (!parts || !amountText?.trim() || !rawDescription?.trim() || unexpectedFields) {
       throw new TypeError(`Invalid ANZ transaction record ${index + 1}`);
     }
-    const date = `${parts[3]}-${parts[2]}-${parts[1]}`;
+    const date = `${parts[3]}-${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}`;
     parseFinanceDate(date);
     const amountCents = amountInCents(amountText.trim());
     const identity = JSON.stringify([date, amountCents, rawDescription]);
@@ -77,7 +81,7 @@ const requiredFields = ['transaction_id', 'date', 'account', 'amount', 'descript
 /** Parse an ANZ export or normalized ledger with references to the original rows. */
 export function parseFinanceCsv(text, sourceReference) {
   const [header, ...rows] = parseRows(text);
-  if (header && /^\d{2}\/\d{2}\/\d{4}$/u.test(header[0].trim())) return anzRecords([header, ...rows], sourceReference);
+  if (header && anzDate.test(header[0].trim())) return anzRecords([header, ...rows], sourceReference);
   const names = header?.map(value => value.trim().toLowerCase());
   if (!names || new Set(names).size !== names.length || requiredFields.some(name => !names.includes(name))) {
     throw new TypeError('Select a headerless ANZ export or a ledger with transaction_id, date, account, amount and description columns');
