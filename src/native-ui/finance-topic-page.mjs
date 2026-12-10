@@ -163,6 +163,10 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const goalInputs = [goal.input, target.input, saved.input, monthly.input];
   goalInputs.forEach((input, index) => { input.value = plan?.draft?.goal[index] ?? ''; });
   const through = field('date', 'Compare spending through');
+  const useLatestCoverage = element('button');
+  useLatestCoverage.type = 'button';
+  useLatestCoverage.hidden = true;
+  let latestCoverage;
   const statementEvidence = mountFinanceStatementEvidence(doc, { host, reader: knowledge, signal });
   const openStatementSource = (reference, options) => { void statementEvidence.open(reference, knowledgeScope, options); };
   for (const amount of [target, saved, monthly]) { amount.input.min = '0'; amount.input.step = '0.01'; }
@@ -219,13 +223,16 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     cancellations.clear();
     reviewStatus.textContent = '';
     refreshGroups();
-    imported.replaceChildren();
+    renderSources();
     render();
   }
   function renderSources() {
+    latestCoverage = sources.flatMap(source => source.accounts.map(account => account.coverage[0].through)).sort().at(-1);
+    useLatestCoverage.hidden = !latestCoverage;
+    useLatestCoverage.textContent = latestCoverage ? `Use newest statement end · ${latestCoverage}` : '';
     imported.replaceChildren(...sources.map(source => {
-      const summary = source.locator.name + ' · ' + source.accounts.map(account =>
-        `${account.accountId} ${account.coverage[0].from} to ${account.coverage[0].through}`).join(', ');
+      const summary = source.locator.name + ' · ' + source.accounts.map(({ accountId, coverage: [period], lastPosting }) =>
+        `${accountId} ${period.from} to ${period.through} · Latest CSV posting ${lastPosting}`).join(', ');
       const item = element('li', summary);
       const remove = element('button', 'Remove statement');
       remove.type = 'button';
@@ -324,15 +331,29 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     await requireCurrentStore();
     if (version !== selectionVersion) return;
     if (!records.length) throw new Error('The export contains no transactions.');
-    const windows = [...new Set(records.map(row => row.accountId))].map(accountId => {
+    const postingDates = new Map();
+    for (const { accountId, date } of records) {
+      const dates = postingDates.get(accountId) ?? { first: date, last: date, count: 0 };
+      if (date < dates.first) dates.first = date;
+      if (date > dates.last) dates.last = date;
+      dates.count += 1;
+      postingDates.set(accountId, dates);
+    }
+    const windows = [...postingDates].map(([accountId, { first, last, count }]) => {
       const account = accountId === null ? field('text', 'ANZ account label') : null;
       const prefix = accountId ? `${accountId} statement` : 'Statement';
       const from = field('date', `${prefix} from`);
       const end = field('date', `${prefix} through`);
-      return { accountId, account, from, end };
+      const group = element('fieldset');
+      group.append(element('legend', accountId ?? 'ANZ export'),
+        element('p', `CSV postings ${first === last ? first : `${first} to ${last}`} · ${count} ${count === 1 ? 'row' : 'rows'}`));
+      if (account) group.append(account.label);
+      group.append(from.label, end.label);
+      return { group, accountId, account, from, end, last };
     });
-    coverages.replaceChildren(element('legend', 'Statement coverage'), ...windows.flatMap(({ account, from, end }) =>
-      account ? [account.label, from.label, end.label] : [from.label, end.label]), add);
+    coverages.replaceChildren(element('legend', `Statement coverage · ${locator.name}`),
+      element('p', 'Posting dates come from the CSV. Enter the full statement period, including days with no transactions.'),
+      ...windows.map(window => window.group), add);
     statement = { locator, records, windows };
     coverages.hidden = false;
     status.textContent = records[0].format === 'anz'
@@ -341,14 +362,15 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   });
   const add = action('Add statement', () => {
     const { locator, records, windows } = statement;
-    const accounts = windows.map(({ accountId, account, from, end }) => {
+    const accounts = windows.map(({ accountId, account, from, end, last }) => {
       const label = accountId ?? account.input.value.trim();
       if (!label) throw new Error('Enter an account label for the ANZ export.');
       if (!from.input.value || !end.input.value || end.input.value < from.input.value) throw new Error('Enter a valid statement date range for each account.');
-      return { accountId: label, coverage: [{ from: from.input.value, through: end.input.value }] };
+      return { accountId: label, coverage: [{ from: from.input.value, through: end.input.value }], lastPosting: last };
     });
     const index = sources.findIndex(source => source.locator.id === locator.id && source.locator.path === locator.path);
-    const source = { locator, accounts, records: records[0].format === 'anz' ? records.map(row => ({ ...row, accountId: accounts[0].accountId })) : records };
+    const source = { locator, accounts,
+      records: records[0].format === 'anz' ? records.map(row => ({ ...row, accountId: accounts[0].accountId })) : records };
     if (index < 0) sources.push(source);
     else sources[index] = source;
     const latest = accounts.map(account => account.coverage[0].through).sort().at(-1);
@@ -370,6 +392,11 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     listen(control.input, 'change', render);
   }
   listen(through.input, 'change', render);
+  listen(useLatestCoverage, 'click', () => {
+    if (!canRead() || !latestCoverage) return;
+    through.input.value = latestCoverage;
+    render();
+  });
   const clearStatement = () => { selectionVersion += 1; statement = undefined; coverages.hidden = true; add.disabled = true; };
   listen(attachments, 'change', clearStatement);
   listen(record.input, 'input', () => { clearStatement(); candidates = []; attachments.replaceChildren(); read.disabled = true; });
@@ -428,7 +455,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
         }
         searchResults.append(item);
       }
-      searchStatus.textContent = matches.length ? 'Choose a record to find its verified CSV attachments.' : 'No matching records. Try another search.';
+      searchStatus.textContent = matches.length ? 'Choose a record, then read an attachment to check its posting dates.' : 'No matching records. Try another search.';
     } catch (error) {
       if (current()) searchStatus.textContent = host.redact(error.message);
     } finally {
@@ -517,7 +544,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, paypal.root, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
+    review, paypal.root, element('h2', 'Planning assumptions'), through.label, useLatestCoverage, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
     ...(subscriptionControls ? [subscriptionControls.area] : []), statementEvidence.panel, savings);
   container.replaceChildren(page);
   if (context.props.section === 'savings') {
