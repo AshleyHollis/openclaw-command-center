@@ -431,7 +431,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   const hiddenQuoteHistory = await call(historyInput, readHistory);
   assert.deepEqual(hiddenQuoteHistory.rows, []);
   assert.deepEqual(hiddenQuoteHistory.coverage.find(entry => entry.source === 'email'), {
-    source: 'email', scope: 'confirmed-links', visibleCount: 0, from: null, through: null
+    source: 'email', scope: 'unknown', reason: 'source-unavailable'
   });
   noteLeaseCurrent = true;
   noteLeaseError = 'unavailable';
@@ -575,7 +575,15 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal((await call({ ...mergeSelection, absorbed: { ...mergeSelection.absorbed, entityRevision: 1 } }, previewReview)).code, 'conflict');
   filedDocuments.get('filed-invoice').removed = true;
   assert.equal((await call(mergeSelection, previewReview)).code, 'unavailable');
-  assert.equal((await call({ schemaVersion: 1, entityId: established.entityId, filter: { kind: 'invoice' } }, readHistory)).rows.length, 0);
+  const hiddenInvoice = await call({ ...historyInput, filter: { source: 'filed-documents', kind: 'invoice' } }, readHistory);
+  assert.deepEqual(hiddenInvoice.rows, []);
+  assert.deepEqual(hiddenInvoice.coverage, [{ source: 'filed-documents', scope: 'unknown', reason: 'source-unavailable' }]);
+  const remainingFilings = await call({ ...historyInput, filter: { source: 'filed-documents' } }, readHistory);
+  assert.deepEqual(remainingFilings.rows.map(row => row.kind), ['receipt', 'quote']);
+  assert.deepEqual(remainingFilings.coverage, [{
+    source: 'filed-documents', scope: 'confirmed-links', visibleCount: 2,
+    from: '2026-12-01', through: '2026-12-03', partialOriginals: true
+  }]);
   serveGraph = () => Response.json(message);
   messengerCurrent = false;
   assert.equal((await call({ ...applied, knowledge: { ...applied.knowledge, recordId: 'changed-intent' } })).code, 'conflict');
@@ -1139,7 +1147,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
     const shortened = await call(query, readHistory);
     assert.deepEqual(shortened.coverage.find(entry => entry.source === source), {
       source, scope: 'confirmed-links', visibleCount: 47, from: '2026-12-05', through: '2026-12-05', limited: true,
-      ...(source === 'messenger' ? { partialOriginals: true } : {})
+      partialOriginals: true
     });
     const older = await call({ ...query, filter: { ...query.filter, until: '2026-12-04' } }, readHistory);
     assert.deepEqual(older.coverage.find(entry => entry.source === source), {

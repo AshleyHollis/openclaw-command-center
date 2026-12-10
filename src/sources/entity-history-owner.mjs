@@ -468,6 +468,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     const listAffiliations = () => metadata.listEntityAffiliations(entityId).filter(item =>
       ![item.personId, item.companyId].some(id => metadata.isEntitySlotUnresolved(slots.affiliation(item, id))));
     const selected = list();
+    const items = selected.items.slice(0, Math.max(0, query.limit - 1));
     const leases = [];
     const close = () => { for (const { lease } of leases) lease.close(); };
     try {
@@ -487,7 +488,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         const company = await party(affiliation.companyId);
         if (person && company) relationships.push({ affiliation, person, company });
       }
-      for (const item of selected.items.slice(0, query.limit - 1)) {
+      for (const item of items) {
         assertCurrent();
         const note = readAcceptedEmailNote(metadata, item);
         if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) continue;
@@ -503,7 +504,6 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         } finally { lease?.close(); }
       }
       return {
-        truncated: selected.limited,
         close,
         relationships() {
           if (!isDeepStrictEqual(listAffiliations(), affiliations)) {
@@ -516,10 +516,10 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
               personLabel: person.label, personRevision: person.link.entityRevision,
               companyLabel: company.label, companyRevision: company.link.entityRevision }));
         },
-        rows() {
+        read() {
           assertCurrent();
           if (!isDeepStrictEqual(list(), selected)) throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
-          return leases.flatMap(({ lease, item, note }) => {
+          const rows = leases.flatMap(({ lease, item, note }) => {
             try { lease.assertCurrent(); } catch (error) {
               if (hiddenSourceErrors.has(error?.code)) return [];
               throw error;
@@ -534,6 +534,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
             return [{ id: 'email:' + id, email, kind: item.kind, date: item.date, documentRevision: item.documentRevision,
               label: item.quoteContext ? label.slice(0, 182) + ' · Confirmed quote' : label }];
           });
+          return { rows, limited: selected.limited, partial: rows.length < items.length };
         }
       };
     } catch (error) { close(); throw error; }

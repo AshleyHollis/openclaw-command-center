@@ -87,10 +87,11 @@ export function createEntityFiledDocumentOwner({ metadata, prepareOriginal, veri
           limited: candidates.length > query.limit, ...(query.sourceOffset === undefined ? {} : { candidates }) };
       };
       const selected = list();
+      const items = selected.items.slice(0, query.limit);
       const leases = [];
       const close = () => { for (const { lease } of leases) lease.close(); };
       try {
-        for (const item of selected.items.slice(0, query.limit)) {
+        for (const item of items) {
           try { leases.push({ item, lease: await prepare(item, runtime) }); }
           catch (error) { if (!hiddenSourceErrors.has(error?.code)) throw error; }
         }
@@ -109,7 +110,7 @@ export function createEntityFiledDocumentOwner({ metadata, prepareOriginal, veri
               return [{ id, date: item.date, kind: item.kind, label: item.path.split('/').at(-1).slice(0, 200),
                 documentRevision: item.observedRevision, originalAttachmentKey: lease.originalAttachmentKey, filedDocument }];
             });
-            return { rows, limited: selected.limited };
+            return { rows, limited: selected.limited, partial: rows.length < items.length };
           }
         };
       } catch (error) { close(); throw error; }

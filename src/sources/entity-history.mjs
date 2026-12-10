@@ -71,10 +71,13 @@ function compareRows(a, b) {
   return a.id.localeCompare(b.id, 'en');
 }
 
-function confirmedCoverage(source, rows, limited = false) {
+function confirmedCoverage(source, rows, limited = false, partial = false) {
+  if (partial && !rows.length) {
+    return { source, scope: 'unknown', reason: 'source-unavailable', ...(limited ? { limited: true } : {}) };
+  }
   const dates = rows.flatMap(row => row.date ? [row.date] : []).sort();
   return { source, visibleCount: rows.length, from: dates[0] ?? null, through: dates.at(-1) ?? null,
-    scope: 'confirmed-links', ...(limited ? { limited: true } : {}) };
+    scope: 'confirmed-links', ...(limited ? { limited: true } : {}), ...(partial ? { partialOriginals: true } : {}) };
 }
 
 function filedCopy({ filedDocument, label, date }) {
@@ -321,7 +324,8 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
         ...(emailHistory?.relationships() ?? [])
       ]
     };
-    const emailRows = emailHistory?.rows() ?? [];
+    const email = emailHistory?.read();
+    const emailRows = email?.rows ?? [];
     if (sourceWindow) {
       rows.push(...emailRows.map(({ documentRevision, ...row }) => row),
         ...(filedDocuments?.rows ?? []).map(({ documentRevision, originalAttachmentKey, ...row }) => row));
@@ -334,23 +338,20 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     rows.push(...(sms?.rows ?? []));
     rows.sort(compareRows);
     const coverage = emailHistory || prepareMessengerHistory || filedDocuments || prepareSmsHistory ? [
-      messenger?.partial && !messenger.rows.length
-        ? { source: 'messenger', scope: 'unknown', reason: 'source-unavailable', ...(messenger.limited ? { limited: true } : {}) }
-        : messenger ? { ...confirmedCoverage('messenger', messenger.rows, messenger.limited),
-          ...(messenger.partial ? { partialOriginals: true } : {}) }
+      messenger ? confirmedCoverage('messenger', messenger.rows, messenger.limited, messenger.partial)
         : { source: 'messenger', scope: 'unknown', ...(messengerCoverageReason ? { reason: messengerCoverageReason } : {}) },
       confirmedCoverage('filed-documents', [
         ...(filedDocuments?.rows ?? []),
         ...visible.filter(({ binding }) => !sourceWindow && binding.sourceKind === 'document' && !duplicateBindings.has(binding.id)
           && (!kind || kind === binding.kind) && (!since || binding.date >= since) && (!until || binding.date && binding.date <= until))
           .map(({ binding }) => binding)
-      ], filedDocuments?.limited),
+      ], filedDocuments?.limited, filedDocuments?.partial),
       sms ? { ...confirmedCoverage('sms', sms.rows, sms.limited), retainedSearch: sms.retainedSearch,
         ...(sms.partialProviderWindow ? { partialProviderWindow: true } : {}) }
         : { source: 'sms', scope: 'unknown', reason: prepareSmsHistory ? 'source-unavailable' : 'not-configured' },
-      emailHistory ? confirmedCoverage('email', emailRows, emailHistory.truncated) : { source: 'email', scope: 'unknown' }
+      email ? confirmedCoverage('email', emailRows, email.limited, email.partial) : { source: 'email', scope: 'unknown' }
     ].filter(entry => includesSource(entry.source)) : undefined;
-    const snapshot = digest([entity, kind, since, until, rows, claims, related, identityDetails, emailHistory?.truncated, coverage,
+    const snapshot = digest([entity, kind, since, until, rows, claims, related, identityDetails, email?.limited, coverage,
       currentCommitments, ...(sourceWindow ? [source, sourceOffset] : [])]);
     if (input.cursor && input.cursor.snapshot !== snapshot) {
       throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
@@ -358,7 +359,7 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     const sourceHasMore = sourceWindow && coverage?.[0]?.limited === true;
     if (input.cursor && offset === rows.length && sourceHasMore) {
       const [previous, readPrevious] = {
-        email: [emailRows, () => emailHistory.rows()],
+        email: [email, () => emailHistory.read()],
         'filed-documents': [filedDocuments, () => filedDocumentHistory.read()],
         messenger: [messenger, () => messengerHistory()],
         sms: [sms, () => smsHistory()]
@@ -373,7 +374,7 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     const next = offset + limit;
     assertPreviousWindow?.();
     return { schemaVersion: 1, rows: rows.slice(offset, next), identityDetails, ...(related === undefined ? {} : { relatedWork: related }), ...(claims === undefined ? {} : { claims }),
-      ...(!sourceWindow && emailHistory?.truncated ? { historyTruncated: true } : {}),
+      ...(!sourceWindow && email?.limited ? { historyTruncated: true } : {}),
       ...(currentCommitments ? { currentCommitments: currentCommitments.rows, ...(currentCommitments.limited ? { commitmentsLimited: true } : {}) } : {}),
       ...(coverage ? { coverage } : {}),
       cursor: next < rows.length || sourceHasMore
