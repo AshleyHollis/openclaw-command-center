@@ -13,7 +13,7 @@ const localDate = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 };
 
-export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevision, project, openSource, openSavedSource }) {
+export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevision, project, openSource, openSavedSource, clearReviewSource }) {
   const node = (tag, text) => {
     const result = doc.createElement(tag);
     if (text !== undefined) result.textContent = text;
@@ -119,8 +119,13 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
     if (state?.kind === 'continued-charge') {
       const { debit } = state;
       context.append(node('p', `A charge of ${money(debit.cents)} posted on ${debit.date} after the recorded cancellation. The expected plan excludes the savings while you review.`));
-      if (debit.sourceReference) context.append(button('Open later charge source', () => openSource(debit.sourceReference)));
-      else if (debit.evidence) context.append(button('Open later charge source', () => void openRecordedSource(item.id, debit.evidence, debit.scope)));
+      const [accountId] = JSON.parse(item.id);
+      const review = { accountId, name: item.name };
+      if (debit.sourceReference) {
+        context.append(button('Open later charge source', () => openSource(debit.sourceReference, {
+          review, stillSelected: () => picker.value === item.id
+        })));
+      } else if (debit.evidence) context.append(button('Open later charge source', () => void openRecordedSource(item.id, debit.evidence, debit.scope, review)));
     }
     if (isCancelled) context.append(node('p', 'Confirm only after the provider has stopped the recurring charge.'));
     const source = candidate?.evidence?.at(-1)?.sourceReference;
@@ -128,10 +133,10 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
     else if (saved) context.append(button('Open reviewed charge source', () => void openRecordedSource(item.id, saved.evidence)));
   }
 
-  async function openRecordedSource(id, evidence, scope) {
+  async function openRecordedSource(id, evidence, scope, review) {
     const epoch = connectionEpoch;
     const stillSelected = () => readable() && connectionEpoch === epoch && picker.value === id;
-    try { await openSavedSource(evidence, stillSelected, scope); }
+    try { await openSavedSource(evidence, stillSelected, scope, review); }
     catch (error) {
       if (stillSelected()) say(host.redact(error.message || 'The saved charge evidence is unavailable.'));
     }
@@ -153,6 +158,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       picker.append(option);
     }
     if (options.has(previous)) picker.value = previous;
+    else if (previous) clearReviewSource();
     if (states.size) area.open = true;
     summary.textContent = states.size
       ? `Saved subscription reviews (${states.size} ${states.size === 1 ? 'needs review' : 'need review'})`
@@ -194,7 +200,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       } catch (error) {
         if (epoch !== connectionEpoch || !readable()) return;
         const message = host.redact(error.message || 'The later charge is visible here. Reload saved reviews to retry recording it.');
-        say(error.code === 'not-applied' ? message + ' This temporary pause applies while this statement is open. Review the charge and update the saved decision if it belongs to this subscription.' : message);
+        say(error.code === 'not-applied' ? message + ' This temporary pause applies in the current Finances view. Review the charge and update the saved decision if it belongs to this subscription.' : message);
         if (['conflict', 'not-applied', 'invalid-request', 'not-found', 'unauthenticated', 'capability-unavailable'].includes(error.code)) {
           // A rejection has no receipt. Suppress retries until a fresh read
           // has established the current review version.
@@ -284,7 +290,10 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
     }
   }
 
-  picker.addEventListener('change', () => refreshEditor(true), { signal });
+  picker.addEventListener('change', () => {
+    clearReviewSource();
+    refreshEditor(true);
+  }, { signal });
   choice.addEventListener('change', () => {
     const { candidate, saved } = selected();
     date.value = choice.value === 'revisit' ? saved?.revisitOn ?? '' : saved?.effectiveOn ?? candidate?.nextAvoidableOn ?? '';
