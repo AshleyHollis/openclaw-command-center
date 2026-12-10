@@ -182,6 +182,10 @@
 .cc-finance-cash-chart output { display: block; margin-block-end: .6rem; }
 .cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
 .cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }
+.cc-finance-subscription-impact { margin-block: .75rem; }
+.cc-finance-subscription-impact summary { cursor: pointer; }
+.cc-finance-subscription-impact table { table-layout: fixed; overflow-wrap: anywhere; }
+.cc-finance-subscription-impact caption { font-weight: 600; text-align: start; }
 
 .cc-savings-comparison { margin-block-start: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
 .cc-savings-comparison label { display: inline-grid; gap: .25rem; grid-template-columns: minmax(0, 1fr); max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }

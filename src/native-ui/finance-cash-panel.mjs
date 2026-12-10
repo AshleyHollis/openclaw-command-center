@@ -1,5 +1,6 @@
 import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
 import { createFinanceCashChart } from './finance-cash-chart.mjs';
+import { createFinanceSubscriptionImpact } from './finance-subscription-impact.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
@@ -52,8 +53,9 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   const timeline = node('details');
   const timelineLabel = node('summary', 'First-year cash and savings timeline');
   const chart = createFinanceCashChart(doc, signal);
+  const subscriptionImpact = createFinanceSubscriptionImpact(doc, signal);
   timeline.append(timelineLabel);
-  result.append(summary, chart.element, timeline);
+  result.append(summary, subscriptionImpact.details, chart.element, timeline);
 
   function addBill(values = {}) {
     const name = field('text', 'Name');
@@ -120,6 +122,7 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if (!start || ![cashCents, monthlyCashCents].every(Number.isSafeInteger)) {
       summary.textContent = 'Enter a start date, available cash and monthly cash after regular costs to see your projection.';
       chart.update(null);
+      subscriptionImpact.update(null);
       return;
     }
     const goal = readGoal();
@@ -226,6 +229,8 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
     if (later.input.value > expected.horizon) rows.push(node('p', `The later purchase falls after ${expected.horizon}.`));
     summary.replaceChildren(...rows);
+    subscriptionImpact.update({ goal, expected, start, project: charge =>
+      projectFinanceCash({ ...inputs, bills: expectedBills, cancellations: [charge] }).fundedOn });
     chart.update(expected, goal, scenarios);
     const table = node('table');
     const head = node('thead');
@@ -310,10 +315,11 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     return item;
   }
   return {
-    panel, render, readDraft, setDraft, focus: () => heading.focus(),
+    panel, render, readDraft, setDraft, focus: () => heading.focus(), focusSubscriptionImpact: subscriptionImpact.focus,
     placePlanActions(...actions) { compareHeading.before(...actions); },
     setBillProjection(next) { sourceBills = next; render(); },
     setConfirmedCancellations(next) { confirmedCancellations = next; render(); },
+    setCancellationCandidates(next) { subscriptionImpact.setCandidates(next); render(); },
     clearDraft() {
       purchase.input.value = later.input.value = '';
       setDraft();

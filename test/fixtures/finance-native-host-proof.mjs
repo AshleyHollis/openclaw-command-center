@@ -43,6 +43,7 @@ await Promise.all([
   'finance-bill-controls.mjs', 'outlook-web-link.mjs',
   'subscription-review-controls.mjs', 'subscription-review.mjs',
   'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs',
+  'finance-subscription-impact.mjs',
   'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs', 'cooking.css',
   'research-topic-page.mjs', 'research-options.mjs', 'topic-purchase-preview.mjs', 'topic-attachment-picker.mjs',
   'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'savings-watch-controls.mjs'
