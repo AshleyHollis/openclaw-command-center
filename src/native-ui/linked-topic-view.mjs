@@ -1,5 +1,5 @@
 /** Resolve the linked Topic under the current caller before offering its private analysis view. */
-export function mountLinkedTopicView(container, context, { label, mount }) {
+export function mountLinkedTopicView(container, context, { label, mount, selected = context => context.props?.section }) {
   const status = container.ownerDocument.createElement('p');
   status.setAttribute('role', 'status');
   let activation;
@@ -29,7 +29,7 @@ export function mountLinkedTopicView(container, context, { label, mount }) {
   void open(context);
   return {
     update(next) {
-      const changed = next.props?.topicId !== context.props?.topicId || next.props?.section !== context.props?.section ||
+      const changed = next.props?.topicId !== context.props?.topicId || selected(next) !== selected(context) ||
         next.presented !== context.presented || next.signal !== context.signal;
       context = next;
       if (changed) void open(next);

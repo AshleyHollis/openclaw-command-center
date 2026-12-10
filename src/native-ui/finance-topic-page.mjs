@@ -25,6 +25,7 @@ export function createFinancePlanDrafts(host) {
 
 export function mountLinkedFinanceTopicPage(container, context, purchases, plans) {
   return mountLinkedTopicView(container, context, { label: 'Finances',
+    selected: ({ props }) => JSON.stringify([props?.section, props?.purchaseReceipt]),
     mount(surface, current, topic) {
       const { topicId } = current.props;
       return mountFinanceTopicPage(surface, current, topic, purchases?.take(topicId), {
@@ -466,7 +467,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       if (!current()) return;
       const { purchases } = response?.result ?? response ?? {};
       if (!Array.isArray(purchases)) throw new Error('Confirmed purchase plans are unavailable.');
-      cashPanel.setConfirmedPurchases(purchases);
+      cashPanel.setConfirmedPurchases(purchases, '', context.props.purchaseReceipt);
     } catch {
       if (current()) cashPanel.setConfirmedPurchases([], 'Confirmed purchase plans are unavailable.');
     }

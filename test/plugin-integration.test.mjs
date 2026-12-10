@@ -313,7 +313,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             query.has('cooking') ? mountLinkedCookingTopicPage : query.has('research') ? mountLinkedResearchTopicPage : mountLinkedSupplierOutbound;
           const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
           mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? linkedTopic,
-            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section'), appointment:query.get('appointment') ?? undefined,
+            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section'), purchaseReceipt:query.get('purchaseReceipt'), appointment:query.get('appointment') ?? undefined,
             supplierRequest:query.get('supplierRequest') ?? undefined},presented:true,signal});
         </script></html>`);
         return;
@@ -1202,11 +1202,25 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Finances Topic for this payment', { exact: true }).selectOption({ label: 'Fictional Home' });
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
     await page.getByText(/Supplier confirmation recorded · \$360\.00 planned/).waitFor();
-    await page.getByRole('button', { name: 'Open planned payment in Finances' }).click();
+    await page.getByRole('button', { name: 'Open planned payment in Finances' }).press('Enter');
     await page.getByRole('heading', { name: 'Finances · Fictional Home', exact: true }).waitFor();
-    await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
+    const exactPaymentUrl = new URL(page.url());
+    const { purchases } = (await host.authenticatedGatewayRequest('command-center.v1.supplier-outbound.purchases',
+      { schemaVersion: 1, topicId: financeTopicId })).result;
+    assert.equal(exactPaymentUrl.searchParams.get('purchaseReceipt'), purchases.find(item => item.quoteId === 'EX-15').receiptId);
+    const selectedPayment = page.locator('li[aria-current="true"]').filter({ hasText: `Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}` });
+    await selectedPayment.waitFor();
+    assert.equal(await selectedPayment.evaluate(row => row === document.activeElement), true);
     await page.reload();
-    await page.getByText(`Acceptance of quote EX-15 · Planned payment $360.00 on ${paymentOn}`, { exact: false }).waitFor();
+    await selectedPayment.waitFor();
+    assert.equal(await selectedPayment.evaluate(row => row === document.activeElement), true);
+    const wrongPaymentTopic = new URL(exactPaymentUrl);
+    wrongPaymentTopic.searchParams.set('topicId', topicId);
+    await page.goto(wrongPaymentTopic.href);
+    await page.getByRole('status').getByText('This planned payment is unavailable in the selected Topic.').waitFor();
+    assert.equal(await selectedPayment.count(), 0);
+    await page.goto(exactPaymentUrl.href);
+    await selectedPayment.waitFor();
     await page.getByText('Review supplier confirmation', { exact: true }).press('Enter');
     const supplierConfirmation = page.getByRole('link', { name: 'Open supplier confirmation in Outlook', exact: true });
     await supplierConfirmation.waitFor();

@@ -41,6 +41,9 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   confirmed.hidden = true;
   const confirmedStatus = node('p');
   confirmedStatus.hidden = true;
+  confirmedStatus.setAttribute('role', 'status');
+  confirmedStatus.tabIndex = -1;
+  let focusedPurchaseReceipt;
   const shopping = node('ul');
   shopping.hidden = true;
   const shoppingStatus = node('p');
@@ -356,13 +359,25 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       shoppingStatus.hidden = !note;
       render();
     },
-    setConfirmedPurchases(next, note = '') {
+    setConfirmedPurchases(next, note = '', receiptId) {
       purchases = next;
-      confirmedStatus.textContent = note;
-      confirmedStatus.hidden = !note;
-      confirmed.replaceChildren(...purchases.map(purchaseRow));
+      const rows = purchases.map(purchaseRow);
+      const index = receiptId ? purchases.findIndex(purchase => purchase.receiptId === receiptId) : -1;
+      const target = rows[index];
+      if (target) {
+        target.tabIndex = -1;
+        target.setAttribute('aria-current', 'true');
+      }
+      const message = note || (receiptId && !target ? 'This planned payment is unavailable in the selected Topic.' : '');
+      confirmedStatus.textContent = message;
+      confirmedStatus.hidden = !message;
+      confirmed.replaceChildren(...rows);
       confirmed.hidden = !purchases.length;
       render();
+      if (receiptId && focusedPurchaseReceipt !== receiptId) {
+        focusedPurchaseReceipt = receiptId;
+        (target ?? confirmedStatus).focus();
+      }
     },
     checkPreview(message, pending = false) {
       purchase.input.disabled = pending;
