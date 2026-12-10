@@ -148,11 +148,12 @@ export function mountSavingsComparisonPanel(doc, context) {
     current.append(currentDetail,
       node('p', `Cover · ${listText(item.current.cover)}`), node('p', `Exclusions · ${listText(item.current.exclusions)}`), source(item.current.evidence, 'Open current policy evidence'));
     const quotes = node('ul');
-    for (const quote of comparePolicyOptions(item, date.value)) {
+    comparePolicyOptions(item, date.value).forEach((quote, quoteIndex) => {
       const row = node('li');
       const difference = quote.premiumDifference >= 0 ? `${money(quote.premiumDifference)} lower annual premium` : `${money(-quote.premiumDifference)} higher annual premium`;
       const gap = quote.gapDays === null ? 'Coverage gap unverified' : quote.gapDays > 0 ? `Potential ${quote.gapDays}-day coverage gap` : 'No date gap in the recorded periods';
       const detail = node('strong', quote.provider);
+      detail.dataset.savingsQuote = String(quoteIndex);
       detail.tabIndex = -1;
       if (quote.status === 'current') costs.push({ policy: quote, detail });
       row.append(detail, node('p', `${money(quote.premiumCents)} per year · ${excess(quote)} · ${difference}`),
@@ -161,7 +162,7 @@ export function mountSavingsComparisonPanel(doc, context) {
         node('p', `New exclusions · ${listText(quote.newExclusions)}`),
         node('p', `Proposed start ${quote.startsOn ?? 'unverified'} · ${gap}`), source(quote.evidence, 'Open insurance quote evidence'));
       quotes.append(row);
-    }
+    });
     section.append(node('h4', item.name), node('p', `Renewal ${item.renewalOn}`));
     if (costs.length > 1) {
       section.append(policyCostTable(costs), node('p', 'With one excess adds one recorded excess to the annual premium. Review cover, exclusions and dates for each quote.'));
@@ -198,9 +199,10 @@ export function mountSavingsComparisonPanel(doc, context) {
       if (upcoming) date.value = upcoming.reviewOn;
       show(value);
       const target = upcoming?.target;
+      const policyDestination = target?.quoteIndex === undefined ? 'h4' : `[data-savings-quote="${target.quoteIndex}"]`;
       const focus = target?.kind === 'product'
         ? products.querySelector(`[data-savings-product="${target.index}"] [data-savings-offer="${target.offerIndex}"]`)
-        : target?.kind === 'policy' ? policies.querySelector(`[data-savings-policy="${target.index}"] h4`) : null;
+        : target?.kind === 'policy' ? policies.querySelector(`[data-savings-policy="${target.index}"] ${policyDestination}`) : null;
       const destination = focus ?? reviews;
       destination.tabIndex = -1;
       destination.focus();

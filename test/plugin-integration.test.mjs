@@ -1274,6 +1274,18 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(await collection.getByRole('button', { name: 'Remove collection settings' }).count(), 0);
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
+    await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-preview');
+    await savings.getByRole('button', { name: 'Find savings attachments', exact: true }).click();
+    await savings.getByRole('button', { name: 'Load savings options', exact: true }).click();
+    await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).click();
+    const quoteDeadline = savings.getByRole('button', { name: 'Open comparison for Fictional home policy · Fictional Quote quote expires', exact: true });
+    await quoteDeadline.waitFor();
+    assert.equal(await savings.getByRole('button', { name: /Fictional Missing quote expires|Fictional Expired quote expires/ }).count(), 0);
+    await reviewDate.fill(localDay(-8));
+    await quoteDeadline.press('Enter');
+    assert.equal(await reviewDate.inputValue(), reviewDay);
+    assert.equal(await page.locator(':focus').textContent(), 'Fictional Quote');
+    assert.equal(new URL(await quoteLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-excess-quote');
     await page.goto(`http://127.0.0.1:${server.address().port}/?cooking&topicId=${kitchenTopicId}`);
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-kitchen-record');
     await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
