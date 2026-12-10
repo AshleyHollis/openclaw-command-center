@@ -156,7 +156,8 @@ export async function exerciseInstalledPoolLog({ page, nativePage, world, fixtur
   assert.deepEqual(replay.cards.map(({ id, status, runId }) => ({ id, status, runId })),
     [{ id: card.id, status: 'todo', runId: undefined }]);
   await openTopicDetails(nativePage);
-  await nativePage.getByRole('button', { name: fixture.linkedConversation.label, exact: true }).click(deadline);
+  await nativePage.getByRole('list', { name: 'Conversations', exact: true })
+    .getByRole('button', { name: fixture.linkedConversation.label, exact: true }).click(deadline);
   await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key,
     fixture.linkedConversation.key, deadline);
   return { exactRoutineSource: true, routineOccurrenceCompleted: true, authoritativeLogReadback: true,
