@@ -154,9 +154,58 @@ jobs:
           test_file.write_text(source, encoding='utf-8')
           harness_file = Path('src/host-harness.mjs')
           harness = harness_file.read_text(encoding='utf-8')
+          Path('src/life-copy-diagnostic.mjs').write_text(r"""
+          import fs from 'node:fs';
+          import { syncBuiltinESMExports } from 'node:module';
+          import { fileURLToPath } from 'node:url';
+
+          const manifest = JSON.parse(fs.readFileSync(process.env.COMMAND_CENTER_FIXTURE_MANIFEST, 'utf8'));
+          const categories = new Map();
+          const classify = entry => {
+            const value = entry instanceof URL ? fileURLToPath(entry) : String(entry);
+            if (/\/(?:plugin[-._][^/]*(?:source|capture|generation|recovery)|openclaw[-._][^/]*(?:capture|recovery))/u.test(value)) return 'plugin-source-or-recovery';
+            if (value.startsWith(manifest.candidate.root + '/')) return 'sealed-candidate';
+            if (value.startsWith(manifest.tempRoot + '/')) return 'fixture-tmp';
+            if (value.startsWith(manifest.root + '/')) return 'fixture-state';
+            if (value.includes('/_host/runtime/')) return 'pinned-runtime';
+            if (value.includes('/node_modules/')) return 'checkout-dependency';
+            return 'other';
+          };
+          const wrapCopy = (owner, name) => {
+            const original = owner[name];
+            owner[name] = function measuredCopy(...args) {
+              const route = name + ':' + classify(args[0]) + ':' + classify(args[1]);
+              let item = categories.get(route);
+              if (!item) {
+                item = { calls: 0, returned: 0, synchronousMs: 0 };
+                categories.set(route, item);
+              }
+              item.calls++;
+              const started = performance.now();
+              try {
+                const result = Reflect.apply(original, this, args);
+                item.returned++;
+                return result;
+              } finally {
+                item.synchronousMs += performance.now() - started;
+              }
+            };
+          };
+          for (const name of ['cpSync', 'copyFileSync', 'cp', 'copyFile']) wrapCopy(fs, name);
+          for (const name of ['cp', 'copyFile']) wrapCopy(fs.promises, name);
+          syncBuiltinESMExports();
+          setInterval(() => {
+            if (!categories.size) return;
+            console.error('life-copy-diagnostic=' + JSON.stringify(Object.fromEntries(categories)));
+            categories.clear();
+          }, 2500).unref();
+          """, encoding='utf-8')
           anchor = 'COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: \'1\', NODE_OPTIONS:'
           assert harness.count(anchor) == 1
           harness = harness.replace(anchor, "COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1', OPENCLAW_GATEWAY_STARTUP_TRACE: '1', NODE_OPTIONS:")
+          anchor = 'NODE_OPTIONS: `--import=${guardModule.href}`'
+          assert harness.count(anchor) == 1
+          harness = harness.replace(anchor, """NODE_OPTIONS: `--import=${guardModule.href} --import=${new URL('./life-copy-diagnostic.mjs', import.meta.url).href}`""")
           anchor = "  for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) stream.on('data', (chunk) => {"
           assert harness.count(anchor) == 1
           harness = harness.replace(anchor, r"""  const traceTails = { stdout: '', stderr: '' };
@@ -186,6 +235,7 @@ jobs:
                 sampler.unref();
               } else if (phase === 'plugins.runtime-attach') {
                 clearInterval(sampler);
+                sampler = undefined;
                 const end = processSnapshot();
                 const delta = phaseStart && end ? Object.fromEntries(
                   ['userTicks', 'systemTicks', 'majorFaults', 'readBytes', 'writeBytes', 'readCalls']
@@ -198,6 +248,11 @@ jobs:
             const lines = (traceTails[key] + String(chunk)).split(/\r?\n/u);
             traceTails[key] = lines.pop().slice(-4096);
             for (const line of lines) {
+              const copyDetails = /life-copy-diagnostic=(\{[a-zA-Z0-9:".,{}_-]+\})$/u.exec(line);
+              if (copyDetails) console.log('life-host-copy-details=' + JSON.stringify({
+                generation: preceding.length + 1, duringDeferredLoad: Boolean(sampler),
+                routes: JSON.parse(copyDetails[1])
+              }));
               const phase = /startup phase: ([a-z\d._:-]+) (?:(starting)|([\d.]+)ms) total=([\d.]+)ms/u.exec(line);
               if (!phase) continue;
               if (phase[2]) measureDeferredLoad(phase[1]);
