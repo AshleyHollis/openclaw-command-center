@@ -37,6 +37,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   const selectedId = 'fictional-reply';
   const siblingId = 'fictional-callback';
   const competingId = 'fictional-competing-outcome';
+  const priorDecisionId = 'fictional-prior-delivery-decision';
   const externalId = 'fictional-unresolved-email';
   const makeObligation = (obligationId, title) => ({ obligationId, title, provenance: 'explicit', classification: 'obligation' });
   const fixture = makePlan(externalId, 'v1', topic.notePath,
@@ -59,6 +60,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
       const sibling = account.outcomes.find(item => item.outcomeId === siblingId);
       const competing = account.outcomes.find(item => item.outcomeId === competingId);
       return { plan, selected, sibling, competing, cursor: findIntakeContinuation(metadata, 'email'),
+        priorDecision: metadata.getDecisionMemory(priorDecisionId),
         loop: selected?.loopId ? metadata.getOpenLoop(selected.loopId) : null,
         siblingLoop: sibling?.loopId ? metadata.getOpenLoop(sibling.loopId) : null };
     } finally { metadata.close(); }
@@ -71,12 +73,18 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
     metadata.createSourceReference({ version: 1, referenceId: 'fictional-intake-retained-note', topicId: topic.topicId,
       sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: path.join(topic.folder, topic.notePath),
       observedRevision: record.retainedNoteRevision });
+    metadata.recordDecisionMemory({ schemaVersion: 1, logicalOperationId: randomUUID(), expectedRevision: 0,
+      decision: { schemaVersion: 1, decisionId: priorDecisionId, status: 'confirmed', decidedAt: new Date().toISOString(),
+        actorId: 'fictional-operator', topicId: topic.topicId,
+        subject: { kind: 'delivery', id: 'fictional-delivery', label: 'Fictional delivery location' },
+        chosenOption: 'Use the sheltered entrance' } });
   } finally { metadata.close(); }
   await cli(fixture, { expectedFailure: 'producer-outcomes-unsettled' });
   const admitted = snapshot();
   assert.equal(admitted.selected.status, 'unresolved-topic');
   assert.equal(admitted.sibling.status, 'unresolved-topic');
   assert.equal(admitted.cursor.cursor, fixture.enumeration.resumeCursor);
+  assert.equal(admitted.priorDecision.currentRecord.facts.chosenOption, 'Use the sheltered entrance');
 
   const topics = await rpc('command-center.v1.topics.list', { schemaVersion: 1 });
   const destination = Object.values(topics.activeGroups).flat().find(item => item.topicId === topic.topicId);
@@ -161,6 +169,7 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(committed.sibling, before.sibling);
   assert.deepEqual(committed.siblingLoop, before.siblingLoop);
   assert.deepEqual(committed.competing, before.competing);
+  assert.deepEqual(committed.priorDecision, admitted.priorDecision);
   const refused = await rpc(applyMethod, intent(selectedId, before.selected.revision));
   assert.deepEqual(refused.result ?? refused, { schemaVersion: 1, status: 'not-applied', reason: 'selection-changed' });
 
