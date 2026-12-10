@@ -3,7 +3,7 @@ import { SourceServiceError } from './sources/errors.mjs';
 // ADR 0004: a build-owned policy, never a caller/configuration opt-in.
 export const FIRST_LIVE_FEATURES = Object.freeze({
   topics: true, noteRead: true, conversations: true, topicDocuments: true,
-  noteWrite: false, topicProvisioning: false, structuralChanges: false,
+  noteWrite: false, poolLogWrite: true, topicProvisioning: false, structuralChanges: false,
   search: false, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: false,
   notifications: false, noteMaintenance: false, acceptedChatCapture: true, noteProposals: true,
   billActions: true, conversationPlans: true
@@ -59,9 +59,10 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.open-loops.renovation-stage-prerequisites',
     'command-center.v1.open-loops.renovation-decision-conflict',
     'command-center.v1.open-loops.renovation-decision-revise',
-    'command-center.v1.briefings.set-read', 'command-center.v1.routines.decide'
+    'command-center.v1.briefings.set-read', 'command-center.v1.routines.decide',
+    ...(FIRST_LIVE_FEATURES.poolLogWrite ? ['command-center.v1.pool-log.edit', 'command-center.v1.pool-log.edit.reconcile', 'command-center.v1.pool-log.restock'] : [])
   ]),
-  topicAction: Object.freeze(['documents.attachments.list', 'documents.attachment.review', 'documents.attachment.prepare', 'documents.attachment.file', 'documents.attachment.check', 'documents.attachment.reopen', 'conversations.create', 'conversations.creation.inspect', 'conversations.creation.reconcile', 'conversations.creation.acknowledge'])
+  topicAction: Object.freeze(['documents.attachments.list', 'documents.attachment.review', 'documents.attachment.prepare', 'documents.attachment.file', 'documents.attachment.check', 'documents.attachment.reopen', 'conversations.create', 'conversations.creation.inspect', 'conversations.creation.reconcile', 'conversations.creation.acknowledge', ...(FIRST_LIVE_FEATURES.poolLogWrite ? ['notes.pool-log.edit', 'notes.pool-log.edit.reconcile'] : [])])
 });
 
 export function assertFirstLiveCommand(surface, command, { nativePlanAdmission = false } = {}) {

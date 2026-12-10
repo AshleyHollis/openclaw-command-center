@@ -3,7 +3,7 @@ import { render } from '@solidjs/web';
 import type { ControlUiView } from 'openclaw/plugin-sdk/control-ui';
 import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
 import type { intakeCoverageView } from './intake-coverage.mjs';
-import { mountHistoryPage } from './history-page.mjs';
+import { mountHistoryPage, unavailableAttachmentText } from './history-page.mjs';
 import { mountTopicPage } from './topic-page.mjs';
 import { createNativePlugin, mountTopics } from './registration.mjs';
 
@@ -102,6 +102,7 @@ type HistoryRowMessage = {
   text: string;
   details: string;
   embedText: string[];
+  unavailableCount: number;
   attachments: { file: HistoryFile; caption?: string }[];
   original: unknown;
 };
@@ -122,6 +123,7 @@ function mountHistoryMessages(container: HTMLElement, rows: HistoryRowMessage[],
       <time dateTime={message.timestamp}>{message.timestamp}</time>
       <pre style={{ 'white-space': 'pre-wrap', 'font-family': 'inherit' }}>{message.text}</pre>
       {message.embedText.map(text => <p>{text}</p>)}
+      {message.unavailableCount > 0 && <p>{unavailableAttachmentText(message.unavailableCount)}</p>}
       {message.attachments.map(({ file, caption }) => (
         <>
           {caption && <p>{caption}</p>}

@@ -43,7 +43,9 @@ export async function settleNativeNoteOperation({ state, key, draft, operation, 
   try {
     if (signal.aborted) { interrupted(); return null; }
     const input = reconcile ? { ...operation.input, action: `${operation.input.action}.reconcile` } : operation.input;
-    const response = await nativeMutation(host, '/plugins/command-center/api/topic/actions', input, signal, { reconcile });
+    const response = input.poolLogEntry === undefined
+      ? await nativeMutation(host, '/plugins/command-center/api/topic/actions', input, signal, { reconcile })
+      : await nativePoolLogMutation(host, input, signal, reconcile);
     if (signal.aborted || !host.connection.connected || !host.connection.canRead || !host.connection.canWrite) { interrupted(); return null; }
     if (!current()) return null;
     const result = reconcile ? response.result : response;
@@ -95,7 +97,7 @@ async function nativeResponse(host, path, input, signal) {
     value = JSON.parse(response.body);
   } catch { throw unknown(); }
   if (value?.schemaVersion !== 1) throw unknown();
-  if (value.status === 'error' && [400, 403, 409].includes(response.status) && ['invalid-request', 'conflict', 'primary-session', 'forbidden', 'permission-denied'].includes(value.code)) {
+  if (value.status === 'error' && [400, 403, 409].includes(response.status) && ['invalid-request', 'conflict', 'primary-session', 'intent-mismatch', 'unauthenticated', 'forbidden', 'permission-denied'].includes(value.code)) {
     throw Object.assign(new Error(value.code === 'conflict' ? 'Newer authoritative state conflicts with this draft. Reload the authoritative Note or refresh the Topic before trying again.' : 'The action was refused. Check the fields and current write access.'), { code: value.code });
   }
   if (response.status !== 200) throw unknown();
@@ -106,6 +108,29 @@ export async function nativeMutation(host, path, input, signal, { reconcile = fa
   const { value, unknown } = await nativeResponse(host, path, input, signal);
   if (!(reconcile ? ['applied', 'not-applied'].includes(value.status) : value.status === 'applied') || value.logicalOperationId !== input.logicalOperationId) throw unknown();
   return reconcile ? { status: value.status, result: value.result } : value.result;
+}
+
+async function nativePoolLogMutation(host, input, signal, reconcile) {
+  const unknown = () => Object.assign(new Error('The Pool Log save outcome is unknown. Check the original operation before another write.'), { unknownOutcome: true });
+  const { action, ...params } = input;
+  const method = reconcile ? 'command-center.v1.pool-log.edit.reconcile' : 'command-center.v1.pool-log.edit';
+  signal.throwIfAborted();
+  let receipt;
+  try {
+    receipt = await host.request(method, params);
+  } catch (error) {
+    if (['conflict', 'invalid-request', 'intent-mismatch'].includes(error.code)) {
+      const message = error.code === 'conflict'
+        ? 'Newer authoritative state conflicts with this draft. Reload the authoritative Note before trying again.'
+        : 'The Pool Log action was refused.';
+      throw Object.assign(new Error(message), { code: error.code });
+    }
+    throw unknown();
+  }
+  if (receipt?.schemaVersion !== 1 || receipt.logicalOperationId !== input.logicalOperationId || receipt.status !== receipt.result?.status
+    || !(reconcile ? ['applied', 'not-applied'].includes(receipt.status) : receipt.status === 'applied')
+    || (receipt.status === 'applied' && receipt.result.revision !== input.contentRevision)) throw unknown();
+  return reconcile ? { status: receipt.status, result: receipt.result } : receipt.result;
 }
 
 /** Closed recovery commands never redispatch the original creation intent. */

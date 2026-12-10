@@ -282,6 +282,9 @@ const handlerMap = Object.freeze({
   'command-center.v1.intake-review.get': (service, params, runtime) => service.intakeReviewGet(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
   'command-center.v1.routines.decide': (service, params) => service.routineDecide(params),
+  'command-center.v1.pool-log.edit': (service, params, runtime) => service.poolLogNativeEdit(params, runtime),
+  'command-center.v1.pool-log.edit.reconcile': (service, params, runtime) => service.poolLogNativeEdit(params, runtime, { reconcileOnly: true }),
+  'command-center.v1.pool-log.restock': (service, params, runtime) => service.poolLogRestock(params, runtime),
   'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
   'command-center.v1.open-loops.get': (service, params) => service.openLoopsGet(params),
   'command-center.v1.open-loops.capture': (service, params) => service.openLoopsCapture(params),
@@ -374,7 +377,16 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             assertCurrent: () => { authority.assertCurrent(); sessionMutationCommitGuard?.();
               if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'Note proposal authority is no longer current.'); } } };
         }
-        if (method.startsWith('command-center.v1.bill-actions.') || method.startsWith('command-center.v1.conversation-plans.') || method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions) {
+        if (method.startsWith('command-center.v1.pool-log.edit')) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          runtime = { assertCurrent: () => {
+            authority.assertCurrent();
+            sessionMutationCommitGuard?.();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope)) ||
+                hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The Pool Log write authority is no longer current.');
+          } };
+        }
+        if (method === 'command-center.v1.pool-log.restock' || method.startsWith('command-center.v1.bill-actions.') || method.startsWith('command-center.v1.conversation-plans.') || method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {
             authority.assertCurrent();
@@ -499,7 +511,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         }
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
-        if (CHAT_CAPTURE_METHODS.includes(method)) runtime.assertCurrent();
+        if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         respond(true, { schemaVersion: 1, status: result?.status ?? 'applied', requestId, logicalOperationId, result });

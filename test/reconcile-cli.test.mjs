@@ -37,11 +37,12 @@ test('CLI metadata declares lazy reconciliation without runtime activation', asy
     ...['reconcile', 'prepare-topic'].flatMap(command => ['preflight', 'execute', 'resume', 'verify'].map(mode => `command-center ${command} ${mode}`)),
     'command-center initialize-metadata execute', 'command-center initialize-metadata verify',
     ...['preflight', 'execute', 'verify'].map(mode => `command-center recover-note-folders ${mode}`),
+    ...['preflight', 'execute', 'resume', 'verify'].map(mode => `command-center messenger-history ${mode}`),
     ...['preview', 'apply', 'withdraw'].map(mode => `command-center backfill ${mode}`),
     'command-center intake digest', 'command-center intake apply', 'command-center intake resume', 'command-center intake reader-digest', 'command-center intake reader-apply', 'command-center intake reader-status',
     'command-center verify-discoverability'
   ]);
-  assert.equal(required.length, 59); assert.equal(actions.length, 25);
+  assert.equal(required.length, 67); assert.equal(actions.length, 29);
   assert.ok(required.some(([name, option]) => name === 'command-center intake reader-status' && option === '--capture-run-id <id>'));
 });
 

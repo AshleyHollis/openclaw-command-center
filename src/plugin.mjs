@@ -1,7 +1,8 @@
 import { readPublishedSessionRows } from './sources/service.mjs';
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
+import { registerEntityHistoryBridge } from './bridge/entity-history.mjs';
 import { registerBridgeMethods, registerNativeSessionNavigation } from './bridge/register.mjs';
-import { createRequestScopedConversationRuntime } from './bridge/gateway-method-dispatch.mjs';
+import { createRequestScopedConversationRuntime, createRequestScopedOperatorAuthority } from './bridge/gateway-method-dispatch.mjs';
 import { pluginConfigSchema } from './plugin-config.mjs';
 import { createAttentionActionHandler } from './attention/http-route.mjs';
 import { createMetadataService } from './plugin-service.mjs';
@@ -219,7 +220,8 @@ export default definePluginEntry({
       match: 'exact',
       handler: gateControlUiMutation(createTopicPageActionsHandler(serviceProxy, {
         assertAction: assertFirstLiveTopicAction,
-        createConversationRuntime: () => createRequestScopedConversationRuntime({ includeAttachmentAdmission: FIRST_LIVE_FEATURES.topicDocuments })
+        createConversationRuntime: () => createRequestScopedConversationRuntime({ includeAttachmentAdmission: FIRST_LIVE_FEATURES.topicDocuments }),
+        createPoolLogAuthority: () => createRequestScopedOperatorAuthority()
       }), controlUiMutationsAllowed)
     });
     api.registerHttpRoute({
@@ -241,6 +243,7 @@ export default definePluginEntry({
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.analysis ? createTopicAnalysisActionsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
     registerBridgeMethods(api, serviceProxy, { mutationsAllowed: controlUiMutationsAllowed });
+    registerEntityHistoryBridge(api, sourceProxy);
     registerNativeSessionNavigation(api, serviceProxy, { mutationsAllowed: controlUiMutationsAllowed });
     if (FIRST_LIVE_FEATURES.topicNoteRecall) api.registerTool(currentTopicNoteRecallToolFactory({ retrieve: input => service.topicNoteRecallRetrieve(input) }), { name: 'command_center_recall_topic_notes', optional: true });
     if (FIRST_LIVE_FEATURES.search) api.registerTool(topicContextToolFactory({ retrieve: (input) => service.topicContextRetrieve(input) }), { name: 'command_center_topic_context', optional: true });

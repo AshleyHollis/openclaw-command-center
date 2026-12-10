@@ -38,13 +38,15 @@ export class NoteRecovery {
   // effect while automatic Note recovery is disabled. Check the saved intent
   // before touching the interrupted effect; unrelated pending Notes remain
   // blocked and this path never dispatches a fresh write.
-  async runExactReconciliation(input, operation, action) {
+  async runExactReconciliation(input, operation, action, { assertCurrent } = {}) {
     const reconcileExact = async () => {
       const record = this.metadata.getTopicOperation(`notes.fs:${input.logicalOperationId}`);
       if (record && ['pending', 'unknown'].includes(record.state)) {
         const verified = await this.reconcile(input, operation);
         if (verified?.outcome !== 'unknown') throw sourceError('conflict', 'The interrupted Note effect no longer matches this recovery request.');
-        await this.recoverRecord(record, await this.adapter.resolveRoot());
+        const root = await this.adapter.resolveRoot();
+        assertCurrent?.();
+        await this.recoverRecord(record, root, assertCurrent);
       }
       return action();
     };
@@ -264,7 +266,7 @@ export class NoteRecovery {
     return paths;
   }
 
-  async recoverRecord(record, root) {
+  async recoverRecord(record, root, assertCurrent) {
     const { intent, result } = record;
     let sourceParent; let destinationParent;
     try {
@@ -291,8 +293,12 @@ export class NoteRecovery {
         await this.adapter.assertChainStable(sourceParent.chain); await this.adapter.assertChainStable(destinationParent.chain);
         if (quarantined && !sameIdentity(quarantined.identity, result.rollback.identity)) throw sourceError('conflict', 'The quarantined Note was replaced externally.');
         if (quarantined && !sameIdentity(quarantined.identity, result.publishedIdentity)) {
+          assertCurrent?.();
           await this.adapter.restoreClaim(quarantinePath, destinationParent.target);
-          if (intent.operation !== 'edit' && !source && original(claim)) await this.adapter.restoreClaim(claimPath, sourceParent.target);
+          if (intent.operation !== 'edit' && !source && original(claim)) {
+            assertCurrent?.();
+            await this.adapter.restoreClaim(claimPath, sourceParent.target);
+          }
           throw sourceError('conflict', 'A foreign Note replacement was preserved during rollback recovery.');
         }
         if (!quarantined && destination) throw sourceError('conflict', 'The interrupted rollback has not safely quarantined its target.');
@@ -302,23 +308,30 @@ export class NoteRecovery {
         await this.adapter.assertChainStable(sourceParent.chain); await this.adapter.assertChainStable(destinationParent.chain);
         const reference = intent.operation === 'edit' ? { ...result.sourceReference, observedRevision: intent.desiredRevision }
           : this.adapter.noteReference(root, intent.destinationPath, intent.desiredRevision, null, intent.sourceKind ?? 'note');
+        assertCurrent?.();
         await this.adapter.observe(reference);
+        assertCurrent?.();
         return this.record(record, 'applied', 'metadata-applied');
       }
-      if (original(source) && (!destination || intent.operation === 'edit')) return this.record(record, 'not-applied', 'restored');
+      if (original(source) && (!destination || intent.operation === 'edit')) {
+        assertCurrent?.();
+        return this.record(record, 'not-applied', 'restored');
+      }
       if (!source && !destination && original(claim)) {
+        assertCurrent?.();
         if (!await this.adapter.restoreClaim(claimPath, sourceParent.target)) throw sourceError('conflict', 'A foreign Note appeared during recovery.');
         await this.adapter.assertChainStable(sourceParent.chain);
         // The claim pathname can be replaced after inspect closes its handle.
         // Never authorize a retry from a link to an unproven replacement inode.
         if (!original(await this.inspect(sourceParent.target))) throw sourceError('conflict', 'The restored Note no longer matches its recorded claim.');
+        assertCurrent?.();
         return this.record(record, 'not-applied', 'restored');
       }
       throw sourceError('conflict', 'The interrupted Note has an unproven or externally replaced candidate.');
     } catch (error) {
       // Recovery status is not filesystem provenance. A later metadata failure
       // must not erase the completed phase needed to reconcile on the next run.
-      this.record(record, 'unknown', record.currentStep);
+      if (error?.code !== 'unauthenticated') this.record(record, 'unknown', record.currentStep);
       throw error;
     } finally { await sourceParent?.handle.close(); await destinationParent?.handle.close(); }
   }

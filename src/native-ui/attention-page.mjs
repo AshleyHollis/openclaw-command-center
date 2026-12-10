@@ -772,7 +772,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       actions.append(complete, defer);
       if (nonBlank(item.topicId)) {
         const topic = element('button', 'Open Topic'); topic.type = 'button';
-        topic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId } }); }, { signal });
+        topic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: item.topicId, ...(nonBlank(item.sourceReferenceId) ? { routineSourceReferenceId: item.sourceReferenceId } : {}) } }); }, { signal });
         actions.append(topic);
       }
       card.append(actions); parent.append(card);

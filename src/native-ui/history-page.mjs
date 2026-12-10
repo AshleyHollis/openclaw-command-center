@@ -29,7 +29,7 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
     const pending = generation; const historyId = selected; const chunks = []; let byteOffset = 0;
     status.textContent = `Reading ${file.filename}…`;
     try {
-      if (!boundedInteger(file.totalBytes, 33_554_432) || !/^[a-f0-9]{64}$/.test(file.revision)) throw new Error('Attachment identity is unavailable.');
+      if (!boundedInteger(file.totalBytes, 67_108_864) || !/^[a-f0-9]{64}$/.test(file.revision)) throw new Error('Attachment identity is unavailable.');
       do {
         const result = unwrap(await host.request('command-center.v1.histories.attachment-read', { schemaVersion: 1, historyId,
           messageId: message.messageId, attachmentId: file.attachmentId, offset: byteOffset, observedRevision: file.revision }));
@@ -61,10 +61,13 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
       text: message.text,
       details: message.detailsJson,
       embedText: (details.message?.embeds ?? []).flatMap(embed => [embed.title, embed.description].filter(text => typeof text === 'string')),
+      unavailableCount: details.unavailableAttachments?.length ?? 0,
       attachments: message.attachments.map(file => ({ file,
         caption: file.preservationStatus === 'declared-representation-unverified'
           ? 'Preserved export copy: ' + file.totalBytes + ' bytes; source declared ' + file.declaredBytes + ' bytes. The declared original representation is unverified.'
-          : undefined
+          : file.preservationStatus === 'export-copy-pending-verification'
+            ? 'Attachment bytes are verified when downloaded.'
+            : undefined
       })),
       original: message
     };
@@ -76,6 +79,7 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
     const time = element('time', message.timestamp); time.dateTime = message.timestamp; article.append(time);
     const text = element('pre', message.text); text.style.whiteSpace = 'pre-wrap'; text.style.fontFamily = 'inherit'; article.append(text);
     for (const embed of message.embedText) article.append(element('p', embed));
+    if (message.unavailableCount) article.append(element('p', unavailableAttachmentText(message.unavailableCount)));
     for (const { file, caption } of message.attachments) {
       if (caption) article.append(element('p', caption));
       const control = button('Download ' + file.filename);
@@ -165,4 +169,9 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
     focus() { all.focus(); },
     dispose() { generation++; lifetime.abort(); unsubscribe(); disposePage?.(); cleanDownloads(); disposeChrome?.(); container.replaceChildren(); }
   };
+}
+
+export function unavailableAttachmentText(count) {
+  return count === 1 ? 'One attachment is unavailable in this export.'
+    : count + ' attachments are unavailable in this export.';
 }

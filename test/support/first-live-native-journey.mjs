@@ -28,6 +28,7 @@ import { prepareNativeLegacyBootstrap, readNativeLegacyBootstrap } from './first
 import { prepareNativeScaleConversations, exerciseNativeScaleStates, openNativeSessionRoster, rememberNativeScaleNotePage } from './first-live-native-scale.mjs';
 import { startFictionalOpenAiModel } from './fictional-openai-model.mjs';
 import { readHostNoteFolderIdentity } from './host-note-folder-identity.mjs';
+import { configurePoolLogRoutine, exerciseInstalledPoolLog } from './native-pool-log-journey.mjs';
 
 // Bounded fictional fixture bytes. These enter only the isolated world and
 // let the native Files replacement exercise its real document owner without
@@ -218,16 +219,16 @@ function isCommandCenterMaintenanceJob(job, sessionKey) {
 
 // The receipt wrapper and future retained variants share this actual native
 // journey. Host admission, exact source proofs and finalization stay mandatory.
-export async function seedNativeExistingTopic({ world, host, signal, catalog = false }) {
+export async function seedNativeExistingTopic({ world, host, signal, catalog = false, poolLog = false }) {
   const stateDir = path.join(world.root, '.openclaw');
   await waitForConsecutiveReadiness(async () => isCommandCenterMetadataReady(resolveCommandCenterDatabasePath(stateDir)), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
   const topicId = '44444444-4444-4444-8444-444444444444';
-  const name = 'Fictional Native Journey';
+  const name = poolLog ? 'Fictional Home Maintenance' : 'Fictional Native Journey';
   const paraCategory = 'area';
   const folderReferenceId = 'fictional-native-journey-folder';
   const sessionReferenceId = 'fictional-native-journey-primary';
-  const notePath = 'Overview.md';
-  const noteText = '# Fictional Native Journey\nExisting authoritative Note — read only.\n';
+  const notePath = poolLog ? 'Pool Log.md' : 'Overview.md';
+  const noteText = poolLog ? '# Fictional Pool\n\n```pool-log\n```\n\nFictional equipment details.\n' : '# Fictional Native Journey\nExisting authoritative Note — read only.\n';
   const sessionKey = `agent:main:command-center:acceptance-native:${topicId}`;
   // Fixture setup uses the real Session owner, not a fabricated catalog row or
   // the deferred Topic-provisioning/legacy authoritativeSession escape hatch.
@@ -252,6 +253,18 @@ export async function seedNativeExistingTopic({ world, host, signal, catalog = f
   assert.equal(typeof created?.sessionId, 'string');
   assert.ok(created.sessionId.length > 0);
   assert.equal(created.runStarted, false, 'Fixture setup must not start an agent run');
+  let linkedConversation;
+  if (poolLog) {
+    const label = 'Fictional pool — replace the chlorinator';
+    const key = `${sessionKey}:chlorinator`;
+    const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+      method: 'sessions.create', params: { agentId: 'main', key, label }, scopes: ['operator.read', 'operator.write'], signal });
+    const linked = response?.result ?? response;
+    assert.equal(linked.key, key);
+    assert.equal(linked.runStarted, false);
+    assert.ok(linked.sessionId);
+    linkedConversation = { label, key, sessionId: linked.sessionId, referenceId: 'fictional-pool-chlorinator' };
+  }
   const folder = path.join(world.paths.vault, 'Projects', name);
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, notePath), noteText, { flag: 'wx' });
@@ -306,8 +319,14 @@ export async function seedNativeExistingTopic({ world, host, signal, catalog = f
     metadata.setSourceLocator({ referenceId: folderReferenceId, locator: folder, ownership: 'external', observedRevision: identity });
     metadata.createSourceReference({ version: 1, referenceId: sessionReferenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: sessionKey });
     metadata.setSessionState({ referenceId: sessionReferenceId, sessionId: created.sessionId, status: 'open', isPrimary: true, displayName: name });
+    if (linkedConversation) {
+      const { referenceId, key, sessionId, label } = linkedConversation;
+      metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: key });
+      metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary: false, displayName: label });
+    }
   } finally { metadata.close(); }
   return Object.freeze({ topicId, name, paraCategory, sessionReferenceId, sessionKey, sessionId: created.sessionId, notePath, noteText, folder,
+    ...(linkedConversation ? { linkedConversation } : {}),
     ...(catalog ? { catalog: true, catalogNotes: Object.freeze(catalogNotes), documents: Object.freeze({ pdfPath: 'Evidence/PDF/receipt-01.pdf', pngPath: 'Evidence/Images/photo-01.png', unsupportedPath: 'Evidence/unavailable.bin' }) } : {}) });
 }
 
@@ -435,6 +454,10 @@ export async function exerciseNativeTopicNotesVisualJourney({ descriptor, buildR
 // or performance qualification.
 export async function exerciseNativeTopicNotesWorkspaceJourney({ descriptor, buildReceipt, signal, onFinalization }) {
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, catalog: true, notesWorkspaceOnly: true });
+}
+
+export async function exerciseNativePoolLogJourney({ descriptor, buildReceipt, signal, onFinalization }) {
+  return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, poolLog: true });
 }
 
 // The current delivery replaces the host's native Files surface.  Keep this
@@ -878,7 +901,7 @@ export async function exerciseNativeWorkspaceKeyboardJourney({ descriptor, build
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, keyboard: true, keyboardWorkspaceOnly: true });
 }
 
-export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, keyboardWorkspaceOnly = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, onFinalization, scaleDiagnostic = false, onScaleProgress, scaleSetupDeadlineMs, diagnosticBoundary }) {
+export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, keyboard = false, keyboardWorkspaceOnly = false, scale = false, catalog: catalogJourney = false, chatHandoffOnly = false, notesWorkspaceOnly = false, nativeFilesWorkspace = false, historyWorkspace = false, poolLog = false, onFinalization, scaleDiagnostic = false, onScaleProgress, scaleSetupDeadlineMs, diagnosticBoundary }) {
   if (scaleDiagnostic) assert.equal(process.env.COMMAND_CENTER_CAPTURE_PERFORMANCE_BASELINE, undefined);
   const scaleNow = scaleDiagnostic ? () => 0 : () => performance.now();
   const progressStarted = performance.now();
@@ -888,7 +911,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
   let fictionalModel;
   try {
     return await withIsolatedWorld(async (world) => {
-    const directTopicSetup = keyboard || nativeFilesWorkspace || historyWorkspace;
+    const directTopicSetup = poolLog || keyboard || nativeFilesWorkspace || historyWorkspace;
     const citationBasePath = notesWorkspaceOnly && process.env.COMMAND_CENTER_TOPIC_CITATION_BASE_PATH === '1' ? '/fictional-workspace' : '';
     const bootstrapPath = citationBasePath ? citationBasePath + '/control-ui-config.json' : runtimeCapability.bootstrap.path;
     if (citationBasePath) {
@@ -905,6 +928,12 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       configured.models.providers.fixture.models[0].api = 'openai-completions';
       configured.models.providers.fixture.request = { allowPrivateNetwork: true };
       await writeFile(world.manifest.configPath, `${JSON.stringify(configured)}\n`);
+    }
+    if (poolLog) {
+      const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+      config.plugins.allow.push('workboard');
+      config.plugins.entries.workboard = { enabled: true };
+      await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
     }
     const bootstrap = directTopicSetup ? null : await prepareNativeLegacyBootstrap({ world, signal, scale, catalog: catalogJourney });
     const historySource = nativeFilesWorkspace || historyWorkspace ? await prepareNativeHistorySource({ world, paged: historyWorkspace }) : null;
@@ -978,8 +1007,15 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           onReady: () => { startupReadinessMs = scaleNow() - started; } });
       }
       const fixture = directTopicSetup
-        ? await seedNativeExistingTopic({ world, host, signal, catalog: nativeFilesWorkspace })
+        ? await seedNativeExistingTopic({ world, host, signal, catalog: nativeFilesWorkspace, poolLog })
         : bootstrapped.fixture;
+      if (poolLog) {
+        await configurePoolLogRoutine({ world, fixture, signal });
+        await stopPinnedHost(host.child);
+        await host.outputDrained;
+        await restartHost();
+        await waitForNativeControlUiReadiness({ world, host, signal, scale: false });
+      }
       // Keep the verified legacy import catalogue intact. This extra Note
       // appears through the normal live Files read before the browser opens.
       const citationNote = notesWorkspaceOnly ? await prepareInstalledCitationNote(fixture.folder) : null;
@@ -1092,7 +1128,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const nativePage = page.locator('openclaw-plugin-page');
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
       assert.equal(await nativePage.locator('iframe').count(), 0, 'Native activation must not fall back to the legacy iframe');
-      if (scaleDiagnostic && diagnosticBoundary === 'roster-navigation') {
+      if (poolLog) {
+        result = await exerciseInstalledPoolLog({ page, nativePage, world, fixture, signal });
+      } else if (scaleDiagnostic && diagnosticBoundary === 'roster-navigation') {
         progress('native-roster');
         await openNativeSessionRoster(page);
         result = { performanceQualified: false, rosterNavigation: true };

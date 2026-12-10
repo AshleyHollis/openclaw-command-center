@@ -110,6 +110,14 @@ export function readerStyles(document, shadowRoot = false) {
     [data-topic-reader-page] .reader-table-scroll table { inline-size:max-content; min-inline-size:100%; max-inline-size:none; border-collapse:collapse; }
     [data-topic-reader-page] .reader-table-scroll :is(th,td) { box-sizing:content-box; min-inline-size:6rem; max-inline-size:24rem; padding:.5rem; overflow-wrap:break-word; word-break:normal; white-space:normal; border:1px solid color-mix(in srgb,currentColor 20%,transparent); text-align:start; vertical-align:top; }
     [data-topic-reader-page] .reader-table-scroll th { white-space:nowrap; }
+    [data-topic-reader-page] .pool-log :is(input:not([type=checkbox]),button) { min-block-size:44px; max-inline-size:100%; }
+    [data-topic-reader-page] .pool-log-form fieldset { min-inline-size:0; margin-block:0.5rem; }
+    [data-topic-reader-page] .pool-log-form label { display:block; margin-block:0.5rem; }
+    [data-topic-reader-page] .pool-log-form label:has(input[type=checkbox]) { display:flex; align-items:center; gap:.5rem; min-block-size:44px; }
+    [data-topic-reader-page] .pool-log-form input:not([type=checkbox]) { display:block; box-sizing:border-box; inline-size:min(100%,24rem); }
+    [data-topic-reader-page] .pool-log-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+    [data-topic-reader-page] .pool-log time { font-weight:600; }
+    [data-topic-reader-page] .pool-log li > strong { display:block; }
     [data-topic-reader-page] .reader-footer { font-size:.75rem; margin:.4rem 0 0; flex:none; }
     [data-topic-reader-page] .reader-pane-help { font-size:.75rem; color:var(--muted,inherit); margin:.25rem 0 .4rem; flex:none; }
     [data-topic-reader-page] .reader-pane-help summary { cursor:pointer; inline-size:fit-content; }

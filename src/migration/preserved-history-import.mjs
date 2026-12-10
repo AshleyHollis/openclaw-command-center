@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { MESSENGER_HISTORY_KIND } from './messenger-history-source.mjs';
 import { withPreservedHistoryDestination } from './preserved-history-destination.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -15,7 +16,13 @@ function freeze(value) {
 function assertPrepared(intent, prepared) {
   if (!prepared || !Array.isArray(prepared.entries) || intent.sourceDigest !== prepared.sourceDigest
       || intent.expectedCount !== prepared.expectedCount || prepared.entries.length !== prepared.expectedCount) fail('history-source-conflict');
-  if (intent.schemaVersion === 2) {
+  if (intent.schemaVersion === 3 || intent.schemaVersion === 4) {
+    if (prepared.sourceKind !== MESSENGER_HISTORY_KIND || intent.sourceKind !== prepared.sourceKind
+        || intent.sourceThreadId !== prepared.sourceThreadId || intent.sourceManifestSha256 !== prepared.sourceManifestSha256
+        || intent.sourceSnapshotSha256 !== prepared.sourceSnapshotSha256
+        || intent.sourceMessageCount !== prepared.sourceMessageCount
+        || intent.sourceDigest !== createHash('sha256').update(JSON.stringify(prepared.entries)).digest('hex')) fail('history-source-conflict');
+  } else if (intent.schemaVersion === 2) {
     const source = prepared.source;
     if (prepared.sourceKind !== 'native-jsonl-history-v1' || intent.sourceKind !== prepared.sourceKind
         || intent.sourceInventorySha256 !== prepared.sourceInventorySha256 || intent.originalAgentId !== prepared.originalAgentId
