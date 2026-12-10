@@ -5,6 +5,7 @@ import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
+import { mountFinanceStatementEvidence } from './finance-statement-evidence.mjs';
 import { mountPayPalEvidence } from './finance-paypal-panel.mjs';
 import { mountFinancePlanControls } from './finance-plan-controls.mjs';
 import { mountFinanceBillControls } from './finance-bill-controls.mjs';
@@ -88,6 +89,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const record = field('text', 'Knowledge record ID or link');
   const attachments = element('select');
   const attachmentLabel = element('label', 'Verified CSV attachment');
+  attachments.setAttribute('aria-label', attachmentLabel.textContent);
   attachmentLabel.append(attachments);
   const imported = element('ul');
   const review = element('fieldset');
@@ -160,10 +162,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const goalInputs = [goal.input, target.input, saved.input, monthly.input];
   goalInputs.forEach((input, index) => { input.value = plan?.draft?.goal[index] ?? ''; });
   const through = field('date', 'Compare spending through');
-  const sourceLink = element('a', 'Open Knowledge source record');
-  sourceLink.target = '_blank';
-  sourceLink.rel = 'noopener';
-  sourceLink.hidden = true;
+  const statementEvidence = mountFinanceStatementEvidence(doc, { host, reader: knowledge, signal });
+  const openStatementSource = reference => { void statementEvidence.open(reference, knowledgeScope); };
   for (const amount of [target, saved, monthly]) { amount.input.min = '0'; amount.input.step = '0.01'; }
   function readGoal() {
     const amounts = [target, saved, monthly].map(({ input }) => input.value && input.validity.valid ? Math.round(input.valueAsNumber * 100) : NaN);
@@ -198,27 +198,19 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     cashPanel.placePlanActions(billControls.area, planControls.area);
     subscriptionControls = mountSubscriptionReview(doc, { host, signal, topicId: context.props.topicId, topicRevision,
       openSource: openStatementSource,
-      async openSavedSource(evidence, stillSelected) {
-        const scope = await knowledge.scope();
-        const originals = await knowledge.attachments(evidence.recordId, '.csv');
-        if (!sameKnowledgeScope(scope, await knowledge.scope()) || !originals.some(item => item.sha256 === evidence.sha256)) {
-          throw new Error('The saved statement version is unavailable.');
-        }
-        if (stillSelected()) openStatementSource({ export: { id: evidence.recordId }, record: evidence.row }, scope);
-      },
+      openSavedSource: statementEvidence.openSaved,
       project({ opportunities, confirmed }) {
         cashPanel.setConfirmedCancellations(confirmed);
         renderSpending(opportunities);
       }
     });
   }
-  const paypal = mountPayPalEvidence(doc, { host, signal });
+  const paypal = mountPayPalEvidence(doc, { host, signal, openBankSource: openStatementSource });
   const savings = mountSavingsComparisonPanel(doc, { host, signal, topicId: context.props.topicId, topicRevision });
 
   function clearReport() {
     view?.dispose();
     view = undefined;
-    sourceLink.hidden = true;
   }
   function discardSources() {
     sources.length = 0;
@@ -255,13 +247,6 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     discardSources();
     throw new Error('The Knowledge store changed. Select the source again.');
   }
-  function openStatementSource(reference, scope = knowledgeScope) {
-    if (!host.connection.connected || !host.connection.canRead || !scope || !reference?.export?.id) return;
-    sourceLink.href = knowledgeRecordUrl(pageUrl, scope, reference.export.id);
-    sourceLink.textContent = `Open Knowledge source record for CSV row ${reference.record}`;
-    sourceLink.hidden = false;
-    sourceLink.focus();
-  }
   function renderSpending(opportunities) {
     clearReport();
     if (!currentSpending) {
@@ -283,6 +268,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     });
   }
   function render() {
+    statementEvidence.clear();
     if (!through.input.value || !sources.length) {
       currentSpending = undefined;
       paypal.setBankSources(sources, knowledgeScope);
@@ -528,7 +514,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported,
     review, paypal.root, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
-    ...(subscriptionControls ? [subscriptionControls.area] : []), sourceLink, savings);
+    ...(subscriptionControls ? [subscriptionControls.area] : []), statementEvidence.panel, savings);
   container.replaceChildren(page);
   if (context.props.section === 'savings') {
     savings.open = true;

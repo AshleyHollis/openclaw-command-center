@@ -39,7 +39,7 @@ export default { id: 'fictional-finances', register(api) {
 } };
 `);
 await Promise.all([
-  'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-csv.mjs', 'finance-plan-controls.mjs',
+  'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-topic-page.mjs', 'finance-statement-evidence.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-csv.mjs', 'finance-plan-controls.mjs',
   'finance-bill-controls.mjs', 'outlook-web-link.mjs',
   'subscription-review-controls.mjs', 'subscription-review.mjs',
   'finance-knowledge-source.mjs', 'finance-recurring.mjs', 'finance-spending.mjs', 'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs',
