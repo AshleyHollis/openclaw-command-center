@@ -1,5 +1,6 @@
 import { createTopicKnowledgeReader, knowledgeRecordUrl, readVerifiedKnowledgeText, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { maxSavingsComparisonBytes, parseSavingsComparisons, savedSavingsReviewDue, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
+import { mountSavingsCollectionSettings } from './savings-collection-settings.mjs';
 
 const identity = ({ agent, vault, recordId, sha256 }) => JSON.stringify([agent, vault, recordId, sha256]);
 const watchedVersion = ({ scope, locator }) => ({ ...scope, recordId: locator.id, sha256: locator.sha256 });
@@ -28,6 +29,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   interval.value = '30';
   const field = (name, input) => {
     const label = node('label', name);
+    input.setAttribute('aria-label', name);
     label.append(input);
     return label;
   };
@@ -46,6 +48,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   let revision;
   let today = localDay;
   let cadence;
+  let retailerCollection;
+  let timeZone;
   let pending;
   let selected;
   let entries = [];
@@ -56,12 +60,16 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const canChange = () => writable() && Number.isSafeInteger(revision) && !pending && !busy;
   const owned = run => readable() && run === generation;
   const reload = button('Refresh watched sources', () => void perform());
-  const selectedReplacement = () => selected && entries.find(entry =>
-    entry.replacements?.some(candidate => identity(watchedVersion(candidate)) === identity(selected)));
+  const selectedReplacement = source => source && entries.find(entry =>
+    entry.replacements?.some(candidate => identity(watchedVersion(candidate)) === identity(source)));
+  const watchNote = node('p');
+  watchNote.setAttribute('role', 'status');
   const watch = button('Watch this attachment', () => {
-    const replacement = selectedReplacement();
-    change(replacement ? { action: 'replace', source: selected, previousSource: replacement.source }
-      : { action: 'watch', source: selected });
+    if (!selected) return;
+    const source = watchedVersion(selected);
+    const replacement = selectedReplacement(source);
+    if (replacement) change({ action: 'replace', source, previousSource: replacement.source });
+    else if (!selected.data.refresh) change({ action: 'watch', source });
   });
   const retry = button('Retry saving review settings', () => void perform(pending));
   const save = button('Save review cadence', () => {
@@ -77,7 +85,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     host, signal, topicId, topicRevision, node, button, readable, writable,
     settings: () => ({ revision, cadence, available: !busy && !pending })
   });
-  root.append(settings, status, upcoming, form, nativeReminder.root, reload, retry, list);
+  const collection = mountSavingsCollectionSettings({ node, button, field, onChange: change, host, signal, readable, topicId, topicRevision });
+  root.append(settings, status, upcoming, form, nativeReminder.root, collection.root, reload, retry, list);
 
   function sync() {
     const dueOn = savedSavingsReviewDue(cadence);
@@ -88,9 +97,15 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     settings.textContent = revision === undefined ? '' : dueOn
       ? `${dueOn <= today ? 'Review due' : 'Next review'} ${dueOn} · Every ${cadence.everyDays} days`
       : 'No periodic review scheduled.';
-    watch.hidden = !selected;
-    watch.textContent = selectedReplacement() ? 'Watch this reviewed version instead' : 'Watch this attachment';
-    watch.disabled = !canChange() || !selected || entries.some(entry => identity(entry.source) === identity(selected));
+    const source = selected && watchedVersion(selected);
+    const replacement = selectedReplacement(source);
+    const alreadyWatched = source && entries.some(entry => identity(entry.source) === identity(source));
+    const unmatchedUpdate = Boolean(selected?.data.refresh && !replacement && !alreadyWatched);
+    watch.hidden = !selected || unmatchedUpdate;
+    watch.textContent = replacement ? 'Watch this reviewed version instead' : 'Watch this attachment';
+    watch.disabled = !canChange() || !source || alreadyWatched || unmatchedUpdate;
+    watchNote.hidden = !unmatchedUpdate;
+    watchNote.textContent = unmatchedUpdate ? 'This update is unavailable for the current watch. Refresh watched sources to check for matching updates.' : '';
     form.disabled = !canChange();
     pause.disabled = !cadence;
     done.disabled = !dueOn || dueOn > today;
@@ -98,6 +113,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     retry.hidden = !pending;
     retry.disabled = !writable() || busy;
     nativeReminder.sync();
+    collection.sync({ watched: alreadyWatched ? source : null, current: selected, saved: retailerCollection,
+      zoneName: timeZone, writable: canChange(), revision: busy || pending ? undefined : revision });
     list.replaceChildren(...entries.map(entry => {
       const item = node('li');
       const remove = button('Stop watching', () => change({ action: 'unwatch', source: entry.source }));
@@ -182,6 +199,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       if (!owned(run)) return;
       revision = saved.revision;
       cadence = saved.cadence;
+      retailerCollection = saved.retailerCollection;
+      timeZone = saved.timeZone;
       today = saved.today ?? localDay;
       first.value = cadence?.anchorOn ?? today;
       interval.value = String(cadence?.everyDays ?? 30);
@@ -225,7 +244,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       else {
         generation += 1;
         busy = false;
-        revision = cadence = pending = selected = undefined;
+        revision = cadence = retailerCollection = timeZone = pending = selected = undefined;
         entries = [];
         status.textContent = 'Connect with read access to open watched sources.';
       }
@@ -235,8 +254,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   signal.addEventListener('abort', unsubscribe, { once: true });
   sync();
   void perform();
-  return { root, watch, select(value) {
-    selected = value ? watchedVersion(value) : undefined;
+  return { root, watch, watchNote, select(value) {
+    selected = value;
     sync();
   } };
 }

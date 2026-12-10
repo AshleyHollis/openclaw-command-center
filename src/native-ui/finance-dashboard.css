@@ -9,6 +9,10 @@
 
 .cc-finance h1, .cc-finance h2, .cc-finance h3 { line-height: 1.2; }
 .cc-finance h1, .cc-finance h2 { margin-block: 0 .4rem; }
+:is(.cc-finance, .cc-finance-topic) button:enabled {
+  background: Canvas;
+  color: CanvasText;
+}
 .cc-finance-grid { display: grid; gap: 1.25rem; }
 .cc-finance-grid > section {
   min-inline-size: 0;

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { importMessengerPreservation } from './preserved-history-batch.mjs';
 import { reconciliationPlanDigest, reconcilePreservedWorkspace } from './reconcile.mjs';
 import { assertPreparationPlan, prepareTopicForReconciliation } from './prepare-topic.mjs';
 import { createTopicService } from '../topics/service.mjs';
@@ -344,7 +345,7 @@ export async function runConfiguredNoteFolderRecovery({ mode, planPath, expected
   const noteRoot = pluginConfig.topics?.noteRoot;
   if (typeof noteRoot !== 'string' || !path.isAbsolute(noteRoot)) fail('note-folder-recovery-note-root-invalid');
   signal?.throwIfAborted();
-  const releaseStager = identity.setHostDurableFolderStager(fileAccess.stageDurableFileInDirectory);
+  const releaseStager = identity.setHostDurableFolderStager(hostFileAccess?.stageDurableFileInDirectory);
   const releaseIdentityReader = identity.setHostFilesystemIdentityReader(fileAccess.readDurableFilesystemIdentity);
   const releaseCoordinator = filesystemOwner.setHostNoteFilesystemCoordinator(sqlite.tryAcquireExclusiveSqliteCoordinator);
   let metadata;
@@ -412,6 +413,27 @@ export async function runPendingClarificationPrompt({ stateDir, loopId, expected
   } finally { metadata.close(); }
 }
 
+export async function runConfiguredMessengerHistory({ mode, planPath, expectedDigest, config, signal }) {
+  if (!['preflight', 'execute', 'resume', 'verify'].includes(mode)) fail('history-mode-invalid');
+  const plan = await readPinnedReconciliationPlan(planPath, expectedDigest);
+  if (!plan || plan.schemaVersion !== 1 || Object.keys(plan).sort().join(',') !== 'agentId,logicalOperationId,schemaVersion,sourceOptions') fail('history-mapping-invalid');
+  const env = { ...process.env };
+  const selectedConfig = structuredClone(config);
+  const pluginConfig = selectedConfig?.plugins?.entries?.['command-center']?.config;
+  if (!pluginConfig?.messengerHistorySource || pluginConfig.sourceCapabilities?.sessions === false
+    || !isDeepStrictEqual(pluginConfig.messengerHistorySource, plan.sourceOptions)) fail('reconciliation-reader-not-configured');
+  const [{ resolveStateDir }, { openCommandCenterMetadataService }, sessionStore, transcripts] = await Promise.all([
+    import('openclaw/plugin-sdk/state-paths'), import('../metadata/service.mjs'),
+    import('openclaw/plugin-sdk/session-store-runtime'), import('openclaw/plugin-sdk/session-transcript-runtime')
+  ]);
+  const metadata = openCommandCenterMetadataService({ stateDir: resolveStateDir(env), capabilities: { sessions: true },
+    readOnly: mode === 'preflight' || mode === 'verify' });
+  try {
+    return await importMessengerPreservation({ ...plan, mode, metadata, sessionStore, transcripts, config: selectedConfig, env,
+      assertCurrent: () => signal?.throwIfAborted() });
+  } finally { metadata.close(); }
+}
+
 export function registerReconciliationCli({ program, config, logger }) {
   const group = program.command('command-center').description('Command Center existing-data reconciliation');
   const clarifications = group.command('clarifications').description('Inspect the content-free item clarification queue');
@@ -428,7 +450,7 @@ export function registerReconciliationCli({ program, config, logger }) {
       try { logger.info(await runPendingClarificationPrompt({ loopId: options.loopId, expectedRevision: Number(options.expectedRevision), clarificationObservationId: options.clarificationId })); }
       catch (error) { logger.error(typeof error?.code === 'string' && /^[a-zA-Z0-9_-]{1,80}$/u.test(error.code) ? error.code : 'clarification-prompt-failed'); process.exitCode = 1; }
     });
-  for (const [command, run] of [['reconcile', runConfiguredReconciliation], ['prepare-topic', runConfiguredTopicPreparation], ['initialize-metadata', runConfiguredMetadataInitialization], ['recover-note-folders', runConfiguredNoteFolderRecovery]]) {
+  for (const [command, run] of [['reconcile', runConfiguredReconciliation], ['prepare-topic', runConfiguredTopicPreparation], ['initialize-metadata', runConfiguredMetadataInitialization], ['recover-note-folders', runConfiguredNoteFolderRecovery], ['messenger-history', runConfiguredMessengerHistory]]) {
   const reconcile = group.command(command).description('Inspect or run an explicitly pinned private preparation or import plan');
   for (const mode of command === 'initialize-metadata' ? ['execute', 'verify'] : command === 'recover-note-folders' ? ['preflight', 'execute', 'verify'] : ['preflight', 'execute', 'resume', 'verify']) {
     reconcile.command(mode).requiredOption('--plan <absolute-path>', 'Private approved plan JSON')

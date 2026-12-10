@@ -46,7 +46,7 @@ await Promise.all([
   'finance-subscription-impact.mjs',
   'linked-topic-view.mjs', 'topic-knowledge.mjs', 'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs', 'cooking.css',
   'research-topic-page.mjs', 'research-options.mjs', 'topic-purchase-preview.mjs', 'topic-attachment-picker.mjs',
-  'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'savings-watch-controls.mjs'
+  'savings-comparison-panel.mjs', 'savings-comparison.mjs', 'savings-watch-controls.mjs', 'savings-collection-settings.mjs'
 ].map(name => copyFile(path.join(repo, 'dist', 'native-ui', name), path.join(assets, name))));
 await writeFile(path.join(assets, 'entry.js'), `
 import { createFinancePlanDrafts, mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';

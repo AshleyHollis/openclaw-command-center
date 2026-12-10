@@ -100,6 +100,34 @@ async function writeSealedPdfServerBundle(pdfjs, destination) {
   await writeFile(destination, source.replaceAll(ambientCanvasLoad, unavailableCanvas));
 }
 
+async function writeNativeUiBundle() {
+  const { transform } = buildRequire('@solidjs/compiler');
+  const { build: bundle } = buildRequire('esbuild');
+  const source = await readFile(path.join(sourceRoot, 'src', 'native-ui', 'solid-entry.tsx'), 'utf8');
+  const { code } = transform(source, { filename: 'solid-entry.tsx', requireImportSource: '@solidjs/web' });
+  await bundle({
+    stdin: { contents: code, loader: 'ts', resolveDir: path.join(distRoot, 'native-ui') },
+    nodePaths: [path.join(process.cwd(), 'node_modules')],
+    outfile: path.join(distRoot, 'native-ui', 'entry.mjs'),
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    minify: true,
+    legalComments: 'none',
+    // Keep heavy reader dependencies out of the native activation path. Their
+    // standalone modules and browser assets resolve from the sealed directory.
+    external: ['./note-render.mjs', './document-preview.mjs']
+  });
+  const runtimeLicenses = [
+    [installedPackageRoot('solid-js'), 'solid-js'],
+    [installedPackageRoot('@solidjs/web'), 'solidjs-web'],
+    [path.dirname(buildRequire.resolve('@solidjs/signals/package.json')), 'solidjs-signals']
+  ];
+  for (const [packageRoot, license] of runtimeLicenses) {
+    await cp(path.join(packageRoot, 'LICENSE'), path.join(distRoot, 'native-ui', 'vendor', `${license}-LICENSE.txt`));
+  }
+}
+
 function freezeReceipt(manifest) {
   return Object.freeze({
     formatVersion: manifest.formatVersion,
@@ -131,8 +159,10 @@ async function buildUnlocked() {
   await cp(path.join(sourceRoot, 'src', 'compatibility.mjs'), path.join(distRoot, 'compatibility.mjs'));
   await cp(path.join(sourceRoot, 'src', 'asset-handler.mjs'), path.join(distRoot, 'asset-handler.mjs'));
   await cp(path.join(sourceRoot, 'src', 'metadata'), path.join(distRoot, 'metadata'), { recursive: true, verbatimSymlinks: true });
-  for (const directory of ['sources', 'bridge', 'activity', 'maintenance', 'migration', 'attention', 'open-loops', 'daily-workspace', 'search', 'topics', 'dashboard', 'notifications', 'http', 'native-ui', 'documents']) {
-    await cp(path.join(sourceRoot, 'src', directory), path.join(distRoot, directory), { recursive: true, verbatimSymlinks: true });
+  for (const directory of ['sources', 'bridge', 'activity', 'maintenance', 'migration', 'attention', 'open-loops', 'conversation-plans', 'daily-workspace', 'search', 'topics', 'dashboard', 'notifications', 'http', 'native-ui', 'documents']) {
+    await cp(path.join(sourceRoot, 'src', directory), path.join(distRoot, directory), {
+      recursive: true, verbatimSymlinks: true, filter: source => !source.endsWith(`${path.sep}solid-entry.tsx`)
+    });
   }
   await mkdir(path.join(distRoot, 'vendor'), { recursive: true });
   // Native Control UI assets are served from one declared directory. Project
@@ -144,6 +174,7 @@ async function buildUnlocked() {
   // package tree into the sealed native asset set. Native Control UI assets
   // cannot resolve the build machine's node_modules directory at runtime.
   await mkdir(path.join(distRoot, 'native-ui', 'vendor'), { recursive: true });
+  await writeNativeUiBundle();
   const markdownIt = installedPackageRoot('markdown-it');
   const dompurify = installedPackageRoot('dompurify');
   await cp(path.join(markdownIt, 'dist', 'browser', 'markdown-it.esm.min.mjs'), path.join(distRoot, 'native-ui', 'vendor', 'markdown-it.mjs'));

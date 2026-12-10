@@ -4,6 +4,20 @@ import { createRequestScopedGatewayRequest } from '../src/bridge/gateway-method-
 import * as requestRuntime from '../src/bridge/gateway-method-dispatch.mjs';
 import { createSessionAdapter } from '../src/sources/sessions.mjs';
 
+test('Pool Log publication requires the same write-authorized operator frame without Gateway dispatch', async () => {
+  const scope = { pluginId: 'command-center', client: { authenticatedOperatorId: 'fictional-operator', connect: { role: 'operator', scopes: ['operator.write'] } } };
+  let current = scope;
+  const authority = await requestRuntime.createRequestScopedOperatorAuthority({ getRequestScope: () => current });
+  assert.equal(authority.principalId, 'fictional-operator');
+  authority.assertCurrent();
+  current = { ...scope };
+  assert.throws(authority.assertCurrent, { code: 'unauthenticated' });
+  current = scope;
+  scope.client.connect.scopes = ['operator.read'];
+  assert.throws(authority.assertCurrent, { code: 'unauthenticated' });
+  await assert.rejects(requestRuntime.createRequestScopedOperatorAuthority({ getRequestScope: () => scope }), { code: 'unauthenticated' });
+});
+
 function metadataFixture() {
   const references = [];
   const states = new Map();

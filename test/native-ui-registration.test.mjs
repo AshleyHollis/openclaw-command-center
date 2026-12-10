@@ -14,18 +14,21 @@ test('Command Center groups its destinations without moving the PARA session rep
     registrations.set(`${kind}:${value.id}`, value);
     return () => registrations.delete(`${kind}:${value.id}`);
   };
-  const dispose = plugin.activate({ signal: controller.signal, ui: {
+  const dispose = plugin.activate({ signal: controller.signal, sessions: {},
+    connection: { connected: true, canRead: true, canWrite: true }, subscribe: () => () => {}, ui: {
     registerPage: register('page'), registerNavigation: register('navigation'),
     registerReplacement: register('replacement'),
     selectReplacement: (surface, id) => selections.set(surface, id)
   } });
   const destinations = [...registrations.entries()].filter(([key]) => key.startsWith('navigation:'))
     .map(([, value]) => value).sort((a, b) => a.order - b.order);
-  assert.deepEqual(destinations.map(item => [item.label, item.page.id, item.group]), [
-    ['Dashboard', 'attention', { id: 'workspace', label: 'Command Center' }],
-    ['Planner', 'planner', { id: 'workspace', label: 'Command Center' }],
-    ['Manage Topics', 'topics', { id: 'workspace', label: 'Command Center' }],
-    ['Imported History', 'histories', { id: 'workspace', label: 'Command Center' }]
+  assert.deepEqual(destinations.map(item => [item.label, item.page.id, item.parent]), [
+    ['Command Center', 'attention', undefined],
+    ['Dashboard', 'attention', 'command-center'],
+    ['Planner', 'planner', 'command-center'],
+    ['Manage Topics', 'topics', 'command-center'],
+    ['Imported History', 'histories', 'command-center'],
+    ['Entity history', 'entity-history', 'command-center']
   ]);
   assert.equal(registrations.get('replacement:topic-sidebar').surface, 'session-list');
   assert.equal(selections.get('session-list'), 'topic-sidebar');

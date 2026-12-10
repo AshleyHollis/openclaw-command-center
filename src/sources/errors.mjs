@@ -7,17 +7,20 @@ export class SourceServiceError extends Error {
   }
 }
 
+export const SOURCE_SERVICE_NOT_READY_MESSAGE = 'Command Center source service is not ready.';
+
 export function sourceError(code, message, details = {}) {
   return new SourceServiceError(code, message, details);
 }
 
 export function errorResult(error, { requestId = null, logicalOperationId = null } = {}) {
   const trusted = error instanceof SourceServiceError;
-  const allowedCodes = new Set(['invalid-request', 'unsupported-version', 'unauthenticated', 'capability-unavailable', 'feature-unavailable', 'source-recovery', 'unsafe-path', 'invalid-path', 'not-found', 'cross-topic', 'conflict', 'intent-mismatch', 'not-applied', 'unknown', 'recovery-only', 'unavailable']);
+  const allowedCodes = new Set(['invalid-request', 'unsupported-version', 'unauthenticated', 'capability-unavailable', 'feature-unavailable', 'source-not-ready', 'source-recovery', 'unsafe-path', 'invalid-path', 'not-found', 'cross-topic', 'conflict', 'intent-mismatch', 'not-applied', 'unknown', 'recovery-only', 'unavailable']);
   const code = trusted && allowedCodes.has(error.code) ? error.code : 'unavailable';
   const status = ['conflict', 'not-applied', 'unknown', 'unavailable', 'recovery-only'].includes(code) ? code : 'unavailable';
   const safeMessages = {
     unavailable: 'The authoritative source request is unavailable.',
+    'source-not-ready': SOURCE_SERVICE_NOT_READY_MESSAGE,
     unknown: 'Mutation delivery remains ambiguous.',
     'capability-unavailable': 'The requested authoritative source capability is unavailable.'
   };

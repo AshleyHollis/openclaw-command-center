@@ -13,16 +13,18 @@ async function withIsolatedBuild(run) {
     await cp(path.resolve('src'), path.join(root, 'src'), { recursive: true, verbatimSymlinks: true });
     // This build-only fixture verifies that sealed assets remain importable
     // beneath an external-tab plugin root. It is not a host-contract test;
-    // supply only the public SDK export imported at module load time instead
+    // supply only the public SDK exports imported at module load time instead
     // of making a temporary build accidentally resolve this checkout's SDK.
     const sdkRoot = path.join(root, 'node_modules', 'openclaw');
     await mkdir(path.join(sdkRoot, 'dist', 'plugin-sdk'), { recursive: true });
     await writeFile(path.join(sdkRoot, 'package.json'), JSON.stringify({
       name: 'openclaw', type: 'module', exports: {
-        './plugin-sdk/session-store-runtime': './dist/plugin-sdk/session-store-runtime.mjs'
+        './plugin-sdk/session-store-runtime': './dist/plugin-sdk/session-store-runtime.mjs',
+        './plugin-sdk/session-store-paths': './dist/plugin-sdk/session-store-paths.mjs'
       }
     }));
     await writeFile(path.join(sdkRoot, 'dist', 'plugin-sdk', 'session-store-runtime.mjs'), 'export function getSessionEntry() { return null; }\n');
+    await writeFile(path.join(sdkRoot, 'dist', 'plugin-sdk', 'session-store-paths.mjs'), 'export function resolveStorePath() { throw new Error("Build-only fixture must not resolve a Session store."); }\n');
     const buildModule = await import(`${pathToFileURL(path.join(root, 'src', 'build.mjs')).href}?test=${Date.now()}-${Math.random()}`);
     await run(buildModule, root);
   } finally {
@@ -119,6 +121,21 @@ test('mounted shell assets resolve beneath the external-tab plugin path', async 
     assert.doesNotMatch(shell, /<base\b/u);
     assert.match(shell, /href="\/plugins\/command-center\/styles\.css"/);
     assert.match(shell, /src="\/plugins\/command-center\/app\.js"/);
+  });
+});
+
+test('the sealed native entry bundles the Planner renderer with its runtime notices', async () => {
+  await withIsolatedBuild(async ({ build, distRoot }) => {
+    const receipt = await build();
+    const files = new Set(receipt.files.map(file => file.path));
+    for (const license of ['solid-js', 'solidjs-web', 'solidjs-signals']) {
+      assert.ok(files.has(`native-ui/vendor/${license}-LICENSE.txt`), license);
+    }
+    assert.equal(files.has('native-ui/solid-entry.tsx'), false);
+    const entry = await readFile(path.join(distRoot, 'native-ui', 'entry.mjs'), 'utf8');
+    assert.doesNotMatch(entry, /\bfrom\s*["'](?:solid-js|@solidjs\/[^"']+)["']/u);
+    assert.ok(entry.includes('Manage Topics'), 'The native registration is bundled into the entry.');
+    assert.ok(entry.includes('data-board-lane'), 'The Solid Planner lane renderer is bundled into the entry.');
   });
 });
 

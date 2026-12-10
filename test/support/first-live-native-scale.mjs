@@ -1,21 +1,21 @@
+import { openTopicDetails } from './native-topic-workspace.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { RELEASE_FIXTURE_COUNTS, RELEASE_MEASUREMENTS } from '../../src/performance-baseline.mjs';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
-import { observeBrowserResponse, hasSuccessfulBrowserResponse } from '../../src/browser-evidence.mjs';
 import { requestAuthenticatedGateway, readAuthenticatedHistory, createGatewayDeviceIdentity } from './real-host-runtime.mjs';
 import { assertNativeScaleSourcesUnchanged, readNativeLegacyBootstrap } from './first-live-native-bootstrap.mjs';
 
 // The shared journey owns launch, authentication, assets and all six finalizers.
 // Import lazily so the ordinary/keyboard entrypoints do not form an eager cycle.
-export async function exerciseNativeScaleJourney({ descriptor, buildReceipt, signal, onFinalization, onScaleProgress }) {
+export async function exerciseNativeScaleJourney({ descriptor, buildReceipt, signal, onFinalization, onScaleProgress, scaleSetupDeadlineMs }) {
   const { exerciseNativeJourney } = await import('./first-live-native-journey.mjs');
-  return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, onScaleProgress, scale: true });
+  return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, onScaleProgress, scaleSetupDeadlineMs, scale: true });
 }
 
-function request(world, signal, method, params = {}, scopes = ['operator.read']) {
+function request(world, signal, method, params = {}, scopes = ['operator.read'], responseTimeoutMs) {
   return requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-    method: `command-center.v1.${method}`, params: { schemaVersion: 1, ...params }, scopes, signal }).then(value => value?.result ?? value);
+    method: `command-center.v1.${method}`, params: { schemaVersion: 1, ...params }, scopes, signal, responseTimeoutMs }).then(value => value?.result ?? value);
 }
 
 async function action(world, signal, input) {
@@ -80,16 +80,14 @@ export function rememberNativeScaleNotePage(pages, input, value) {
 }
 
 export async function openNativeSessionRoster(page) {
-  const sidebar = page.locator('openclaw-app-sidebar');
-  const sessions = sidebar.getByRole('link', { name: 'Sessions', exact: true });
-  // Native sidebar preferences need not pin Sessions. Open the host's own
-  // overflow menu without changing preferences or bypassing its navigation.
-  if (!await sessions.isVisible()) {
-    await sidebar.getByRole('button', { name: 'Edit pinned items', exact: true }).click();
-  }
-  await sessions.click();
+  // The native route is stable even when the account has no pinned Sessions
+  // link or multi-identity menu. The independent page transition below is
+  // measured through the actual native pagination controls.
+  const destination = new URL('/sessions', page.url());
+  await page.goto(destination.href, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+  await page.waitForURL(url => url.pathname.endsWith('/sessions'), { timeout: 10_000 });
   const roster = page.locator('openclaw-sessions-page');
-  await roster.waitFor();
+  await roster.waitFor({ timeout: 10_000 });
   return roster;
 }
 
@@ -121,13 +119,12 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('large-note-read');
   started = now();
   const content = nativePage.getByRole('region', { name: 'Note content', exact: true });
-  const contentHandle = await content.elementHandle();
-  assert.ok(contentHandle, 'Note content must be mounted before reading');
+  await content.waitFor({ state: 'attached' });
   await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).click();
   onProgress('large-note-clicked');
   let renderedNote;
   await ready(async () => {
-    renderedNote = await contentHandle.evaluate(node => {
+    renderedNote = await content.evaluate(node => {
       const root = node.getRootNode();
       return {
         textLength: node.textContent?.length,
@@ -169,17 +166,28 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(firstCatalog.nextOffset, 50);
   onProgress('notes-next-click');
   started = now();
-  await contentHandle.evaluate(node => {
-    const next = [...node.getRootNode().querySelectorAll('nav[aria-label="Note pages"] button')]
-      .find(button => button.textContent === 'Next Notes');
-    if (!next) throw new Error('Next Notes is unavailable');
-    next.click();
-  });
-  await ready(async () => observed().notePages?.get(50)?.value?.offset === 50);
-  await ready(async () => await contentHandle.evaluate(node => {
-    const pages = node.getRootNode().querySelector('nav[aria-label="Note pages"]');
-    return pages?.previousElementSibling?.textContent === 'Notes 51–100 of 5000.';
-  }));
+  const pager = nativePage.getByRole('navigation', { name: 'Root file pages', exact: true });
+  const next = pager.getByRole('button', { name: 'Next files', exact: true });
+  // Readiness polls may run more than once. Activate the measured action
+  // exactly once so a valid third page cannot mask the intended transition.
+  try {
+    await next.click({ timeout: 20_000 });
+    onProgress('notes-next-dispatched');
+    await waitForConsecutiveReadiness(async () => observed().notePages?.get(50)?.value?.offset === 50,
+      host.earlyExit, { deadlineMs: 20_000, delayMs: 100, signal });
+    onProgress('notes-second-catalog-observed');
+    await pager.getByRole('status').filter({ hasText: /^Files 51–100 of \d+\.$/u }).waitFor({ timeout: 20_000 });
+  } catch (cause) {
+    const rootPager = await pager.evaluateAll(navs => navs.slice(0, 2).map(nav => ({
+      visible: nav.getClientRects().length > 0,
+      range: nav.querySelector('[role="status"]')?.textContent?.match(/^Files \d+–\d+ of \d+\.$/u)?.[0],
+      nextDisabled: nav.querySelector('button:last-child')?.disabled
+    }))).catch(() => []);
+    const catalogueOffsets = [...(observed().notePages?.keys() ?? [])].slice(-5);
+    throw new Error('The measured Notes page transition did not reach files 51–100: ' + JSON.stringify({
+      rootPager, catalogueOffsets, secondPageRead: observed().notePages?.has(50) ?? false
+    }), { cause });
+  }
   onProgress('notes-next-rendered');
   observations.noteNextPageMs = now() - started;
   assertNotePage(observed().notePages.get(50).value, 50);
@@ -199,54 +207,34 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(expectedNotePaths.length, 5_000);
   assert.equal(new Set(expectedNotePaths).size, 5_000);
 
+  await openTopicDetails(nativePage);
   onProgress('conversation-create');
-  const creationResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).origin === new URL(world.gateway.url).origin
-    && new URL(response.url()).pathname === '/plugins/command-center/api/topic/actions'
-    && response.request().postDataJSON()?.action === 'conversations.create', { timeout: 30_000 }), () => {});
-  await contentHandle.evaluate((node, value) => {
-    const form = [...node.getRootNode().querySelectorAll('form')]
-      .find(candidate => candidate.querySelector('h2')?.textContent === 'New Conversation');
-    const input = form?.querySelector('label input[type="text"]');
-    if (!input) throw new Error('Conversation label is unavailable');
-    input.value = value;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  }, conversationLabel);
+  await nativePage.getByRole('textbox', { name: 'Conversation label', exact: true }).fill(conversationLabel);
   started = now();
-  await contentHandle.evaluate(node => {
-    const form = [...node.getRootNode().querySelectorAll('form')]
-      .find(candidate => candidate.querySelector('h2')?.textContent === 'New Conversation');
-    const submit = form?.querySelector('button[type="submit"]');
-    if (!submit || submit.textContent !== 'Create Conversation') throw new Error('Create Conversation is unavailable');
-    submit.click();
-  });
-  const response = await creationResponse;
-  assert.equal(hasSuccessfulBrowserResponse(response), true);
-  const input = response.value.request().postDataJSON();
+  await nativePage.getByRole('button', { name: 'Create Conversation', exact: true }).click();
+  await ready(() => Boolean(observed().creation));
+  const { input, receipt } = observed().creation;
   assert.equal(input.topicId, fixture.topicId);
   assert.equal(input.label, conversationLabel);
-  const requestHeaders = response.value.request().headers();
-  assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-  assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-  const receipt = await response.value.json();
+  assert.equal(input.isPrimary, false);
   assert.equal(receipt.status, 'applied');
   assert.equal(receipt.logicalOperationId, input.logicalOperationId);
-  assert.equal(receipt.result.topicId, fixture.topicId);
-  assert.equal(receipt.result.action, 'conversations.create');
-  assert.equal(typeof receipt.result.referenceId, 'string');
+  const source = receipt.result?.value?.sourceReference;
+  assert.equal(source?.topicId, fixture.topicId);
+  assert.equal(typeof source.referenceId, 'string');
   onProgress('conversation-open');
   // Successful creation already calls the verified onCreated navigation.
   // The retained button is a recovery action; clicking it while that route is
   // detaching the plugin page makes Playwright wait on a duplicate handoff.
   try {
     await waitForConsecutiveReadiness(async () => {
-      return observed().navigation?.input?.referenceId === receipt.result.referenceId
+      return observed().navigation?.input?.referenceId === source.referenceId
         && typeof observed().navigation?.value?.sessionKey === 'string';
     }, host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
   } catch (error) {
     const navigation = observed().navigation;
     onProgress(`conversation-navigation-unavailable:${JSON.stringify({ observed: Boolean(navigation),
-      referenceMatches: navigation?.input?.referenceId === receipt.result.referenceId,
+      referenceMatches: navigation?.input?.referenceId === source.referenceId,
       expectedSessionId: typeof navigation?.input?.expectedSessionId === 'string',
       sessionKey: typeof navigation?.value?.sessionKey === 'string', valueKeys: Object.keys(navigation?.value ?? {}) })}`);
     throw error;
@@ -254,7 +242,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   const resolved = observed().navigation;
   const target = { sessionKey: resolved.value.sessionKey, sessionId: resolved.input.expectedSessionId };
   assert.equal(resolved.input.topicId, fixture.topicId);
-  assert.equal(resolved.input.referenceId, receipt.result.referenceId);
+  assert.equal(resolved.input.referenceId, source.referenceId);
   assert.deepEqual(Object.keys(resolved.value), ['sessionKey']);
   const chat = page.locator('openclaw-chat-pane.chat-pane-cache__pane--visible');
   try {
@@ -275,9 +263,13 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('chat-pane-ready');
   observations.conversationCreateMs = now() - started;
   assert.notEqual(target.sessionId, fixture.sessionId);
-  const catalog = await request(world, signal, 'sessions.browse', { topicId: fixture.topicId, includeClosed: false });
+  if (measure) onProgress(`observations-before-catalog-readback:${JSON.stringify(observations)}`);
+  // This independent verification runs after the measured create action. Let
+  // the foreground and native sidebars finish fetching the same full roster.
+  const catalog = await request(world, signal, 'sessions.browse', { topicId: fixture.topicId, includeClosed: false },
+    ['operator.read'], 30_000);
   assert.equal(catalog.conversations.length, 101);
-  assert.equal(catalog.conversations.find(row => row.referenceId === receipt.result.referenceId)?.sessionId, target.sessionId);
+  assert.equal(catalog.conversations.find(row => row.referenceId === source.referenceId)?.sessionId, target.sessionId);
   assert.equal(catalog.conversations.find(row => row.isPrimary)?.sessionId, fixture.sessionId);
 
   onProgress('chat-send');
@@ -302,6 +294,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   // Resolve the complete Topic-owned identity set independently of UI labels.
   // The label below only selects the issued fictional corpus in the native UI.
   const expectedSessions = new Map();
+  if (measure) onProgress(`observations-before-session-paging:${JSON.stringify(observations)}`);
   onProgress('conversation-identities');
   for (const row of catalog.conversations) {
     assert.equal(row.status, 'open');
@@ -314,7 +307,13 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   }
   onProgress('native-roster');
   const roster = await openNativeSessionRoster(page);
-  await roster.getByPlaceholder('Filter by key, agent, label, kind…', { exact: true }).fill('Fictional Native Scale');
+  onProgress('native-roster-open');
+  const search = roster.getByRole('searchbox', { name: 'Search sessions…', exact: true });
+  const filters = roster.getByRole('button', { name: 'Filters', exact: true });
+  const openFilters = !await search.isVisible();
+  if (openFilters) await filters.click({ timeout: 10_000 });
+  await search.fill('Fictional Native Scale', { timeout: 10_000 });
+  if (openFilters) await filters.click({ timeout: 10_000 });
   await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
   const rosterRows = new Map();
   while (true) {
@@ -338,18 +337,61 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   if (await keyHeader.getAttribute('aria-sort') !== 'ascending') await keyHeader.getByRole('button').click();
   if (await keyHeader.getAttribute('aria-sort') !== 'ascending') await keyHeader.getByRole('button').click();
   assert.equal(await keyHeader.getAttribute('aria-sort'), 'ascending');
-  const expectedKeys = [...expectedSessions.keys()].sort((left, right) => left.localeCompare(right));
-  const keysOnPage = () => roster.locator('tr.session-data-row input[type="checkbox"]').evaluateAll(inputs => inputs.map(input => input.getAttribute('aria-label').replace(/^Select session: /, '')));
+  const expectedKeys = await page.evaluate(keys => keys.sort((left, right) => left.localeCompare(right)), [...expectedSessions.keys()]);
+  const table = roster.locator('.data-table-container');
+  const rowCount = table.getByRole('table');
+  const pageRange = roster.locator('.data-table-pagination__info');
+  const rowsInWindow = () => table.locator('tr.session-data-row').evaluateAll(rows => rows.map(row => ({
+    index: Number(row.getAttribute('aria-rowindex')) - 2,
+    key: row.querySelector('input[type="checkbox"]').getAttribute('aria-label').replace(/^Select session: /, '')
+  })));
+  const scrollWindow = (move) => table.evaluate((element, shouldAdvance) => {
+    element.scrollTop = shouldAdvance ? element.scrollTop + Math.max(1, element.clientHeight * 0.7) : 0;
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
+      element.scrollHeight - element.scrollTop - element.clientHeight <= 1
+    ))));
+  }, move);
   const allKeys = [];
   const pageCounts = [];
   for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
     onProgress(`roster-page-${pageIndex}`);
     const expectedPage = expectedKeys.slice(pageIndex * 50, (pageIndex + 1) * 50);
-    await ready(async () => JSON.stringify(await keysOnPage()) === JSON.stringify(expectedPage));
+    const expectedRange = `${pageIndex * 50 + 1}-${pageIndex * 50 + expectedPage.length} of ${expectedKeys.length} rows`;
+    // The host virtualizes the page, so readiness checks its full range and all
+    // mounted positions. The separate scroll walk proves the remaining rows.
+    await ready(async () => {
+      if (await pageRange.textContent() !== expectedRange ||
+          Number(await rowCount.getAttribute('aria-rowcount')) !== expectedPage.length + 1) return false;
+      const mounted = await rowsInWindow();
+      return mounted.some(row => row.index === 0) && mounted.some(row => row.index === expectedPage.length - 1)
+        && mounted.every(row => row.key === expectedPage[row.index]);
+    });
     if (pageIndex === 1) observations.conversationNextPageMs = now() - started;
-    const actual = await keysOnPage();
-    pageCounts.push(actual.length); allKeys.push(...actual);
+
+    // The native table keeps the first and last rows mounted and windows the
+    // rest. Walk the real scroll container and check each rendered position.
+    const readback = new Map();
+    for (let move = 0; move <= expectedPage.length; move += 1) {
+      for (const row of await rowsInWindow()) {
+        assert.equal(row.key, expectedPage[row.index], 'The rendered native roster position differs from the authorized order');
+        readback.set(row.index, row.key);
+      }
+      if (readback.size === expectedPage.length) break;
+      const reachedBottom = await scrollWindow(true);
+      if (reachedBottom) {
+        for (const row of await rowsInWindow()) {
+          assert.equal(row.key, expectedPage[row.index]);
+          readback.set(row.index, row.key);
+        }
+        break;
+      }
+    }
+    const actual = Array.from({ length: expectedPage.length }, (_, index) => readback.get(index));
+    assert.deepEqual(actual, expectedPage);
+    pageCounts.push(readback.size);
+    allKeys.push(...actual);
     if (pageIndex < 2) {
+      await scrollWindow(false);
       started = now();
       await roster.getByRole('button', { name: 'Next', exact: true }).click();
     }

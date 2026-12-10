@@ -109,6 +109,24 @@ test('keeps unscoped and unavailable baseline prices visible without recommendin
   }
 });
 
+test('uses the explicitly selected store in a shopping area for savings and upcoming offers', () => {
+  const [item] = input.products;
+  const fixture = { schemaVersion: 1, products: [{ ...item, market: defaultMarket, offers: [
+    deal('Selected store', 650, { market: { ...defaultMarket, store: 'fictional store' } }),
+    deal('Nearby store', 400, { market: { ...defaultMarket, store: 'Fictional branch' } })
+  ] }] };
+  const parsed = parseSavingsComparisons(JSON.stringify(fixture));
+  const [selected, nearby] = compareWatchedProduct(parsed.products[0], '2026-10-20');
+  assert.deepEqual([selected.marketMatch, selected.totalCents, selected.savingCents], [true, 1950, 450]);
+  assert.deepEqual([nearby.marketMatch, nearby.totalCents, nearby.savingCents], [false, null, null]);
+  assert.deepEqual(savingsReviewTiming(parsed, '2026-10-20').timely.map(row => row.name), ['Example soda · Selected store']);
+
+  fixture.products[0].usual = deal('Other usual store', 950, { market: { ...defaultMarket, store: 'Fictional branch' } });
+  const differentBaseline = parseSavingsComparisons(JSON.stringify(fixture));
+  assert.equal(compareWatchedProduct(differentBaseline.products[0], '2026-10-20')[0].savingCents, null);
+  assert.deepEqual(savingsReviewTiming(differentBaseline, '2026-10-20').timely, []);
+});
+
 test('retains unpriced observations and keeps them out of savings and upcoming offers', () => {
   const [item] = input.products;
   const noPrice = deal('Fictional unavailable shop', null, { available: false, evidence: 'fictional-stock-check' });
@@ -129,6 +147,26 @@ test('retains unpriced observations and keeps them out of savings and upcoming o
 
   fixture.products[0].offers = [{ ...noPrice, multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } }];
   assert.throws(() => parseSavingsComparisons(JSON.stringify(fixture)), /requires the regular pack price/);
+});
+
+test('keeps an observed order fee separate from item totals and multi-buy savings', () => {
+  const [item] = input.products;
+  const delivery = { ...defaultMarket, channel: 'delivery' };
+  const usual = deal('Fictional usual delivery', 800, { market: delivery, deliveryFeeCents: 600 });
+  const offers = [
+    deal('Fictional delivery offer', 700, { market: delivery, deliveryFeeCents: 950,
+      multibuy: { packCount: 2, totalCents: 1000, maxBundles: 1 } }),
+    deal('Fictional included delivery', 800, { market: delivery, deliveryFeeCents: 0 }),
+    deal('Fictional unknown delivery', 800, { market: delivery })
+  ];
+  const fixture = { schemaVersion: 1, products: [{ ...item, market: { area: delivery.area, channel: delivery.channel }, usual, offers }] };
+  const [watched] = parseSavingsComparisons(JSON.stringify(fixture)).products;
+  const [offer, included, unknown] = compareWatchedProduct(watched, '2026-10-20', 3);
+  assert.equal(watched.usual.deliveryFeeCents, 600);
+  assert.deepEqual([offer.deliveryFeeCents, offer.totalCents, offer.savingCents, offer.eligiblePacks], [950, 1700, 700, 2]);
+  assert.deepEqual([included.deliveryFeeCents, unknown.deliveryFeeCents], [0, null]);
+  offers[0].market = defaultMarket;
+  assert.throws(() => parseSavingsComparisons(JSON.stringify(fixture)), /delivery fee requires a delivery market/);
 });
 
 test('parses a published update with an exact predecessor and supports older comparison records', () => {

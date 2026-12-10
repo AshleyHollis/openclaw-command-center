@@ -20,6 +20,13 @@ reuse still-valid host evidence. A mixed change takes the highest applicable
 class; split independent presentation work from mutations when that lets useful
 work ship sooner.
 
+Merge reviewed release source into the remote `main` branch of each repository
+that supplies executable release code before starting release rehearsal. Build
+release artifacts in the approved CI lane from the exact pushed commits. Record
+the source revisions and artifact digests so a release remains reproducible
+from another checkout. Feature branches can run review builds. Production
+rehearsal and cutover use the immutable CI artifacts built from `main`.
+
 ## Repository scope
 
 Command Center is an OpenClaw plugin. Keep plugin-specific policy and personal workflows out of OpenClaw core. Any proposed OpenClaw fork change must be generic, narrow, independently tested, and tracked separately.

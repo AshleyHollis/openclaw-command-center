@@ -10,7 +10,7 @@ const empty = () => ({ revision: 0, sources: [], cadence: null });
 const sameRecord = (left, right) => left.agent === right.agent && left.vault === right.vault && left.recordId === right.recordId;
 const sameSource = (left, right) => sameRecord(left, right) && left.sha256 === right.sha256;
 
-function normalize({ action, source, previousSource, anchorOn, everyDays, reviewedOn, ...rest }) {
+function normalize({ action, source, previousSource, anchorOn, everyDays, reviewedOn, collection, ...rest }) {
   const invalid = () => { throw new TypeError('Choose a valid watch source or review cadence.'); };
   const calendarDay = value => {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) invalid();
@@ -24,7 +24,11 @@ function normalize({ action, source, previousSource, anchorOn, everyDays, review
         typeof source.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(source.sha256)) invalid();
     return { agent: source.agent, vault: source.vault, recordId: source.recordId, sha256: source.sha256 };
   }
-  if (Object.keys(rest).length || (action !== 'replace' && previousSource !== undefined)) invalid();
+  if (Object.keys(rest).length || (action !== 'replace' && previousSource !== undefined) ||
+      (action !== 'collect-daily' && collection !== undefined)) invalid();
+  if (action === 'collect-daily' && anchorOn === undefined && everyDays === undefined && reviewedOn === undefined) {
+    return { action, source: version(source), collection: collectionSettings(collection, invalid) };
+  }
   if (['watch', 'unwatch', 'replace'].includes(action) && anchorOn === undefined && everyDays === undefined && reviewedOn === undefined) {
     const selected = version(source);
     if (action !== 'replace') return { action, source: selected };
@@ -38,9 +42,27 @@ function normalize({ action, source, previousSource, anchorOn, everyDays, review
   }
   if (source === undefined && anchorOn === undefined && everyDays === undefined) {
     if (action === 'reviewed') return { action, reviewedOn: calendarDay(reviewedOn) };
-    if (action === 'pause' && reviewedOn === undefined) return { action };
+    if (['pause', 'remove-collection'].includes(action) && reviewedOn === undefined) return { action };
   }
   return invalid();
+}
+
+function collectionSettings(value, invalid) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
+  const { productId, unit, size, count, listingUrl, area, store, channel, localTime, timeZone, nodeId, ...rest } = value;
+  if (Object.keys(rest).length) invalid();
+  const label = text => typeof text === 'string' && text.length > 0 && text.length <= 160 &&
+    text === text.trim() && !/[\x00-\x1f\x7f]/u.test(text);
+  if (![productId, area, store, timeZone].every(label) || (nodeId !== undefined && !label(nodeId)) || !['ml', 'g', 'each'].includes(unit) ||
+      ![size, count].every(amount => Number.isSafeInteger(amount) && amount > 0) ||
+      !['in-store', 'pickup', 'delivery'].includes(channel) ||
+      typeof localTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(localTime) ||
+      typeof listingUrl !== 'string' || listingUrl.length > 2048) invalid();
+  const url = new URL(listingUrl);
+  if (url.protocol !== 'https:' || url.username || url.password) invalid();
+  new Intl.DateTimeFormat('en-AU', { timeZone });
+  return { productId, unit, size, count, listingUrl: url.href, area, store, channel, localTime, timeZone,
+    ...(nodeId === undefined ? {} : { nodeId }) };
 }
 
 export function installSavingsWatch(service, { mutate, inspect, fail, operation, insert, activeTopic }) {
@@ -70,26 +92,35 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
     assertCurrent();
     return dates.sort((left, right) => left.dueOn.localeCompare(right.dueOn) || left.topicId.localeCompare(right.topicId));
   });
-  service.saveSavingsWatch = (request, assertCurrent) => {
+  service.saveSavingsWatch = (request, assertCurrent, verifyCollection) => {
     let input;
     try { input = normalize(request.input); }
     catch { return fail('invalid-request', 'Choose a valid watch source or review cadence.'); }
     const { topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId } = request;
-    return mutate(null, db => {
+    const id = checkpointId(principalId, topicId);
+    const intent = digest([savingsWatchReceipt, id, expectedRevision, expectedTopicRevision, input]);
+    function currentCommand(db) {
       assertCurrent();
       const topic = activeTopic(db, topicId);
-      const id = checkpointId(principalId, topicId);
-      const intent = digest([savingsWatchReceipt, id, expectedRevision, expectedTopicRevision, input]);
       const receipt = operation(db, logicalOperationId);
       if (receipt) {
         if (receipt.operation_kind !== savingsWatchReceipt || receipt.intent_digest !== intent) fail('conflict', 'This operation belongs to another change.');
-        return { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at };
+        return { replay: { revision: Number(receipt.observed_revision), updatedAt: receipt.updated_at } };
       }
       if (topic.revision !== expectedTopicRevision) fail('conflict', 'The Topic changed. Reopen Finances before saving.');
       const row = operation(db, id);
-      const { revision: current, sources, cadence } = checkpoint(row);
-      if (current !== expectedRevision) fail('conflict', 'Saved Savings Review settings changed. Reload before saving.');
-      const next = { sources, cadence };
+      const settings = checkpoint(row);
+      if (settings.revision !== expectedRevision) fail('conflict', 'Saved Savings Review settings changed. Reload before saving.');
+      if (input.action === 'collect-daily' && !settings.sources.some(source => sameSource(source, input.source))) {
+        fail('conflict', 'Review the exact current watch before saving collection settings.');
+      }
+      return { row, settings };
+    }
+    const commit = () => mutate(null, db => {
+      const { replay, row, settings } = currentCommand(db);
+      if (replay) return replay;
+      const { revision: current, sources, cadence, retailerCollection } = settings;
+      const next = { sources, cadence, ...(retailerCollection ? { retailerCollection } : {}) };
       if (input.action === 'watch') {
         if (sources.some(source => sameSource(source, input.source))) fail('not-applied', 'That version is already watched.');
         if (sources.length >= 6) fail('not-applied', 'Remove a watched source before adding another.');
@@ -97,11 +128,19 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       } else if (input.action === 'unwatch') {
         next.sources = sources.filter(source => !sameSource(source, input.source));
         if (next.sources.length === sources.length) fail('not-applied', 'That version is already unwatched.');
+        if (retailerCollection && sameSource(retailerCollection.source, input.source)) delete next.retailerCollection;
       } else if (input.action === 'replace') {
         const index = sources.findIndex(source => sameSource(source, input.previousSource));
         if (index < 0) fail('conflict', 'The watched version changed. Review the latest saved settings.');
         if (sources.some(source => sameSource(source, input.source))) fail('not-applied', 'That version is already watched.');
         next.sources = sources.with(index, input.source);
+        if (retailerCollection && sameSource(retailerCollection.source, input.previousSource)) {
+          next.retailerCollection = { ...retailerCollection, source: input.source };
+        }
+      } else if (input.action === 'collect-daily') {
+        next.retailerCollection = { source: input.source, ...input.collection };
+      } else if (input.action === 'remove-collection') {
+        delete next.retailerCollection;
       } else if (input.action === 'cadence') {
         next.cadence = { anchorOn: input.anchorOn, everyDays: input.everyDays, reviewedOn: null };
       } else if (input.action === 'reviewed') {
@@ -121,5 +160,16 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       assertCurrent();
       return { revision, updatedAt: now };
     });
+    if (input.action !== 'collect-daily' && input.action !== 'replace') return commit();
+    const { replay, settings } = inspect(currentCommand);
+    if (replay) return replay;
+    let collectionCheck = input;
+    if (input.action === 'replace') {
+      const saved = settings.retailerCollection;
+      if (!saved || !sameSource(saved.source, input.previousSource)) return commit();
+      collectionCheck = { action: 'replace', source: input.source, collection: saved };
+    }
+    if (typeof verifyCollection !== 'function') fail('capability-unavailable', 'The authenticated Knowledge reader is unavailable.');
+    return verifyCollection(collectionCheck).then(commit);
   };
 }

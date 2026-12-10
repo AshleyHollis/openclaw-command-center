@@ -1,11 +1,19 @@
 import { createHash } from 'node:crypto';
 import { isCanonicalUuid } from '../sources/operation-journal.mjs';
+import { MESSENGER_HISTORY_KIND, messengerThreadLimit } from '../migration/messenger-history-source.mjs';
+import { messengerArchiveThreadLimit } from '../migration/messenger-history-collection.mjs';
 
 export const IMPORTED_HISTORY_OPERATION = 'history.import.v1';
 export const NATIVE_HISTORY_OPERATION = 'history.import.native.v1';
+export const MESSENGER_HISTORY_OPERATION = 'history.import.messenger.v1';
+const MESSENGER_ARCHIVE_OPERATION = 'history.import.messenger.archive.v1';
+const operations = [IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION, MESSENGER_HISTORY_OPERATION];
+export const isImportedHistoryOperation = kind => operations.includes(kind) || kind === MESSENGER_ARCHIVE_OPERATION;
 const intentKeys = ['schemaVersion', 'sourceManifestSha256', 'trustedPublicKeySha256', 'sourceChannelId', 'sourceDigest', 'expectedCount', 'agentId', 'topicId', 'expectedTopicRevision'];
 const nativeIntentKeys = ['schemaVersion', 'sourceKind', 'sourceInventorySha256', 'originalAgentId', 'originalSessionId', 'sourceFile', 'sourceDigest', 'expectedCount', 'agentId', 'topicId', 'expectedTopicRevision'];
-const operationKindOf = intent => intent.schemaVersion === 2 ? NATIVE_HISTORY_OPERATION : IMPORTED_HISTORY_OPERATION;
+const messengerIntentKeys = ['schemaVersion', 'sourceKind', 'sourceManifestSha256', 'sourceSnapshotSha256', 'sourceThreadId', 'sourceDigest', 'expectedCount', 'agentId', 'topicId', 'expectedTopicRevision'];
+const archiveIntentKeys = [...messengerIntentKeys, 'sourceMessageCount'];
+const operationKindOf = intent => intent.schemaVersion === 4 ? MESSENGER_HISTORY_OPERATION : operations[intent.schemaVersion - 1];
 const receiptKeys = ['schemaVersion', 'historyId', 'logicalOperationId', 'intent', 'target', 'disposition', 'phase', 'revision', 'verifiedCount', 'sessionLifecycleRevision', 'transcriptGeneration', 'anchorDigest'];
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const freeze = value => {
@@ -31,9 +39,11 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
     if (!topic || topic.lifecycle !== 'active' || topic.revision !== intent.expectedTopicRevision) fail('stale-revision');
   }
   function intentOf(value) {
-    const keys = value?.schemaVersion === 2 ? nativeIntentKeys : intentKeys;
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) fail();
-    const hashes = value.schemaVersion === 2 ? [value.sourceInventorySha256, value.sourceFile?.sha256, value.sourceDigest] : [value.sourceManifestSha256, value.trustedPublicKeySha256, value.sourceDigest];
+    const keys = [intentKeys, nativeIntentKeys, messengerIntentKeys, archiveIntentKeys][value?.schemaVersion - 1];
+    if (!keys || !value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) fail();
+    const hashes = [value.sourceDigest, ...(value.schemaVersion === 2 ? [value.sourceInventorySha256, value.sourceFile?.sha256] : [value.sourceManifestSha256])];
+    if (value.schemaVersion === 1) hashes.push(value.trustedPublicKeySha256);
+    if (value.schemaVersion === 3 || value.schemaVersion === 4) hashes.push(value.sourceSnapshotSha256);
     if (!hashes.every(item => typeof item === 'string' && /^[a-f0-9]{64}$/.test(item))) fail();
     if (value.schemaVersion === 2) {
       if (value.sourceKind !== 'native-jsonl-history-v1' || typeof value.originalAgentId !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(value.originalAgentId)
@@ -41,6 +51,10 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
           || !value.sourceFile || Object.keys(value.sourceFile).some(key => !['name', 'sizeBytes', 'sha256'].includes(key))
           || typeof value.sourceFile.name !== 'string' || value.sourceFile.name.length > 255 || !/^[A-Za-z0-9_-]+\.jsonl(?:[.][A-Za-z0-9_.-]+)?$/.test(value.sourceFile.name)
           || !value.sourceFile.name.startsWith(`${value.originalSessionId}.jsonl`) || !Number.isSafeInteger(value.sourceFile.sizeBytes) || value.sourceFile.sizeBytes < 1 || value.sourceFile.sizeBytes > 32 * 1024 * 1024) fail();
+    } else if (value.schemaVersion === 3 || value.schemaVersion === 4) {
+      if (value.sourceKind !== MESSENGER_HISTORY_KIND || !text(value.sourceThreadId) || value.expectedCount > messengerThreadLimit || value.topicId !== null) fail();
+      if (value.schemaVersion === 4 && (value.expectedCount !== 1 || !Number.isSafeInteger(value.sourceMessageCount)
+          || value.sourceMessageCount < 0 || value.sourceMessageCount > messengerThreadLimit)) fail();
     } else if (value.schemaVersion !== 1 || !text(value.sourceChannelId)) fail();
     if (typeof value.agentId !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(value.agentId) || !Number.isSafeInteger(value.expectedCount) || value.expectedCount < 0) fail();
     if (value.topicId === null ? value.expectedTopicRevision !== null : !text(value.topicId) || !Number.isSafeInteger(value.expectedTopicRevision) || value.expectedTopicRevision < 0) fail();
@@ -53,12 +67,14 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
     const hex = bytes.toString('hex');
     return { agentId: intent.agentId, sessionKey: `agent:${intent.agentId}:command-center:history:${historyId}`, sessionId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` };
   }
-  const historyIdOf = intent => intent.schemaVersion === 2
-    ? hash(['native-jsonl-history-v1', intent.sourceInventorySha256, intent.originalAgentId, intent.sourceFile.name])
-    : hash(['discord-preservation-v1', intent.sourceManifestSha256, intent.sourceChannelId]);
+  function historyIdOf(intent) {
+    if (intent.schemaVersion === 3 || intent.schemaVersion === 4) return hash([MESSENGER_HISTORY_KIND, intent.sourceSnapshotSha256, intent.sourceThreadId]);
+    if (intent.schemaVersion === 2) return hash(['native-jsonl-history-v1', intent.sourceInventorySha256, intent.originalAgentId, intent.sourceFile.name]);
+    return hash(['discord-preservation-v1', intent.sourceManifestSha256, intent.sourceChannelId]);
+  }
   function decode(row) {
     try {
-      if (!row || ![IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(row.operation_kind) || typeof row.result_identity !== 'string' || Buffer.byteLength(row.result_identity) > 16384) fail('history-receipt-invalid');
+      if (!row || !isImportedHistoryOperation(row.operation_kind) || typeof row.result_identity !== 'string' || Buffer.byteLength(row.result_identity) > 16384) fail('history-receipt-invalid');
       const value = JSON.parse(row.result_identity);
       if (!value || typeof value !== 'object' || Object.keys(value).some(key => !receiptKeys.includes(key))) fail('history-receipt-invalid');
       const intent = intentOf(value.intent);
@@ -86,7 +102,7 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
       return value;
     });
   }
-  const select = "SELECT * FROM operation_journal WHERE operation_kind IN ('history.import.v1', 'history.import.native.v1') ORDER BY logical_operation_id";
+  const select = `SELECT * FROM operation_journal WHERE operation_kind IN (${operations.map(kind => `'${kind}'`).join(', ')}) ORDER BY logical_operation_id`;
   service.listImportedHistories = () => decodeRows(readMany(select, [], row => row));
   service.getImportedHistory = historyId => service.listImportedHistories().find(row => row.historyId === historyId) ?? null;
   // Mutating callers hold BEGIN IMMEDIATE on this database until their receipt
@@ -94,7 +110,7 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
   // child receipt consumes that same slot, never a second one.
   service.assertImportedHistoryCapacity = additionalOperationIds => {
     if (!Array.isArray(additionalOperationIds) || !additionalOperationIds.every(isCanonicalUuid)) fail();
-    const ids = new Set(service.listImportedHistories().map(row => row.logicalOperationId));
+    const ids = new Set(service.listImportedHistories().filter(row => row.intent.schemaVersion < 3).map(row => row.logicalOperationId));
     for (const plan of service.listReconciliations()) {
       for (const child of plan.children) {
         if ([IMPORTED_HISTORY_OPERATION, NATIVE_HISTORY_OPERATION].includes(child.operationKind)) ids.add(child.logicalOperationId);
@@ -103,6 +119,37 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
     additionalOperationIds.forEach(id => ids.add(id));
     if (ids.size > 100) fail('history-reservation-conflict');
   };
+  function assertCapacity(rows, intent, logicalOperationId) {
+    if (intent.schemaVersion < 3) return service.assertImportedHistoryCapacity([logicalOperationId]);
+    if (rows.filter(row => row.intent.schemaVersion >= 3).length >= messengerArchiveThreadLimit) fail('history-reservation-conflict');
+  }
+  // The outer receipt pins the approved manifest and destination before any
+  // thread can be dispatched. Resuming may only visit untouched children of it.
+  function messengerArchivePlan(db, input, assertCurrent, admit) {
+    assertAuthority(assertCurrent);
+    if (!input || Object.keys(input).sort().join(',') !== 'agentId,logicalOperationId,manifestSha256,scopeSha256'
+        || !isCanonicalUuid(input.logicalOperationId) || !/^[a-z0-9_-]{1,64}$/u.test(input.agentId)
+        || ![input.manifestSha256, input.scopeSha256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value))) fail();
+    const { logicalOperationId, agentId, manifestSha256, scopeSha256 } = input;
+    const intent = { agentId, manifestSha256, scopeSha256 };
+    const intentDigest = hash(intent);
+    assertChildClaim(db, { logicalOperationId, operationKind: MESSENGER_ARCHIVE_OPERATION, intentDigest });
+    const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
+    if (existing) {
+      const payload = JSON.stringify(intent);
+      if (existing.operation_kind !== MESSENGER_ARCHIVE_OPERATION || existing.intent_digest !== intentDigest) fail('intent-mismatch');
+      if (existing.state !== 'applied' || existing.result_status !== 'admitted' || existing.result_identity !== payload) fail('history-receipt-invalid');
+      return true;
+    }
+    if (!admit) return false;
+    const now = new Date().toISOString();
+    assertAuthority(assertCurrent);
+    db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'applied', 'admitted', ?, '1', ?, ?)`).run(logicalOperationId, logicalOperationId, intentDigest, MESSENGER_ARCHIVE_OPERATION, JSON.stringify(intent), now, now);
+    return true;
+  }
+  service.inspectMessengerArchive = (intent, assertCurrent) => inspect(db => messengerArchivePlan(db, intent, assertCurrent, false));
+  service.admitMessengerArchive = (intent, assertCurrent) => mutate('sessions', db => messengerArchivePlan(db, intent, assertCurrent, true));
   // Validation/identity only: planned Topics may not exist yet. Actual reservation
   // still enforces their original active revision inside its write transaction.
   service.inspectImportedHistory = (input, assertCurrent) => inspect(db => {
@@ -116,7 +163,7 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
     const rows = decodeRows(db.prepare(select).all());
     if (!existing) {
       if (rows.some(row => row.historyId === historyIdOf(intent))) fail('history-reservation-conflict');
-      service.assertImportedHistoryCapacity([input.logicalOperationId]);
+      assertCapacity(rows, intent, input.logicalOperationId);
     }
     return freeze({ logicalOperationId: input.logicalOperationId, intent, intentDigest, target: targetOf(intent, historyIdOf(intent)), receipt: existing ? decode(existing) : null });
   });
@@ -134,7 +181,7 @@ export function installImportedHistoryMetadata(service, { mutate, inspect, readM
       return result(decode(existing), false);
     }
     if (rows.some(row => row.historyId === historyId)) fail('history-reservation-conflict');
-    service.assertImportedHistoryCapacity([input.logicalOperationId]);
+    assertCapacity(rows, intent, input.logicalOperationId);
     assertTopic(db, intent);
     const value = { schemaVersion: 1, historyId, logicalOperationId: input.logicalOperationId, intent, target: targetOf(intent, historyId), disposition: 'historical', phase: 'reserved', revision: 1, verifiedCount: 0, sessionLifecycleRevision: null, transcriptGeneration: null, anchorDigest: null };
     const now = new Date().toISOString();

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { MESSENGER_HISTORY_KIND } from './messenger-history-source.mjs';
 import { withPreservedHistoryDestination } from './preserved-history-destination.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -15,7 +16,13 @@ function freeze(value) {
 function assertPrepared(intent, prepared) {
   if (!prepared || !Array.isArray(prepared.entries) || intent.sourceDigest !== prepared.sourceDigest
       || intent.expectedCount !== prepared.expectedCount || prepared.entries.length !== prepared.expectedCount) fail('history-source-conflict');
-  if (intent.schemaVersion === 2) {
+  if (intent.schemaVersion === 3 || intent.schemaVersion === 4) {
+    if (prepared.sourceKind !== MESSENGER_HISTORY_KIND || intent.sourceKind !== prepared.sourceKind
+        || intent.sourceThreadId !== prepared.sourceThreadId || intent.sourceManifestSha256 !== prepared.sourceManifestSha256
+        || intent.sourceSnapshotSha256 !== prepared.sourceSnapshotSha256
+        || intent.sourceMessageCount !== prepared.sourceMessageCount
+        || intent.sourceDigest !== createHash('sha256').update(JSON.stringify(prepared.entries)).digest('hex')) fail('history-source-conflict');
+  } else if (intent.schemaVersion === 2) {
     const source = prepared.source;
     if (prepared.sourceKind !== 'native-jsonl-history-v1' || intent.sourceKind !== prepared.sourceKind
         || intent.sourceInventorySha256 !== prepared.sourceInventorySha256 || intent.originalAgentId !== prepared.originalAgentId
@@ -58,6 +65,48 @@ export async function readVerifiedPreservedHistory(options) {
   return run(options, true);
 }
 
+async function resolveHistoryRedaction(options, row, readOnly) {
+  if (typeof options.transcripts?.redactSessionTranscriptMessage === 'function') {
+    return message => options.transcripts.redactSessionTranscriptMessage(message, options.config);
+  }
+  if (!readOnly || options.readPage === undefined || row.intent.schemaVersion !== 1) fail('history-redaction-unavailable');
+  return loadVerifiedDiscordPageRedaction(options);
+}
+
+// Only already-verified Discord pages may have been stored under this older
+// projection. Fresh imports always use the native transcript redactor.
+async function loadVerifiedDiscordPageRedaction(options) {
+  const load = options.loadHistoryRedaction ?? (() => import('openclaw/plugin-sdk/logging-core'));
+  const { redactSensitiveFieldValue, redactToolPayloadText } = await load();
+  if (typeof redactSensitiveFieldValue !== 'function' || typeof redactToolPayloadText !== 'function') fail('history-redaction-unavailable');
+  function project(value, key) {
+    if (typeof value === 'string') {
+      return !key || /^(?:(?:next[_-]?)?page[_-]?token|page[_-]?cursor)$/iu.test(key)
+        ? redactToolPayloadText(value)
+        : redactSensitiveFieldValue(key, value);
+    }
+    if (Array.isArray(value)) return value.map(item => project(item, key));
+    if (value === null || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).map(([field, item]) =>
+      [field, key === undefined && field === 'idempotencyKey' ? item : project(item, field)]));
+  }
+  return project;
+}
+
+function combineHistoryRedactions(legacy, current) {
+  if (isDeepStrictEqual(legacy, current)) return current;
+  if (Array.isArray(legacy) && Array.isArray(current) && legacy.length === current.length) {
+    return current.map((item, index) => combineHistoryRedactions(legacy[index], item));
+  }
+  if (legacy && current && typeof legacy === 'object' && typeof current === 'object'
+      && !Array.isArray(legacy) && !Array.isArray(current)) {
+    return Object.fromEntries(Object.entries(current)
+      .filter(([key]) => Object.hasOwn(legacy, key))
+      .map(([key, value]) => [key, combineHistoryRedactions(legacy[key], value)]));
+  }
+  return '[redacted]';
+}
+
 async function run(options, readOnly) {
   const { metadata, historyId, assertCurrent } = options;
   let prepared;
@@ -68,7 +117,7 @@ async function run(options, readOnly) {
   assertPrepared(row.intent, prepared);
   // Refuse an unsupported host before reserving the external creation effect;
   // a dispatched-but-missing destination cannot safely be recreated on resume.
-  if (typeof options.transcripts?.redactSessionTranscriptMessage !== 'function') fail('history-redaction-unavailable');
+  const redactMessage = await resolveHistoryRedaction(options, row, readOnly);
   const originalIntent = row.intent;
   const logicalOperationId = row.logicalOperationId;
   const assertOperation = () => {
@@ -88,7 +137,7 @@ async function run(options, readOnly) {
     row = metadata.dispatchImportedHistoryCreation({ historyId, logicalOperationId, expectedRevision: row.revision }, assertOperation);
     allowCreate = true;
   }
-  return withPreservedHistoryDestination({ ...options, allowCreate, reservation: row, assertCurrent: assertOperation }, async destination => {
+  return withPreservedHistoryDestination({ ...options, allowCreate, reservation: row, redactMessage, assertCurrent: assertOperation }, async destination => {
     if (readOnly && row.phase === 'verified' && options.readPage !== undefined) {
       const request = options.readPage;
       if (!request || !Number.isSafeInteger(request.offset) || request.offset < 0
@@ -99,9 +148,25 @@ async function run(options, readOnly) {
       // visible count. Reading both facts with this bounded page in one SQLite
       // snapshot proves that durable anchor receipt still names this exact
       // projection; no process cache or presentation identity participates.
-      assertVerifiedPreservedHistoryPage({ row, prepared, page, request, matchesMessage: destination.matchesMessage });
+      let entries = page.entries;
+      try {
+        assertVerifiedPreservedHistoryPage({ row, prepared, page, request, matchesMessage: destination.matchesMessage });
+      } catch (error) {
+        if (error?.code !== 'history-prefix-conflict' || row.intent.schemaVersion !== 1
+            || typeof options.transcripts?.redactSessionTranscriptMessage !== 'function') throw error;
+        const redactLegacy = await loadVerifiedDiscordPageRedaction(options);
+        assertVerifiedPreservedHistoryPage({ row, prepared, page, request,
+          matchesMessage: (actual, expected) => isDeepStrictEqual(actual, redactLegacy(expected.message)) });
+        // Project the original source so an older mask cannot hide context
+        // needed by a current rule. Return only content both projections allow.
+        entries = page.entries.map((entry, index) => ({
+          ...entry,
+          message: combineHistoryRedactions(entry.message,
+            redactMessage(prepared.entries[request.offset + index].message))
+        }));
+      }
       destination.assertOwner();
-      return freeze({ receipt: row, entries: page.entries });
+      return freeze({ receipt: row, entries });
     }
     const anchors = [];
     function proof(count = anchors.length) {

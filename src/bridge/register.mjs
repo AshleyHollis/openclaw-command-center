@@ -1,8 +1,11 @@
-import { BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
+import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
-import { captureHistoryReadAuthority } from './read-authority.mjs';
-import { createRequestScopedConversationRuntime } from './gateway-method-dispatch.mjs';
+import { captureOperatorReadAuthority } from './read-authority.mjs';
+import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
+import { dispatchTopicAttachmentAction, TOPIC_ATTACHMENT_ACTION_METHOD } from '../topics/page-http.mjs';
+import { CHAT_CAPTURE_METHODS, invokeAcceptedChatCommand } from './chat-capture-contracts.mjs';
+import { NOTE_PROPOSAL_METHODS } from './note-proposal-contracts.mjs';
 
 const schedulerRuntimeMethods = new Set([
   'command-center.v1.reminders.list',
@@ -33,10 +36,12 @@ function gatewayError(error, method) {
   const rawCode = String(error?.code ?? '').toUpperCase();
   const code = rawCode === 'INVALID_REQUEST' ? 'invalid-request'
     : rawCode === 'NOT_FOUND' ? 'not-found'
-      : ['CONFLICT', 'CRON_JOB_CHANGED'].includes(rawCode) ? 'conflict'
+      : ['CONFLICT', 'CRON_JOB_CHANGED', 'WORKBOARD_CONFLICT'].includes(rawCode) ? 'conflict'
         : 'unavailable';
   return new SourceServiceError(code, error?.message || `The authenticated ${method} request was refused.`);
 }
+
+const guardedWorkboardWrites = new Set(['workboard.cards.create', 'workboard.cards.move']);
 
 export function createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization, sessionMutationCommitGuard }) {
   return Object.freeze({
@@ -44,6 +49,15 @@ export function createAuthenticatedCoreGateway({ req, client, context, isWebchat
       if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some((key) => key !== 'requestId')) throw new SourceServiceError('invalid-request', 'Gateway request options are closed.');
       const handler = context?.getGatewayMethodRegistry?.()?.getHandler?.(method);
       if (typeof handler !== 'function') throw new SourceServiceError('capability-unavailable', `The authenticated ${method} method is unavailable.`);
+      const guardedWorkboardWrite = guardedWorkboardWrites.has(method) && typeof sessionMutationCommitGuard === 'function';
+      if (guardedWorkboardWrite && typeof sessionMutationAuthorization?.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'The original host mutation authority is unavailable.');
+      // Raw registry dispatch does not run the host dispatcher composition.
+      // Workboard retains authorization.assertCurrent through its queue and
+      // SQLite admission, so carry the source fence on that same authority.
+      const mutationAuthorization = guardedWorkboardWrite ? Object.freeze({
+        ...sessionMutationAuthorization,
+        assertCurrent() { sessionMutationAuthorization.assertCurrent(); sessionMutationCommitGuard(); }
+      }) : sessionMutationAuthorization;
       const scopedParams = method === 'sessions.create' && params && typeof params === 'object'
         ? { ...params, catalogId: 'command-center' }
         : params;
@@ -62,7 +76,7 @@ export function createAuthenticatedCoreGateway({ req, client, context, isWebchat
           context,
           isWebchatConnect,
           respond: finish,
-          ...(sessionMutationAuthorization ? { sessionMutationAuthorization } : {}),
+          ...(mutationAuthorization ? { sessionMutationAuthorization: mutationAuthorization } : {}),
           ...(sessionMutationCommitGuard ? { sessionMutationCommitGuard } : {}),
           ...(signal ? { signal } : {})
         })).then(
@@ -140,7 +154,29 @@ function captureAuthenticatedConversationAuthority({ client, context, signal, se
   return Object.freeze({ principalId, assertCurrent });
 }
 
+const intakeResumeMethods = new Set(['command-center.v1.intake-resume.apply', 'command-center.v1.intake-resume.reconcile']);
+
 const handlerMap = Object.freeze({
+  'command-center.v1.chat-capture.accept': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Accept', params.input, runtime),
+  'command-center.v1.chat-capture.load': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Load', { schemaVersion: 1, planId: params.planId }, runtime),
+  'command-center.v1.chat-capture.replay': (service, params, runtime) => invokeAcceptedChatCommand(service, 'Replay', { schemaVersion: 1, planId: params.planId }, runtime),
+  ...Object.fromEntries(NOTE_PROPOSAL_METHODS.map(method => [method, (service, params, runtime) => {
+    const { requestId, authenticatedOperatorId, ...input } = params;
+    const action = method.slice(method.lastIndexOf('.') + 1);
+    return service[`notesProposal${action[0].toUpperCase()}${action.slice(1)}`](input, runtime);
+  }])),
+  'command-center.v1.conversation-plans.messages': (service, params, runtime) => service.conversationPlansMessages(params, runtime),
+  'command-center.v1.conversation-plans.track': (service, params, runtime) => service.conversationPlansTrack(params, runtime),
+  'command-center.v1.conversation-plans.reconcile': (service, params, runtime) => service.conversationPlansReconcile(params, runtime),
+  'command-center.v1.conversation-plans.list': (service, params, runtime) => service.conversationPlansList(params, runtime),
+  'command-center.v1.bill-actions.list': (service, params, runtime) => service.billActionsList(params, runtime),
+  'command-center.v1.bill-actions.read': (service, params, runtime) => service.billActionsRead(params, runtime),
+  'command-center.v1.bill-actions.admit': (service, params, runtime) => service.billActionsAdmit(params, runtime),
+  'command-center.v1.bill-actions.handle': (service, params, runtime) => service.billActionsHandle(params, runtime),
+  'command-center.v1.bill-actions.defer': (service, params, runtime) => service.billActionsDefer(params, runtime),
+  'command-center.v1.bill-actions.reconcile': (service, params, runtime) => service.billActionsReconcile(params, runtime),
+  'command-center.v1.intake-resume.apply': (service, params, runtime) => service.intakeResumeApply(params, runtime),
+  'command-center.v1.intake-resume.reconcile': (service, params, runtime) => service.intakeResumeReconcile(params, runtime),
   'command-center.v1.histories.list': (service, params, runtime) => service.historiesList(params, runtime),
   'command-center.v1.histories.read': (service, params, runtime) => service.historiesRead(params, runtime),
   'command-center.v1.histories.attachment-read': (service, params, runtime) => service.historiesAttachmentRead(params, runtime),
@@ -200,6 +236,25 @@ const handlerMap = Object.freeze({
       ...(typeof runtime?.gatewayRequest === 'function' ? { gatewayRequest: runtime.gatewayRequest } : {})
     });
   },
+  ...Object.fromEntries(Object.entries(CONVERSATION_RECOVERY_METHODS).map(([method, owner]) => [
+    method, async (service, params, runtime) => {
+      const { schemaVersion, topicId, logicalOperationId: requestedId, referenceId: requestedReference } = params;
+      const result = await service[owner]({
+        schemaVersion, topicId,
+        ...(requestedId === undefined ? {} : { logicalOperationId: requestedId }),
+        ...(requestedReference === undefined ? {} : { referenceId: requestedReference })
+      }, runtime);
+      const referenceId = result.value?.sourceReference?.referenceId ?? result.referenceId;
+      const logicalOperationId = result.logicalOperationId ?? params.logicalOperationId;
+      return {
+        status: result.status, topicId: params.topicId,
+        ...(logicalOperationId === undefined ? {} : { logicalOperationId }),
+        ...(referenceId === undefined ? {} : { referenceId }),
+        ...(result.expectedTopicRevision === undefined ? {} : { expectedTopicRevision: result.expectedTopicRevision }),
+        ...(result.label === undefined || result.label === null ? {} : { label: result.label })
+      };
+    }
+  ])),
   'command-center.v1.sessions.send': (service, params, runtime) => service.sessionsSend(params, runtime),
   'command-center.v1.sessions.close': (service, params) => service.sessionsClose(params),
   'command-center.v1.sessions.reopen': (service, params) => service.sessionsReopen(params),
@@ -234,6 +289,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.finance-plan.shopping-plans': (service, params, runtime) => service.financeShoppingPlans(params, runtime),
   'command-center.v1.finance-plan.shopping-plan-save': (service, params, runtime) => service.financeShoppingPlanSave(params, runtime),
   'command-center.v1.finance-plan.savings-watch': (service, params, runtime) => service.financeSavingsWatch(params, runtime),
+  'command-center.v1.finance-plan.retailer-schedule-preview': (service, params, runtime) => service.financeRetailerSchedulePreview(params, runtime),
   'command-center.v1.finance-plan.savings-watch-save': (service, params, runtime) => service.financeSavingsWatchSave(params, runtime),
   'command-center.v1.finance-plan.savings-reminder': (service, params, runtime) => service.financeSavingsReminder(params, runtime),
   'command-center.v1.finance-plan.savings-reminder-save': (service, params, runtime) => service.financeSavingsReminderSave(params, runtime),
@@ -245,8 +301,13 @@ const handlerMap = Object.freeze({
   'command-center.v1.research.equipment-link-save': (service, params, runtime) => service.researchEquipmentLinkSave(params, runtime),
   'command-center.v1.supplier-outbound.review': (service, params, runtime) => service.supplierOutboundReview(params, runtime),
   'command-center.v1.supplier-outbound.act': (service, params, runtime) => service.supplierOutboundAct(params, runtime),
+  'command-center.v1.intake-review.list': (service, params, runtime) => service.intakeReviewList(params, runtime),
+  'command-center.v1.intake-review.get': (service, params, runtime) => service.intakeReviewGet(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
   'command-center.v1.routines.decide': (service, params) => service.routineDecide(params),
+  'command-center.v1.pool-log.edit': (service, params, runtime) => service.poolLogNativeEdit(params, runtime),
+  'command-center.v1.pool-log.edit.reconcile': (service, params, runtime) => service.poolLogNativeEdit(params, runtime, { reconcileOnly: true }),
+  'command-center.v1.pool-log.restock': (service, params, runtime) => service.poolLogRestock(params, runtime),
   'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
   'command-center.v1.open-loops.get': (service, params) => service.openLoopsGet(params),
   'command-center.v1.open-loops.capture': (service, params) => service.openLoopsCapture(params),
@@ -274,7 +335,9 @@ export async function invokeBridgeMethod(service, method, params, requestId = nu
   validateBridgeRequest(method, params, { mutation: WRITE_METHODS.includes(method) });
   const handler = handlerMap[method];
   if (!handler) throw new SourceServiceError('invalid-request', 'Unsupported Command Center method.');
-  return sanitizeBridgeResult(method, await handler(service, { ...params, ...(requestId === null ? {} : { requestId }), ...(authenticatedOperatorId === null ? {} : { authenticatedOperatorId }) }, runtime));
+  const result = sanitizeBridgeResult(method, await handler(service, { ...params, ...(requestId === null ? {} : { requestId }), ...(authenticatedOperatorId === null ? {} : { authenticatedOperatorId }) }, runtime));
+  if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
+  return result;
 }
 
 export function registerBridgeMethods(api, service, { mutationsAllowed = true } = {}) {
@@ -287,12 +350,27 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
   for (const method of [...READ_METHODS, ...WRITE_METHODS]) {
     const contract = BRIDGE_CONTRACTS[method];
     const handler = handlerMap[method];
-    api.registerGatewayMethod(method, async ({ req, params, client, context, respond, isWebchatConnect, sessionMutationAuthorization, signal }) => {
+    api.registerGatewayMethod(method, async ({ req, params, client, context, respond, isWebchatConnect, sessionMutationAuthorization, sessionMutationCommitGuard, hasCurrentClientAuthority, signal }) => {
       const requestId = req?.id ?? null;
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
-        if (!mutationsAllowed && WRITE_METHODS.includes(method)) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
-        assertFirstLiveCommand('bridge', method);
+        if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
+        const nativeGateway = api.runtime?.gateway;
+        assertFirstLiveCommand('bridge', method, { nativePlanAdmission: nativeGateway?.authenticatedSessionTranscriptSourceAdmissionVersion === 1
+          && nativeGateway.sessionTranscriptSourceAdmissionVersion === 1 });
+        if (method === TOPIC_ATTACHMENT_ACTION_METHOD) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope))) throw new SourceServiceError('unauthenticated', 'Current attachment review write authority is required.');
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated attachment request is no longer current.');
+          };
+          assertCurrent();
+          const admitAttachment = await loadScopedAttachmentAdmission(assertCurrent);
+          await dispatchTopicAttachmentAction(handlerService, params, { creationAuthority: { principalId: authority.principalId, assertCurrent }, admitAttachment }, envelope => respond(true, envelope));
+          return;
+        }
         if (FIRST_LIVE_FEATURES.notifications) service.notificationCaptureBinding?.();
         // The host profile is canonical across HTTP and WebSocket. An invalid
         // profile must not switch an approval to a login label or legacy owner.
@@ -302,34 +380,56 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const authenticatedOperatorId = typeof principal === 'string' && principal.trim() !== '' ? principal : null;
         const operatorMutation = method === 'command-center.v1.attention.act' || method.startsWith('command-center.v1.open-loops.') && WRITE_METHODS.includes(method);
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
-        const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') ? authenticatedOperatorId : null;
+        const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') || intakeResumeMethods.has(method) ? authenticatedOperatorId : null;
         let runtime = {};
+        function captureLifeAuthority() {
+          const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Life workflow.');
+            }
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated Life request is no longer current.');
+          };
+          assertCurrent();
+          return { ...authority, assertCurrent };
+        }
         if (method === 'command-center.v1.dashboard.get' && authenticatedOperatorId &&
             client?.connect?.role === 'operator' &&
             client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin') &&
             client?.connId && typeof context.getClientConnIds === 'function') {
-          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const authority = captureLifeAuthority();
           if (authority.principalId === authenticatedOperatorId) runtime = { financePlanAuthority: authority };
         }
         if (method.startsWith('command-center.v1.finance-plan.')) {
-          const write = WRITE_METHODS.includes(method);
           const scopes = client?.connect?.scopes ?? [];
-          if (!scopes.includes('operator.admin') && !scopes.includes(write ? 'operator.write' : 'operator.read')) {
-            throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Cash Plan.');
-          }
-          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) {
             throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
           }
           runtime = { financePlanAuthority: authority };
-          if (method === 'command-center.v1.finance-plan.subscription-observe' &&
+          const previewsCollection = method === 'command-center.v1.finance-plan.retailer-schedule-preview';
+          const readsKnowledge = previewsCollection || method === 'command-center.v1.finance-plan.subscription-observe' ||
+            (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
+          if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
             const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
-            runtime = { ...runtime, signal, async requestStatementKnowledge(nativeMethod, nativeParams) {
+            if (previewsCollection || (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
+                params.input.collection?.nodeId !== undefined)) {
+              runtime.listRetailerNodes = async () => {
+                authority.assertCurrent();
+                const nodes = await gateway.request('node.list', {});
+                authority.assertCurrent();
+                return nodes;
+              };
+            }
+            runtime = { ...runtime, signal, async requestFinanceKnowledge(nativeMethod, nativeParams) {
               authority.assertCurrent();
               if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||
                   !['status', 'record_detail', 'attachment'].includes(nativeParams.actionId)) {
-                throw new SourceServiceError('invalid-request', 'Use the exact Knowledge statement reader.');
+                throw new SourceServiceError('invalid-request', 'Use the exact Knowledge attachment reader.');
               }
               const result = await gateway.request(nativeMethod, nativeParams);
               authority.assertCurrent();
@@ -338,22 +438,80 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           }
         }
         if (method.startsWith('command-center.v1.mailbox.')) {
-          const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
-          if (!client?.connect?.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
-            throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this mailbox.');
-          }
-          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) {
             throw new SourceServiceError('unauthenticated', 'The authenticated mailbox operator is unavailable.');
           }
           runtime = { mailboxAuthority: authority, signal };
         }
         if (method.startsWith('command-center.v1.supplier-outbound.') || method.startsWith('command-center.v1.research.')) {
+          runtime = { supplierAuthority: captureLifeAuthority() };
+        }
+        if (CHAT_CAPTURE_METHODS.includes(method)) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
-          if (WRITE_METHODS.includes(method) && !client.connect.scopes?.some(scope => scope === 'operator.write' || scope === 'operator.admin')) {
-            throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot act on supplier requests.');
-          }
-          runtime = { supplierAuthority: authority };
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope))) throw new SourceServiceError('unauthenticated', 'Current capture write authority is required.');
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated capture request is no longer current.');
+          };
+          assertCurrent();
+          runtime = { principalId: authority.principalId, assertCurrent };
+        }
+        if (NOTE_PROPOSAL_METHODS.includes(method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          runtime = { proposalAuthority: { principalId: authority.principalId, role: 'operator',
+            canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
+            assertCurrent: () => { authority.assertCurrent(); sessionMutationCommitGuard?.();
+              if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'Note proposal authority is no longer current.'); } } };
+        }
+        if (method.startsWith('command-center.v1.pool-log.edit')) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          runtime = { assertCurrent: () => {
+            authority.assertCurrent();
+            sessionMutationCommitGuard?.();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope)) ||
+                hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The Pool Log write authority is no longer current.');
+          } };
+        }
+        if (method === 'command-center.v1.pool-log.restock' || method.startsWith('command-center.v1.bill-actions.') || method.startsWith('command-center.v1.conversation-plans.') || method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated bill-action request is no longer current.');
+          };
+          const nativeMethods = new Set(['workboard.cards.list', ...guardedWorkboardWrites, ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
+          runtime = { ...runtime, assertCurrent, principalId: authority.principalId, sourceBoundGateway: method.startsWith('command-center.v1.conversation-plans.') ? api.runtime?.gateway : undefined, canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
+            ...(FIRST_LIVE_FEATURES.notifications && method === 'command-center.v1.bill-actions.admit' && typeof api.runtime?.gateway?.sendPrivateWebPush === 'function' ? {
+              sendPrivateWebPush: (target, publication) => {
+                assertCurrent();
+                return api.runtime.gateway.sendPrivateWebPush(target, publication);
+              }
+            } : {}),
+            nativeRequest: (nativeMethod, nativeParams, options = {}) => {
+              if (!nativeMethods.has(nativeMethod)) throw new SourceServiceError('invalid-request', 'Unsupported native bill-action method.');
+              const requestScope = ['question.list', 'question.get'].includes(nativeMethod) ? 'operator.questions' : nativeMethod === 'exec.approval.list' ? 'operator.approvals' : null;
+              if (requestScope && !client.connect.scopes.some(scope => scope === requestScope || scope === 'operator.admin')) throw new SourceServiceError('read-only', 'Native human-request scope is required.');
+              if (Object.keys(options).some(key => key !== 'assertCurrent') || options.assertCurrent !== undefined && typeof options.assertCurrent !== 'function') throw new SourceServiceError('invalid-request', 'Bill-action dispatch options are closed.');
+              if (guardedWorkboardWrites.has(nativeMethod) && runtime.canWrite !== true) throw new SourceServiceError('read-only', 'Current Workboard write authority is required.');
+              const guard = () => { assertCurrent(); options.assertCurrent?.(); };
+              guard();
+              const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
+                sessionMutationAuthorization, sessionMutationCommitGuard: guard });
+              return gateway.request(nativeMethod, nativeParams);
+            } };
+        }
+        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => ['operator.write', 'operator.admin'].includes(scope))) throw new SourceServiceError('unauthenticated', 'Current Conversation write authority is required.');
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated Conversation request is no longer current.');
+          };
+          assertCurrent();
+          runtime = { creationAuthority: { principalId: authority.principalId, assertCurrent } };
         }
         if (method === 'command-center.v1.sessions.create') {
           if (client && context) {
@@ -390,8 +548,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             };
           }
         }
-        const assertHistoryRead = method.startsWith('command-center.v1.histories.') || ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method) ? captureHistoryReadAuthority({ client, context, signal }) : null;
-        if (assertHistoryRead) runtime = { assertCurrent: assertHistoryRead };
+        const requiresCurrentRead = method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+          ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
+        const assertRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        if (assertRead) runtime = { assertCurrent: assertRead };
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
@@ -404,6 +564,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Interpretation operator identity changed.');
           runtime = { ...runtime, assertCurrent: authority.assertCurrent };
+        }
+        if (intakeResumeMethods.has(method)) {
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Intake resume operator identity changed.');
+          runtime = { ...runtime, intakeResumeAuthority: authority };
         }
         const coreSessionSend = method === 'command-center.v1.sessions.send' ? context.getGatewayMethodRegistry?.()?.getHandler?.('sessions.send') : null;
         if (method === 'command-center.v1.sessions.send' && client && typeof coreSessionSend === 'function') {
@@ -433,11 +598,16 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           ? { ...sourceResult, actions: (sourceResult.actions ?? []).filter(action => FIRST_LIVE_COMMANDS.bridge.includes(action.method)) }
           : sourceResult;
         const logicalOperationId = params.logicalOperationId ?? null;
-        if (assertHistoryRead) {
-          if (Buffer.byteLength(JSON.stringify({ schemaVersion: 1, status: 'applied', requestId, logicalOperationId, result })) > 786_432) throw new SourceServiceError('source-recovery', 'The history response exceeds the bounded page size.');
-          assertHistoryRead();
+        if (assertRead) {
+          if (Buffer.byteLength(JSON.stringify({ schemaVersion: 1, status: 'applied', requestId, logicalOperationId, result })) > 786_432) throw new SourceServiceError('source-recovery', 'The read response exceeds the bounded page size.');
+          assertRead();
         }
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
+        if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
+        if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
+        if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
+        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
+        (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();
         respond(true, { schemaVersion: 1, status: result?.status ?? 'applied', requestId, logicalOperationId, result });
       } catch (error) {
         respond(false, null, errorResult(error, { requestId, logicalOperationId: params?.logicalOperationId ?? null }));

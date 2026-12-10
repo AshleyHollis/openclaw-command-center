@@ -53,7 +53,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const outlookGrant = { id: 'fictional-outlook', name: 'Example Outlook', principalId: 'fictional-operator', topicIds: [topicId],
     mailboxId: 'fictional-outlook-mailbox', accessTokenFile: 'fixture-secret-source', folders: [{ id: 'ExampleFolder', name: 'Example inbox' }] };
   const scheduler = fictionalSchedulerGateway();
-  const host = fakePublishedApi(stateDir, { gateway: scheduler, knowledgeAction: readKnowledgeFixture, pluginConfig: { outlookMailboxes: [outlookGrant] } });
+  let edgeConnected = true;
+  const nodeList = () => ({ nodes: [
+    { nodeId: 'fictional-edge-node', displayName: 'Fictional Edge desktop', connected: edgeConnected, commands: ['computer.act', 'screen.snapshot'] },
+    { nodeId: 'fictional-snapshot-node', displayName: 'Fictional snapshot-only desktop', connected: true, commands: ['screen.snapshot'] },
+    { nodeId: 'fictional-offline-node', displayName: 'Fictional offline desktop', connected: false, commands: ['computer.act', 'screen.snapshot'] }
+  ] });
+  const host = fakePublishedApi(stateDir, { gateway: scheduler, knowledgeAction: readKnowledgeFixture, nodeList,
+    pluginConfig: { outlookMailboxes: [outlookGrant] } });
   const outlookMessage = { id: 'ExampleMessage', changeKey: 'ExampleVersion', parentFolderId: 'ExampleFolder',
     receivedDateTime: '2026-10-05T01:00:00Z', lastModifiedDateTime: '2026-10-05T01:00:00Z', subject: 'Fictional support update',
     body: { contentType: 'text', content: 'Case EX-1 is awaiting a replacement part.' },
@@ -172,9 +179,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
   const market = { area: 'Fictional North', channel: 'pickup' };
   const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
-  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [], policies } = {}) => {
-    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, policies, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
-      usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: 'Fictional usual store' } },
+  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [], policies, selectedStore } = {}) => {
+    const productMarket = selectedStore ? { ...market, store: selectedStore } : market;
+    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, policies, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market: productMarket,
+      usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: selectedStore ?? 'Fictional usual store' } },
       offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
         listingUrl: 'https://grocer.example.test/products/fictional-soda' },
       { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } },
@@ -182,7 +190,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       ...otherOffers] }] }));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
-  statements.set('fictional-savings-record', savingsSource(650));
+  const watchedStore = 'Fictional North shop';
+  statements.set('fictional-savings-record', savingsSource(650, { selectedStore: watchedStore }));
+  statements.set('fictional-store-specific-savings', savingsSource(650, { selectedStore: 'Fictional North shop', otherOffers: [
+    { ...offer, provider: 'Fictional nearby store', cents: 200, market: { ...market, store: 'Fictional North branch' } }
+  ] }));
   statements.set('fictional-savings-preview', savingsSource(500, { policies: [{
     name: 'Fictional home policy', renewalOn: localDay(8),
     current: { provider: 'Fictional Mutual', premiumCents: 120000, excessCents: 50000, cover: ['Storm', 'Flood'], endsOn: localDay(7) },
@@ -196,7 +208,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     { ...offer, provider: 'Fictional bundle', cents: 850, market: { ...market, store: 'Fictional North bundle shop' },
       multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } },
     { ...offer, provider: 'Fictional stock check', cents: null, available: false,
-      market: { ...market, store: 'Fictional North stock check' }, evidence: 'fictional-store-stock' }
+      market: { ...market, store: 'Fictional North stock check' }, evidence: 'fictional-store-stock' },
+    { ...offer, provider: 'Fictional delivery check', cents: 400, deliveryFeeCents: 900,
+      market: { ...market, store: 'Fictional delivery store', channel: 'delivery' } }
   ] }));
   const appendedSavingsSources = [];
   const kitchenTopicId = 'fictional-kitchen-topic';
@@ -232,12 +246,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const ricePack = { productId: 'fictional-rice-packs', unit: 'g', size: 125, count: 2 };
   const riceOffer = { ...ricePack, market: { ...market, store: 'Fictional market' }, provider: 'Fictional North offer',
     cents: 320, available: true, checkedOn: localDay(-1), expiresOn: localDay(1) };
+  const deliveryMarket = { ...market, channel: 'delivery' };
+  const riceDelivery = { ...riceOffer, market: { ...riceOffer.market, channel: 'delivery' }, deliveryFeeCents: 700 };
   equipmentEvidence('fictional-grocery-offers', 'fictional-grocery-offers.json', JSON.stringify({
-    schemaVersion: 1, products: [{ ...ricePack, name: 'Fictional bagged rice', quantity: 1, market,
+    schemaVersion: 1, products: [{ ...ricePack, name: 'Fictional bagged rice', quantity: 1, market: riceOffer.market,
       usual: { ...riceOffer, cents: 375 },
       offers: [{ ...riceOffer, evidence: 'fictional-rice-original', multibuy: { packCount: 2, totalCents: 500, maxBundles: 1 } },
-        { ...riceOffer, provider: 'Fictional out-of-area offer', cents: 100, market: { ...riceOffer.market, area: 'Other area' } }]
-    }]
+        { ...riceOffer, provider: 'Fictional out-of-area offer', cents: 100, market: { ...riceOffer.market, area: 'Other area' } },
+        { ...riceOffer, provider: 'Fictional other store offer', cents: 90, market: { ...riceOffer.market, store: 'Fictional nearby branch' } }]
+    }, { ...ricePack, name: 'Fictional delivery rice', quantity: 1, market: deliveryMarket,
+      usual: { ...riceDelivery, cents: 375 }, offers: [riceDelivery] }]
   }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
@@ -263,10 +281,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
-    'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'retailer-nodes.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
-    'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
+    'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
+    'conversation-plan.mjs', 'conversation-plan-workspace.mjs', 'intake-coverage.mjs', 'intake-review.mjs',
+    'topic-source-navigation.mjs', 'topic-overview.mjs', 'release-scope.mjs']);
   function readKnowledgeFixture({ actionId, payload }) {
     const primary = statements.get(payload.id);
     const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
@@ -333,6 +353,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
           response.setHeader('content-type', 'application/json');
           response.end(JSON.stringify(readKnowledgeFixture(params)));
+          return;
+        }
+        if (method === 'node.list') {
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify(nodeList()));
           return;
         }
         if (method === 'command-center.v1.notes.browse' && params.topicId === topicId) {
@@ -416,9 +441,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('response', response => {
+      if (!response.ok()) pageErrors.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    });
     page.setDefaultTimeout(12000);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor();
+    await page.getByRole('heading', { name: 'Supplier Requests · Fictional supplier panel' }).waitFor()
+      .catch(async error => {
+        throw new Error([error.message, ...pageErrors, await page.locator('main').innerText()].join('\n'), { cause: error });
+      });
     await page.getByText('Choose Topic files', { exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Load Topic files' }).click();
     await page.getByLabel('Verified Topic file').selectOption({ label: 'Manuals/Fictional pump.pdf' });
@@ -989,6 +1022,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await missingPrice.getByText(/Unavailable at check/).waitFor();
     assert.equal(new URL(await missingPrice.getByRole('link', { name: 'Open offer evidence' }).getAttribute('href'))
       .searchParams.get('p.record'), 'fictional-store-stock');
+    const deliveredOffer = savings.getByRole('listitem').filter({ hasText: 'Fictional delivery check' });
+    await deliveredOffer.getByText('Delivery fee $9.00 per order', { exact: true }).waitFor();
+    await deliveredOffer.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).waitFor();
     const listing = savings.getByRole('link', { name: 'Open retailer listing', exact: true });
     assert.equal(await listing.getAttribute('href'), 'https://grocer.example.test/products/fictional-soda');
     await savings.getByText('2 of 3 planned packs qualify · $21.50 total', { exact: true }).waitFor();
@@ -1014,6 +1050,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await insuranceOption.getByText(/Expired/).waitFor();
     await savings.getByLabel('Savings review date', { exact: true }).fill(localDay(0));
     await insuranceTable.waitFor();
+    await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-store-specific-savings');
+    await savings.getByRole('button', { name: 'Find savings attachments' }).click();
+    await savings.getByRole('button', { name: 'Load savings options' }).click();
+    await savings.getByText('Selected store · Fictional North shop · Fictional North · pickup', { exact: true }).waitFor();
+    await savings.getByText('$4.50 estimated saving', { exact: true }).waitFor();
+    const nearbyOffer = savings.getByRole('listitem').filter({ hasText: 'Fictional nearby store' });
+    await nearbyOffer.getByText('Price scope does not match the selected store and fulfilment', { exact: true }).waitFor();
+    assert.equal(await nearbyOffer.getByText(/estimated saving/).count(), 0);
+    assert.equal(await nearbyOffer.getByRole('link', { name: 'Open offer evidence', exact: true }).count(), 1);
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
     assert.equal(await savings.getByRole('button', { name: 'Watch this attachment' }).count(), 0);
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();
@@ -1024,6 +1069,68 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}` }).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Open comparison for .*unscoped listing/ }).count(), 0);
     assert.deepEqual(watchSaves[0], watchSaves[1]);
+    const collection = savings.locator('details').filter({ has: page.getByText('Daily retailer collection', { exact: true }) });
+    await collection.locator('summary').press('Enter');
+    await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
+    const listingChoice = collection.getByLabel('Watched retailer listing', { exact: true });
+    await listingChoice.waitFor();
+    assert.equal(await listingChoice.locator('option').count(), 2);
+    await listingChoice.selectOption({ label: 'Fictional Soda · 4 × 250 ml · Fictional North shop · Fictional North · pickup' });
+    const desktopChoice = collection.getByLabel('Computer Use node for Edge', { exact: true });
+    await desktopChoice.selectOption({ label: 'Fictional Edge desktop' });
+    assert.deepEqual(await desktopChoice.locator('option').allTextContents(), ['Choose a node', 'Fictional Edge desktop']);
+    await collection.getByLabel('Daily collection time', { exact: true }).fill('08:15');
+    const schedulerBeforeCollection = structuredClone([...scheduler.jobs]);
+    await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).press('Enter');
+    const collectionSaved = collection.getByText(/Collection settings saved.*Daily at 08:15 UTC.*Awaiting activation/);
+    await collectionSaved.waitFor();
+    assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
+    const settingsRequest = watchSaves.find(saved => saved.input.action === 'collect-daily');
+    assert.equal(settingsRequest.input.collection.nodeId, 'fictional-edge-node');
+    const reviewDailySchedule = collection.getByRole('button', { name: 'Review daily schedule', exact: true });
+    await reviewDailySchedule.press('Enter');
+    await collection.getByText('Daily at 08:15 (UTC) on Fictional Edge desktop.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('link', { name: 'Open retailer listing' }).getAttribute('href'),
+      settingsRequest.input.collection.listingUrl);
+    const scheduleRequest = { schemaVersion: 1, topicId: settingsRequest.topicId,
+      expectedTopicRevision: settingsRequest.expectedTopicRevision, expectedRevision: settingsRequest.expectedRevision + 1 };
+    const schedulePreview = params => host.authenticatedGatewayRequest('command-center.v1.finance-plan.retailer-schedule-preview', params);
+    assert.equal((await schedulePreview(scheduleRequest)).result.cron, '15 8 * * *');
+    await assert.rejects(schedulePreview({ ...scheduleRequest, expectedRevision: scheduleRequest.expectedRevision - 1 }), { code: 'conflict' });
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.retailer-schedule-preview',
+      scheduleRequest, { profileId: 'fictional-other-operator' }), { code: 'conflict' });
+    await assert.rejects(schedulePreview({ ...scheduleRequest, nodeId: 'fixture-forged-node' }), { code: 'invalid-request' });
+    assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
+    const forgedSettings = { ...settingsRequest, logicalOperationId: randomUUID(), expectedRevision: settingsRequest.expectedRevision + 1,
+      input: { ...settingsRequest.input, collection: { ...settingsRequest.input.collection, store: 'Fictional unrelated branch' } } };
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', forgedSettings),
+      { code: 'not-applied' });
+    const forgedNode = { ...forgedSettings, logicalOperationId: randomUUID(),
+      input: { ...settingsRequest.input, collection: { ...settingsRequest.input.collection, nodeId: 'fictional-snapshot-node' } } };
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', forgedNode),
+      { code: 'not-applied', message: /approved Computer Use commands/ });
+    await page.reload();
+    if (!await savings.evaluate(node => node.open)) await summary.click();
+    await collection.locator('summary').click();
+    await collectionSaved.waitFor();
+    await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
+    assert.equal(await collection.getByLabel('Daily collection time', { exact: true }).inputValue(), '08:15');
+    assert.equal(await listingChoice.evaluate(node => node.selectedIndex), 1);
+    await desktopChoice.locator('option[value="fictional-edge-node"]').waitFor({ state: 'attached' });
+    assert.equal(await desktopChoice.inputValue(), 'fictional-edge-node');
+    edgeConnected = false;
+    await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
+    await collection.getByText(/The saved node is unavailable/).waitFor();
+    assert.equal(await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).isDisabled(), true);
+    await reviewDailySchedule.press('Enter');
+    await collection.getByText('Choose a connected node with approved Computer Use commands.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('link', { name: 'Open retailer listing' }).count(), 0);
+    edgeConnected = true;
+    await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
+    await desktopChoice.locator('option[value="fictional-edge-node"]').waitFor({ state: 'attached' });
+    assert.equal(await desktopChoice.inputValue(), 'fictional-edge-node');
+    await reviewDailySchedule.press('Enter');
+    await collection.getByText('Daily at 08:15 (UTC) on Fictional Edge desktop.', { exact: true }).waitFor();
     const reviewDay = new Date().toISOString().slice(0, 10);
     const nextReviewDay = new Date(Date.parse(`${reviewDay}T00:00:00Z`) + 14 * 86_400_000).toISOString().slice(0, 10);
     await savings.getByLabel('First review').fill(reviewDay);
@@ -1047,7 +1154,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const readSavingsDashboard = options => host.authenticatedGatewayRequest('command-center.v1.dashboard.get', savingsDashboard, options);
     assert.deepEqual((await readSavingsDashboard()).result.savingsReviews, [{ topicId, dueOn: reviewDay, due: true }]);
     assert.deepEqual((await readSavingsDashboard({ profileId: 'fictional-other-operator' })).result.savingsReviews, []);
-    assert.equal((await readSavingsDashboard({ profileId: null })).result.savingsReviews, undefined);
+    await assert.rejects(readSavingsDashboard({ profileId: null }), error => error.code === 'unauthenticated');
     await page.reload();
     await summary.getByText(/Review due · 1 coming up/).waitFor();
     const portal = `http://127.0.0.1:${server.address().port}`;
@@ -1058,7 +1165,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.goto(`${portal}/?planner&topicId=${topicId}`);
     await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor();
     await page.goto(`${portal}/?dashboard`);
-    await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor();
+    await savingsAgenda.getByText(`Review due ${reviewDay}`, { exact: true }).waitFor()
+      .catch(async error => {
+        throw new Error([error.message, ...pageErrors, await page.locator('main').innerText()].join('\n'), { cause: error });
+      });
     await savingsAgenda.getByRole('button', { name: 'Review savings for Fictional supplier panel', exact: true }).press('Enter');
     await savings.getByRole('button', { name: 'Mark review complete today' }).waitFor();
     assert.equal(await summary.evaluate(node => node === document.activeElement), true);
@@ -1085,7 +1195,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await nativeReminder.getByText('Native Reminder paused.', { exact: true }).waitFor();
     assert.equal(scheduler.jobs.get(active.id)?.enabled, false);
     await summary.getByText(/1 coming up/).waitFor();
-    statements.set('fictional-savings-record', savingsSource(400));
+    statements.set('fictional-savings-record', savingsSource(400, { selectedStore: watchedStore }));
     await page.reload();
     await savings.getByText('fictional-savings-record · Saved version unavailable').waitFor();
     assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
@@ -1104,8 +1214,23 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await summary.getByText(/1 coming up/).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Review available version/ }).count(), 0);
     const savedDigest = statements.get('fictional-savings-record').sha256;
+    const watchQuery = { schemaVersion: 1, topicId };
+    const beforeWrongStore = (await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch', watchQuery)).result;
+    const mismatched = savingsSource(300, {
+      filename: `Fictional mismatched store.${savedDigest}.savings-refresh.json`,
+      selectedStore: 'Fictional different branch', refresh: { replacesSha256: savedDigest, observedOn: reviewDay }
+    });
+    appendedSavingsSources.push(mismatched);
+    const previousSource = beforeWrongStore.retailerCollection.source;
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', {
+      ...watchQuery, logicalOperationId: randomUUID(), expectedRevision: beforeWrongStore.revision,
+      expectedTopicRevision: replacementAttempts[0].expectedTopicRevision,
+      input: { action: 'replace', previousSource, source: { ...previousSource, sha256: mismatched.sha256 } }
+    }), { code: 'not-applied', message: /Remove collection settings/ });
+    assert.deepEqual((await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch', watchQuery)).result, beforeWrongStore);
+    appendedSavingsSources.pop();
     const appendRefresh = (name, cents, predecessor, observedOn) => appendedSavingsSources.push(savingsSource(cents, {
-      filename: `${name}.${savedDigest}.savings-refresh.json`, refresh: { replacesSha256: predecessor, observedOn }
+      filename: `${name}.${savedDigest}.savings-refresh.json`, selectedStore: watchedStore, refresh: { replacesSha256: predecessor, observedOn }
     }));
     appendRefresh('Fictional latest comparison', 300, savedDigest, reviewDay);
     appendRefresh('Fictional alternate comparison', 350, savedDigest, new Date(Date.parse(reviewDay) - 86_400_000).toISOString().slice(0, 10));
@@ -1114,6 +1239,22 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Refresh watched sources' }).click();
     await summary.getByText(/2 source updates to review/).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Fictional future comparison|Fictional unrelated comparison/ }).count(), 0);
+    const attachment = savings.getByLabel('Verified savings attachment', { exact: true });
+    async function openUpdateFromKnowledge(name) {
+      await savings.getByLabel('Knowledge record for savings comparisons', { exact: true }).fill('fictional-savings-record');
+      await savings.getByRole('button', { name: 'Find savings attachments', exact: true }).click();
+      await attachment.selectOption({ label: `${name}.${savedDigest}.savings-refresh.json` });
+      await savings.getByRole('button', { name: 'Load savings options', exact: true }).click();
+    }
+    const refusedUpdate = savings.getByText('This update is unavailable for the current watch. Refresh watched sources to check for matching updates.', { exact: true });
+    const savesBeforeReview = watchSaves.length;
+    for (const name of ['Fictional future comparison', 'Fictional unrelated comparison']) {
+      await openUpdateFromKnowledge(name);
+      await refusedUpdate.waitFor();
+      assert.equal(await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).count(), 0);
+      assert.equal(await savings.getByRole('button', { name: 'Watch this reviewed version instead', exact: true }).count(), 0);
+    }
+    assert.equal(watchSaves.length, savesBeforeReview);
     await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
     await savings.getByText('$12.00 estimated saving', { exact: true }).waitFor();
     await savings.getByRole('button', { name: /Review update from .*Fictional latest comparison/ }).press('Enter');
@@ -1122,9 +1263,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
     await page.reload();
     await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
+    await collection.locator('summary').click();
+    await collectionSaved.waitFor();
     assert.equal(await savings.getByRole('button', { name: /Review update from/ }).count(), 0);
+    await openUpdateFromKnowledge('Fictional alternate comparison');
+    await refusedUpdate.waitFor();
+    assert.equal(await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).count(), 0);
     await savings.getByRole('button', { name: 'Stop watching Fictional latest comparison' }).click();
     await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('button', { name: 'Remove collection settings' }).count(), 0);
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
     await page.goto(`http://127.0.0.1:${server.address().port}/?cooking&topicId=${kitchenTopicId}`);
@@ -1186,12 +1333,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await groceryOffers.getByText('$2.50 below the usual price', { exact: true }).waitFor();
     await groceryOffers.getByText('Multi-buy applies to 2 of 2 packs.', { exact: true }).waitFor();
     assert.equal(await groceryOffers.getByText('Fictional out-of-area offer', { exact: true }).count(), 0);
+    assert.equal(await groceryOffers.getByText('Fictional other store offer', { exact: true }).count(), 0);
     const grocerySource = groceryOffers.getByRole('link', { name: 'Open offer evidence', exact: true });
     assert.equal(new URL(await grocerySource.getAttribute('href')).searchParams.get('p.record'), 'fictional-rice-original');
+    await groceryOffers.getByLabel('Savings Review product', { exact: true }).selectOption({ label: 'Fictional delivery rice · 2 × 125 g' });
+    await groceryOffers.getByText('$6.40 item total for 2 packs', { exact: true }).waitFor();
+    await groceryOffers.getByText('Delivery fee $7.00 per order', { exact: true }).waitFor();
+    await groceryOffers.getByLabel('Savings Review product', { exact: true }).selectOption({ label: 'Fictional bagged rice · 2 × 125 g' });
     await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor();
     const shoppingDate = page.getByLabel('Shopping date', { exact: true });
     await shoppingDate.fill(localDay(2));
-    await groceryOffers.getByText(/No verified offer for these packs/).waitFor();
+    await groceryOffers.getByText('No verified offer for these packs at the selected store on the shopping date.', { exact: true }).waitFor();
     assert.equal(await grocerySource.count(), 0);
     await shoppingDate.fill(localDay(0));
     await groceryOffers.getByText('$5.00 for 2 packs', { exact: true }).waitFor();
@@ -1465,7 +1617,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   }
 });
 
-function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess, knowledgeAction } = {}) {
+function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess, knowledgeAction, nodeList } = {}) {
   const declarations = [];
   const descriptors = [];
   const routes = [];
@@ -1514,8 +1666,9 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
         ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
       const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
-        ...(gateway || knowledgeAction ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
+        ...(gateway || knowledgeAction || nodeList ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
           method === 'plugins.sessionAction' && knowledgeAction ? ({ params, respond }) => respond(true, knowledgeAction(params))
+            : method === 'node.list' && nodeList ? ({ respond }) => respond(true, nodeList())
             : gateway && method.startsWith('cron.') ? async ({ params, respond, sessionMutationCommitGuard }) => {
           try { respond(true, await gateway.request(method, params, sessionMutationCommitGuard)); }
           catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }
@@ -2271,8 +2424,12 @@ test('started plugin keeps authenticated Topic reads alive across Session delete
 
 test('native manifest uses the supported asset declaration while routes stay registered through the authenticated plugin API', async () => {
   const manifest = JSON.parse(await readFile(new URL('../openclaw.plugin.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.controlUi).sort(), ['entry']);
+  assert.deepEqual(Object.keys(manifest.controlUi), ['entry']);
   assert.equal(manifest.controlUi.entry, 'dist/native-ui/entry.mjs');
+  const retainedRoutes = [
+    '/plugins/command-center/api/topics/actions',
+    '/plugins/command-center/api/topic/actions'
+  ];
   assert.deepEqual(manifest.contracts.gatewayMethodDispatch, ['authenticated-request']);
   const host = fakePublishedApi(path.join(os.tmpdir(), 'fictional-native-registration'));
   delete host.api.session;
@@ -2283,17 +2440,26 @@ test('native manifest uses the supported asset declaration while routes stay reg
     assert.equal(route.match, 'exact');
   }
   assert.ok(host.routes.some((route) => route.path === '/plugins/command-center/api/topic/actions'));
+  for (const path of retainedRoutes) {
+    const registered = host.routes.filter(route => route.path === path);
+    assert.equal(registered.length, 1, `the declared native HTTP capability must have exactly one registered owner: ${path}`);
+    assert.equal(registered[0].auth, 'gateway');
+    assert.equal(registered[0].match, 'exact');
+  }
 });
 
-test('new Topic Conversations use the configured model while retaining the production default', () => {
+test('new Topic Conversations retain the configured model and runtime', () => {
   const configured = fakePublishedApi(path.join(os.tmpdir(), 'fictional-session-model-configured'), { pluginConfig: { conversationModel: 'fixture/fixture-model' } });
   plugin.register(configured.api);
   assert.equal(configured.sessionCatalogs.length, 1);
   assert.deepEqual(configured.sessionCatalogs[0].resolveCreateSession(), { model: 'fixture/fixture-model', agentRuntime: 'openclaw' });
+});
 
+test('new Topic Conversations leave model resolution to OpenClaw when unset', () => {
   const defaults = fakePublishedApi(path.join(os.tmpdir(), 'fictional-session-model-default'));
   plugin.register(defaults.api);
-  assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { model: 'openai/gpt-5.6-luna', agentRuntime: 'openclaw' });
+  assert.equal(defaults.sessionCatalogs.length, 1);
+  assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { agentRuntime: 'openclaw' });
 });
 
 test('production first-live plugin keeps deferred analysis unavailable without dispatch', async () => {
@@ -2584,7 +2750,23 @@ test('built package processes a mixed email through registered Note-save, captur
     builtPlugin.register(host.api); const service = host.services[0]; await service.start();
     const source = { sourceKind: 'email', sourceExternalId: 'fictional-built-message', sourceVersion: 'change-key-built-19' };
     const extraction = { schemaVersion: 1, proposedTopic: 'Fictional built home', notePath: 'Inbox/built-message.md', knowledgeMarkdown: '# Fictional built reference\n', knowledgeOutcomeId: 'reference-built', obligations: [{ obligationId: 'pay-built', title: 'Pay fictional built invoice', provenance: 'explicit', classification: 'obligation' }, { obligationId: 'reply-built', title: 'Reply with fictional built reference', provenance: 'explicit', classification: 'obligation' }, { obligationId: 'choose-built', title: 'Choose fictional built window', provenance: 'inferred', classification: 'decision' }] };
-    const invokeTool = async (name, params) => host.tools.get(name)().execute(randomUUID(), params);
+    const invokeTool = async (name, params) => {
+      const registration = host.tools.get(name);
+      assert.ok(registration, `Missing registered tool ${name}`);
+      let tool;
+      if (name === 'command_center_plan_intake_source') {
+        assert.deepEqual(Object.keys(registration).sort(), ['contextVersion', 'create']);
+        assert.equal(registration.contextVersion, 2);
+        assert.equal(typeof registration.create, 'function');
+        // Email accounting does not acquire Native Chat invocation authority.
+        tool = registration.create({});
+      } else {
+        assert.equal(typeof registration, 'function');
+        tool = registration();
+      }
+      assert.equal(tool.name, name);
+      return tool.execute(randomUUID(), params);
+    };
     const resolved = await invokeTool('command_center_resolve_source_topic', { topicName: extraction.proposedTopic });
     await invokeTool('command_center_plan_intake_source', { ...source, checkpoint: 'page-1:fictional-built-message', observedAt: '2026-09-22T01:00:00.000Z', processorVersion: 'fictional-built-processor-v1', acceptedExtraction: extraction, outcomes: [{ outcomeId: 'pay-built', kind: 'obligation' }, { outcomeId: 'reply-built', kind: 'obligation' }, { outcomeId: 'choose-built', kind: 'decision' }, { outcomeId: 'reference-built', kind: 'information' }], enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } });
     const saved = await invokeTool('command_center_save_source_note', { topicId: resolved.details.topicId, noteFolderReferenceId: resolved.details.noteFolderReferenceId, ...source, path: extraction.notePath, markdown: extraction.knowledgeMarkdown });
