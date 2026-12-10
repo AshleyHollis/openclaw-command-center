@@ -66,6 +66,9 @@ async function fixture(run) {
             ...(params.query && !params.searchCursor ? { nextSearch: { offset: 12, snapshot: 'a'.repeat(64) } } : {}) } };
           if (method.endsWith('entity-history.read')) return { result: { rows: [], ...(window.resolution ? { resolution: window.resolution } : {}) } };
           if (method.endsWith('entity-history.email.review') && window.emailReview) return { result: structuredClone(window.emailReview) };
+          if (method.endsWith('open-loops.get') && params.loopId === window.senderReviewWork?.loop.loopId) {
+            return { result: structuredClone(window.senderReviewWork) };
+          }
           if (method.endsWith('entity-identity.review.preview')) {
             const digest = 'sha256:' + 'a'.repeat(64);
             const members = (window.entityReviewMembers ?? window.entityCatalogue)
@@ -473,9 +476,11 @@ test('Attention reviews an exact original email and confirms a sender chosen aft
     window.emailReview = { evidence: email, original: { status: 'available', subject: 'Fictional exact original', text: 'Fictional message body',
       sender: { address: 'sender@example.test' } }, senderSuggestion: { entityId: entity.entityId, entityRevision: entity.entityRevision } };
     window.pendingEntityReviews = [{ requestId: 'sender-one', kind: 'preview-email-sender' }];
+    const work = { loopId: 'fictional-reply', revision: 3, title: 'Confirm fictional appointment', state: 'confirmed' };
+    window.senderReviewWork = { loop: work, evidence: [{ summary: 'Accepted from the fictional email' }] };
     window.entityReviewCards = { 'sender-one': { action: 'review-request', requestId: 'sender-one', requestRevision: 2,
-      context: { emailNote, effects: [{ target, type: 'Email' }], commitments: [{ title: 'Confirm fictional appointment' }] },
-      plan: { selection: { action: 'preview-email-sender', candidate: null, email },
+      context: { emailNote, effects: [{ target, type: 'Email' }], commitments: [work] },
+      plan: { selection: { action: 'preview-email-sender', candidate: null, email, workId: work.loopId, workRevision: work.revision },
         planDigest: 'sha256:' + 'a'.repeat(64), effects: [{ status: 'choose-sender', target, entityId: null }] } } };
     window.mountInbox();
   });
@@ -483,10 +488,31 @@ test('Attention reviews an exact original email and confirms a sender chosen aft
   await panel.getByText('Entity reviews', { exact: true }).click();
   await panel.getByRole('button', { name: 'Email sender review 1' }).press('Enter');
   await panel.getByText('Confirm fictional appointment', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Open affected commitment' }).press('Enter');
+  await panel.getByText('Accepted from the fictional email', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.senderReviewWork.loop.revision++;
+    window.senderReviewWork.evidence = [{ summary: 'Fictional replacement evidence' }];
+  });
+  await panel.getByRole('button', { name: 'Open affected commitment' }).press('Enter');
+  await panel.getByText('The exact commitment changed or is unavailable.', { exact: true }).waitFor();
+  assert.equal(await panel.getByText('Fictional replacement evidence', { exact: true }).count(), 0);
+  await page.evaluate(() => { window.senderReviewWork.loop.revision--; });
+  await panel.getByRole('button', { name: 'Open retained email Note' }).press('Enter');
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: {
+    topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'fictional.md', evidenceSourceVersion: 'fictional-note-v1'
+  } });
   await panel.getByText('Fictional exact original', { exact: true }).click();
   await panel.getByText('Fictional message body', { exact: true }).waitFor();
   await panel.getByText('Suggested from a confirmed email address. Review before linking.', { exact: true }).waitFor();
   assert.equal(await panel.getByRole('combobox', { name: 'Email sender' }).inputValue(), 'fictional-sender');
+  await panel.getByRole('button', { name: 'Back to Entity reviews' }).press('Enter');
+  await page.evaluate(() => { window.emailReview.original = { status: 'unavailable' }; delete window.emailReview.senderSuggestion; });
+  await panel.getByRole('button', { name: 'Email sender review 1' }).press('Enter');
+  await panel.getByText('The original Outlook email is unavailable.', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Open retained email Note' }).press('Enter');
+  assert.equal(await page.evaluate(() => window.opened.at(-1).params.evidenceSourceVersion), 'fictional-note-v1');
+  await panel.getByRole('combobox', { name: 'Email sender' }).selectOption('fictional-sender');
   assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);
   await panel.getByRole('button', { name: 'Confirm sender' }).press('Enter');
   await panel.getByText('Review answer saved.', { exact: true }).waitFor();

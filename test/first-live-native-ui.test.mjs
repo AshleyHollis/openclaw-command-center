@@ -247,6 +247,7 @@ async function fixture(run, options = {}) {
         subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); },
         sessions: { open: value => window.opened.push(value) },
         navigation: { openPage(target) {
+          window.lastPageTarget = structuredClone(target);
           scope?.abort(); view?.dispose(); scope = new AbortController();
           context = { host: { ...host, signal: AbortSignal.any([lifetime.signal, scope.signal]) }, signal: scope.signal, props: target.params ?? {}, presented: true };
           view = pages.get(target.id).mount(mount, context);
@@ -313,6 +314,7 @@ async function fixture(run, options = {}) {
           if (options.filedReview && method.endsWith('entity-identity.confirm')) return {
             result: { referenceId: params.referenceId, associationRevision: 1, entityId: 'fictional-new-company', entityRevision: 1 }
           };
+          if (options.stallSenderCatalogue && method.endsWith('entity-history.list')) return await new Promise(() => {});
           if (options.emailReview && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
             { entityId: 'fictional-person', entityRevision: 1, kind: 'person', label: 'Fictional sender', reviewTopology: { revision: 0, merged: false } },
             { entityId: 'fictional-company', entityRevision: 2, kind: 'company', label: 'Fictional issuer' }
@@ -339,8 +341,19 @@ async function fixture(run, options = {}) {
           if (options.emailIdentityRequest && method.endsWith('entity-identity.review.preview')) {
             return { result: { plan: { planDigest: 'sha256:' + 'a'.repeat(64) } } };
           }
+          if (options.emailIdentityRequest && method.endsWith('entity-identity.review.inbox')) {
+            return { result: { requestId: 'fictional-sender-review', requestRevision: 1, plan: { planDigest: 'sha256:' + 'a'.repeat(64) },
+              ...(options.pendingSenderPublication ? { publication: 'pending' }
+                : { publication: 'available', attentionEpisodeId: 'fictional-sender-episode' }) } };
+          }
           if (options.emailReview && method.endsWith('entity-identity.confirm')) {
-            if (params.action === 'request-review') return { result: { requestId: 'fictional-sender-review' } };
+            if (params.action === 'request-review') {
+              if (options.pendingSenderPublication && !window.lostSenderPublication) {
+                window.lostSenderPublication = true;
+                throw new Error('Fictional response lost after receipt commit');
+              }
+              return { result: { requestId: 'fictional-sender-review', requestRevision: 1, planDigest: params.planDigest } };
+            }
             if (params.action === 'email-sender') {
               emailSender = { entityId: params.entityId, revision: 1 };
               return { result: { associationRevision: 1 } };
@@ -959,6 +972,22 @@ test('a retained email can require sender confirmation for exact accepted work b
   assert.equal(workRevision, 5);
   assert.equal(email.noteRevision, 'r1');
 }, { start: 'topic', emailReview: true, emailIdentityRequest: true }));
+
+test('sender review admission and publication recovery are available while the Entity catalogue is stalled', { timeout: 30000 }, () => fixture(async page => {
+  await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
+  await page.getByRole('combobox', { name: 'Commitment that needs the sender' }).selectOption('fictional-reply');
+  await page.getByRole('button', { name: 'Require sender confirmation' }).press('Enter');
+  await page.getByRole('button', { name: 'Retry the same confirmation' }).press('Enter');
+  await page.getByText('Attention publication is pending. Open the review to recover it.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Sender review sent to Attention.', { exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Open sender review in Attention' }).press('Enter');
+  const result = await page.evaluate(() => ({ opened: window.lastPageTarget,
+    writes: window.requests.filter(row => row.method.endsWith('entity-identity.confirm')).map(row => row.params) }));
+  assert.equal(result.writes.length, 2);
+  assert.deepEqual(result.writes[0], result.writes[1]);
+  assert.deepEqual(result.opened, { id: 'attention', params: { entityReview: 'fictional-sender-review', entityReviewKind: 'preview-email-sender' } });
+}, { start: 'topic', emailReview: true, emailIdentityRequest: true, stallSenderCatalogue: true, pendingSenderPublication: true }));
 
 test('a selected filed document can confirm its exact issuer, type and date', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View attachment information for Invoice.pdf', exact: true }).press('Enter');

@@ -1,4 +1,5 @@
 import { createEntitySourceSearch, entityReviewNames } from './entity-source-search.mjs';
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
 
 const inbox = 'command-center.v1.entity-identity.review.inbox';
 const confirm = 'command-center.v1.entity-identity.confirm';
@@ -164,17 +165,50 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
       if (card.plan.protectedDecisionIds.length) body.append(element('p', 'Protected corrections are included in this review.'));
     }
     body.append(entityReviewEvidence(document, effects, context.effects, name));
+    const senderReview = item.kind === 'preview-email-sender';
     if (context.commitments?.length) {
       const related = element('ul');
       for (const work of context.commitments) {
-        related.append(element('li', [work.title, work.dueAt ?? work.dueDate].filter(Boolean).join(' · ')));
+        const row = element('li');
+        row.append(element('span', [work.title, work.dueAt ?? work.dueDate].filter(Boolean).join(' · ')));
+        if (senderReview && work.loopId === card.plan.selection.workId && work.revision === card.plan.selection.workRevision) {
+          const region = element('div');
+          const open = button('Open affected commitment', async () => {
+            if (!active(view) || open.disabled) return;
+            open.disabled = true;
+            region.textContent = 'Opening the current commitment…';
+            try {
+              const { loop, evidence } = await request('command-center.v1.open-loops.get', { loopId: work.loopId });
+              if (!active(view)) return;
+              if (loop?.loopId !== work.loopId || loop.revision !== work.revision) throw new Error();
+              const facts = [loop.state, loop.dueAt ?? loop.dueDate].filter(Boolean).join(' · ');
+              const details = element('ul');
+              for (const item of evidence ?? []) if (item.summary) details.append(element('li', item.summary));
+              region.replaceChildren(element('h5', loop.title), element('p', facts), details);
+            } catch {
+              if (active(view)) region.textContent = 'The exact commitment changed or is unavailable.';
+            } finally {
+              if (active(view)) open.disabled = false;
+            }
+          });
+          region.setAttribute('aria-live', 'polite');
+          row.append(open, region);
+        }
+        related.append(row);
       }
       body.append(element('h4', 'Current commitments from this email'), related);
     }
-    const selectingSender = item.kind === 'preview-email-sender' && card.plan.selection.candidate === null;
-    const original = selectingSender ? element('div') : null;
-    if (original) body.append(original);
-    const originalEmail = selectingSender && context.emailNote ? loadEmailEvidence(context.emailNote, card.plan.selection.email, original, view) : null;
+    const selectingSender = senderReview && card.plan.selection.candidate === null;
+    const original = senderReview ? element('div') : null;
+    if (original) {
+      body.append(original);
+      const note = context.emailNote;
+      const target = note?.observedRevision === card.plan.selection.email.noteRevision && exactTopicSourcePage({
+        topicId: note.topicId, sourceReferenceId: note.referenceId, sourcePath: note.path, evidenceSourceVersion: note.observedRevision
+      });
+      if (target) body.append(button('Open retained email Note', () => { if (active(view)) host.navigation.openPage(target); }));
+    }
+    const originalEmail = senderReview && context.emailNote ? loadEmailEvidence(context.emailNote, card.plan.selection.email, original, view) : null;
     if (!writable()) return;
     const controls = element('fieldset');
     controls.className = 'cc-module';
@@ -237,7 +271,9 @@ export function renderEntityReviewCards(host, { document, signal, current, writa
         const original = review.original;
         details.append(element('summary', original.subject || 'Original Outlook email'));
         if (original.sender) details.append(element('p', 'From ' + [original.sender.label, original.sender.address].filter(Boolean).join(' · ')));
-        details.append(element('pre', original.text));
+        const text = element('pre', original.text);
+        text.style.whiteSpace = 'pre-wrap';
+        details.append(text);
         region.replaceChildren(details);
       } else {
         region.textContent = 'The original Outlook email is unavailable.';
