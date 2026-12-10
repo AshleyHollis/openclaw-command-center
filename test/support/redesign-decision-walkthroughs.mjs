@@ -57,7 +57,11 @@ async function seedDecisions(world, topic) {
 export async function exerciseDecisionWalkthroughs({ world, topic, page, plugin, rpc, capture }) {
   const { plan, original, revised, release, renovation, costChange, verification } = await seedDecisions(world, topic);
   const headings = name => plugin.getByRole('heading', { name, exact: true });
-  const press = locator => locator.press('Enter', { timeout: 30_000 });
+  const press = async locator => {
+    const ready = locator.and(page.locator(':visible:not(:disabled):not([aria-disabled="true"])'));
+    await ready.waitFor({ timeout: 30_000 });
+    await ready.press('Enter', { timeout: 30_000 });
+  };
   const chat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
   const composer = chat.locator('.agent-chat__composer-combobox textarea');
   const openChat = async () => {
@@ -138,7 +142,11 @@ export async function exerciseDecisionWalkthroughs({ world, topic, page, plugin,
   await capture('08-release-verification', lane);
   await press(plugin.getByRole('button', { name: 'Open Dashboard', exact: true }));
   await press(plugin.getByRole('button', { name: 'Open ' + topic.name, exact: true }));
-  await openChat();
+  try { await openChat(); }
+  catch (error) {
+    await capture('15-native-chat-return-failure', plugin).catch(() => {});
+    throw error;
+  }
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await page.evaluate(() => performance.timeOrigin), documentOwner);
   await composer.focus();
