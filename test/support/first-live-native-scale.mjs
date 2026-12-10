@@ -13,9 +13,9 @@ export async function exerciseNativeScaleJourney({ descriptor, buildReceipt, sig
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, onScaleProgress, scaleSetupDeadlineMs, scale: true });
 }
 
-function request(world, signal, method, params = {}, scopes = ['operator.read']) {
+function request(world, signal, method, params = {}, scopes = ['operator.read'], responseTimeoutMs) {
   return requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-    method: `command-center.v1.${method}`, params: { schemaVersion: 1, ...params }, scopes, signal }).then(value => value?.result ?? value);
+    method: `command-center.v1.${method}`, params: { schemaVersion: 1, ...params }, scopes, signal, responseTimeoutMs }).then(value => value?.result ?? value);
 }
 
 async function action(world, signal, input) {
@@ -263,7 +263,11 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('chat-pane-ready');
   observations.conversationCreateMs = now() - started;
   assert.notEqual(target.sessionId, fixture.sessionId);
-  const catalog = await request(world, signal, 'sessions.browse', { topicId: fixture.topicId, includeClosed: false });
+  if (measure) onProgress(`observations-before-catalog-readback:${JSON.stringify(observations)}`);
+  // This independent verification runs after the measured create action. Let
+  // the foreground and native sidebars finish fetching the same full roster.
+  const catalog = await request(world, signal, 'sessions.browse', { topicId: fixture.topicId, includeClosed: false },
+    ['operator.read'], 30_000);
   assert.equal(catalog.conversations.length, 101);
   assert.equal(catalog.conversations.find(row => row.referenceId === source.referenceId)?.sessionId, target.sessionId);
   assert.equal(catalog.conversations.find(row => row.isPrimary)?.sessionId, fixture.sessionId);
