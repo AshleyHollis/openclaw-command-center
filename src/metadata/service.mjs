@@ -1518,9 +1518,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
           AND json_extract(result_identity, '$.topicId') = ?
           AND json_extract(result_identity, '$.sourceReferenceId') = ?
           AND json_extract(result_identity, '$.sourcePath') = ?
-          AND json_extract(result_identity, '$.sourceReferenceVersion') = ?
+          AND (? IS NULL OR json_extract(result_identity, '$.sourceReferenceVersion') = ?)
         END
-      LIMIT 2`, [topicId, referenceId, path, observedRevision], mapOperation);
+      LIMIT 2`, [topicId, referenceId, path, observedRevision, observedRevision], mapOperation);
 
   // A reader location may change after an Outlook folder move. It is not an
   // intake outcome or an observation and must never reconcile an open loop.

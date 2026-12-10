@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { readAcceptedEmailNote } from '../open-loops/intake-accounting.mjs';
+import { readEntityEmailNote } from '../open-loops/intake-accounting.mjs';
 import { isGraphReadId } from '../open-loops/email-reader-locator.mjs';
 import { emailReaderGraphAnchors } from './email-reader-anchors.mjs';
 import { normalizeContactEvidence } from '../sources/entity-contact-evidence.mjs';
@@ -278,7 +278,8 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
   function commitEmailAssociation(db, request, company) {
     const { sourceExternalId, sourceVersion, outcomeId, noteRevision, entityId, entityRevision, expectedRevision } = request;
     const entity = db.prepare('SELECT revision, kind FROM entities WHERE entity_id = ?').get(entityId);
-    if (readAcceptedEmailNote(service, request)?.observedRevision !== noteRevision
+    const note = readEntityEmailNote(service, request);
+    if (note?.current.observedRevision !== noteRevision
       || entity?.revision !== entityRevision || company && entity.kind !== 'company') {
       fail('conflict', 'The selected email evidence or Entity changed.');
     }
@@ -290,7 +291,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     db.prepare(`INSERT INTO ${table}
       (source_external_id, source_version, revision, outcome_id, entity_id${company ? ', note_revision' : ''})
       VALUES (?, ?, ?, ?, ?${company ? ', ?' : ''})`)
-      .run(sourceExternalId, sourceVersion, associationRevision, outcomeId, entityId, ...(company ? [noteRevision] : []));
+      .run(sourceExternalId, sourceVersion, associationRevision, outcomeId, entityId, ...(company ? [note.accepted.observedRevision] : []));
     return Object.freeze({ associationRevision, entityId });
   }
 
@@ -301,7 +302,7 @@ export function installEntityIdentityMetadata(service, { inspect, mutate, ErrorT
     const graph = locator?.graph;
     if (locator?.status !== 'available' || !graph || graph.mailboxId !== proof?.mailboxId
       || graph.immutableMessageId !== proof?.messageId || attachmentRevision !== proof?.attachmentRevision || !identifier(proof?.attachmentName)
-      || readAcceptedEmailNote(service, request)?.observedRevision !== noteRevision
+      || readEntityEmailNote(service, request)?.current.observedRevision !== noteRevision
       || db.prepare("SELECT revision FROM entities WHERE entity_id = ? AND kind = 'company'").get(entityId)?.revision !== entityRevision) {
       fail('conflict', 'The selected quote evidence or issuer changed.');
     }

@@ -1,11 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { listAcceptedEmailCommitmentOutcomes } from '../open-loops/intake-accounting.mjs';
+import { listAcceptedEmailCommitmentOutcomes, readEntityEmailNote } from '../open-loops/intake-accounting.mjs';
 import { readBoundBillWorkboardCard } from '../open-loops/bill-actions.mjs';
 import { openLoopDeadlineMs } from '../open-loops/quiet-attention.mjs';
 import { hiddenSourceErrors } from './entity-history.mjs';
 import { entityReviewSlots as slots } from './entity-review-slots.mjs';
 import { sourceError } from './errors.mjs';
-import { readEntityEmailNote } from './entity-originals.mjs';
 
 const sourceLimit = 48;
 const commitmentLimit = 12;

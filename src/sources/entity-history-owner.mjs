@@ -2,12 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { sourceError } from './errors.mjs';
 import { prepareEntityObservation } from './entity-observation-proof.mjs';
-import { findAcceptedEmailForNote, readAcceptedEmailNote } from '../open-loops/intake-accounting.mjs';
+import { findAcceptedEmailForNote, readEntityEmailNote } from '../open-loops/intake-accounting.mjs';
 import { isGraphReadId } from '../open-loops/email-reader-locator.mjs';
 import { createEntityHistoryCatalog } from './entity-history-catalog.mjs';
 import { createEntityFiledDocumentOwner } from './entity-filed-document-owner.mjs';
 import { createEntitySmsOwner } from './entity-sms-owner.mjs';
-import { readEntityEmailNote } from './entity-originals.mjs';
 import { contactObservation, normalizeContactEvidence } from './entity-contact-evidence.mjs';
 import { prepareEntityCurrentCommitments, readAllocationEmailCommitments, readEmailIdentityWork } from './entity-current-commitments.mjs';
 import { createEntityReviewPlanOwner } from './entity-review-plans.mjs';
@@ -155,18 +154,21 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
   }
 
   async function prepareReviewEmail(item, entityId, runtime) {
-    const note = readAcceptedEmailNote(metadata, item);
+    const noteEvidence = readEntityEmailNote(metadata, item);
+    const note = noteEvidence?.accepted;
     if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) throw emailUnavailable();
-    const lease = await prepareOriginal(note, runtime.assertCurrent, { retainContent: false });
+    const current = noteEvidence.current;
+    const currentWitness = current.observedRevision === note.observedRevision ? {} : { reviewedNoteRevision: current.observedRevision };
+    const lease = await prepareOriginal(current, runtime.assertCurrent, { retainContent: false });
     const assertNote = () => {
       runtime.assertCurrent();
       lease.assertCurrent();
-      if (lease.note?.revision !== note.observedRevision || !isDeepStrictEqual(readAcceptedEmailNote(metadata, item), note)) throw emailUnavailable();
+      if (lease.note?.revision !== current.observedRevision || !isDeepStrictEqual(readEntityEmailNote(metadata, item), noteEvidence)) throw emailUnavailable();
     };
     try {
       assertNote();
       if (!item.quoteId) return {
-        witness: { item, note }, assertCurrent: assertNote, close: () => lease.close(),
+        witness: { item, note, ...currentWitness }, assertCurrent: assertNote, close: () => lease.close(),
         readCommitments() { assertNote(); return readAllocationEmailCommitments(metadata, item, note); }
       };
       const binding = metadata.getEntityQuote({ entityId, quoteId: item.quoteId });
@@ -184,12 +186,13 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       const original = await outlook?.readAttachment(locator, binding.attachmentId, { signal: runtime.signal, assertCurrent });
       assertCurrent();
       if (original?.revision !== binding.attachmentRevision) throw emailUnavailable();
-      return { witness: { note, binding }, assertCurrent, close: () => lease.close() };
+      return { witness: { note, binding, ...currentWitness }, assertCurrent, close: () => lease.close() };
     } catch (error) { lease.close(); throw error; }
   }
 
   async function prepareEmailContact(evidence, runtime) {
-    const note = readAcceptedEmailNote(metadata, evidence);
+    const noteEvidence = readEntityEmailNote(metadata, evidence);
+    const note = noteEvidence?.current;
     if (note?.observedRevision !== evidence.noteRevision) throw emailUnavailable();
     const locate = () => metadata.getEmailReaderLocator(evidence.sourceExternalId, evidence.sourceVersion);
     const locator = locate();
@@ -199,7 +202,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       runtime.assertCurrent();
       lease.assertCurrent();
       if (lease.note?.revision !== evidence.noteRevision || !isDeepStrictEqual(locate(), locator)
-        || !isDeepStrictEqual(readAcceptedEmailNote(metadata, evidence), note)) throw emailUnavailable();
+        || !isDeepStrictEqual(readEntityEmailNote(metadata, evidence), noteEvidence)) throw emailUnavailable();
       return true;
     };
     try {
@@ -284,7 +287,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       || !await verifyKnowledgeLink(link, runtime)) {
       throw sourceError('conflict', 'The selected Entity is unavailable or has changed.');
     }
-    const note = readAcceptedEmailNote(metadata, intent);
+    const note = readEntityEmailNote(metadata, intent)?.current;
     if (!note || note.observedRevision !== intent.noteRevision) {
       throw sourceError('conflict', 'The accepted email Note is unavailable or has changed.');
     }
@@ -322,7 +325,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     if (link?.kind !== 'company' || link.entityRevision !== intent.entityRevision || !await verifyKnowledgeLink(link, runtime)) {
       throw sourceError('conflict', 'The issuer company is unavailable or has changed.');
     }
-    const note = readAcceptedEmailNote(metadata, intent);
+    const note = readEntityEmailNote(metadata, intent)?.current;
     if (!note || note.observedRevision !== intent.noteRevision) {
       throw sourceError('conflict', 'The accepted email Note is unavailable or has changed.');
     }
@@ -634,7 +637,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         throw sourceError('invalid-request', 'Select the exact retained email Note.');
       }
       assertCurrent();
-      const find = () => findAcceptedEmailForNote(metadata, note);
+      const find = () => findAcceptedEmailForNote(metadata, note, { includeSupportingRevisions: true });
       const evidence = find();
       if (!evidence) return { evidence: null };
       const lease = await prepareOriginal(note, assertCurrent);
@@ -671,7 +674,8 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         const unresolved = sender && metadata.isEntitySlotUnresolved(slots.email({ ...evidence, ...sender }));
         const company = metadata.getEmailCompanyAssociation(evidence);
         const unresolvedCompany = company && metadata.isEntitySlotUnresolved(slots.email({ ...evidence, ...company, companyEmail: true }));
-        const identityWork = sender ? [] : readEmailIdentityWork(metadata, evidence, note);
+        const acceptedNote = readEntityEmailNote(metadata, evidence)?.accepted;
+        const identityWork = sender || !acceptedNote ? [] : readEmailIdentityWork(metadata, evidence, acceptedNote);
         return { evidence, ...(identityWork.length ? { identityWork } : {}), sender: unresolved ? { revision: sender.revision, placement: 'unresolved' } : sender ? { ...sender } : null,
           ...(company ? { company: unresolvedCompany ? { revision: company.revision, placement: 'unresolved' } : { ...company } } : {}),
           ...(current && !sender && senderSuggestion ? { senderSuggestion } : {}),
@@ -768,7 +772,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         if (wantsAttachment) {
           const matched = stillExact && attachment && (!byQuote || attachment.revision === binding.attachmentRevision);
           return { attachment: attachmentPage(matched ? attachment : null, byteOffset),
-            ...(!byQuote && matched ? { outcomeId: outcome.outcomeId, noteRevision: note.observedRevision } : {}) };
+            ...(!byQuote && matched ? { outcomeId: outcome.outcomeId, noteRevision: noteEvidence.current.observedRevision } : {}) };
         }
         return { retainedNote: { text: lease.note.text },
           ...(byQuote && !quoteContext ? { quote: { quoteId, quoteRevision: binding.quoteRevision, date: binding.quoteDate } } : {}),

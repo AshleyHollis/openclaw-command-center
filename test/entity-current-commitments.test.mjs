@@ -91,6 +91,8 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   let authorized = true;
   let currentNote = { ...note, text: 'Fictional evidence' };
   let originalReads = 0;
+  const quoteBytes = Buffer.from('Fictional quote bytes');
+  const quoteRevision = 'sha256:' + createHash('sha256').update(quoteBytes).digest('hex');
   const owner = createEntityHistoryOwner({ metadata, outlook: {
     async listAttachments() { return null; },
     async readMessage(locator, runtime) {
@@ -99,6 +101,13 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
       assert.equal(await runtime.assertCurrent(), true);
       originalReads++;
       return { status: 'available', text: 'Fictional original email' };
+    },
+    async readAttachment(locator, attachmentId, runtime) {
+      assert.equal(locator.graph.immutableMessageId, 'fictional-original');
+      assert.equal(attachmentId, 'fictional-quote');
+      assert.equal(await runtime.assertCurrent(), true);
+      return { status: 'available', attachmentId, name: 'Fictional.pdf', contentType: 'application/pdf',
+        totalBytes: quoteBytes.length, revision: quoteRevision, bytes: quoteBytes };
     }
   }, async prepareOriginal(exact) {
     if (exact.sourceKind === 'document') {
@@ -276,8 +285,36 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.deepEqual(await call('entity-history.email.read', { ...linkedEmail, includeOriginal: true }), {
     retainedNote: { text: currentNote.text }, original: { status: 'available', text: 'Fictional original email' }
   });
+  const noteSelection = { topicId: note.topicId, referenceId: note.referenceId, path: note.path, observedRevision: currentNote.observedRevision };
+  const updatedReview = await call('entity-history.email.review', noteSelection);
+  assert.deepEqual(updatedReview.evidence, {
+    sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion, outcomeId: 'retained',
+    noteRevision: currentNote.observedRevision
+  });
+  const confirmFresh = { ...updatedReview.evidence, action: 'email-company', entityId: other.entityId,
+    entityRevision: other.entityRevision, expectedRevision: null, logicalOperationId: 'confirm-company-after-note-update' };
+  assert.equal((await write({ ...confirmFresh, noteRevision: note.observedRevision })).code, 'conflict');
+  assert.equal(metadata.getOperation(confirmFresh.logicalOperationId), null);
+  const confirmedCompany = await write(confirmFresh);
+  assert.equal(confirmedCompany.associationRevision, 1);
+  assert.deepEqual(await write(confirmFresh), confirmedCompany);
+  const companyHistory = metadata.listEntityEmailHistory(other.entityId, { includeCompany: true, limit: 5 });
+  assert.equal(companyHistory.find(item => item.companyEmail)?.noteRevision, note.observedRevision);
+  const selectedQuote = await call('entity-history.email.review', { ...noteSelection, attachmentId: 'fictional-quote', byteOffset: 0 });
+  assert.deepEqual(selectedQuote.evidence, updatedReview.evidence);
+  assert.equal(selectedQuote.attachment?.revision, quoteRevision);
+  const quoteIntent = { ...selectedQuote.evidence, action: 'quote-issuer', entityId: other.entityId,
+    entityRevision: other.entityRevision, expectedRevision: null, quoteId: null, quoteDate: null,
+    logicalOperationId: 'confirm-quote-after-note-update', attachmentId: 'fictional-quote', attachmentRevision: quoteRevision };
+  const confirmedQuote = await write(quoteIntent);
+  assert.equal(confirmedQuote.quoteRevision, 1);
+  assert.deepEqual(await write(quoteIntent), confirmedQuote);
+  const openedQuote = await call('entity-history.email.read', { entityId: other.entityId,
+    quoteId: confirmedQuote.quoteId, quoteRevision: 1, byteOffset: 0 });
+  assert.deepEqual(Buffer.from(openedQuote.attachment.contentBase64, 'base64'), quoteBytes);
   observeNote('Fictional unrelated replacement');
   publishSupportingNote(id(37), 'paid', 'Fictional unrelated replacement\nDecision: paid');
+  assert.equal((await call('entity-history.email.review', { ...noteSelection, observedRevision: currentNote.observedRevision })).evidence, null);
   assert.equal((await read({ entityId: other.entityId, workId: replyId })).code, 'not-found');
   assert.equal((await call('entity-history.email.read', { ...linkedEmail, includeOriginal: true })).retainedNote, undefined);
   assert.equal(originalReads, 1, 'an unproved Note revision must not open the original');

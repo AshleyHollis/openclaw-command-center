@@ -181,14 +181,23 @@ export function listAcceptedEmailCommitmentOutcomes(metadata, { sourceExternalId
   });
 }
 
-export function findAcceptedEmailForNote(metadata, note) {
-  const candidates = metadata.findAcceptedEmailNoteOutcomes(note);
+export function readEntityEmailNote(metadata, item) {
+  const accepted = readAcceptedEmailNote(metadata, item);
+  if (!accepted) return null;
+  const revision = metadata.resolveEmailSupportingNoteRevision?.(item, accepted) ?? accepted.observedRevision;
+  return { accepted, current: { ...accepted, observedRevision: revision } };
+}
+
+export function findAcceptedEmailForNote(metadata, note, { includeSupportingRevisions = false } = {}) {
+  const exact = metadata.findAcceptedEmailNoteOutcomes(note);
+  const candidates = !exact.length && includeSupportingRevisions
+    ? metadata.findAcceptedEmailNoteOutcomes({ ...note, observedRevision: null }) : exact;
   if (candidates.length !== 1) return null;
   const { sourceExternalId, sourceVersion, outcomeId } = parsedResult(candidates[0]) ?? {};
   if (![sourceExternalId, sourceVersion, outcomeId].every(value => typeof value === 'string' && value.trim())) return null;
   const evidence = { sourceExternalId, sourceVersion, outcomeId, noteRevision: note.observedRevision };
-  const accepted = readAcceptedEmailNote(metadata, evidence);
-  return accepted && Object.keys(accepted).every(key => accepted[key] === note[key]) ? evidence : null;
+  const selected = includeSupportingRevisions ? readEntityEmailNote(metadata, evidence)?.current : readAcceptedEmailNote(metadata, evidence);
+  return selected && Object.keys(selected).every(key => selected[key] === note[key]) ? evidence : null;
 }
 
 export function projectIntakeAccounts(metadata, sourceKind, limit) {
