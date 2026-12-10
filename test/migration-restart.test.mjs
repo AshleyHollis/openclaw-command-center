@@ -51,7 +51,7 @@ test('an interruption after a durable checkpoint converges without duplicate eve
     const transcripts = runtime();
     let interrupted = true;
     const gateway = { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-session-restart' }) };
-    const service = createMigrationFixtureService({ metadata, config, gateway, transcriptRuntime: transcripts, hooks: { afterAppend() { if (interrupted) { interrupted = false; throw new Error('fictional interruption'); } } } });
+    const service = createMigrationFixtureService({ metadata, config, gateway, transcriptRuntime: transcripts, hooks: { afterCheckpoint() { if (interrupted) { interrupted = false; throw new Error('fictional interruption'); } } } });
     assert.equal((await service.start()).complete, false);
     assert.equal(metadata.getMigrationState().phase, 'review');
     assert.equal(metadata.getTopicName('fictional-topic-restart'), 'Fictional Alpha');

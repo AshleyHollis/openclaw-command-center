@@ -29,7 +29,25 @@ test('migration Review retains bounded SQLite classification without exposing ex
   assert.doesNotMatch(JSON.stringify(saved), /private SQL|path must/u);
 });
 const channel = { channelId: 'fictional-channel-alpha', topicId: 'fictional-topic-recovery', paraCategory: 'project', noteFolderPath: '/fictional/vault/recovery' };
-function runtime() { const sessions = new Map(); return { sessions, async appendSessionTranscriptMessageByIdentityStrict(params) { const events = sessions.get(params.sessionKey) ?? []; events.push({ id: params.eventId, parentId: params.parentId ?? null, message: params.message }); sessions.set(params.sessionKey, events); return { kind: 'result', result: { messageId: params.eventId, appended: true } }; }, async withSessionTranscriptWriteLock(target, run) { return run({ readEvents: async () => sessions.get(target.sessionKey) ?? [], publishUpdate: async () => undefined }); }, async readVisibleSessionTranscriptMessageEntries({ sessionKey }) { return sessions.get(sessionKey) ?? []; } }; }
+function runtime() {
+  const sessions = new Map();
+  return {
+    sessions,
+    async appendSessionTranscriptMessageByIdentityStrict(params) {
+      const events = sessions.get(params.sessionKey) ?? [];
+      const entry = { id: params.eventId, parentId: params.parentId ?? null, message: params.message };
+      const existing = events.find(event => event.id === entry.id);
+      if (existing) assert.deepEqual(entry, existing);
+      else events.push(entry);
+      sessions.set(params.sessionKey, events);
+      return { kind: 'result', result: { messageId: entry.id, appended: !existing } };
+    },
+    async withSessionTranscriptWriteLock(target, run) {
+      return run({ readEvents: async () => sessions.get(target.sessionKey) ?? [], publishUpdate: async () => undefined });
+    },
+    async readVisibleSessionTranscriptMessageEntries({ sessionKey }) { return sessions.get(sessionKey) ?? []; }
+  };
+}
 
 test('malformed or changed source and unavailable capabilities remain bounded Review failures', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'command-center-migration-recovery-'));
@@ -179,5 +197,13 @@ test('durable occurrence identities reject a changed digest instead of overwriti
     metadata.setMigrationChannel({ sourceChannelId: 'fictional-channel-alpha', topicId: 'fictional-topic-occurrence-conflict', noteFolderReferenceId: 'fictional-folder-conflict', sessionReferenceId: 'fictional-session-conflict', sessionId: 'fictional-session-conflict', phase: 'pending', expectedCount: 1, expectedDigest: 'sha256:' + 'a'.repeat(64), importedCount: 0, importedDigest: 'sha256:' + '0'.repeat(64), nextOrdinal: 0 });
     metadata.setMigrationOccurrences('fictional-channel-alpha', [{ occurrenceId: 'discord:v1:fictional', occurrenceDigest: 'sha256:' + 'b'.repeat(64), displayOrder: 0 }]);
     assert.throws(() => metadata.setMigrationOccurrences('fictional-channel-alpha', [{ occurrenceId: 'discord:v1:fictional', occurrenceDigest: 'sha256:' + 'c'.repeat(64), displayOrder: 0 }]), (error) => error.code === 'conflict');
+    const before = metadata.getMigrationChannel('fictional-channel-alpha');
+    const occurrences = metadata.listMigrationOccurrences(before.sourceChannelId);
+    assert.throws(() => metadata.commitMigrationCheckpoint({ ...before, phase: 'importing', importedCount: 1, nextOrdinal: 1 }, [
+      { occurrenceId: 'discord:v1:fictional-new', occurrenceDigest: 'sha256:' + 'd'.repeat(64), displayOrder: 1 },
+      { occurrenceId: 'discord:v1:fictional', occurrenceDigest: 'sha256:' + 'c'.repeat(64), displayOrder: 0 }
+    ]), (error) => error.code === 'conflict');
+    assert.deepEqual(metadata.getMigrationChannel(before.sourceChannelId), before);
+    assert.deepEqual(metadata.listMigrationOccurrences(before.sourceChannelId), occurrences);
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
