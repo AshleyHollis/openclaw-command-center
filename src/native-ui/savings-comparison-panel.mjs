@@ -1,5 +1,5 @@
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
-import { knowledgeRecordUrl } from './topic-knowledge.mjs';
+import { createTopicKnowledgeReader, knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { comparePolicyOptions, compareWatchedProduct, maxSavingsComparisonBytes, parseSavingsComparisons, policyCostWithOneExcess, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
 import { mountSavingsWatch } from './savings-watch-controls.mjs';
@@ -9,6 +9,7 @@ const unitLabel = { ml: 'L', g: 'kg', each: 'item' };
 
 export function mountSavingsComparisonPanel(doc, context) {
   const { host, signal, topicId, topicRevision } = context;
+  const knowledge = createTopicKnowledgeReader(host, signal);
   const pageUrl = doc.defaultView.location.href;
   let selected;
   const node = (tag, value) => {
@@ -37,6 +38,34 @@ export function mountSavingsComparisonPanel(doc, context) {
     link.rel = 'noopener';
     return link;
   };
+  function insuranceEvidence(evidence, linkLabel, provider) {
+    const group = node('div');
+    if (!evidence) {
+      group.append(source(null, 'Open comparison source'));
+      return group;
+    }
+    const { scope } = selected;
+    const check = node('button', 'Check linked evidence');
+    check.type = 'button';
+    check.setAttribute('aria-label', `Check linked evidence for ${provider}`);
+    const status = node('p');
+    status.setAttribute('role', 'status');
+    check.addEventListener('click', async () => {
+      if (check.getAttribute('aria-disabled') === 'true') return;
+      check.setAttribute('aria-disabled', 'true');
+      status.textContent = 'Checking Knowledge record…';
+      try {
+        await knowledge.checkRecord(evidence, scope);
+        if (!signal.aborted && group.isConnected) status.textContent = 'Linked Knowledge record is available.';
+      } catch {
+        if (!signal.aborted && group.isConnected) status.textContent = 'Linked Knowledge record could not be verified.';
+      } finally {
+        check.removeAttribute('aria-disabled');
+      }
+    }, { signal });
+    group.append(source(evidence, linkLabel), ' ', check, status);
+    return group;
+  }
   const checkDate = item => `Checked ${item.checkedOn} · ${item.expiresOn ? `Expires ${item.expiresOn}` : 'Expiry unverified'}`;
   const availability = item => item.available === true ? 'Available at check' : item.available === false ? 'Unavailable at check' : 'Availability unverified';
   const pack = item => `${item.count} × ${item.size} ${item.unit}`;
@@ -146,7 +175,8 @@ export function mountSavingsComparisonPanel(doc, context) {
     currentDetail.tabIndex = -1;
     const costs = [{ policy: item.current, detail: currentDetail, current: true }];
     current.append(currentDetail,
-      node('p', `Cover · ${listText(item.current.cover)}`), node('p', `Exclusions · ${listText(item.current.exclusions)}`), source(item.current.evidence, 'Open current policy evidence'));
+      node('p', `Cover · ${listText(item.current.cover)}`), node('p', `Exclusions · ${listText(item.current.exclusions)}`),
+      insuranceEvidence(item.current.evidence, 'Open current policy evidence', item.current.provider));
     const quotes = node('ul');
     comparePolicyOptions(item, date.value).forEach((quote, quoteIndex) => {
       const row = node('li');
@@ -160,7 +190,7 @@ export function mountSavingsComparisonPanel(doc, context) {
         node('p', `${checkDate(quote)} · ${timingLabel[quote.status]}`), node('p', `Cover · ${listText(quote.cover)}`),
         node('p', `Exclusions · ${listText(quote.exclusions)}`), node('p', `Current cover missing from quote · ${listText(quote.missingCover)}`),
         node('p', `New exclusions · ${listText(quote.newExclusions)}`),
-        node('p', `Proposed start ${quote.startsOn ?? 'unverified'} · ${gap}`), source(quote.evidence, 'Open insurance quote evidence'));
+        node('p', `Proposed start ${quote.startsOn ?? 'unverified'} · ${gap}`), insuranceEvidence(quote.evidence, 'Open insurance quote evidence', quote.provider));
       quotes.append(row);
     });
     section.append(node('h4', item.name), node('p', `Renewal ${item.renewalOn}`));

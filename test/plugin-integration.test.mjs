@@ -287,6 +287,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
     'conversation-plan.mjs', 'conversation-plan-workspace.mjs', 'intake-coverage.mjs', 'intake-review.mjs',
     'topic-source-navigation.mjs', 'topic-overview.mjs', 'release-scope.mjs']);
+  let insuranceRecordAvailable = true;
   function readKnowledgeFixture({ actionId, payload }) {
     const primary = statements.get(payload.id);
     const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
@@ -303,6 +304,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     }
     if (actionId === 'record_detail' && files.length) result = { record: { id: payload.id },
       sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
+    if (actionId === 'record_detail' && payload.id === 'fictional-excess-quote' && insuranceRecordAvailable) {
+      assert.equal(payload.includeEvidence, false);
+      result = { record: { id: payload.id } };
+    }
     if (actionId === 'attachment' && file) {
       const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
       result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
@@ -1286,6 +1291,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(await reviewDate.inputValue(), reviewDay);
     assert.equal(await page.locator(':focus').textContent(), 'Fictional Quote');
     assert.equal(new URL(await quoteLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-excess-quote');
+    const checkQuoteRecord = savings.getByRole('button', { name: 'Check linked evidence for Fictional Quote', exact: true });
+    await checkQuoteRecord.press('Enter');
+    await insuranceOption.getByRole('status').getByText('Linked Knowledge record is available.', { exact: true }).waitFor();
+    assert.equal(await checkQuoteRecord.evaluate(button => button === document.activeElement), true);
+    insuranceRecordAvailable = false;
+    await checkQuoteRecord.press('Enter');
+    await insuranceOption.getByRole('status').getByText('Linked Knowledge record could not be verified.', { exact: true }).waitFor();
+    assert.equal(await savings.getByRole('button', { name: 'Check linked evidence for Fictional Missing', exact: true }).count(), 0);
     await page.goto(`http://127.0.0.1:${server.address().port}/?cooking&topicId=${kitchenTopicId}`);
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-kitchen-record');
     await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
