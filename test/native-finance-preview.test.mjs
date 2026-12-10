@@ -207,6 +207,21 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await date.press('ArrowRight');
     await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
     await forecast.getByText('Cancel Fictional Streaming · Available cash $750.00 · Saved toward goal $130.00', { exact: true }).waitFor();
+    const combined = page.getByRole('region', { name: 'Buy later and cancel selected subscriptions', exact: true });
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('150');
+    await combined.waitFor();
+    await page.getByRole('region', { name: 'Buy now and cancel selected subscriptions', exact: true }).waitFor();
+    await comparison.selectOption('buy-later-with-cancellations');
+    await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    await forecast.getByText('Buy later and cancel selected subscriptions · Available cash $600.00 · Saved toward goal $130.00', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.chartCancellations.push({ id: 'unknown', name: 'Fictional Undated', date: '', cents: 500 });
+      window.refreshCashChart();
+    });
+    assert.equal(await combined.count(), 0);
+    assert.equal(await comparison.inputValue(), '');
+    await page.getByRole('region', { name: 'Buy later', exact: true }).waitFor();
+    await page.getByLabel('Optional purchase (AUD)', { exact: true }).fill('');
     await page.evaluate(() => {
       window.cashGoalTarget = 30000;
       window.chartCancellations = [];

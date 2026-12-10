@@ -208,6 +208,8 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
       list.append(...sourceBills.unavailable.map(label => node('li', label)));
       rows.push(node('p', 'Linked bills excluded from the projection'), list);
     }
+    const selected = readCancellations();
+    const dated = selected.filter(charge => charge.date && charge.date >= start && charge.date <= expected.horizon);
     const cost = amount(purchase.input);
     if (Number.isSafeInteger(cost) && cost > 0) {
       for (const [id, label, date] of [['buy-now', 'Buy now', start], ['buy-later', 'Buy later', later.input.value]]) {
@@ -215,10 +217,13 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
         const option = { cents: cost, date };
         rows.push(describeScenario(id, label, projectFinanceCash({ ...inputs, bills: expectedBills, purchase: option }),
           projectFinanceCash({ ...inputs, bills: upperBills, purchase: option })));
+        if (dated.length && dated.length === selected.length) {
+          const combined = { ...inputs, purchase: option, cancellations: dated };
+          rows.push(describeScenario(id + '-with-cancellations', label + ' and cancel selected subscriptions',
+            projectFinanceCash({ ...combined, bills: expectedBills }), projectFinanceCash({ ...combined, bills: upperBills })));
+        }
       }
     }
-    const selected = readCancellations();
-    const dated = selected.filter(charge => charge.date && charge.date >= start && charge.date <= expected.horizon);
     const previews = dated.map(charge => [`cancel:${charge.id}`, `Cancel ${charge.name}`, [charge]]);
     if (dated.length > 1) previews.push(['cancel-selected', 'Cancel selected subscriptions', dated]);
     for (const [id, label, cancellations] of previews) {
