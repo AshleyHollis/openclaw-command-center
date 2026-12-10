@@ -20,6 +20,16 @@
 .cc-cooking :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 .cc-cooking ul { padding-inline-start: 1.5rem; }
 .cc-cooking li { margin-block: .45rem; }
+.cc-cooking .cc-cooking-recipes { list-style: none; padding: 0; }
+.cc-cooking-recipes li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .25rem .75rem;
+  flex-wrap: wrap;
+  border-block-end: 1px solid GrayText;
+}
+.cc-cooking-recipes li > span { min-inline-size: 0; }
 .cc-cooking fieldset { min-inline-size: 0; }
 .cc-cooking [hidden] { display: none; }
 

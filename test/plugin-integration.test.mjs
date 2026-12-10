@@ -164,10 +164,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
-    { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) }
+    { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) },
+    { name: 'Fictional herb toast', ingredients: [{ ingredient: 'Herbs', unit: 'g', quantity: 30 }] }
   ], pantry: [
     ...['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 0 })),
-    { ingredient: 'Beans', unit: 'g', quantity: 250 }
+    { ingredient: 'Beans', unit: 'g', quantity: 250 },
+    { ingredient: 'Herbs', unit: 'g', quantity: 40 }
   ], prices: [
     { ingredient: 'Rice', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 285, available: true },
     { ingredient: 'Lentils', unit: 'g', quantity: 250, checkedOn: localDay(-1), validThrough: localDay(2), cents: 200, available: false },
@@ -710,6 +712,24 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Load selected attachment' }).click();
     await page.getByText('Loaded fictional-kitchen.json.', { exact: true }).waitFor();
     await page.getByLabel('Shopping date', { exact: true }).fill(localDay(0));
+    const recipeAvailability = page.getByLabel('Recipe availability', { exact: true });
+    await recipeAvailability.selectOption('ready');
+    const herbToast = page.getByRole('button', { name: 'Add to meal plan (Fictional herb toast)', exact: true });
+    await herbToast.press('Enter');
+    await page.getByText('No recipes match this availability.', { exact: true }).waitFor();
+    const firstMeal = page.getByLabel('Meal 1', { exact: true });
+    assert.equal(await firstMeal.evaluate(input => input === document.activeElement), true);
+    assert.equal(await firstMeal.locator('option:checked').textContent(), 'Fictional herb toast');
+    await recipeAvailability.selectOption('groceries');
+    const herbRow = page.locator('.cc-cooking-recipes > li').filter({ has: herbToast });
+    await herbRow.getByText('Needs groceries', { exact: false }).waitFor();
+    await herbToast.press('Enter');
+    await page.getByText('Need 20 g', { exact: false }).waitFor();
+    await page.getByRole('button', { name: 'Remove meal 2', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Remove meal 1', exact: true }).press('Enter');
+    await recipeAvailability.selectOption('ready');
+    await herbToast.waitFor();
+    await recipeAvailability.selectOption('');
     await page.getByRole('button', { name: 'Add meal' }).press('Enter');
     await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
       throw new Error(`Expected priced meal. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
