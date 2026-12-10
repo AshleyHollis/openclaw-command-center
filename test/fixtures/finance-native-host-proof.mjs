@@ -398,6 +398,7 @@ try {
     await page.getByRole('heading', { name: 'Example water system A', exact: true }).evaluate(element => element.scrollIntoView({ block: 'center' }));
     await page.screenshot({ path: process.env.COMMAND_CENTER_RESEARCH_PHONE_SCREENSHOT, animations: 'disabled' });
   }
+  await page.getByRole('checkbox', { name: 'Example water system B', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Preview Example water system A in Finances' }).press('Enter');
   await page.getByRole('heading', { name: 'Finances · Fictional Topic', exact: true }).waitFor();
   const purchaseSource = page.getByRole('link', { name: 'Open purchase evidence', exact: true });
@@ -410,6 +411,13 @@ try {
   await page.getByRole('button', { name: 'Remove commitment' }).press('Enter');
   await page.getByRole('region', { name: 'Buy now', exact: true }).getByText('Lowest first-year cash $200.00 on 2026-10-20', { exact: true }).waitFor();
   await page.getByRole('region', { name: 'Expected plan', exact: true }).getByText('Lowest first-year cash $1,000.00 on 2026-10-20', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Return to research comparison', exact: true }).press('Enter');
+  const restoredQuote = page.getByRole('heading', { name: 'Example water system A', exact: true });
+  await restoredQuote.waitFor();
+  if (await page.getByLabel('Review date').inputValue() !== '2026-10-20' || await page.getByRole('checkbox', { name: 'Example water system B', exact: true }).isChecked()) {
+    throw new Error('The original research comparison was not restored');
+  }
+  if (!await restoredQuote.evaluate(heading => heading === heading.getRootNode().activeElement)) throw new Error('Returning did not focus the original research option');
   await page.getByRole('button', { name: 'Back to Topic', exact: true }).press('Enter');
   await page.getByRole('heading', { name: 'Fictional Topic', exact: true }).waitFor();
   const pack = { productId: 'fictional-soda', size: 250, unit: 'ml', count: 4 };
