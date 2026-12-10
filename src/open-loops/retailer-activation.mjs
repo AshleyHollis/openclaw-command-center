@@ -16,7 +16,7 @@ export function retailerScheduleDeclaration(approval) {
   const [hour, minute] = collection.localTime.split(':').map(Number);
   return {
     name: jobPrefix + runId,
-    declarationKey: 'command-center:retailer:' + runId,
+    ...(approval.workflowVersion === 3 ? { id: runId } : { declarationKey: 'command-center:retailer:' + runId }),
     enabled: false,
     sessionKey: parent.sessionKey,
     sessionTarget: 'isolated',
@@ -24,7 +24,7 @@ export function retailerScheduleDeclaration(approval) {
     schedule: { kind: 'cron', expr: `${minute} ${hour} * * *`, tz: collection.timeZone, staggerMs: 0 },
     payload: {
       kind: 'agentTurn',
-      message: approval.workflowVersion === 2
+      message: [2, 3].includes(approval.workflowVersion)
         ? 'Run the Life retailer collection identified by ' + runId + '. First call ' + retailerObservationToolName +
           ' with action collection-scope. Use the returned watched digest, node and listing for begin-capture and the exact Edge observation.'
         : 'Run the Life retailer collection identified by ' + runId + ' when its exact collection approval is available.',
@@ -53,11 +53,18 @@ export async function submitRetailerSchedule(approval, assertCurrent, dispatch) 
 function matchingRetailerJob(job, expected) {
   return typeof job?.id === 'string' && Boolean(job.id) &&
     typeof job.configRevision === 'string' && Boolean(job.configRevision) &&
+    (expected.id === undefined || job.id === expected.id) &&
     job.owner?.sessionKey === expected.sessionKey &&
     ['name', 'declarationKey', 'enabled', 'sessionKey', 'sessionTarget', 'wakeMode', 'schedule']
       .every(key => isDeepStrictEqual(job[key], expected[key])) &&
     job.delivery?.mode === expected.delivery.mode &&
     ['kind', 'message', 'toolsAllow'].every(key => isDeepStrictEqual(job.payload?.[key], expected.payload[key]));
+}
+
+function originalDisabledRetailerJob(job, approval) {
+  return job.enabled === false && job.reauthorizationRequired !== true && job.state?.lastRunAtMs === undefined &&
+    Number.isSafeInteger(job.createdAtMs) && job.createdAtMs === job.updatedAtMs &&
+    job.createdAtMs >= Date.parse(approval.preparedAt);
 }
 
 function verifiedEnable(job, { approval, receipt }, getOperation) {
@@ -76,16 +83,20 @@ export function assertRunnableRetailerJob(job, binding, getOperation) {
   }
 }
 
-export async function readStagedRetailerSchedule(approval, gateway, assertCurrent, receipt, getOperation) {
+export async function readStagedRetailerSchedule(approval, gateway, assertCurrent, receipt, getOperation, recoverReceipt) {
   const expected = retailerScheduleDeclaration(approval);
   assertCurrent();
-  const found = await gateway.request('cron.list', { includeDisabled: true, query: expected.name });
+  const found = await gateway.request('cron.list', { includeDisabled: true, query: expected.id ?? expected.name });
   assertCurrent();
   if (!Array.isArray(found?.jobs) || found.hasMore === true) {
     throw sourceError('unknown', 'The native Scheduler did not return a complete result for this approval.');
   }
-  const matches = found.jobs.filter(job => job.name === expected.name || job.declarationKey === expected.declarationKey);
-  if (!matches.length) return { status: 'pending' };
+  const matches = found.jobs.filter(job => job.name === expected.name ||
+    (expected.id ? job.id === expected.id : job.declarationKey === expected.declarationKey));
+  if (!matches.length) {
+    if (expected.id && receipt()) throw sourceError('conflict', 'The recorded native retailer job is unavailable.');
+    return { status: 'pending' };
+  }
   if (matches.length !== 1 || typeof matches[0].id !== 'string' || !matches[0].id) {
     throw sourceError('conflict', 'Native Scheduler returned competing jobs for this approval.');
   }
@@ -95,7 +106,15 @@ export async function readStagedRetailerSchedule(approval, gateway, assertCurren
     throw sourceError('conflict', 'The native job differs from this reviewed disabled schedule.');
   }
   const admitted = receipt();
-  if (!admitted) throw sourceError('unknown', 'The native job is present and its creation receipt is unverified.');
+  if (!admitted) {
+    if (!expected.id || !originalDisabledRetailerJob(job, approval)) {
+      throw sourceError('unknown', 'The native job is present and its creation receipt is unverified.');
+    }
+    if (!recoverReceipt) return { status: 'stage-recovery' };
+    await recoverReceipt({ jobId: job.id, configRevision: job.configRevision });
+    assertCurrent();
+    return { status: 'staged', configRevision: job.configRevision };
+  }
   if (job.enabled) {
     const entry = verifiedEnable(job, { approval, receipt: admitted }, getOperation);
     if (entry && ['pending', 'unknown', 'not-applied'].includes(entry.state)) {
@@ -110,7 +129,7 @@ export async function readStagedRetailerSchedule(approval, gateway, assertCurren
   return { status: 'staged', configRevision: admitted.configRevision };
 }
 
-export async function enableRetailerSchedule({ approval, receipt, expectedConfigRevision, logicalOperationId, coordinator, gateway, assertCurrent }) {
+export async function enableRetailerSchedule({ approval, receipt, expectedConfigRevision, logicalOperationId, coordinator, gateway, assertCurrent, verifyParent }) {
   if (receipt.configRevision !== expectedConfigRevision) throw sourceError('conflict', 'Recheck the original staged scheduler revision.');
   const staged = retailerScheduleDeclaration(approval);
   const active = { ...staged, enabled: true };
@@ -119,6 +138,7 @@ export async function enableRetailerSchedule({ approval, receipt, expectedConfig
   const read = async () => {
     assertCurrent();
     const job = await gateway.request('cron.get', { id: receipt.jobId });
+    await verifyParent();
     assertCurrent();
     if (job?.id !== receipt.jobId) throw sourceError('conflict', 'The staged retailer job is unavailable.');
     return job;
@@ -157,7 +177,7 @@ const addCommand = job => ({ action: 'add', position: 1, job });
 export function registerRetailerActivationGate(api, readApproval, recordReceipt) {
   if (typeof api.on !== 'function') return;
   const refused = { block: true, blockReason: 'The native schedule must match the current reviewed Life activation.' };
-  api.on('before_tool_call', (event, context) => {
+  api.on('before_tool_call', async (event, context) => {
     const { sessionKey, sessionId, runId } = context ?? {};
     const input = event.params;
     const lifeName = name => typeof name === 'string' && name.startsWith(jobPrefix);
@@ -167,7 +187,7 @@ export function registerRetailerActivationGate(api, readApproval, recordReceipt)
     if (!runId || !sessionId || !sessionKey) return lifeRequest ? refused : undefined;
     let approval;
     try {
-      approval = readApproval({ runId, sessionId, sessionKey });
+      approval = await readApproval({ runId, sessionId, sessionKey });
     } catch {
       return refused;
     }
@@ -177,18 +197,25 @@ export function registerRetailerActivationGate(api, readApproval, recordReceipt)
     const add = addCommand(job);
     if (!isDeepStrictEqual(input, plan) && !isDeepStrictEqual(input, add)) return refused;
   }, { matcher: ['automations', 'cron'] });
-  api.on('after_tool_call', (event, context) => {
+  api.on('after_tool_call', async (event, context) => {
     const { sessionKey, sessionId, runId } = context ?? {};
     const observed = event.result?.details;
+    const name = event.params?.job?.name;
     if (!sessionKey || !sessionId || !runId || !event.toolCallId ||
-        (event.runId && event.runId !== runId) || event.error || observed?.created !== true ||
-        event.params?.action !== 'add' || !observed.job?.name?.startsWith(jobPrefix)) return;
+        (event.runId && event.runId !== runId) || event.error || event.params?.action !== 'add' ||
+        typeof name !== 'string' || !name.startsWith(jobPrefix)) return;
     const identity = { sessionKey, sessionId, runId };
-    const approval = readApproval(identity);
+    let approval;
+    try { approval = await readApproval(identity); }
+    catch { return; }
     if (!approval) return;
     const expected = retailerScheduleDeclaration(approval);
-    if (isDeepStrictEqual(event.params, addCommand(expected)) && matchingRetailerJob(observed.job, expected)) {
-      recordReceipt(identity, { jobId: observed.job.id, configRevision: observed.job.configRevision });
+    // The native conditional add returns the job itself. The legacy
+    // declarative add wraps the job and explicitly reports whether it created it.
+    const job = expected.id ? observed : observed?.created === true ? observed.job : undefined;
+    if (isDeepStrictEqual(event.params, addCommand(expected)) && matchingRetailerJob(job, expected) &&
+        (!expected.id || originalDisabledRetailerJob(job, approval))) {
+      await recordReceipt(identity, { jobId: job.id, configRevision: job.configRevision });
     }
   }, { matcher: ['automations', 'cron'] });
 }

@@ -329,14 +329,19 @@ export class SessionAdapter {
     return { schemaVersion: 1, status: 'applied', logicalOperationId, value: await execute() };
   }
 
-  async navigate(input = {}) {
+  async navigate(input = {}, { includeLifecycleRevision = false } = {}) {
     assertNoUnexpectedKeys(input, ['schemaVersion', 'referenceId', 'sessionReferenceId', 'requestId', 'nativeChat'], 'Session navigation request');
     if (input.nativeChat !== undefined && typeof input.nativeChat !== 'boolean') throw sourceError('invalid-request', 'nativeChat must be a boolean.');
+    if (includeLifecycleRevision && (!input.nativeChat || typeof this.sessionStore?.withSessionEntriesAsync !== 'function' ||
+        typeof this.sessionStore.resolveStorePath !== 'function')) {
+      throw sourceError('capability-unavailable', 'The exact Conversation lifecycle reader is unavailable.');
+    }
     const reference = this.resolveReference(input);
     const { state, exact } = await this.resolveStableState(reference.referenceId, { selectExactKey: input.nativeChat === true });
     if (input.nativeChat === true && state.status !== 'open') throw sourceError('read-only', 'Closed Conversations are read-only. Reopen the Conversation before opening native Chat.');
     if (input.nativeChat === true && isNativeArchived(exact.row)) throw sourceError('read-only', 'OpenClaw has archived this Conversation. Restore it in Sessions before opening Chat.');
-    return Object.freeze({ schemaVersion: 1, status: 'applied', sessionKey: exact.sessionKey, sessionId: state.sessionId, sourceReference: reference });
+    return Object.freeze({ schemaVersion: 1, status: 'applied', sessionKey: exact.sessionKey, sessionId: state.sessionId, sourceReference: reference,
+      ...(includeLifecycleRevision ? { lifecycleRevision: exact.row.lifecycleRevision ?? null } : {}) });
   }
 
   async resolveStableState(referenceId, options) {
