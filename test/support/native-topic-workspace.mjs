@@ -33,19 +33,34 @@ export async function selectNativeSidebarView(sidebar, view, activate = button =
   if (await control.isVisible() && await control.getAttribute('aria-pressed') !== 'true') await activate(control);
 }
 
-export async function resolveNativeManageTopicsLink(page, openPages = button => button.press('Enter', { timeout: 10_000 })) {
+export async function resolveNativeCommandCenterLink(page, { id, label }, activate = button => button.press('Enter', { timeout: 10_000 })) {
   const sidebar = page.locator('openclaw-app-sidebar:visible').first();
-  const entry = '[data-sidebar-entry="plugin:command-center/topics"]';
-  const link = page.getByRole('link', { name: 'Manage Topics', exact: true })
-    .and(page.locator(`${entry}, ${entry} a`)).first();
-  if (!await link.isVisible()) {
-    const railPages = sidebar.locator('button[data-rail-more]');
-    if (await railPages.isVisible()) {
-      if (await railPages.getAttribute('aria-expanded') !== 'true') await openPages(railPages);
-    } else await selectNativeSidebarView(sidebar, 'pages', openPages);
-    await link.waitFor({ state: 'visible', timeout: 10_000 });
+  const entryLink = (entryId, name) => {
+    const entry = `[data-sidebar-entry="plugin:command-center/${entryId}"]`;
+    return sidebar.getByRole('link', { name, exact: true })
+      .and(sidebar.locator(`${entry}, ${entry} a`)).filter({ visible: true }).first();
+  };
+  const destination = entryLink(id, label);
+  if (await destination.isVisible()) return destination;
+  const section = entryLink('command-center', 'Command Center');
+  if (!await section.isVisible()) {
+    const pages = sidebar.locator('button[data-rail-more]');
+    if (await pages.isVisible()) {
+      if (await pages.getAttribute('aria-expanded') !== 'true') await activate(pages);
+    } else await selectNativeSidebarView(sidebar, 'pages', activate);
   }
-  return link;
+  await section.or(destination).first().waitFor({ state: 'visible', timeout: 10_000 });
+  if (await destination.isVisible()) return destination;
+  await activate(section);
+  const expand = page.getByRole('button', { name: 'Expand sidebar', exact: true }).filter({ visible: true }).first();
+  await destination.or(expand).first().waitFor({ state: 'visible', timeout: 10_000 });
+  if (!await destination.isVisible()) await activate(expand);
+  await destination.waitFor({ state: 'visible', timeout: 10_000 });
+  return destination;
+}
+
+export function resolveNativeManageTopicsLink(page, activate) {
+  return resolveNativeCommandCenterLink(page, { id: 'topics', label: 'Manage Topics' }, activate);
 }
 
 // Native sidebar grouping is an operator presentation preference, not Topic
