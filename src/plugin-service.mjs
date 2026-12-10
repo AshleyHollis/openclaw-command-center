@@ -330,20 +330,22 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     });
   }
   async function resolveInsuranceParent(sources, { topicId, referenceId }, assertCurrent) {
-    const { sessionKey, sessionId } = await sources.sessionsNavigate({ topicId, referenceId, nativeChat: true });
+    const { sessionKey, sessionId, lifecycleRevision } = await sources.sessionsNavigate(
+      { topicId, referenceId, nativeChat: true }, { includeLifecycleRevision: true });
     assertCurrent();
     const state = metadataService?.getSessionState(referenceId);
     if (sourceService !== sources || !sessionId || !/^agent:[^:]+:(?!cron:).+$/u.test(sessionKey ?? '') ||
         !state?.isPrimary || state.status !== 'open') {
       throw new SourceServiceError('not-applied', 'The Primary Conversation could not be verified.');
     }
-    return { referenceId, sessionKey, sessionId };
+    return { referenceId, sessionKey, sessionId, lifecycleRevision };
   }
   async function verifyInsuranceParent(sources, approval, assertCurrent) {
     const current = await resolveInsuranceParent(sources, {
       topicId: approval.topicId, referenceId: approval.parent.referenceId
     }, assertCurrent);
-    if (current.sessionKey !== approval.parent.sessionKey || current.sessionId !== approval.parent.sessionId) {
+    if (current.sessionKey !== approval.parent.sessionKey || current.sessionId !== approval.parent.sessionId ||
+        current.lifecycleRevision !== approval.parent.lifecycleRevision) {
       throw new SourceServiceError('conflict', 'The Primary Conversation changed. Review the insurance check again.');
     }
   }
@@ -974,17 +976,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         return status;
       });
     },
-    currentInsuranceSchedule(context) {
+    async currentInsuranceSchedule(context) {
       const { runId, sessionKey, sessionId } = context ?? {};
-      if (typeof runId !== 'string' || !sessionKey || !sessionId || !metadataService || recoveryOnly) return null;
-      const approval = metadataService.getCurrentInsuranceSchedule(runId);
+      const metadata = metadataService;
+      const sources = sourceService;
+      if (typeof runId !== 'string' || !sessionKey || !sessionId || !metadata || !sources || recoveryOnly) return null;
+      const approval = metadata.getCurrentInsuranceSchedule(runId);
       if (approval?.parent.sessionKey !== sessionKey || approval.parent.sessionId !== sessionId) return null;
-      const state = metadataService.getSessionState(approval.parent.referenceId);
-      return state?.isPrimary && state.sessionId === sessionId && state.status === 'open' ? approval : null;
+      await verifyInsuranceParent(sources, approval, () => {
+        if (recoveryOnly || metadata !== metadataService || sources !== sourceService || !metadata.getCurrentInsuranceSchedule(runId)) {
+          throw new SourceServiceError('conflict', 'The insurance schedule approval is stale.');
+        }
+      });
+      return approval;
     },
-    recordInsuranceScheduleReceipt(context, receipt) {
-      if (!this.currentInsuranceSchedule(context)) return;
-      metadataService.recordInsuranceScheduleReceipt(context.runId, receipt);
+    async recordInsuranceScheduleReceipt(context, receipt) {
+      const metadata = metadataService;
+      if (!await this.currentInsuranceSchedule(context) || metadata !== metadataService || recoveryOnly) return;
+      metadata.recordInsuranceScheduleReceipt(context.runId, receipt);
     },
     financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {

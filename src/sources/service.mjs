@@ -642,13 +642,13 @@ export class AuthoritativeSourceService {
     const value = await service.sessions.list({ ...adapterRequest, status: input.includeClosed === true ? 'all' : 'open' });
     return { schemaVersion: 1, topicId: input.topicId, conversations: value.conversations };
   }
-  async sessionsNavigate(input = {}) {
+  async sessionsNavigate(input = {}, lifecycleOptions) {
     // Native Chat exposes a composer: resolving that destination must obey the
     // same Topic archive and source-recovery policy as sending a message.
     const service = this.requireTopicService(input, { write: input.nativeChat === true, requiredSourceKinds: ['session'] });
     requireCapability(this.capabilities, 'sessions');
     if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' });
-    const navigation = await service.sessions.navigate(adapterInput(input));
+    const navigation = await service.sessions.navigate(adapterInput(input), lifecycleOptions);
     this.requireTopicService(input, { write: input.nativeChat === true, requiredSourceKinds: ['session'] });
     return navigation;
   }
