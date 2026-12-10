@@ -421,7 +421,7 @@ test('Entity History previews a selected merge, reconciles its request, and open
   const route = await page.evaluate(() => window.opened.at(-1));
   assert.deepEqual(route, { id: 'attention', params: { entityReview: 'fictional-request', entityReviewKind: 'preview-merge' } });
   await page.evaluate(() => window.mountInbox());
-  await page.getByRole('heading', { name: 'What needs you now' }).waitFor();
+  await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
   await page.evaluate(params => window.selectEntityReview(params), route.params);
   await page.getByRole('button', { name: 'Approve merge' }).waitFor();
   const sends = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
