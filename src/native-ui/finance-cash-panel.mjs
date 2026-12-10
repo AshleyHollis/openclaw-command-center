@@ -268,8 +268,14 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if ([...sourceBills.included, sourceBills.preview].some(bill => bill && bill.dueOn < start)) {
       rows.push(node('p', 'Overdue linked bills are projected on the start date.'));
     }
-    if ([...sourceBills.included, sourceBills.preview].some(bill => bill && bill.dueOn > expected.horizon)) {
-      rows.push(node('p', 'A linked bill falls outside the projection horizon.'));
+    const afterHorizon = expectedBills.filter(bill => bill.date > expected.horizon);
+    if (sourceBills.preview?.dueOn > expected.horizon) {
+      afterHorizon.push(billPayment(sourceBills.preview));
+    }
+    if (afterHorizon.length) {
+      const list = node('ul');
+      list.append(...afterHorizon.map(({ name, date }) => node('li', `${name} · ${date}`)));
+      rows.push(node('p', `Commitments after ${expected.horizon} are outside this forecast.`), list);
     }
     if (sourceBills.unavailable.length) {
       const list = node('ul');
