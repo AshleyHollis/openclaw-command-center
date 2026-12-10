@@ -65,9 +65,12 @@ export function mountCookingOfferComparison(doc, { host, signal }) {
       return;
     }
     const { quantity, offers: matches } = comparison;
-    status.textContent = matches.length
-      ? 'Compare ' + quantity + (quantity === 1 ? ' pack' : ' packs') + ' for the missing amount on ' + shopOn + '.'
-      : 'No verified offer for these packs on the shopping date in the selected area and channel.';
+    if (!matches.length) {
+      status.textContent = watched.market?.store ? 'No verified offer for these packs at the selected store on the shopping date.'
+        : 'No verified offer for these packs on the shopping date in the selected area and channel.';
+      return;
+    }
+    status.textContent = 'Compare ' + quantity + (quantity === 1 ? ' pack' : ' packs') + ' for the missing amount on ' + shopOn + '.';
     for (const offer of matches) {
       const result = node('li');
       const delivery = offer.market.channel === 'delivery';

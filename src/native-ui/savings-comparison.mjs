@@ -42,10 +42,11 @@ function check(input) {
 function market(input, requiresStore = false) {
   if (input == null) return null;
   if (typeof input !== 'object' || Array.isArray(input) || !channels.has(input.channel) ||
-      Object.keys(input).some(key => !['area', 'channel', ...(requiresStore ? ['store'] : [])].includes(key))) {
+      Object.keys(input).some(key => !['area', 'channel', 'store'].includes(key))) {
     throw new TypeError('Use a shopping area and fulfilment channel for local prices.');
   }
-  return { area: text(input.area), channel: input.channel, ...(requiresStore ? { store: text(input.store) } : {}) };
+  const store = requiresStore || Object.hasOwn(input, 'store') ? { store: text(input.store) } : {};
+  return { area: text(input.area), channel: input.channel, ...store };
 }
 
 function listingUrl(input) {
@@ -121,18 +122,20 @@ function samePack(item, offer) {
   return offer.productId === item.productId && offer.unit === item.unit && offer.size === item.size && offer.count === item.count;
 }
 
-function sameMarket(left, right) {
+function sameMarket(left, right, selectedStore) {
   if (!left || !right) return false;
-  return left.channel === right.channel && left.area.toLowerCase() === right.area.toLowerCase();
+  return left.channel === right.channel && left.area.toLowerCase() === right.area.toLowerCase() &&
+    (!selectedStore || right.store?.toLowerCase() === selectedStore.toLowerCase());
 }
 
 export function compareWatchedProduct(item, on, quantity = item.quantity) {
   const expectedMarket = item.market ?? item.usual.market ?? null;
-  const baseline = item.usual.cents !== null && samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) &&
+  const selectedStore = item.market?.store;
+  const baseline = item.usual.cents !== null && samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market, selectedStore) &&
     timing(item.usual, on) === 'current' && item.usual.available === true;
   return item.offers.map((offer, offerIndex) => {
     const match = samePack(item, offer);
-    const marketMatch = sameMarket(expectedMarket, offer.market);
+    const marketMatch = sameMarket(expectedMarket, offer.market, selectedStore);
     const status = timing(offer, on);
     const valid = match && marketMatch && status === 'current' && offer.available === true && offer.cents !== null;
     const planned = Number.isSafeInteger(quantity) && quantity > 0;

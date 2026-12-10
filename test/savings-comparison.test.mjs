@@ -109,6 +109,24 @@ test('keeps unscoped and unavailable baseline prices visible without recommendin
   }
 });
 
+test('uses the explicitly selected store in a shopping area for savings and upcoming offers', () => {
+  const [item] = input.products;
+  const fixture = { schemaVersion: 1, products: [{ ...item, market: defaultMarket, offers: [
+    deal('Selected store', 650, { market: { ...defaultMarket, store: 'fictional store' } }),
+    deal('Nearby store', 400, { market: { ...defaultMarket, store: 'Fictional branch' } })
+  ] }] };
+  const parsed = parseSavingsComparisons(JSON.stringify(fixture));
+  const [selected, nearby] = compareWatchedProduct(parsed.products[0], '2026-10-20');
+  assert.deepEqual([selected.marketMatch, selected.totalCents, selected.savingCents], [true, 1950, 450]);
+  assert.deepEqual([nearby.marketMatch, nearby.totalCents, nearby.savingCents], [false, null, null]);
+  assert.deepEqual(savingsReviewTiming(parsed, '2026-10-20').timely.map(row => row.name), ['Example soda · Selected store']);
+
+  fixture.products[0].usual = deal('Other usual store', 950, { market: { ...defaultMarket, store: 'Fictional branch' } });
+  const differentBaseline = parseSavingsComparisons(JSON.stringify(fixture));
+  assert.equal(compareWatchedProduct(differentBaseline.products[0], '2026-10-20')[0].savingCents, null);
+  assert.deepEqual(savingsReviewTiming(differentBaseline, '2026-10-20').timely, []);
+});
+
 test('retains unpriced observations and keeps them out of savings and upcoming offers', () => {
   const [item] = input.products;
   const noPrice = deal('Fictional unavailable shop', null, { available: false, evidence: 'fictional-stock-check' });

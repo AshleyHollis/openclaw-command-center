@@ -59,6 +59,8 @@ export function mountSavingsComparisonPanel(doc, context) {
     const label = node('label', 'Planned packs');
     label.append(quantity);
     const options = node('ul');
+    const scopeMessage = item.market?.store ? 'Price scope does not match the selected store and fulfilment'
+      : 'Shopping area or fulfilment channel differs or is unverified';
     function refresh() {
       const planned = quantity.validity.valid ? quantity.valueAsNumber : NaN;
       options.replaceChildren(...compareWatchedProduct(item, date.value, planned).map(offer => {
@@ -74,8 +76,7 @@ export function mountSavingsComparisonPanel(doc, context) {
           node('p', `${checkDate(offer)} · ${availability(offer)} · ${timingLabel[offer.status]}`),
           ...(offer.market ? [node('p', market(offer))] : []),
           ...deliveryFee(offer),
-          node('p', !offer.match ? 'Different product or pack size' : !offer.marketMatch
-            ? 'Shopping area or fulfilment channel differs or is unverified' : saving));
+          node('p', !offer.match ? 'Different product or pack size' : !offer.marketMatch ? scopeMessage : saving));
         if (offer.multibuy) {
           const { packCount, totalCents, maxBundles } = offer.multibuy;
           const limit = maxBundles === null ? '' : ` · Limit ${maxBundles} ${maxBundles === 1 ? 'bundle' : 'bundles'}`;
@@ -100,7 +101,7 @@ export function mountSavingsComparisonPanel(doc, context) {
     const usualPrice = item.usual.cents === null ? 'unverified' : money(item.usual.cents);
     section.append(node('h4', item.name), node('p', `Watched pack ${pack(item)} · Usual price ${usualPrice} at ${item.usual.provider}`),
       node('p', `Usual price · ${checkDate(item.usual)} · ${availability(item.usual)}`),
-      ...(item.market ? [node('p', `Shopping area · ${market(item)}`)] : []),
+      ...(item.market ? [node('p', `${item.market.store ? 'Selected store' : 'Shopping area'} · ${market(item)}`)] : []),
       ...(item.usual.market ? [node('p', `Usual price checked at ${market(item.usual)}`)] : []),
       ...deliveryFee(item.usual),
       source(item.usual.evidence, 'Open usual price evidence'), label, options);
