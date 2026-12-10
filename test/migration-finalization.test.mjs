@@ -111,10 +111,22 @@ test('destination corruption blocks activation and completion; success leaves on
       cleanMetadata = openCommandCenterMetadataService({ stateDir: cleanState, capabilities: { notes: true, sessions: true } });
       const cleanRuntime = runtime();
       const cleanConfig = { schemaVersion: 1, exportPath: fixturePath, channels: [{ ...channel, topicId: 'fictional-topic-finalization-clean' }] };
-      const cleanService = createMigrationFixtureService({ metadata: cleanMetadata, config: cleanConfig, gateway: { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-finalization-clean' }) }, transcriptRuntime: cleanRuntime });
+      let priorChannel, priorState;
+      const cleanService = createMigrationFixtureService({
+        metadata: cleanMetadata, config: cleanConfig, transcriptRuntime: cleanRuntime,
+        gateway: { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-finalization-clean' }) },
+        hooks: { afterCheckpoint({ channelId }) {
+          priorChannel = cleanMetadata.getMigrationChannel(channelId);
+          priorState = cleanMetadata.getMigrationState();
+        } }
+      });
       assert.equal((await cleanService.start()).phase, 'complete');
       const tombstone = cleanMetadata.getMigrationCompletion();
       assert.equal(tombstone.schemaVersion, 1);
+      assert.ok(priorChannel && priorState);
+      assert.throws(() => cleanMetadata.setMigrationChannel(priorChannel, null), { code: 'migration-checkpoint-stale' });
+      assert.throws(() => cleanMetadata.setMigrationState(priorState), { code: 'migration-checkpoint-stale' });
+      assert.deepEqual(cleanMetadata.getMigrationCompletion(), tombstone);
       assert.equal(cleanMetadata.listMigrationChannels().length, 0);
       assert.equal(cleanMetadata.getMigrationState(), null);
       assert.equal(Object.keys(tombstone).sort().join(','), 'completionId,completionRevision,configDigest,schemaVersion,sourceDigest,verifiedAt,verifiedChannelCount,verifiedOccurrenceCount');

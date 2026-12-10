@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { isNoteFolderIdentity } from '../sources/note-folder-identity-format.mjs';
 import { entityReviewSlots } from '../sources/entity-review-slots.mjs';
@@ -1773,6 +1774,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const updatedAt = timestamp(value.updatedAt, 'updatedAt');
     if (stateId !== 'legacy-discord-v1' || schemaVersion !== 1) throw new CommandCenterMetadataError('invalid-value', 'Unsupported migration state identity.');
     return mutate(null, (db) => {
+      if (db.prepare('SELECT 1 FROM migration_completion WHERE completion_id = ?').get(stateId)) {
+        throw new CommandCenterMetadataError('migration-checkpoint-stale', 'The migration is already complete.');
+      }
       const existing = db.prepare('SELECT revision FROM migration_state WHERE state_id = ?').get(stateId);
       const revision = existing ? existing.revision + 1 : integerValue(value.revision ?? 1, 'revision', { minimum: 1 });
       db.prepare(`INSERT INTO migration_state (state_id, schema_version, config_digest, source_digest, revision, phase, failure_code, failure_summary, failure_count, updated_at)
@@ -1808,7 +1812,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   service.setMigrationOccurrences = (sourceChannelId, occurrences) =>
     mutate(null, db => writeMigrationOccurrences(db, sourceChannelId, occurrences));
 
-  function writeMigrationChannel(db, input) {
+  function writeMigrationChannel(db, input, expected) {
     const value = objectValue(input, 'migration channel');
     allowedKeys(value, ['sourceChannelId', 'topicId', 'noteFolderReferenceId', 'sessionReferenceId', 'sessionId', 'phase', 'expectedCount', 'expectedDigest', 'importedCount', 'importedDigest', 'nextOrdinal', 'failureCode', 'failureSummary', 'failureCount', 'updatedAt'], 'migration channel');
     const sourceChannelId = requiredString(value.sourceChannelId, 'sourceChannelId');
@@ -1827,6 +1831,12 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const failureSummary = value.failureSummary === undefined || value.failureSummary === null ? null : optionalString(value.failureSummary, 'failureSummary').slice(0, 300);
     const updatedAt = timestamp(value.updatedAt, 'updatedAt');
     const existing = db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId);
+    if (expected !== undefined && (existing?.phase === 'complete' || !isDeepStrictEqual(mapMigrationChannel(existing) ?? null, expected))) {
+      throw new CommandCenterMetadataError('migration-checkpoint-stale', 'Migration channel progress changed before its checkpoint could be saved.');
+    }
+    if (!existing && db.prepare("SELECT 1 FROM migration_completion WHERE completion_id = 'legacy-discord-v1'").get()) {
+      throw new CommandCenterMetadataError('migration-checkpoint-stale', 'The migration is already complete.');
+    }
     if (existing && (existing.topic_id !== topicId || existing.note_folder_reference_id !== noteFolderReferenceId || existing.session_reference_id !== sessionReferenceId || existing.session_id !== sessionId)) {
       throw new CommandCenterMetadataError('conflict', 'Migration destination identity cannot be rebound.');
     }
@@ -1838,17 +1848,17 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     );
     return mapMigrationChannel(db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId));
   }
-  service.setMigrationChannel = input => mutate(null, db => writeMigrationChannel(db, input));
-  service.commitLegacyDiscordMigrationOccurrence = (channel, occurrence) => {
+  service.setMigrationChannel = (input, expected) => mutate(null, db => writeMigrationChannel(db, input, expected));
+  service.commitLegacyDiscordMigrationOccurrence = (channel, occurrence, expected) => {
     const anchor = occurrence.destinationAnchor;
-    if (!anchor || channel.phase !== 'importing' || channel.importedCount !== anchor.activeMessagePosition + 1
+    if (!expected || !anchor || channel.phase !== 'importing' || channel.importedCount !== anchor.activeMessagePosition + 1
         || channel.nextOrdinal !== channel.importedCount || channel.importedCount > channel.expectedCount
         || !occurrence.destinationMessageId || anchor.entryId !== occurrence.destinationMessageId || anchor.sessionId !== channel.sessionId) {
       throw new CommandCenterMetadataError('invalid-value', 'Migration checkpoint must describe its exact anchored occurrence.');
     }
     return mutate(null, db => {
       const [persisted] = writeMigrationOccurrences(db, channel.sourceChannelId, [occurrence]);
-      return { anchor: persisted, channel: writeMigrationChannel(db, channel) };
+      return { anchor: persisted, channel: writeMigrationChannel(db, channel, expected) };
     });
   };
 

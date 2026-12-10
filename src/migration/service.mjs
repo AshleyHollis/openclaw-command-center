@@ -60,6 +60,10 @@ function durableAnchor(result, target, occurrence, parentId, index) {
   });
 }
 
+// Serialize same-process owners for one database. Durable checkpoints still
+// compare the last observed channel inside SQLite.
+const activeMigrationRuns = new Map();
+
 export class LegacyDiscordMigrationService {
   constructor(options = {}) {
     this.metadata = options.metadata;
@@ -144,7 +148,16 @@ export class LegacyDiscordMigrationService {
 
   async start({ logicalOperationId = randomUUID(), resume = false } = {}) {
     if (this.inFlight) return this.inFlight;
-    this.inFlight = this.run({ logicalOperationId, resume }).finally(() => { this.inFlight = null; });
+    const databasePath = this.metadata?.databasePath;
+    while (databasePath && activeMigrationRuns.has(databasePath)) {
+      await activeMigrationRuns.get(databasePath);
+      if (this.inFlight) return this.inFlight;
+    }
+    this.inFlight = this.run({ logicalOperationId, resume }).finally(() => {
+      if (databasePath) activeMigrationRuns.delete(databasePath);
+      this.inFlight = null;
+    });
+    if (databasePath) activeMigrationRuns.set(databasePath, this.inFlight);
     return this.inFlight;
   }
 
@@ -229,6 +242,7 @@ export class LegacyDiscordMigrationService {
       phaseHook(this.hooks, 'afterComplete', { logicalOperationId });
       return this.status();
     } catch (error) {
+      if (error?.code === 'migration-checkpoint-stale') return this.status();
       await this.recordReview(error, selected);
       this.logger?.warn?.(`Legacy Discord migration requires review (${asFailure(error).code}).`);
       return this.status();
@@ -420,7 +434,7 @@ export class LegacyDiscordMigrationService {
         }
       }
       phaseHook(this.hooks, 'afterProvisioningBinding', { channelId: channel.channelId, topicId: mapping.topicId, sessionId });
-      row = this.metadata.setMigrationChannel({ sourceChannelId: channel.channelId, topicId: mapping.topicId, noteFolderReferenceId: noteFolderReference.referenceId, sessionReferenceId: sessionReference.referenceId, sessionId, phase: 'pending', expectedCount: channel.occurrences.length, expectedDigest: channelDigest(channel), importedCount: row?.importedCount ?? 0, importedDigest: row?.importedDigest ?? ZERO_DIGEST, nextOrdinal: row?.nextOrdinal ?? 0, failureCount: row?.failureCount ?? 0, updatedAt: this.now() });
+      row = this.metadata.setMigrationChannel({ sourceChannelId: channel.channelId, topicId: mapping.topicId, noteFolderReferenceId: noteFolderReference.referenceId, sessionReferenceId: sessionReference.referenceId, sessionId, phase: 'pending', expectedCount: channel.occurrences.length, expectedDigest: channelDigest(channel), importedCount: row?.importedCount ?? 0, importedDigest: row?.importedDigest ?? ZERO_DIGEST, nextOrdinal: row?.nextOrdinal ?? 0, failureCount: row?.failureCount ?? 0, updatedAt: this.now() }, row ?? null);
       const expectedOccurrences = channel.occurrences.map((occurrence) => {
         const identity = occurrenceIdentity(channel.channelId, occurrence);
         return { occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder };
@@ -526,17 +540,17 @@ export class LegacyDiscordMigrationService {
             occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder,
             destinationMessageId: result.result.messageId,
             destinationAnchor: durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index)
-          });
+          }, row);
           checkpoints.set(identity.occurrenceId, committed.anchor);
           row = committed.channel;
         } else {
           this.failureBoundary = 'metadata-checkpoint';
-          row = this.metadata.setMigrationChannel(progress);
+          row = this.metadata.setMigrationChannel(progress, row);
         }
         phaseHook(this.hooks, 'afterAppend', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder, occurrenceId: identity.occurrenceId });
         phaseHook(this.hooks, 'afterCheckpoint', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder });
       }
-      this.metadata.setMigrationChannel({ ...row, phase: 'verifying', nextOrdinal: channel.occurrences.length, updatedAt: this.now() });
+      this.metadata.setMigrationChannel({ ...row, phase: 'verifying', nextOrdinal: channel.occurrences.length, updatedAt: this.now() }, row);
       // A channel is one bounded batch: publish only after all of its ordered
       // occurrences have committed, never once per imported message.
       const runtime = await this.runtime();
@@ -589,7 +603,7 @@ export class LegacyDiscordMigrationService {
         if (entries.some((entry, index) => index < imported.length && entry.message?.__openclaw?.legacyDiscordV1?.immutable !== true)) throw Object.assign(new Error('The imported prefix contains an ordinary message.'), { code: 'verification-failed', channelId: item.channel.channelId });
       }
       if (!completedChannel) {
-        this.metadata.setMigrationChannel({ ...row, phase: 'verifying', importedCount: imported.length, nextOrdinal: item.channel.occurrences.length, updatedAt: this.now() });
+        this.metadata.setMigrationChannel({ ...row, phase: 'verifying', importedCount: imported.length, nextOrdinal: item.channel.occurrences.length, updatedAt: this.now() }, row);
       } else if (row.failureCode) {
         this.metadata.setMigrationChannel({ ...row, phase: 'complete', failureCode: null, failureSummary: null, updatedAt: this.now() });
       }

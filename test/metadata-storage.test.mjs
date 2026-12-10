@@ -51,18 +51,30 @@ test('an anchored migration occurrence and its channel checkpoint commit or roll
   await withState(async stateDir => {
     const service = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
     seedMigrationChannel(service);
-    const before = service.getMigrationChannel('fictional-channel');
+    const before = service.setMigrationChannel({ ...service.getMigrationChannel('fictional-channel'), expectedCount: 2 });
     const checkpoint = { ...before, importedCount: 1, nextOrdinal: 1, importedDigest: 'sha256:' + 'b'.repeat(64) };
     const occurrence = { occurrenceId: 'fictional-occurrence', occurrenceDigest: checkpoint.importedDigest, displayOrder: 9,
       destinationMessageId: 'fictional-message', destinationAnchor: { sessionId: before.sessionId, entryId: 'fictional-message', activeMessagePosition: 0 } };
     assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(
-      { ...checkpoint, topicId: 'fictional-other-topic' }, occurrence), { code: 'conflict' });
+      { ...checkpoint, topicId: 'fictional-other-topic' }, occurrence, before), { code: 'conflict' });
     assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), before);
     assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), []);
-    const applied = service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence);
+    const applied = service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence, before);
     assert.deepEqual(applied.channel, service.getMigrationChannel(before.sourceChannelId));
     assert.equal(applied.channel.importedCount, 1);
     assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), [applied.anchor]);
+    const later = service.commitLegacyDiscordMigrationOccurrence(
+      { ...applied.channel, importedCount: 2, nextOrdinal: 2 }, {
+        ...occurrence, occurrenceId: 'fictional-later-occurrence', displayOrder: 12, destinationMessageId: 'fictional-later-message',
+        destinationAnchor: { ...occurrence.destinationAnchor, entryId: 'fictional-later-message', activeMessagePosition: 1 }
+      }, applied.channel);
+    assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence, before), { code: 'migration-checkpoint-stale' });
+    assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), later.channel);
+    const completed = service.setMigrationChannel({ ...later.channel, phase: 'complete' });
+    assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence, before), { code: 'migration-checkpoint-stale' });
+    assert.throws(() => service.setMigrationChannel(checkpoint, applied.channel), { code: 'migration-checkpoint-stale' });
+    assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), completed);
+    assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), [applied.anchor, later.anchor]);
   });
 });
 
