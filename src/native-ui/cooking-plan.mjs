@@ -73,6 +73,7 @@ export function planGroceries({ meals, pantry, prices, shopOn }) {
     if (need.conflict || have.length !== matches.length || quantities.size > 1) stock = 'conflict';
     else if (need.quantity === null || !matches.length || matches[0].quantity === null) stock = 'unknown';
     const missing = stock === 'known' ? Math.max(0, need.quantity - matches[0].quantity) : null;
+    const remaining = stock === 'known' ? Math.max(0, matches[0].quantity - need.quantity) : null;
     const options = prices.filter(item => item.key === key && item.unit === need.unit);
     const current = options.filter(item => item.checkedOn <= shopOn && item.validThrough >= shopOn);
     const offer = missing > 0 ? current.filter(item => item.available === true && item.cents !== null)
@@ -81,7 +82,7 @@ export function planGroceries({ meals, pantry, prices, shopOn }) {
     const priceStatus = offer ? 'priced' : current.length && current.every(item => item.available === false) ? 'unavailable'
       : options.length && !current.length ? 'stale' : 'unknown';
     knownCents += offer?.total ?? 0;
-    result.push({ name: need.name, unit: need.unit, stock, missing, priceStatus, offer, sources: have.map(item => item.source) });
+    result.push({ key, name: need.name, unit: need.unit, stock, missing, remaining, priceStatus, offer, sources: have.map(item => item.source) });
   }
   return { items: result, knownCents, complete: result.every(item => item.missing === 0 || item.offer) };
 }
