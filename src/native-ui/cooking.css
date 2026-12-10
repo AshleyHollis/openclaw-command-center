@@ -60,3 +60,20 @@
     min-block-size: 2.75rem;
   }
 }
+
+.cc-research-quote-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 1rem; }
+.cc-research-quote-table caption { text-align: start; font-weight: 600; margin-block-end: .5rem; }
+.cc-research-quote-table th, .cc-research-quote-table td {
+  text-align: start;
+  padding: .375rem;
+  border-block-end: 1px solid GrayText;
+  overflow-wrap: anywhere;
+}
+.cc-research-quote-table th:first-child { width: 32%; }
+.cc-research-quote-table button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 420px) {
+  .cc-research-quote-table th, .cc-research-quote-table td { padding-inline: .1875rem; }
+  .cc-research-quote-table th:first-child { width: 30%; }
+  .cc-research-quote-table button { padding-inline: .1875rem; }
+}

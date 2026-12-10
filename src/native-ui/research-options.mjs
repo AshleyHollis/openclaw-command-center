@@ -92,3 +92,8 @@ export function researchQuoteStatus(quote, on) {
   if (quote.expiresOn && quote.expiresOn < on) return 'Expired quote';
   return quote.expiresOn ? 'Current quote' : 'Expiry unverified';
 }
+
+export function compareCurrentResearchQuotes(options, on) {
+  return options.filter(option => option.compatibility === 'verified' && researchQuoteStatus(option.quote, on) === 'Current quote')
+    .sort((first, second) => first.quote.cents - second.quote.cents);
+}
