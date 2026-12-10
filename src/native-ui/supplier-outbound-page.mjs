@@ -124,7 +124,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   let approval;
   let providerAvailable = false;
   let state = 'editing';
-  let appointmentLoopId;
+  let plannerParams;
   let busy = false;
   const readable = () => !lifetime.aborted && host.connection.connected && host.connection.canRead;
   const writable = () => readable() && host.connection.canWrite;
@@ -143,7 +143,8 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     reconcile.hidden = state !== 'unknown';
     revise.disabled = busy || !readable();
     revise.hidden = state === 'unknown';
-    planner.hidden = !appointmentLoopId || !readable();
+    planner.hidden = !plannerParams || !readable();
+    planner.textContent = plannerParams?.supplierRequest ? 'View request in Planner' : 'View in Planner';
   }
 
   function renderApproval(next) {
@@ -213,7 +214,13 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       if (result.purchase) status.textContent += ` · ${money(result.purchase.cents)} planned for ${result.purchase.paymentOn} in Finances.`;
       if (result.decisionStatus === 'changed') status.textContent += ' The linked decision changed and needs review.';
       const booking = result.receipt?.booking;
-      appointmentLoopId = state === 'applied' && booking ? result.loopId : undefined;
+      plannerParams = undefined;
+      if (state === 'applied' && result.loopId) {
+        if (booking) plannerParams = { topicId: props.topicId, appointment: result.loopId };
+        else if (['sent', 'ticket-created'].includes(result.receipt?.outcome)) {
+          plannerParams = { topicId: props.topicId, supplierRequest: result.loopId };
+        }
+      }
       if (booking) status.textContent += ` · ${new Date(booking.startsAt).toLocaleString('en-AU')} · Confirmation ${booking.id} in Planner.`;
       if (result.review) {
         const reason = { voicemail: 'The call reached voicemail.', 'different-slot': 'The provider offered a different time.', 'higher-fee': 'The provider requested a higher fee.',
@@ -257,9 +264,9 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const summary = node('div');
   const approve = button('Approve and send', () => send('send'));
   const reconcile = button('Reconcile provider result', () => send('reconcile'));
-  const revise = button('Return to draft', () => { state = 'editing'; appointmentLoopId = undefined; status.textContent = ''; renderApproval(null); sync(); subject.input.focus(); });
+  const revise = button('Return to draft', () => { state = 'editing'; plannerParams = undefined; status.textContent = ''; renderApproval(null); sync(); subject.input.focus(); });
   const planner = button('View in Planner', () => {
-    if (readable() && appointmentLoopId) host.navigation.openPage({ id: 'planner', params: { topicId: props.topicId, appointment: appointmentLoopId } });
+    if (readable() && plannerParams) host.navigation.openPage({ id: 'planner', params: plannerParams });
   });
   preview.append(summary, approve, reconcile, revise);
   const add = button('Add attachment', addAttachment);
@@ -380,7 +387,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       syncTopicFiles();
       renderApproval(null);
       state = 'editing';
-      appointmentLoopId = undefined;
+      plannerParams = undefined;
       providerAvailable = false;
       emailAccounts = [];
       accountChoices.replaceChildren();

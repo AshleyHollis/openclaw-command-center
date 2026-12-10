@@ -242,7 +242,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             query.has('cooking') ? mountLinkedCookingTopicPage : query.has('research') ? mountLinkedResearchTopicPage : mountLinkedSupplierOutbound;
           const linkedTopic = mount !== mountPlannerPage && mount !== mountAttentionPage ? ${JSON.stringify(topicId)} : undefined;
           mount(document.querySelector('main'),{host,props:{topicId:query.get('topicId') ?? linkedTopic,
-            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section'), appointment:query.get('appointment') ?? undefined},presented:true,signal});
+            shoppingPlanId:query.get('shoppingPlanId'), section:query.get('section'), appointment:query.get('appointment') ?? undefined,
+            supplierRequest:query.get('supplierRequest') ?? undefined},presented:true,signal});
         </script></html>`);
         return;
       }
@@ -443,6 +444,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Outcome uncertain. Check the provider result before sending again.', { exact: true }).waitFor();
     assert.equal(sent.length, 1);
     assert.equal(sent[0].draft.recipient, 'fictional-support-queue');
+    assert.equal(await page.getByRole('button', { name: 'View request in Planner' }).count(), 0);
     await page.reload();
     await page.getByText('An earlier request needs reconciliation.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Approve and send' }).count(), 0);
@@ -451,8 +453,35 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(sent.length, 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     const loops = (await host.authenticatedGatewayRequest('command-center.v1.open-loops.list', { schemaVersion: 1 })).result;
-    assert.equal((loops.items ?? loops.loops).find(loop => loop.topicId === topicId)?.state, 'waiting');
+    const supplierLoop = (loops.items ?? loops.loops).find(loop => loop.topicId === topicId && loop.title === 'Fictional support request');
+    assert.equal(supplierLoop?.state, 'waiting');
     if (process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_SUPPLIER_SCREENSHOT });
+    await page.getByRole('button', { name: 'View request in Planner', exact: true }).press('Enter');
+    const requestHeading = page.getByRole('heading', { name: 'Fictional support request', exact: true, level: 2 });
+    await requestHeading.waitFor();
+    assert.equal(await requestHeading.evaluate(heading => heading === document.activeElement), true);
+    await page.getByText('Waiting for a supplier reply', { exact: true }).waitFor();
+    await page.getByText(/supplier-dispatch/).waitFor();
+    const requestUrl = new URL(page.url());
+    assert.equal(requestUrl.searchParams.get('supplierRequest'), supplierLoop.loopId);
+    assert.equal(requestUrl.searchParams.get('topicId'), topicId);
+    await page.reload();
+    await requestHeading.waitFor();
+    const wrongScope = new URL(requestUrl);
+    wrongScope.searchParams.set('topicId', kitchenTopicId);
+    await page.goto(wrongScope.href);
+    await page.getByRole('status').getByText('This supplier request is unavailable in the selected Topic.').waitFor();
+    assert.equal(await requestHeading.count(), 0);
+    assert.equal(await page.getByText(/supplier-dispatch/).count(), 0);
+    await page.goto(requestUrl.href);
+    await page.getByText('Waiting for a supplier reply', { exact: true }).waitFor();
+    await host.authenticatedGatewayRequest('command-center.v1.open-loops.decide', { schemaVersion: 1, logicalOperationId: randomUUID(),
+      loopId: supplierLoop.loopId, expectedRevision: supplierLoop.revision, decision: 'resolve',
+      rationale: 'The fictional supplier confirmed the support request was handled.' });
+    await page.getByRole('button', { name: 'Refresh supplier request', exact: true }).press('Enter');
+    await page.getByText('Supplier request resolved', { exact: true }).waitFor();
+    await page.getByText(/supplier-dispatch/).waitFor();
+    assert.equal(sent.length, 1);
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.getByLabel('Request type').selectOption('quote-acceptance');
     await page.getByLabel('Provider', { exact: true }).fill('fictional-provider');

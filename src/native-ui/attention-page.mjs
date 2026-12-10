@@ -21,6 +21,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let attentionRecordId = context.props.attentionRecord;
   let topicFilter = context.props.topicId;
   let appointmentLoopId = context.props.appointment;
+  let supplierRequestLoopId = context.props.supplierRequest;
   let generation = 0;
   let selected;
   // The host retires context.signal on view/connection replacement. This map
@@ -1317,12 +1318,12 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
   }
 
-  async function renderAppointment(pending) {
-    const loopId = appointmentLoopId;
+  async function renderPlannerDetail(pending, supplier) {
+    const loopId = supplier ? supplierRequestLoopId : appointmentLoopId;
     const topicId = topicFilter;
     const section = element('section');
     section.className = 'cc-module';
-    const heading = element('h2', 'Confirmed appointment');
+    const heading = element('h2', supplier ? 'Supplier request' : 'Confirmed appointment');
     heading.tabIndex = -1;
     const back = element('button', 'Back to Planner'); back.type = 'button';
     back.addEventListener('click', () => {
@@ -1330,36 +1331,46 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }, { signal });
     section.append(heading, back);
     content.append(section);
-    const unavailable = 'This confirmed appointment is unavailable in the selected Topic.';
+    const unavailable = supplier ? 'This supplier request is unavailable in the selected Topic.'
+      : 'This confirmed appointment is unavailable in the selected Topic.';
     let detail;
     if (nonBlank(topicId) && nonBlank(loopId) && loopId.length <= 300) {
       try { detail = unwrap(await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId })); }
-      catch { /* The current booking could not be verified. */ }
+      catch { /* The exact Planner item could not be verified. */ }
     }
     if (!current(pending)) return;
     const loop = detail?.loop;
-    if (loop?.loopId !== loopId || loop?.topicId !== topicId || loop?.state !== 'confirmed' || loop.expectedEvent !== 'Confirmed appointment') {
+    const expected = supplier
+      ? loop?.kind === 'response' && detail.evidence?.some(item => item.sourceKind === 'supplier-dispatch')
+      : loop?.state === 'confirmed' && loop.expectedEvent === 'Confirmed appointment';
+    if (loop?.loopId !== loopId || loop?.topicId !== topicId || !expected) {
       section.append(element('p', unavailable));
       heading.focus();
       report(unavailable);
       return;
     }
     heading.textContent = loop.title;
-    section.insertBefore(element('p', `Confirmed appointment · ${formatDue(loop)}`), back);
+    const requestStatus = { waiting: 'Waiting for a supplier reply', 'decision-needed': 'Supplier response needs a decision',
+      resolved: 'Supplier request resolved' };
+    const summary = supplier ? requestStatus[loop.state] ?? 'Supplier request is tracked'
+      : `Confirmed appointment · ${formatDue(loop)}`;
+    section.insertBefore(element('p', summary), back);
     const evidence = element('details');
     renderEvidence(evidence, { loop, evidence: detail.evidence });
     evidence.open = true;
     section.insertBefore(evidence, back);
     heading.focus();
-    report('Confirmed appointment ready.');
+    report(supplier ? 'Supplier request ready.' : 'Confirmed appointment ready.');
   }
 
   async function load(message = '', removedLoopId, capture = true) {
     if (capture && content.childElementCount) captureTransientUiState();
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedAppointment = pageMode === 'planner' && appointmentLoopId !== undefined;
+    const focusedRequest = pageMode === 'planner' && !focusedAppointment && supplierRequestLoopId !== undefined;
     intake.hidden = Boolean(recordId || attentionRecordId) || pageMode === 'planner';
-    refresh.textContent = focusedAppointment ? 'Refresh appointment' : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
+    refresh.textContent = focusedRequest ? 'Refresh supplier request' : focusedAppointment ? 'Refresh appointment'
+      : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
     if (signal.aborted || !presented) return;
     if (!readable()) {
       clearDrafts();
@@ -1369,8 +1380,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     setBusy(true); report('Loading Attention…');
     try {
-      if (focusedAppointment) {
-        await renderAppointment(pending);
+      if (focusedAppointment || focusedRequest) {
+        await renderPlannerDetail(pending, focusedRequest);
         return;
       }
       const response = await host.request('command-center.v1.dashboard.get', { schemaVersion: 1, activityOffset: 0, activityLimit: 20 });
@@ -1525,9 +1536,11 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   return {
     update(next) {
       if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
-          topicFilter === next.props.topicId && appointmentLoopId === next.props.appointment && presented === next.presented) return;
+          topicFilter === next.props.topicId && appointmentLoopId === next.props.appointment &&
+          supplierRequestLoopId === next.props.supplierRequest && presented === next.presented) return;
       recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
-      topicFilter = next.props.topicId; appointmentLoopId = next.props.appointment; presented = next.presented;
+      topicFilter = next.props.topicId; appointmentLoopId = next.props.appointment;
+      supplierRequestLoopId = next.props.supplierRequest; presented = next.presented;
       void load();
     },
     focus() { refresh.focus(); },
