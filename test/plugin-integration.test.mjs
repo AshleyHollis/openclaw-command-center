@@ -221,6 +221,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       quoteOption('wrong', 'Fictional Wrong Fit', 50000, {}, 'incompatible')
     ]
   }));
+  const ricePack = { productId: 'fictional-rice-packs', unit: 'g', size: 125, count: 2 };
+  const riceOffer = { ...ricePack, market: { ...market, store: 'Fictional market' }, provider: 'Fictional North offer',
+    cents: 320, available: true, checkedOn: localDay(-1), expiresOn: localDay(1) };
+  equipmentEvidence('fictional-grocery-offers', 'fictional-grocery-offers.json', JSON.stringify({
+    schemaVersion: 1, products: [{ ...ricePack, name: 'Fictional bagged rice', quantity: 1, market,
+      usual: { ...riceOffer, cents: 375 },
+      offers: [{ ...riceOffer, evidence: 'fictional-rice-original', multibuy: { packCount: 2, totalCents: 500, maxBundles: 1 } },
+        { ...riceOffer, provider: 'Fictional out-of-area offer', cents: 100, market: { ...riceOffer.market, area: 'Other area' } }]
+    }]
+  }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
     { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) },
@@ -247,7 +257,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
     'savings-watch-controls.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
-    'cooking-topic-page.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
+    'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
   function readKnowledgeFixture({ actionId, payload }) {
     const primary = statements.get(payload.id);
@@ -1065,6 +1075,26 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
       throw new Error(`Expected priced meal. Status: ${(await page.getByRole('status').allTextContents()).join(' · ')}`, { cause: error });
     });
+    const groceryOffers = page.locator('details.cc-cooking-offer-comparison');
+    await groceryOffers.locator('summary').press('Enter');
+    await groceryOffers.getByLabel('Knowledge record for grocery offers', { exact: true }).fill('fictional-grocery-offers');
+    await groceryOffers.getByRole('button', { name: 'Find savings attachments', exact: true }).click();
+    await groceryOffers.getByRole('button', { name: 'Load savings options', exact: true }).click();
+    await groceryOffers.getByLabel('Missing ingredient', { exact: true }).selectOption({ label: 'Rice' });
+    await groceryOffers.getByLabel('Savings Review product', { exact: true }).selectOption({ label: 'Fictional bagged rice · 2 × 125 g' });
+    await groceryOffers.getByText('$5.00 for 2 packs', { exact: true }).waitFor();
+    await groceryOffers.getByText('$2.50 below the usual price', { exact: true }).waitFor();
+    await groceryOffers.getByText('Multi-buy applies to 2 of 2 packs.', { exact: true }).waitFor();
+    assert.equal(await groceryOffers.getByText('Fictional out-of-area offer', { exact: true }).count(), 0);
+    const grocerySource = groceryOffers.getByRole('link', { name: 'Open offer evidence', exact: true });
+    assert.equal(new URL(await grocerySource.getAttribute('href')).searchParams.get('p.record'), 'fictional-rice-original');
+    await page.getByText('Estimated shop total $5.70', { exact: true }).waitFor();
+    const shoppingDate = page.getByLabel('Shopping date', { exact: true });
+    await shoppingDate.fill(localDay(2));
+    await groceryOffers.getByText(/No verified offer for these packs/).waitFor();
+    assert.equal(await grocerySource.count(), 0);
+    await shoppingDate.fill(localDay(0));
+    await groceryOffers.getByText('$5.00 for 2 packs', { exact: true }).waitFor();
     const meal = page.getByLabel('Meal 1', { exact: true });
     await meal.press('ArrowDown');
     const conflict = page.getByRole('listitem').filter({ hasText: 'Conflicting quantities or units' });

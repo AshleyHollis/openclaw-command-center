@@ -77,3 +77,5 @@
   .cc-research-quote-table th:first-child { width: 30%; }
   .cc-research-quote-table button { padding-inline: .1875rem; }
 }
+
+.cc-cooking-offer-comparison { margin-block: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
