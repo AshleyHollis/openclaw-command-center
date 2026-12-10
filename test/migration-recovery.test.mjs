@@ -205,5 +205,12 @@ test('durable occurrence identities reject a changed digest instead of overwriti
     ]), (error) => error.code === 'conflict');
     assert.deepEqual(metadata.getMigrationChannel(before.sourceChannelId), before);
     assert.deepEqual(metadata.listMigrationOccurrences(before.sourceChannelId), occurrences);
+    metadata.setMigrationChannel({ ...before, phase: 'complete' });
+    const late = { ...before, phase: 'importing', importedCount: 1, nextOrdinal: 1 };
+    assert.throws(() => metadata.commitMigrationCheckpoint(late, []), error => error.code === 'conflict');
+    assert.equal(metadata.getMigrationChannel(before.sourceChannelId).phase, 'complete');
+    metadata.removeMigrationTransientState();
+    assert.throws(() => metadata.commitMigrationCheckpoint(late, []), error => error.code === 'conflict');
+    assert.equal(metadata.getMigrationChannel(before.sourceChannelId), null);
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });

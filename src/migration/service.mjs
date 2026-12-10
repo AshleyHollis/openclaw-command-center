@@ -523,10 +523,15 @@ export class LegacyDiscordMigrationService {
         if (result) {
           const target = { ...(await this.transcriptTarget(row)), sourceChannelId: channel.channelId };
           this.failureBoundary = 'metadata-anchor';
+          const destinationMessageId = result.result.messageId;
+          const destinationAnchor = durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index);
+          if ((checkpoint?.destinationMessageId && checkpoint.destinationMessageId !== destinationMessageId)
+            || (checkpoint?.destinationAnchor && checkpoint.destinationAnchorDigest !== digest(destinationAnchor))) {
+            throw Object.assign(new Error('Migration occurrence identity cannot be rebound.'), { code: 'conflict', channelId: channel.channelId });
+          }
           pendingAnchors.push({
             occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder,
-            destinationMessageId: result.result.messageId,
-            destinationAnchor: durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index)
+            destinationMessageId, destinationAnchor
           });
         }
         phaseHook(this.hooks, 'afterAppend', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder, occurrenceId: identity.occurrenceId });

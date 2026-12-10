@@ -89,6 +89,35 @@ test('a reopened transcript and metadata ledger reconcile an append with no chec
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
+test('a changed native anchor stops recovery before appending the next occurrence', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-migration-changed-anchor-'));
+  let metadata;
+  try {
+    metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
+    const transcripts = runtime();
+    const gateway = { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-session-changed-anchor' }) };
+    const first = createMigrationFixtureService({ metadata, config, gateway, transcriptRuntime: transcripts,
+      hooks: { afterCheckpoint() { throw new Error('fictional interruption after committing anchors'); } } });
+    assert.equal((await first.start()).phase, 'review');
+    const before = metadata.listMigrationOccurrences('fictional-channel-alpha');
+    assert.ok(before.every(row => row.destinationAnchor));
+    transcripts.sessions.clear();
+    const append = transcripts.appendSessionTranscriptMessageByIdentityStrict;
+    let calls = 0;
+    transcripts.appendSessionTranscriptMessageByIdentityStrict = async params => {
+      calls += 1;
+      const result = await append(params);
+      return { ...result, result: { ...result.result, anchor: { generation: 'fictional-replaced-generation' } } };
+    };
+    const second = createMigrationFixtureService({ metadata, config, gateway, transcriptRuntime: transcripts });
+    const recovered = await second.resume({ logicalOperationId: randomUUID(), expectedMigrationRevision: metadata.getMigrationState().revision });
+    assert.equal(recovered.phase, 'review');
+    assert.equal(recovered.failures[0].failureCode, 'conflict');
+    assert.equal(calls, 1);
+    assert.deepEqual(metadata.listMigrationOccurrences('fictional-channel-alpha'), before);
+  } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
 test('concurrent Resume requests converge and durably complete both logical operations', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-migration-concurrent-resume-'));
   let metadata;

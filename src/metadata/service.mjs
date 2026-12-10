@@ -1774,6 +1774,12 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   }
   service.setMigrationChannel = input => mutate(null, db => writeMigrationChannel(db, input));
   service.commitMigrationCheckpoint = (input, occurrences) => mutate(null, db => {
+    const sourceChannelId = requiredString(input?.sourceChannelId, 'sourceChannelId');
+    const existing = db.prepare('SELECT phase, expected_count, expected_digest FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId);
+    if (!existing || !['pending', 'importing'].includes(existing.phase)
+      || existing.expected_count !== input.expectedCount || existing.expected_digest !== input.expectedDigest) {
+      throw new CommandCenterMetadataError('conflict', 'Migration checkpoint no longer matches an importing channel.');
+    }
     const channel = writeMigrationChannel(db, input);
     writeMigrationOccurrences(db, channel.sourceChannelId, occurrences);
     return channel;
