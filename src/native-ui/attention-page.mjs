@@ -323,6 +323,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         ['Payee', item.payee], ['Purpose', item.purpose], ['Invoice', item.invoiceId], ['Account', item.accountId],
         ['Booking confirmation', item.appointmentConfirmationId], ['Appointment ends', item.appointmentEndsAt ? formatInstant(item.appointmentEndsAt)
           : item.appointmentConfirmationId ? 'Unverified in this confirmation' : null],
+        ['Email sender', item.appointmentProviderVerifiedByOperator ? 'Provider verified by the operator' : null],
         ['Amount', Number.isSafeInteger(item.amount) && nonBlank(item.currency) ? `${item.currency} ${(item.amount / 100).toFixed(2)}` : null],
         ['Due', formatDue(item)], ['Extraction', item.extractionStatus], ['Pages', Array.isArray(item.pageEvidence) && item.pageEvidence.length ? item.pageEvidence.join(', ') : null], ['Event', item.eventKind],
         ['Requirement', nonBlank(item.requirementKind) && nonBlank(item.requirementId) ? `${item.requirementKind}: ${item.requirementId}` : null],

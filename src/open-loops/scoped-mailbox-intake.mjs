@@ -6,6 +6,11 @@ const matchKinds = new Set(['quote', 'support-waiting', 'appointment-confirmed']
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const text = value => typeof value === 'string' && value.length > 0 && value === value.trim();
 
+export function scopedMailboxOperationId(system, accountBinding, { externalId, version }) {
+  const identity = JSON.stringify([system, accountBinding, externalId, version]);
+  return `scoped-mailbox:${createHash('sha256').update(identity).digest('hex')}`;
+}
+
 /** Admit an exact, versioned provider message to the existing message-intake owner. */
 export function createScopedMailboxIntake({ mailbox, metadata }) {
   if (typeof mailbox?.readExact !== 'function' || typeof mailbox?.isCurrent !== 'function' || typeof metadata?.ingestIncomingMessage !== 'function') {
@@ -52,8 +57,7 @@ export function createScopedMailboxIntake({ mailbox, metadata }) {
           input.currency = association.currency;
         }
       }
-      const identity = JSON.stringify([record.system, scope.accountBinding, selection.externalId, selection.version]);
-      const logicalOperationId = `scoped-mailbox:${createHash('sha256').update(identity).digest('hex')}`;
+      const logicalOperationId = scopedMailboxOperationId(record.system, scope.accountBinding, selection);
       // The adapter must check the same scope, selected version and active Topic grant synchronously before the local commit.
       if (mailbox.isCurrent(scope, selection, { topicId }) !== true) fail('mailbox-admission-stale', 'Mailbox access or source evidence changed before intake.');
       signal?.throwIfAborted();
