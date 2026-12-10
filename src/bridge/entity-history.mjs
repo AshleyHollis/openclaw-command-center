@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { errorResult, sourceError } from '../sources/errors.mjs';
 import { createRequestScopedGatewayRequest } from './gateway-method-dispatch.mjs';
 import { captureHistoryReadAuthority } from './read-authority.mjs';
@@ -27,7 +28,7 @@ const entityOperatorId = client => client.authenticatedUserProfile !== undefined
   ? client.authenticatedUserProfile.profileId : client.authenticatedOperatorId ?? client.authenticatedUserId;
 
 export function validateEntityHistoryReadParams(params, method) {
-  const allowed = method === listMethod ? ['schemaVersion', 'query']
+  const allowed = method === listMethod ? ['schemaVersion', 'query', 'searchCursor']
     : method === lookupMethod ? ['schemaVersion', 'query']
     : method === reviewContactMethod ? ['schemaVersion', 'entityId', 'evidence']
     : method === previewReviewMethod ? ['schemaVersion', 'action', 'survivor', 'absorbed', 'mergeId', 'mergeRevision', 'candidate', 'workId', 'workRevision', 'email']
@@ -77,14 +78,29 @@ function knowledgeReader(request, assertCurrent) {
   }
 
   return {
-    async findKnowledge(query, { ranked = false } = {}) {
+    async findKnowledge(query, { ranked = false, cursor } = {}) {
       const agentId = 'main';
+      const limit = 12;
+      const maxOffset = 500;
+      if (cursor !== undefined && (!ranked || !cursor || Array.isArray(cursor)
+        || Object.keys(cursor).some(key => !['offset', 'snapshot'].includes(key))
+        || !Number.isSafeInteger(cursor.offset) || cursor.offset < 1 || cursor.offset > maxOffset
+        || typeof cursor.snapshot !== 'string' || !/^[a-f0-9]{64}$/u.test(cursor.snapshot))) {
+        throw sourceError('invalid-request', 'Invalid Entity search continuation.');
+      }
       const status = await scopedStatus(agentId);
       if (!status?.vault) return null;
-      const result = await action(agentId, ranked ? 'grep' : 'lookup', ranked ? { query, limit: 12 } : { query });
+      const offset = cursor?.offset ?? 0;
+      const result = await action(agentId, ranked ? 'grep' : 'lookup', ranked ? { query, kind: 'page', limit, offset } : { query });
       if (!Array.isArray(result?.hits) || (ranked && (result.total === null || result.index && result.index.state !== 'ready'))) return null;
-      return { agentId, vaultId: status.vault, recordIds: [...new Set(result.hits.slice(0, 12)
-        .map(hit => (hit?.record ?? hit)?.id).filter(id => typeof id === 'string' && id.length > 0 && id.length <= 300))] };
+      const recordIds = [...new Set(result.hits.slice(0, limit)
+        .map(hit => (hit?.record ?? hit)?.id).filter(id => typeof id === 'string' && id.length > 0 && id.length <= 300))];
+      const snapshot = ranked ? createHash('sha256')
+        .update(JSON.stringify([agentId, status.vault, status.snapshot, query, result.index?.snapshot])).digest('hex') : undefined;
+      if (cursor && cursor.snapshot !== snapshot) throw sourceError('conflict', 'Knowledge changed. Search again to refresh the results.');
+      const next = ranked && Number.isSafeInteger(result.nextOffset) && result.nextOffset > offset && result.nextOffset <= maxOffset
+        ? { offset: result.nextOffset, snapshot } : undefined;
+      return { agentId, vaultId: status.vault, recordIds, ...(next ? { next } : {}) };
     },
     async readKnowledge({ agentId, vaultId, recordId }) {
       if ((await scopedStatus(agentId))?.vault !== vaultId) return null;

@@ -61,7 +61,9 @@ async function fixture(run) {
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
           if (method.endsWith('entity-history.list')) return { result: { configured: true,
-            entityListTruncated: Boolean(window.entitySearch), entities: structuredClone(params.query ? window.entitySearch : window.entityCatalogue) } };
+            entityListTruncated: Boolean(window.entitySearch),
+            entities: structuredClone(params.query ? (params.searchCursor ? window.entitySearch : window.firstEntitySearch) : window.entityCatalogue),
+            ...(params.query && !params.searchCursor ? { nextSearch: { offset: 12, snapshot: 'a'.repeat(64) } } : {}) } };
           if (method.endsWith('entity-history.read')) return { result: { rows: [], ...(window.resolution ? { resolution: window.resolution } : {}) } };
           if (method.endsWith('entity-identity.review.preview')) {
             const digest = 'sha256:' + 'a'.repeat(64);
@@ -368,8 +370,9 @@ test('Entity History previews a selected merge, reconciles its request, and open
     ];
     const second = { entityId: 'second-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3,
       reviewTopology: { revision: 2, merged: false } };
-    window.entitySearch = [second, ...window.entityCatalogue,
+    window.firstEntitySearch = [...window.entityCatalogue,
       { ...second, entityId: 'merged-fictional', label: 'Fictional merged', reviewTopology: { revision: 1, merged: true } }];
+    window.entitySearch = [second];
     window.entityReviewMembers = [...window.entityCatalogue, second];
     window.mountEntityHistory();
   });
@@ -379,9 +382,12 @@ test('Entity History previews a selected merge, reconciles its request, and open
   const search = page.getByRole('searchbox', { name: 'Find confirmed Entity to merge', exact: true });
   await search.fill('Rowan');
   await search.press('Enter');
-  await page.getByRole('button', { name: 'Use Fictional Rowan', exact: true }).waitFor();
+  await page.getByText('No eligible matches on this page.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'More search results', exact: true }).press('Enter');
+  const choose = page.getByRole('button', { name: 'Use Fictional Rowan · ictional', exact: true });
+  await choose.waitFor();
   assert.equal(await page.getByRole('button', { name: /^Use /u }).count(), 1);
-  await page.getByRole('button', { name: 'Use Fictional Rowan', exact: true }).press('Enter');
+  await choose.press('Enter');
   await page.getByRole('button', { name: 'Preview merge', exact: true }).click();
   await page.getByText('Keep Fictional Cedar as the surviving Entity.', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);

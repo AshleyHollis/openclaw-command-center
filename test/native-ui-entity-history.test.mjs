@@ -352,13 +352,14 @@ test('a bounded Entity catalogue can find and explicitly select an Entity beyond
   const container = new Element(document);
   const { signal } = new AbortController();
   const found = { entityId: 'fictional-later-company', label: 'Cuttlebrick Works', kind: 'company' };
+  const searchCursor = { offset: 12, snapshot: 'a'.repeat(64) };
   const calls = [];
   const host = {
     connection: { connected: true, canRead: true }, signal, subscribe() { return () => {}; },
     async request(method, input) {
       calls.push({ method, input });
       if (method.endsWith('.list')) return input.query
-        ? { configured: true, entities: [found] }
+        ? { configured: true, ...(input.searchCursor ? { entities: [found] } : { entities: [], nextSearch: searchCursor }) }
         : { configured: true, entityListTruncated: true, entities: [{ entity, label: 'Initial company' }] };
       return { rows: [], cursor: null };
     }
@@ -372,8 +373,12 @@ test('a bounded Entity catalogue can find and explicitly select an Entity beyond
     form.dispatchEvent(new Event('submit', { cancelable: true }));
     await tick();
     assert.deepEqual(calls.at(-1).input, { schemaVersion: 1, query: 'Cuttlebrick' });
+    assert.match(container.textContent, /No confirmed people or companies on this page/u);
+    form.find(node => node.tag === 'button' && node.textContent === 'More search results').dispatchEvent(new Event('click'));
+    await tick();
+    assert.deepEqual(calls.at(-1).input, { schemaVersion: 1, query: 'Cuttlebrick', searchCursor });
     const chooser = container.find(node => node.tag === 'select');
-    assert.equal(chooser.children[1].textContent, found.label);
+    assert.equal(chooser.children[1].textContent, found.label + ' · ' + found.entityId.slice(-8));
     assert.equal(chooser.value, '');
     chooser.value = chooser.children[1].value;
     chooser.dispatchEvent(new Event('change'));

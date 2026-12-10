@@ -806,14 +806,17 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         throw error;
       }
     },
-    async list(runtime, { query } = {}) {
+    async list(runtime, { query, searchCursor } = {}) {
       const { assertCurrent, assertKnowledgeCurrent } = runtime;
       const searching = query !== undefined;
       let links;
+      let nextSearch;
+      if (searchCursor !== undefined && !searching) throw sourceError('invalid-request', 'Enter a person or company name.');
       if (searching) {
         if (!emailKey(query, 160)) throw sourceError('invalid-request', 'Enter a person or company name.');
-        const scope = await runtime.findKnowledge(query, { ranked: true });
+        const scope = await runtime.findKnowledge(query, { ranked: true, cursor: searchCursor });
         if (!scope) throw unavailable();
+        nextSearch = scope.next;
         const { agentId, vaultId, recordIds } = scope;
         links = metadata ? recordIds.map(recordId => {
           const entityId = metadata.getEntityByKnowledgeRecord({ agentId, vaultId, recordId });
@@ -849,6 +852,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         entities.push(...legacy);
         entities.sort((a, b) => a.label.localeCompare(b.label));
         return { schemaVersion: 1, configured: searching || catalog.configured || entities.length > 0, entities,
+          ...(nextSearch ? { nextSearch } : {}),
           ...(smsConfig ? { smsConfigured: true } : {}),
           ...(links.length > 100 ? { entityListTruncated: true } : {}) };
       } finally {

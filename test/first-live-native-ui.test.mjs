@@ -16,22 +16,25 @@ test('Entity history and affiliation review distinguish exact same-name records'
       entities: [
         { entityId: 'fictional-person-cedar-one', entityRevision: 1, label: 'Fictional Cedar', kind: 'person' },
         { entityId: 'fictional-person-cedar-two', entityRevision: 2, label: 'Fictional Cedar', kind: 'person' },
-        { entityId: 'fictional-company', entityRevision: 3, label: 'Fictional Company', kind: 'company' }
+        { entityId: 'fictional-company', entityRevision: 3, label: 'Fictional Company', kind: 'company' },
+        { entity: { kind: 'person', agentId: 'main', vaultId: 'fixture', recordId: 'fictional-legacy-cedar' }, label: 'Fictional Cedar' }
       ],
       confirmation: {
         canWrite: () => true,
         confirm: intent => window.affiliationConfirmations.push(intent),
         onConfirmed() {}
       },
-      read({ entityId }) {
-        window.historySelections.push(entityId);
+      read({ entityId, entity }) {
+        window.historySelections.push(entityId ?? entity.recordId);
         return { rows: [{ id: 'fixture-source', kind: 'message', date: '2026-12-05', label: 'Original for ' + entityId }], cursor: null };
       }
     });
   });
   const chooser = page.getByRole('combobox', { name: 'Person or company', exact: true });
   assert.deepEqual(await chooser.locator('option').allTextContents(),
-    ['Fictional Cedar · edar-one', 'Fictional Cedar · edar-two', 'Fictional Company']);
+    ['Fictional Cedar · edar-one', 'Fictional Cedar · edar-two', 'Fictional Company', 'Fictional Cedar · Record legacy-cedar']);
+  await chooser.selectOption({ label: 'Fictional Cedar · Record legacy-cedar' });
+  await page.waitForFunction(() => window.historySelections.at(-1) === 'fictional-legacy-cedar');
   await chooser.selectOption({ label: 'Fictional Cedar · edar-two' });
   await page.getByText(/Original for fictional-person-cedar-two/u).waitFor();
   assert.equal(await page.evaluate(() => window.historySelections.at(-1)), 'fictional-person-cedar-two');

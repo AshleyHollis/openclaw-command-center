@@ -37,6 +37,7 @@ test('read-authorized Entity search finds an established record beyond the catal
   let snapshotVersion = 1;
   let movement = false;
   let resultIds = [];
+  let moreResults = false;
   const recordReads = [];
   registerEntityHistoryBridge({ registerGatewayMethod(method, handler) {
     if (method === 'command-center.v1.entity-history.list') list = handler;
@@ -47,7 +48,10 @@ test('read-authorized Entity search finds an established record beyond the catal
     } };
     if (actionId === 'grep') {
       assert.equal(payload.limit, 12);
-      return { ok: true, result: { hits: resultIds.map(id => ({ record: { id, title: 'Untrusted search hit' } })) } };
+      const ids = moreResults && !payload.offset ? Array.from({ length: 12 }, (_, index) => 'unestablished-' + index) : resultIds;
+      return { ok: true, result: { hits: ids.map(id => ({ record: { id, title: 'Untrusted search hit' } })),
+        nextOffset: moreResults && !payload.offset ? 12 : null, index: { state: 'ready', snapshot: String(snapshotVersion) }
+      } };
     }
     assert.equal(actionId, 'record');
     recordReads.push(payload.id);
@@ -69,13 +73,22 @@ test('read-authorized Entity search finds an established record beyond the catal
   resultIds = [target.recordId, target.recordId, 'unestablished-record'];
   recordReads.length = 0;
   const query = { query: records.get(target.recordId).title };
-  const found = await call(query);
+  moreResults = true;
+  const first = await call(query);
+  assert.deepEqual(first.entities, []);
+  assert.equal(first.nextSearch.offset, 12);
+  const found = await call({ ...query, searchCursor: first.nextSearch });
   assert.equal(found.entities.length, 1);
   assert.equal(found.entities[0].entityId, target.entityId);
   assert.equal(found.entities[0].label, query.query);
   assert.deepEqual(recordReads, [target.recordId]);
   assert.equal((await call(query, false)).code, 'unauthenticated');
   assert.equal((await call({ query: ' ' })).code, 'invalid-request');
+  assert.equal((await call({ query: 'Other name', searchCursor: first.nextSearch })).code, 'conflict');
+  assert.equal((await call({ ...query, searchCursor: { ...first.nextSearch, offset: 501 } })).code, 'invalid-request');
+  snapshotVersion++;
+  assert.equal((await call({ ...query, searchCursor: first.nextSearch })).code, 'conflict');
+  moreResults = false;
   movement = true;
   assert.equal((await call(query)).code, 'conflict');
   movement = false;

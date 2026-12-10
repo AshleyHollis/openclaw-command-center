@@ -4,14 +4,13 @@ import { createSmsRecipientEstablishment } from './sms-recipient-establishment.m
 import { readVerifiedOutlookAttachment } from './outlook-attachment.mjs';
 import { createEntityContactReview } from './entity-contact-review.mjs';
 import { createEntityReviewComposer } from './entity-review-composer.mjs';
-import { entityReviewNames } from './entity-review-cards.mjs';
 import { nativeWorkboardCardTarget } from './conversation-plan.mjs';
 
 const categories = { message: 'Message', quote: 'Quote', invoice: 'Invoice', receipt: 'Receipt', note: 'Note' };
 const sourceNames = { messenger: 'Messenger', 'filed-documents': 'Filed documents', sms: 'SMS', email: 'Retained email and quote Notes' };
 
 /** Mount with an owner-authorized entity list and a request-scoped history reader. */
-export function mountEntityHistory(container, { entities, initialEntityId, read, claimScope, signal, refreshCatalog, readDocument, readEmail, readMessenger, openImportedMessage, readFiledDocument, readSms, reviewSms, openWorkboard, entityListTruncated, catalogSearch, catalogQuery, focusChooser, confirmation, reviewComposer, confirmQuoteCopy }) {
+export function mountEntityHistory(container, { entities, initialEntityId, read, claimScope, signal, refreshCatalog, readDocument, readEmail, readMessenger, openImportedMessage, readFiledDocument, readSms, reviewSms, openWorkboard, entityListTruncated, catalogSearch, catalogQuery, pagedSearch, focusChooser, confirmation, reviewComposer, confirmQuoteCopy }) {
   const document = container.ownerDocument;
   const lifetime = new AbortController();
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
@@ -36,9 +35,10 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
     placeholder.disabled = true;
     chooser.append(placeholder);
   }
-  const nameForEntity = entityReviewNames(entities.filter(choice => choice.entityId));
   for (const [index, choice] of entities.entries()) {
-    const option = element('option', choice.entityId ? nameForEntity(choice.entityId) : choice.label);
+    const disambiguate = pagedSearch || entities.some(other => other !== choice && other.label === choice.label);
+    const text = disambiguate ? choice.label + ' · ' + (choice.entityId?.slice(-8) ?? 'Record ' + choice.entity.recordId.slice(-12)) : choice.label;
+    const option = element('option', text);
     option.value = String(index);
     chooser.append(option);
   }
@@ -633,7 +633,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
     }
     if (!entity) {
       status.textContent = catalogQuery
-        ? entities.length ? 'Choose a person or company to open their history.' : 'No confirmed people or companies in these results. Try a more specific name.'
+        ? entities.length ? 'Choose a person or company to open their history.' : 'No confirmed people or companies on this page.'
         : 'No entities are available.';
       loading = false;
       return;
@@ -758,6 +758,8 @@ export function mountNativeEntityHistory(container, context) {
   let unmount;
   let confirmationNotice;
   let query = '';
+  let searchCursor;
+  let nextSearch;
   const readable = () => !signal.aborted && presented && host.connection.connected && host.connection.canRead;
   const writable = () => readable() && host.connection.canWrite === true;
   const search = document.createElement('form');
@@ -775,14 +777,26 @@ export function mountNativeEntityHistory(container, context) {
   const clearSearch = document.createElement('button');
   clearSearch.type = 'button';
   clearSearch.textContent = 'Clear search';
-  search.append(searchLabel, searchButton, clearSearch);
+  const moreSearch = document.createElement('button');
+  moreSearch.type = 'button';
+  moreSearch.textContent = 'More search results';
+  moreSearch.hidden = true;
+  search.append(searchLabel, searchButton, moreSearch, clearSearch);
+  searchInput.addEventListener('input', () => { moreSearch.disabled = searchInput.value.trim() !== query; }, { signal });
+  moreSearch.addEventListener('click', () => {
+    if (!nextSearch || searchInput.value.trim() !== query) return;
+    searchCursor = nextSearch;
+    void render(undefined, true);
+  }, { signal });
   search.addEventListener('submit', event => {
     event.preventDefault();
     query = searchInput.value.trim();
+    searchCursor = undefined;
     void render(undefined, true);
   }, { signal });
   clearSearch.addEventListener('click', () => {
     query = '';
+    searchCursor = undefined;
     searchInput.value = '';
     void render(undefined, true);
   }, { signal });
@@ -798,12 +812,18 @@ export function mountNativeEntityHistory(container, context) {
     status.textContent = 'Loading Entity history…';
     container.append(status);
     clearSearch.hidden = !query;
+    nextSearch = undefined;
+    moreSearch.hidden = true;
     if (query || fromSearch) container.append(search);
     const current = () => readable() && onPage === generation;
     try {
-      const response = await host.request('command-center.v1.entity-history.list', { schemaVersion: 1, ...(query ? { query } : {}) });
+      const response = await host.request('command-center.v1.entity-history.list', { schemaVersion: 1, ...(query ? { query } : {}),
+        ...(searchCursor ? { searchCursor } : {}) });
       if (!current()) return;
       const result = response?.result ?? response;
+      nextSearch = result?.nextSearch;
+      moreSearch.hidden = !nextSearch;
+      moreSearch.disabled = searchInput.value.trim() !== query;
       if (!result?.configured && !writable()) {
         status.textContent = 'Entity history has no approved sources.';
         return;
@@ -812,6 +832,7 @@ export function mountNativeEntityHistory(container, context) {
       unmount = mountEntityHistory(container, {
         entities: result?.entities ?? [], initialEntityId, entityListTruncated: result?.entityListTruncated, signal,
         catalogSearch: query || result?.entityListTruncated ? search : undefined, catalogQuery: query,
+        pagedSearch: Boolean(searchCursor || nextSearch),
         focusChooser: fromSearch && Boolean(query), refreshCatalog: entityId => void render(entityId),
         ...(host.navigation?.openPage ? { openWorkboard: value => host.navigation.openPage(nativeWorkboardCardTarget(value)) } : {}),
         ...(writable() ? { confirmation: {
@@ -924,10 +945,12 @@ export function mountNativeEntityHistory(container, context) {
         }
       });
       if (restoreFocus) focusPage();
-      if (fromSearch && (!query || !result?.entities?.length) && (query || result?.entityListTruncated)) searchInput.focus();
+      if (fromSearch && (!query || !result?.entities?.length) && (query || result?.entityListTruncated)) {
+        (nextSearch && !moreSearch.disabled ? moreSearch : searchInput).focus();
+      }
     } catch {
       if (current()) {
-        status.textContent = query ? 'Entity search is unavailable. Try again or clear the search.' : 'Entity history is unavailable.';
+        status.textContent = query ? 'Entity search is unavailable. Start the search again or clear it.' : 'Entity history is unavailable.';
         if (fromSearch) searchInput.focus();
       }
     }
@@ -949,6 +972,7 @@ export function mountNativeEntityHistory(container, context) {
       confirmationNotice = undefined;
       if (!next) {
         query = '';
+        searchCursor = undefined;
         searchInput.value = '';
       }
       void render();
