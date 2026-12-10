@@ -69,8 +69,13 @@ function multibuy(input, cents) {
 function deal(input, allowMultibuy = false) {
   if (![true, false, null].includes(input.available)) throw new TypeError('Availability must be true, false or null.');
   const cents = input.cents === null ? null : integer(input.cents);
+  const offerMarket = market(input.market, true);
+  const deliveryFeeCents = input.deliveryFeeCents == null ? null : integer(input.deliveryFeeCents);
+  if (deliveryFeeCents !== null && offerMarket?.channel !== 'delivery') {
+    throw new TypeError('A delivery fee requires a delivery market.');
+  }
   return { ...pack(input), ...check(input), provider: text(input.provider), cents, available: input.available,
-    market: market(input.market, true), listingUrl: listingUrl(input.listingUrl), multibuy: allowMultibuy ? multibuy(input.multibuy, cents) : null };
+    market: offerMarket, deliveryFeeCents, listingUrl: listingUrl(input.listingUrl), multibuy: allowMultibuy ? multibuy(input.multibuy, cents) : null };
 }
 
 function policy(input) {

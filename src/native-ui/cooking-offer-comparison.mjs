@@ -70,10 +70,12 @@ export function mountCookingOfferComparison(doc, { host, signal }) {
       : 'No verified offer for these packs on the shopping date in the selected area and channel.';
     for (const offer of matches) {
       const result = node('li');
+      const delivery = offer.market.channel === 'delivery';
       result.append(node('strong', offer.provider),
-        node('p', money(offer.totalCents) + ' for ' + quantity + (quantity === 1 ? ' pack' : ' packs')),
+        node('p', money(offer.totalCents) + (delivery ? ' item total for ' : ' for ') + quantity + (quantity === 1 ? ' pack' : ' packs')),
         node('p', [offer.market.store, offer.market.area, offer.market.channel].join(' · ')),
         node('p', 'Checked ' + offer.checkedOn + (offer.expiresOn ? ' · Expires ' + offer.expiresOn : '')));
+      if (delivery) result.append(node('p', offer.deliveryFeeCents === null ? 'Delivery fee unverified' : `Delivery fee ${money(offer.deliveryFeeCents)} per order`));
       if (offer.eligiblePacks) result.append(node('p', 'Multi-buy applies to ' + offer.eligiblePacks + ' of ' + quantity + ' packs.'));
       if (offer.savingCents > 0) result.append(node('p', money(offer.savingCents) + ' below the usual price'));
       else if (offer.savingCents < 0) result.append(node('p', money(-offer.savingCents) + ' above the usual price'));

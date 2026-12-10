@@ -41,6 +41,9 @@ export function mountSavingsComparisonPanel(doc, context) {
   const availability = item => item.available === true ? 'Available at check' : item.available === false ? 'Unavailable at check' : 'Availability unverified';
   const pack = item => `${item.count} × ${item.size} ${item.unit}`;
   const market = item => item.market && [item.market.store, item.market.area, item.market.channel].filter(Boolean).join(' · ');
+  const deliveryFee = item => item.market?.channel === 'delivery'
+    ? [node('p', item.deliveryFeeCents === null ? 'Delivery fee unverified' : `Delivery fee ${money(item.deliveryFeeCents)} per order`)]
+    : [];
   const listText = (values, empty = 'None recorded') => values === null ? 'Unverified' : values.join(', ') || empty;
 
   function productPanel(item, index) {
@@ -61,13 +64,16 @@ export function mountSavingsComparisonPanel(doc, context) {
       options.replaceChildren(...compareWatchedProduct(item, date.value, planned).map(offer => {
         const row = node('li');
         row.dataset.savingsOffer = String(offer.offerIndex);
+        const delivery = offer.market?.channel === 'delivery';
         const saving = offer.savingCents === null ? 'Comparable saving unverified'
-          : offer.savingCents >= 0 ? `${money(offer.savingCents)} estimated saving` : `${money(-offer.savingCents)} more at planned quantity`;
+          : offer.savingCents >= 0 ? `${money(offer.savingCents)} estimated ${delivery ? 'item ' : ''}saving`
+          : `${money(-offer.savingCents)} more at planned quantity${delivery ? ' for items' : ''}`;
         const regular = offer.multibuy ? ' regular price' : '';
         const price = offer.cents === null ? 'Price unverified' : `${money(offer.cents)} per pack${regular} · ${money(offer.unitCents)} per ${unitLabel[offer.unit]}`;
         row.append(node('strong', offer.provider), node('p', `${pack(offer)} · ${price}`),
           node('p', `${checkDate(offer)} · ${availability(offer)} · ${timingLabel[offer.status]}`),
           ...(offer.market ? [node('p', market(offer))] : []),
+          ...deliveryFee(offer),
           node('p', !offer.match ? 'Different product or pack size' : !offer.marketMatch
             ? 'Shopping area or fulfilment channel differs or is unverified' : saving));
         if (offer.multibuy) {
@@ -75,7 +81,7 @@ export function mountSavingsComparisonPanel(doc, context) {
           const limit = maxBundles === null ? '' : ` · Limit ${maxBundles} ${maxBundles === 1 ? 'bundle' : 'bundles'}`;
           row.append(node('p', `Multi-buy · ${packCount} packs for ${money(totalCents)} · ${money(offer.promotionUnitCents)} per ${unitLabel[offer.unit]}${limit}`));
           if (offer.totalCents !== null) {
-            row.append(node('p', `${offer.eligiblePacks} of ${planned} planned packs qualify · ${money(offer.totalCents)} total`));
+            row.append(node('p', `${offer.eligiblePacks} of ${planned} planned packs qualify · ${money(offer.totalCents)} ${delivery ? 'item ' : ''}total`));
           }
         }
         row.append(source(offer.evidence, 'Open offer evidence'));
@@ -96,6 +102,7 @@ export function mountSavingsComparisonPanel(doc, context) {
       node('p', `Usual price · ${checkDate(item.usual)} · ${availability(item.usual)}`),
       ...(item.market ? [node('p', `Shopping area · ${market(item)}`)] : []),
       ...(item.usual.market ? [node('p', `Usual price checked at ${market(item.usual)}`)] : []),
+      ...deliveryFee(item.usual),
       source(item.usual.evidence, 'Open usual price evidence'), label, options);
     return section;
   }
