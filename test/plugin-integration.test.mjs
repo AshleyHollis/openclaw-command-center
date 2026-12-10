@@ -123,6 +123,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     ['fictional-music-disputed', statement(['music-later,2026-10-12,fictional-subscriptions,-95.00,Example Music,debit,Entertainment,expense'])],
     ['fictional-music-later', statement(['music-later,2026-11-10,fictional-subscriptions,-82.00,Example Music,debit,Entertainment,expense'])]
   ]);
+  const anzBytes = Buffer.from('3/7/2026,-15.50,"Fictional merchant, West",Example account,Example payee,12.34,Example note,10.10');
+  statements.set('fictional-anz-extended', { bytes: anzBytes, sha256: createHash('sha256').update(anzBytes).digest('hex'),
+    filename: 'fictional-anz-extended.csv' });
   const localDay = offset => {
     const day = new Date();
     day.setDate(day.getDate() + offset);
@@ -511,6 +514,19 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Refresh bills', exact: true }).click();
     await expectedPlan.getByText(`Lowest first-year cash $400.00 on ${paymentOn}`, { exact: true }).waitFor();
     await page.getByText('Linked bills excluded from the projection', { exact: true }).waitFor();
+    await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-anz-extended');
+    await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
+    await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Read selected CSV', exact: true }).press('Enter');
+    await page.getByLabel('ANZ account label', { exact: true }).fill('Fictional spending account');
+    await page.getByLabel('Statement from', { exact: true }).fill('2026-07-01');
+    await page.getByLabel('Statement through', { exact: true }).fill('2026-10-20');
+    await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+    const extendedStatement = page.getByRole('button', { name: /Remove statement fictional-anz-extended.csv.*Fictional spending account/ });
+    await extendedStatement.waitFor();
+    await page.getByText('1 unclassified transactions are excluded from this comparison.', { exact: true }).waitFor();
+    await extendedStatement.press('Enter');
+    await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('');
     async function addStatement(id, from, through) {
       if (id) {
         await page.getByLabel('Knowledge record ID or link', { exact: true }).fill(id);

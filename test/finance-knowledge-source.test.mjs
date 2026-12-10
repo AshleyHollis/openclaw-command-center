@@ -123,6 +123,25 @@ test('parses ANZ posting dates and preserves distinct identical transactions and
   assert.throws(() => parseFinanceCsv('01/09/2026,-12.00,Example,unexpected', locator), /Invalid ANZ/);
 });
 
+test('accepts populated eight-column ANZ exports without changing posting identity or amounts', () => {
+  const text = '3/7/2026,-15.50,"Example merchant, West",Example account,Example payee,12.34,Example note,10.10';
+  const [row] = parseFinanceCsv(text, locator);
+  const [compact] = parseFinanceCsv('03/07/2026,-15.50,"Example merchant, West"', locator);
+  assert.deepEqual(row, compact);
+  assert.equal(row.amountCents, -1550);
+  assert.equal(row.kind, 'unclassified');
+  assert.equal(row.accountId, null);
+  assert.deepEqual(row.sourceReference, { export: locator, record: 1 });
+  const accounts = [{ accountId: 'fictional-account', coverage: [{ from: '2026-07-01', through: '2026-10-20' }] }];
+  const classify = entry => ({ ...entry, accountId: 'fictional-account', kind: 'expense', category: 'Example category' });
+  const report = projectFinanceSpending({ month: '2026-10', through: '2026-10-20',
+    sources: [{ accounts, records: [classify(row)] }, { accounts, records: [classify(compact)] }] });
+  assert.equal(report.status, 'ready');
+  assert.equal(report.categories[0].payees[0].charges.length, 1);
+  assert.throws(() => parseFinanceCsv('31/2/2026,-15.50,Example,,,,,', locator), /Expected a calendar date/);
+  assert.throws(() => parseFinanceCsv('3/7/2026,-15.50,Example,99.99', locator), /Invalid ANZ/);
+});
+
 test('deduplicates agreeing ANZ snapshots without collapsing identical postings and rejects incomplete overlap', () => {
   const line = '09/10/2026,-12.34,Example café,,,,,';
   const accounts = [{ accountId: 'fictional-account', coverage: [{ from: '2026-07-01', through: '2026-10-20' }] }];
