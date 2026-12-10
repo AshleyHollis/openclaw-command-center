@@ -1,4 +1,5 @@
 import { projectFinanceCash, cashProjectionMonths } from './finance-cash-projection.mjs';
+import { createFinanceCashChart } from './finance-cash-chart.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
@@ -50,8 +51,9 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
   summary.setAttribute('role', 'status');
   const timeline = node('details');
   const timelineLabel = node('summary', 'First-year cash and savings timeline');
+  const chart = createFinanceCashChart(doc, signal);
   timeline.append(timelineLabel);
-  result.append(summary, timeline);
+  result.append(summary, chart.element, timeline);
 
   function addBill(values = {}) {
     const name = field('text', 'Name');
@@ -117,6 +119,7 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     timeline.hidden = true;
     if (!start || ![cashCents, monthlyCashCents].every(Number.isSafeInteger)) {
       summary.textContent = 'Enter a start date, available cash and monthly cash after regular costs to see your projection.';
+      chart.update(null);
       return;
     }
     const goal = readGoal();
@@ -217,6 +220,7 @@ export function mountFinanceCashPanel(doc, { host, readGoal, readCancellations, 
     if (unresolved.length) rows.push(node('p', `Projection excludes commitments with a missing or invalid date or amount · ${unresolved.join(', ')}`));
     if (later.input.value > expected.horizon) rows.push(node('p', `The later purchase falls after ${expected.horizon}.`));
     summary.replaceChildren(...rows);
+    chart.update(expected, goal);
     const table = node('table');
     const head = node('thead');
     const heading = node('tr');

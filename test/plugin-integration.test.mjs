@@ -176,7 +176,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   statements.set('fictional-kitchen-record', { bytes: kitchenBytes, sha256: createHash('sha256').update(kitchenBytes).digest('hex'),
     filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
-    'finance-cash-panel.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
+    'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
