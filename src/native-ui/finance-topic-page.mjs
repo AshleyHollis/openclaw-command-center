@@ -26,7 +26,8 @@ export function mountLinkedFinanceTopicPage(container, context, purchases, plans
     mount(surface, current, topic) {
       const { topicId } = current.props;
       return mountFinanceTopicPage(surface, current, topic, purchases?.take(topicId), {
-        draft: plans?.read(topicId), update: draft => plans?.update(topicId, draft)
+        draft: plans?.read(topicId), update: draft => plans?.update(topicId, draft),
+        returnToResearch: preview => purchases.openResearch(topicId, preview)
       });
     } });
 }
@@ -519,7 +520,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     void verifyTopicPurchasePreview(host, signal, purchasePreview).then(preview => {
       if (signal.aborted || !host.connection.connected || !host.connection.canRead) return;
       cashPanel.checkPreview('');
-      cashPanel.setPreview(preview, knowledgeRecordUrl(pageUrl, preview.scope, preview.locator.id));
+      cashPanel.setPreview(preview, knowledgeRecordUrl(pageUrl, preview.scope, preview.locator.id),
+        plan?.returnToResearch ? () => plan.returnToResearch(preview) : undefined);
     }).catch(error => { if (!signal.aborted) cashPanel.checkPreview(host.redact(error.message)); });
   }
   return { dispose() { lifetime.abort(); unsubscribe(); clearReport(); page.remove(); } };
