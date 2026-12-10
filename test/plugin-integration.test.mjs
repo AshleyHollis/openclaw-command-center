@@ -135,6 +135,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const anzBytes = Buffer.from('3/7/2026,-15.50,"Fictional merchant, West",Example account,Example payee,12.34,Example note,10.10');
   statements.set('fictional-anz-extended', { bytes: anzBytes, sha256: createHash('sha256').update(anzBytes).digest('hex'),
     filename: 'fictional-anz-extended.csv' });
+  const rawSubscriptionDebit = Buffer.from('12/11/2026,-83.00,Fictional renamed streaming payee');
+  statements.set('fictional-headerless-debit', { bytes: rawSubscriptionDebit,
+    sha256: createHash('sha256').update(rawSubscriptionDebit).digest('hex'), filename: 'fictional-headerless.csv' });
   const paypalBytes = Buffer.from([
     'Date,Name,Type,Status,Currency,Amount,Fees,Total,Transaction ID',
     '8/10/2026,Example purchase,Payment,Completed,AUD,-15.50,0,-15.50,fictional-payment-01',
@@ -793,7 +796,34 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(chargeObservations.length, 0);
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
     await page.reload();
-    await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    const confirmedSavings = page.getByText(/Expected plan includes confirmed cancellations for Example Music/);
+    await confirmedSavings.waitFor();
+    await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-headerless-debit');
+    await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Read selected CSV', exact: true }).click();
+    await page.getByLabel('ANZ account label', { exact: true }).fill('fictional-subscriptions');
+    await page.getByLabel('Statement from', { exact: true }).fill('2026-11-01');
+    await page.getByLabel('Statement through', { exact: true }).fill('2026-11-30');
+    await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+    await page.getByLabel('Transaction group', { exact: true }).selectOption({
+      label: 'Fictional renamed streaming payee · fictional-subscriptions · debit'
+    });
+    await page.getByLabel('Classification', { exact: true }).selectOption('expense');
+    await page.getByLabel('Spending category', { exact: true }).fill('Entertainment');
+    await page.getByLabel('Recurring payee (optional)', { exact: true }).fill('Example Music');
+    await page.getByRole('button', { name: 'Apply classification', exact: true }).press('Enter');
+    await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });
+    await page.getByText(/This temporary pause applies in the current Finances view/).waitFor();
+    assert.equal(await confirmedSavings.count(), 0);
+    assert.equal(chargeObservations.length, 0);
+    await page.getByRole('button', { name: 'Open later charge source', exact: true }).press('Enter');
+    await evidencePanel.getByText('2026-11-12 · -$83.00 · Fictional renamed streaming payee', { exact: true }).waitFor();
+    await evidencePanel.getByText('This export does not contain an account identifier.', { exact: true }).waitFor();
+    await evidencePanel.getByText('Account in subscription review · fictional-subscriptions', { exact: true }).waitFor();
+    await evidencePanel.getByText('Subscription in review · Example Music', { exact: true }).waitFor();
+    assert.equal(await evidencePanel.getByText(/^Account in export/).count(), 0);
+    await page.reload();
+    await confirmedSavings.waitFor();
     await addStatement('fictional-music-later', '2026-11-01', '2026-11-30');
     await page.getByText('Saved subscription reviews (1 needs review)', { exact: true }).waitFor();
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });

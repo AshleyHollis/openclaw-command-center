@@ -163,7 +163,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   goalInputs.forEach((input, index) => { input.value = plan?.draft?.goal[index] ?? ''; });
   const through = field('date', 'Compare spending through');
   const statementEvidence = mountFinanceStatementEvidence(doc, { host, reader: knowledge, signal });
-  const openStatementSource = reference => { void statementEvidence.open(reference, knowledgeScope); };
+  const openStatementSource = (reference, options) => { void statementEvidence.open(reference, knowledgeScope, options); };
   for (const amount of [target, saved, monthly]) { amount.input.min = '0'; amount.input.step = '0.01'; }
   function readGoal() {
     const amounts = [target, saved, monthly].map(({ input }) => input.value && input.validity.valid ? Math.round(input.valueAsNumber * 100) : NaN);

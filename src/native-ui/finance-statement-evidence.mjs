@@ -1,6 +1,6 @@
 import { formatFinanceMoney } from './finance-dashboard.mjs';
-import { readFinanceKnowledgeSource } from './finance-knowledge-source.mjs';
-import { knowledgeRecordUrl, sameKnowledgeScope } from './topic-knowledge.mjs';
+import { readFinancePostingEvidence } from './finance-knowledge-source.mjs';
+import { knowledgeRecordUrl } from './topic-knowledge.mjs';
 
 export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
   const element = (tag, text) => {
@@ -29,7 +29,7 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
     panel.hidden = true;
   }
 
-  async function open(reference, scope, { stillSelected = () => true, saved = false } = {}) {
+  async function open(reference, scope, { stillSelected = () => true, saved = false, review } = {}) {
     if (!readable()) return;
     const run = ++generation;
     reading?.abort();
@@ -43,24 +43,27 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
     panel.hidden = false;
     title.focus();
     try {
-      const activeScope = await reader.scope();
-      if (!current() || scope && !sameKnowledgeScope(scope, activeScope)) throw new Error(unavailable);
       const { id, path, sha256 } = reference.export;
-      const candidates = (await reader.attachments(id, '.csv')).filter(item => item.sha256 === sha256 && (!path || item.path === path));
-      if (!current() || candidates.length !== 1) throw new Error(unavailable);
-      const [locator] = candidates;
-      const rows = await readFinanceKnowledgeSource({ locator, readAttachment: reader.attachment, signal: readSignal });
-      const posting = rows[reference.record - 1];
-      if (!posting || !current() || !sameKnowledgeScope(activeScope, await reader.scope())) throw new Error(unavailable);
+      const { locator, posting, scope: originalScope } = await readFinancePostingEvidence({
+        reader, reference: { recordId: id, path, sha256, row: reference.record }, scope, signal: readSignal
+      });
       if (!current()) return;
       const link = element('a', 'Open Knowledge source record for CSV row ' + reference.record);
-      link.href = knowledgeRecordUrl(doc.defaultView.location.href, activeScope, id);
+      link.href = knowledgeRecordUrl(doc.defaultView.location.href, originalScope, id);
       link.target = '_blank';
       link.rel = 'noopener';
       const identity = element('details', '');
       identity.append(element('summary', 'Attachment version'), element('p', locator.path + ' · SHA-256 ' + sha256));
       contents.append(element('p', locator.name + ' · CSV row ' + reference.record),
-        element('p', [posting.date, formatFinanceMoney(posting.amountCents), posting.description].join(' · ')), identity, link);
+        element('p', [posting.date, formatFinanceMoney(posting.amountCents), posting.description].join(' · ')));
+      if (posting.accountId) contents.append(element('p', 'Account in export · ' + posting.accountId));
+      else if (review) contents.append(element('p', 'This export does not contain an account identifier.'));
+      if (posting.recurringPayee) contents.append(element('p', 'Payee in export · ' + posting.recurringPayee));
+      if (review) {
+        contents.append(element('p', 'Account in subscription review · ' + review.accountId),
+          element('p', 'Subscription in review · ' + review.name));
+      }
+      contents.append(identity, link);
       status.textContent = '';
       if (title.getRootNode().activeElement === title) link.focus();
     } catch {
@@ -72,8 +75,8 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
 
   return {
     panel, clear, open,
-    openSaved(evidence, stillSelected, scope) {
-      return open({ export: { id: evidence.recordId, sha256: evidence.sha256 }, record: evidence.row }, scope, { saved: true, stillSelected });
+    openSaved(evidence, stillSelected, scope, review) {
+      return open({ export: { id: evidence.recordId, sha256: evidence.sha256 }, record: evidence.row }, scope, { saved: true, stillSelected, review });
     }
   };
 }

@@ -1,12 +1,30 @@
 import { parseFinanceCsv } from './finance-csv.mjs';
 import { compareFinanceSpending } from './finance-spending.mjs';
 import { inferFinanceRecurringCharges, latestFinanceDebits } from './finance-recurring.mjs';
-import { readVerifiedKnowledgeText } from './topic-knowledge.mjs';
+import { readVerifiedKnowledgeText, sameKnowledgeScope } from './topic-knowledge.mjs';
 
 export async function readFinanceKnowledgeSource({ locator, readAttachment, signal }) {
   const text = await readVerifiedKnowledgeText({ locator, readAttachment, signal });
   const { id, path, sha256 } = locator;
   return parseFinanceCsv(text, { id, path, sha256 });
+}
+
+export async function readFinancePostingEvidence({ reader, reference, scope, signal }) {
+  const unavailable = () => new Error('The original statement row is unavailable.');
+  const { recordId, path, sha256, row } = reference;
+  signal?.throwIfAborted();
+  const selectedScope = await reader.scope();
+  if (scope && !sameKnowledgeScope(scope, selectedScope)) throw unavailable();
+  const matches = (await reader.attachments(recordId, '.csv')).filter(file => file.sha256 === sha256 && (!path || file.path === path));
+  if (matches.length !== 1) throw unavailable();
+  const [locator] = matches;
+  const postings = await readFinanceKnowledgeSource({ locator, readAttachment: reader.attachment, signal });
+  const posting = postings[row - 1];
+  const originals = await reader.attachments(recordId, '.csv');
+  if (!posting || !originals.some(file => file.path === locator.path && file.sha256 === locator.sha256) ||
+      !sameKnowledgeScope(selectedScope, await reader.scope())) throw unavailable();
+  signal?.throwIfAborted();
+  return { locator, posting, scope: selectedScope };
 }
 
 /** Combine declared statement windows for the selected exports. File rows never establish coverage. */
