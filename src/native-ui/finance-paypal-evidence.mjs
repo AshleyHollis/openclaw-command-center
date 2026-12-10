@@ -52,6 +52,24 @@ export function parsePayPalEvidence(text, dateOrder) {
   });
 }
 
+/** Group verified rows by provider ID while keeping each conflicting observation and its evidence. */
+export function projectPayPalReports(reports) {
+  const groups = new Map();
+  for (const { locator, scope, entries, label } of reports) {
+    for (const entry of entries) {
+      // Missing IDs cannot establish that two rows are the same payment.
+      const key = entry.id || Symbol();
+      if (!groups.has(key)) groups.set(key, new Map());
+      const versions = groups.get(key);
+      const amounts = entry.amounts.map(({ label, value }) => [label, netCents(value) ?? value]);
+      const signature = JSON.stringify([entry.date, entry.name, entry.type, entry.status, entry.currency, amounts]);
+      if (!versions.has(signature)) versions.set(signature, { entry, originals: [] });
+      versions.get(signature).originals.push({ locator, scope, label, rowNumber: entry.rowNumber });
+    }
+  }
+  return [...groups.values()].map(versions => [...versions.values()]);
+}
+
 const matchKey = (date, cents) => JSON.stringify([date, cents]);
 
 /** Index only covered bank rows that explicitly identify PayPal. */

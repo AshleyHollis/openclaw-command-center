@@ -141,6 +141,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   ].join('\n'));
   statements.set('fictional-paypal-source', { bytes: paypalBytes, sha256: createHash('sha256').update(paypalBytes).digest('hex'),
     filename: 'fictional-paypal.csv' });
+  const paypalOverlap = Buffer.from([
+    'Date,Name,Type,Status,Currency,Amount,Fees,Total,Transaction ID',
+    '8/10/2026,Example purchase,Payment,Reversed,AUD,-15.50,0,-15.50,fictional-payment-01',
+    '8/10/2026,Example USD payment,Payment,Completed,USD,-15.50,0,-15.50,fictional-payment-02',
+    '8/10/2026,Distinct AUD payment,Payment,Completed,AUD,-15.50,0,-15.50,fictional-payment-alternate'
+  ].join('\n'));
+  statements.set('fictional-paypal-overlap', { bytes: paypalOverlap, sha256: createHash('sha256').update(paypalOverlap).digest('hex'),
+    filename: 'fictional-paypal-overlap.csv' });
   const localDay = offset => {
     const day = new Date();
     day.setDate(day.getDate() + offset);
@@ -575,7 +583,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await paypal.getByRole('button', { name: 'Find PayPal attachments', exact: true }).press('Enter');
     await paypal.getByText('Select a verified PayPal attachment.', { exact: true }).waitFor();
     await paypal.getByRole('button', { name: 'Load PayPal activity', exact: true }).and(page.locator('button:enabled')).press('Enter');
-    await paypal.getByText('Showing 1 to 25 of 29 entries', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
+    await paypal.getByText('Showing 1 to 25 of 28 entries', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
       throw new Error('Expected verified PayPal evidence. Status: ' + (await paypal.getByRole('status').allTextContents()).join(' / '), { cause: error });
     });
     const bankLink = paypal.getByRole('link', { name: 'Open bank CSV row 5', exact: true });
@@ -583,12 +591,33 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(new URL(await bankLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-music-first');
     assert.equal(new URL(await paymentLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-paypal-source');
     assert.equal(await paypal.getByRole('link', { name: /Open bank CSV row/ }).count(), 1);
-    await paypal.getByText('This transaction ID appears on multiple rows in the export.', { exact: true }).first().waitFor();
+    await paypal.getByText('The selected PayPal rows disagree for this transaction ID.', { exact: true }).first().waitFor();
     await paypal.getByRole('button', { name: 'Next PayPal entries' }).press('Enter');
-    await paypal.getByText('Showing 26 to 29 of 29 entries', { exact: true }).waitFor();
+    await paypal.getByText('Showing 26 to 28 of 28 entries', { exact: true }).waitFor();
     await paypal.getByLabel('Filter PayPal activity').fill('USD');
     await paypal.getByText('2026-10-08 · USD', { exact: true }).waitFor();
     assert.equal(await paypal.getByRole('link', { name: /Open bank CSV row/ }).count(), 0);
+    await paypal.getByLabel('Knowledge record for PayPal activity').fill('fictional-paypal-overlap');
+    await paypal.getByRole('button', { name: 'Find PayPal attachments', exact: true }).press('Enter');
+    await paypal.getByText('Select a verified PayPal attachment.', { exact: true }).waitFor();
+    await paypal.getByRole('button', { name: 'Load PayPal activity', exact: true }).and(page.locator('button:enabled')).press('Enter');
+    await paypal.getByText('Loaded fictional-paypal-overlap.csv.', { exact: true }).waitFor();
+    const paymentEvidence = paypal.getByRole('link', { name: /Open PayPal CSV row/ });
+    const bankEvidence = paypal.getByRole('link', { name: /Open bank CSV row/ });
+    const sourceIds = async links => (await links.evaluateAll(anchors => anchors.map(anchor =>
+      new URL(anchor.href).searchParams.get('p.record')))).sort();
+    await paypal.getByText('1 PayPal entry', { exact: true }).waitFor();
+    assert.deepEqual(await sourceIds(paymentEvidence), ['fictional-paypal-overlap', 'fictional-paypal-source']);
+    await paypal.getByLabel('Filter PayPal activity').fill('fictional-payment-01');
+    await paypal.getByText('The selected PayPal rows disagree for this transaction ID.', { exact: true }).waitFor();
+    assert.deepEqual(await sourceIds(paymentEvidence), ['fictional-paypal-overlap', 'fictional-paypal-source']);
+    assert.equal(await bankEvidence.count(), 0);
+    await paypal.getByLabel('Filter PayPal activity').fill('fictional-payment-alternate');
+    await bankEvidence.waitFor();
+    await paypal.getByRole('button', { name: /Remove PayPal export fictional-paypal-overlap\.csv/ }).press('Enter');
+    await paypal.getByText('No PayPal entries match this filter.', { exact: true }).waitFor();
+    await paypal.getByLabel('Filter PayPal activity').fill('fictional-payment-01');
+    await bankEvidence.waitFor();
     await paypal.locator('summary').press('Enter');
     await page.getByRole('checkbox', { name: /Example Music/ }).waitFor();
     await page.getByRole('button', { name: 'Compare all subscription impacts', exact: true }).press('Enter');
