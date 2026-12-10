@@ -101,7 +101,7 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
     if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') fail('not-found', 'The active mailbox Topic is unavailable.');
     return topic;
   }
-  function authorize(scope, topicRevision) {
+  function authorize(scope, topicRevision, allowReceipt = false) {
     const binding = grants().find(grant => grant.id === scope.accountBinding);
     if (!binding || !scope.folders.every(id => binding.folders.some(folder => folder.id === id))) {
       return fail('unauthenticated', 'The selected Outlook folder is outside the Topic grant.');
@@ -113,12 +113,13 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
         fail('unauthenticated', 'The selected Outlook mailbox grant changed.');
       }
     };
+    const assertActiveGrant = () => { assertGrant(); return activeTopic(); };
     const assertCurrent = () => {
-      assertGrant();
-      if (activeTopic().revision !== topicRevision) fail('conflict', 'The Topic changed. Open Mailbox again.');
+      if (assertActiveGrant().revision !== topicRevision) fail('conflict', 'The Topic changed. Open Mailbox again.');
     };
-    assertCurrent();
-    return { binding, assertCurrent, assertGrant };
+    if (allowReceipt) assertActiveGrant();
+    else assertCurrent();
+    return { binding, assertCurrent, assertGrant, assertActiveGrant };
   }
   return {
     bindings() {
@@ -153,7 +154,8 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
           !Number.isSafeInteger(topicRevision) || topicRevision < 0) invalid();
       const scope = parseGraphMailboxSelection(rawScope);
       const accepted = decision(outcome, topicId);
-      const { binding, assertCurrent, assertGrant } = authorize(scope, topicRevision);
+      const confirmingQuote = accepted?.kind === 'quote-confirmed';
+      const { binding, assertCurrent, assertGrant, assertActiveGrant } = authorize(scope, topicRevision, confirmingQuote);
       async function readReviewed(reviewedScope, identity) {
         const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
         assertCurrent();
@@ -164,17 +166,34 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
         }
         return { record, matched };
       }
-      if (accepted?.kind === 'quote-confirmed') {
-        const reviewed = await readReviewed(scope, selected(message));
-        if (!reviewed) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
-        const { record, matched } = reviewed;
-        if (!matched?.quoteCents || matched.quoteCents !== accepted.amount || !hasQuoteReference(record, matched.quoteReference)) {
-          fail('not-applied', 'The reply must match the exact sent acceptance, quote reference and approved AUD amount.');
-        }
+      if (confirmingQuote) {
+        const identity = selected(message);
+        const { amount, paymentOn, financeTarget } = accepted;
+        const mailboxGrant = outlookMailboxGrantRevision(binding);
+        const confirmationIntent = digest([topicRevision, scope, identity, reviewDigest, amount, paymentOn,
+          financeTarget?.topicId, financeTarget?.revision]);
+        const replay = () => metadata.replayOutlookSupplierConfirmation({ topicId, principalId, mailboxGrant,
+          externalId: identity.externalId, confirmationIntent }, assertActiveGrant);
         try {
+          const recorded = replay();
+          if (recorded) return recorded;
+          let reviewed;
+          try {
+            assertCurrent();
+            reviewed = await readReviewed(scope, identity);
+            if (!reviewed) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
+          } catch (error) {
+            // A competing exact request can publish while the original is being read.
+            const recovered = replay();
+            if (recovered) return recovered;
+            throw error;
+          }
+          const { record, matched } = reviewed;
+          if (!matched?.quoteCents || matched.quoteCents !== amount || !hasQuoteReference(record, matched.quoteReference)) {
+            fail('not-applied', 'The reply must match the exact sent acceptance, quote reference and approved AUD amount.');
+          }
           return metadata.confirmOutlookSupplierQuote({ topicId, topicRevision, principalId, mailboxId: binding.mailboxId,
-            mailboxGrant: outlookMailboxGrantRevision(binding), operationId: matched.operationId, record,
-            amount: accepted.amount, paymentOn: accepted.paymentOn, financeTarget: accepted.financeTarget }, assertGrant);
+            mailboxGrant, operationId: matched.operationId, record, amount, paymentOn, financeTarget, confirmationIntent }, assertGrant);
         } catch (error) {
           if (['conflict', 'not-applied'].includes(error.code)) fail(error.code, error.message);
           if (['outbound-topic-stale', 'open-loop-stale-revision', 'open-loop-clarification-pending'].includes(error.code)) {
