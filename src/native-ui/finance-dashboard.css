@@ -191,7 +191,7 @@
 .cc-finance-chart-legend span + span::before { background: #9652a6; }
 .cc-finance-chart-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem; margin-block: .5rem; }
 .cc-finance-chart-scale { display: grid; align-content: space-between; text-align: end; font-size: .85em; }
-.cc-finance-chart-plot canvas { inline-size: 100%; block-size: clamp(7rem, 22vw, 12rem); }
+.cc-finance-chart-plot canvas { inline-size: 100%; block-size: clamp(7rem, 22vw, 12rem); cursor: crosshair; }
 .cc-finance-cash .cc-finance-cash-chart label { display: grid; margin-inline: 0; }
 .cc-finance-cash .cc-finance-cash-chart [hidden] { display: none; }
 .cc-finance-cash-chart output { display: block; margin-block-end: .6rem; }

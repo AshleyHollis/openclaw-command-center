@@ -1,6 +1,8 @@
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 import { parseFinanceDate } from './finance-csv.mjs';
 
+const plotInset = 8;
+
 /** Chart end-of-day balances on the existing plan's projection dates. */
 export function createFinanceCashChart(doc, signal) {
   const element = (tag, text) => {
@@ -85,18 +87,18 @@ export function createFinanceCashChart(doc, signal) {
     lowest.textContent = money(minimum);
     const context = canvas.getContext('2d');
     if (!context) return;
-    const start = parseFinanceDate(points[0].date).getTime();
-    const duration = Math.max(1, parseFinanceDate(points.at(-1).date) - start);
-    const x = date => 8 + (parseFinanceDate(date) - start) * (canvas.width - 16) / duration;
+    const start = points[0].timestamp;
+    const duration = Math.max(1, points.at(-1).timestamp - start);
+    const x = ({ timestamp }) => plotInset + (timestamp - start) * (canvas.width - 2 * plotInset) / duration;
     const y = amount => canvas.height - 8 - (amount - minimum) * (canvas.height - 16) / Math.max(1, maximum - minimum);
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.strokeStyle = '#818791';
     context.lineWidth = 1.5;
     context.beginPath();
-    context.moveTo(x(points[0].date), y(0));
-    context.lineTo(x(points.at(-1).date), y(0));
-    context.moveTo(x(point.date), 3);
-    context.lineTo(x(point.date), canvas.height - 3);
+    context.moveTo(x(points[0]), y(0));
+    context.lineTo(x(points.at(-1)), y(0));
+    context.moveTo(x(point), 3);
+    context.lineTo(x(point), canvas.height - 3);
     context.stroke();
     const metrics = [['cashCents', '#387cbd']];
     if (includingGoal) metrics.push(['goalCents', '#9652a6']);
@@ -106,15 +108,15 @@ export function createFinanceCashChart(doc, signal) {
         context.strokeStyle = context.fillStyle = color;
         context.lineWidth = 4;
         context.beginPath();
-        context.moveTo(x(points[0].date), y(points[0][series][field]));
+        context.moveTo(x(points[0]), y(points[0][series][field]));
         for (let position = 1; position < points.length; position += 1) {
           const value = points[position];
-          context.lineTo(x(value.date), y(points[position - 1][series][field]));
-          context.lineTo(x(value.date), y(value[series][field]));
+          context.lineTo(x(value), y(points[position - 1][series][field]));
+          context.lineTo(x(value), y(value[series][field]));
         }
         context.stroke();
         context.beginPath();
-        context.arc(x(point.date), y(point[series][field]), 5, 0, Math.PI * 2);
+        context.arc(x(point), y(point[series][field]), 5, 0, Math.PI * 2);
         context.fill();
       }
     }
@@ -148,7 +150,7 @@ export function createFinanceCashChart(doc, signal) {
     points = dates.map(day => {
       while (planned[planPoint + 1]?.date <= day) planPoint += 1;
       while (preview[previewPoint + 1]?.date <= day) previewPoint += 1;
-      return { date: day, expected: planned[planPoint], alternate: preview[previewPoint] };
+      return { date: day, timestamp: parseFinanceDate(day).getTime(), expected: planned[planPoint], alternate: preview[previewPoint] };
     });
     index = Math.max(0, (date ? dates.filter(day => day <= date).length : 1) - 1);
     dateControl.max = String(points.length - 1);
@@ -159,6 +161,17 @@ export function createFinanceCashChart(doc, signal) {
   dateControl.addEventListener('input', event => {
     event.stopPropagation();
     index = dateControl.valueAsNumber;
+    draw();
+  }, { signal });
+  canvas.addEventListener('click', event => {
+    const bounds = canvas.getBoundingClientRect();
+    const offset = (event.clientX - bounds.left) * canvas.width / bounds.width;
+    const fraction = (offset - plotInset) / (canvas.width - 2 * plotInset);
+    const start = points[0].timestamp;
+    const target = start + fraction * (points.at(-1).timestamp - start);
+    index = points.reduce((nearest, point, position) =>
+      Math.abs(point.timestamp - target) < Math.abs(points[nearest].timestamp - target) ? position : nearest, 0);
+    dateControl.value = String(index);
     draw();
   }, { signal });
   controls.addEventListener('input', event => { event.stopPropagation(); updatePoints(); }, { signal });

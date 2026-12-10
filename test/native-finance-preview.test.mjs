@@ -104,7 +104,7 @@ test('Finance preview links evidence and compares independent scenarios at deskt
   let browser;
   try {
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
-    const page = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+    const page = await browser.newPage({ viewport: { width: 1100, height: 720 }, hasTouch: true });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async fixture => {
       const { mountFinanceDashboard } = await import('/finance-dashboard.mjs');
@@ -158,6 +158,7 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     if (process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, fullPage: true });
     await page.evaluate(() => window.view.dispose());
     assert.equal(await page.getByRole('heading', { name: 'Finances' }).count(), 0);
+    await page.setViewportSize({ width: 1100, height: 720 });
 
     await page.evaluate(async () => {
       const { mountFinanceCashPanel } = await import('/finance-cash-panel.mjs');
@@ -183,7 +184,17 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await page.getByText('Still $26,900.00 short after five years at the expected amounts.', { exact: true }).waitFor();
     const forecast = page.getByRole('region', { name: 'Cash and savings forecast chart' });
     const date = forecast.getByRole('slider', { name: 'Inspect projection date' });
+    const plot = forecast.locator('canvas');
+    const positionForFirstYear = async daysFromStart => {
+      const bounds = await plot.boundingBox();
+      assert.ok(bounds);
+      return { x: bounds.width * (8 + 664 * daysFromStart / 365) / 680, y: bounds.height / 2 };
+    };
     await forecast.getByText('2026-12-01 · Available cash $1,000.00 · Saved toward goal $100.00', { exact: true }).waitFor();
+    await plot.click({ position: await positionForFirstYear(14) });
+    assert.equal(await date.getAttribute('aria-valuetext'), '2026-12-15');
+    await forecast.getByText('Fictional invoice · -$250.00', { exact: true }).waitFor();
+    await date.press('Home');
     await date.press('ArrowRight');
     await forecast.getByText('2026-12-15 · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
     await date.press('End');
@@ -195,6 +206,10 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await page.getByLabel('Later purchase date', { exact: true }).fill('2026-12-20');
     const comparison = forecast.getByLabel('Compare with', { exact: true });
     await comparison.selectOption('buy-later');
+    await page.setViewportSize({ width: 320, height: 720 });
+    await plot.tap({ position: await positionForFirstYear(19) });
+    assert.equal(await date.getAttribute('aria-valuetext'), '2026-12-20');
+    await forecast.getByText('Optional purchase · -$150.00', { exact: true }).waitFor();
     await date.press('Home');
     await date.press('ArrowRight');
     await date.press('ArrowRight');
