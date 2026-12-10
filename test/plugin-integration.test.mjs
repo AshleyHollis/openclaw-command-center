@@ -1244,6 +1244,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(await page.getByLabel('Booking confirmation reference', { exact: true }).inputValue(), 'fictional-visit-43');
     await page.getByLabel('Confirmed start (local time)', { exact: true }).fill(slotLabel(1));
     await page.getByLabel('Confirmed end (local time, optional)', { exact: true }).fill(slotLabel(2));
+    const verifyProvider = page.getByLabel('I verified that this email is from the provider that booked the call', { exact: true });
+    await verifyProvider.check();
     await page.getByRole('button', { name: 'Record reviewed outcome', exact: true }).press('Enter');
     await page.getByText(/Confirmed appointment in Planner/).waitFor();
     const linkedVisit = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.get', { schemaVersion: 1, loopId: visits[0].item.loopId });
