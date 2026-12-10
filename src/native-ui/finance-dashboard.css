@@ -55,6 +55,21 @@
 .cc-finance-charges li { margin-block: .55rem; }
 .cc-finance-charges li div { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
 .cc-finance-charges button { padding-inline: .55rem; text-align: start; }
+.cc-finance-payee-periods {
+  inline-size: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.cc-finance-payee-periods caption { text-align: start; }
+.cc-finance-payee-periods th,
+.cc-finance-payee-periods td {
+  padding: .3rem .2rem;
+  border-block-end: 1px solid GrayText;
+  text-align: end;
+}
+.cc-finance-payee-periods th:first-child { text-align: start; }
 .cc-finance fieldset { min-inline-size: 0; }
 .cc-finance fieldset label {
   display: flex;
