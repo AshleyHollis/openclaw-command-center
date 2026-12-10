@@ -82,6 +82,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
   }
   const evidenceFor = candidate => exactEvidence(candidate?.evidence?.at(-1));
   function canConfirm(candidate, saved) {
+    if (saved && states.get(saved.id)?.kind === 'amount-changed') return false;
     if (candidate) return !candidate.blocked && Boolean(evidenceFor(candidate));
     return saved?.choice === 'cancelled' && states.get(saved.id)?.kind !== 'continued-charge';
   }
@@ -116,6 +117,15 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       context.append(node('p', note));
     }
     if (state?.kind === 'terms-changed') context.append(node('p', 'The amount, cadence or source ambiguity changed. Review the current charges.'));
+    if (state?.kind === 'amount-changed') {
+      const { debit } = state;
+      context.append(node('p', 'Latest matching charge was ' + money(debit.cents) + ' on ' + debit.date + '. The recurring amount needs more evidence.'));
+      const [accountId] = JSON.parse(item.id);
+      context.append(button('Open changed charge source', () => openSource(debit.sourceReference, {
+        review: { accountId, name: item.name },
+        stillSelected: () => picker.value === item.id && states.get(item.id)?.debit === debit
+      })));
+    }
     if (state?.kind === 'continued-charge') {
       const { debit } = state;
       context.append(node('p', `A charge of ${money(debit.cents)} posted on ${debit.date} after the recorded cancellation. The expected plan excludes the savings while you review.`));

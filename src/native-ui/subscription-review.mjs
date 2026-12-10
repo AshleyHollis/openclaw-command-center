@@ -25,6 +25,11 @@ export function projectSubscriptionReviews({ reviews, opportunities, latestDebit
       states.set(review.id, { kind: 'terms-changed' });
       continue;
     }
+    if (review.choice !== 'cancelled' && latest?.sourceReference && latest.date > review.lastSeen && latest.cents !== review.cents) {
+      states.set(review.id, { kind: 'amount-changed', debit: latest });
+      hidden.add(review.id);
+      continue;
+    }
     if (review.choice === 'keep' || review.choice === 'revisit' && review.revisitOn > today) hidden.add(review.id);
     if (review.choice === 'cancelled') {
       hidden.add(review.id);
