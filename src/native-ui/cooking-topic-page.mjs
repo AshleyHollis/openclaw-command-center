@@ -66,6 +66,9 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   inventory.append(node('summary', 'Pantry stock'), field('Search pantry stock', inventorySearch), inventoryList, inventoryEmpty);
   const choices = node('ul');
   choices.className = 'cc-cooking-recipes';
+  const recipeSearch = node('input');
+  recipeSearch.type = 'search';
+  const recipeSearchField = field('Search recipes by name or ingredient', recipeSearch);
   const readiness = node('select');
   const readinessLabels = { ready: 'Ready to cook', groceries: 'Needs groceries', check: 'Check pantry quantities' };
   readiness.append(option('', 'All recipes'), ...Object.entries(readinessLabels).map(([value, label]) => option(value, label)));
@@ -137,6 +140,19 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     filterInventory();
   }
 
+  function filterRecipes() {
+    const query = recipeSearch.value.trim().toLowerCase();
+    let hasMatch = false;
+    for (const row of choices.children) {
+      row.hidden = (readiness.value !== '' && row.dataset.availability !== readiness.value) ||
+        !row.dataset.recipeSearch.includes(query);
+      if (!row.hidden) hasMatch = true;
+    }
+    noRecipes.hidden = hasMatch || recipeSearchField.hidden;
+    noRecipes.textContent = noRecipes.hidden ? '' : query
+      ? 'No recipes match this search and availability.' : 'No recipes match this availability.';
+  }
+
   function renderGroceries() {
     const recipes = getEntries('recipes');
     const pantry = getEntries('pantry');
@@ -147,25 +163,25 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
     const stockLeft = new Map(list.items.map(item => [item.key, item.remaining]));
     renderInventory(pantry, stockLeft);
     const remainingPantry = pantry.map(item => stockLeft.has(item.key) ? { ...item, quantity: stockLeft.get(item.key) } : item);
-    const visible = [];
-    for (const recipe of recipes) {
+    const recipeRows = recipes.map(recipe => {
       const result = planGroceries({ meals: [recipe], pantry: remainingPantry, prices: [], shopOn: shop.value });
       const availability = result.items.some(item => item.missing === null) ? 'check'
         : result.items.some(item => item.missing > 0) ? 'groceries' : 'ready';
-      if (readiness.value && readiness.value !== availability) continue;
       const item = node('li');
+      item.dataset.availability = availability;
+      item.dataset.recipeSearch = [recipe.name, ...recipe.ingredients.map(ingredient => ingredient.name)].join('\n').toLowerCase();
       const label = node('span');
       label.append(sourceLink(recipe.source, recipe.name), ` · ${readinessLabels[availability]}`);
       const add = button('Add to meal plan', () => appendMeal(recipe.id));
       add.setAttribute('aria-label', `Add to meal plan (${recipe.name})`);
       item.append(label, add);
-      visible.push(item);
-    }
-    readinessPicker.hidden = recipes.length === 0;
+      return item;
+    });
+    recipeSearchField.hidden = readinessPicker.hidden = recipes.length === 0;
+    if (!recipes.length) recipeSearch.value = '';
     pantryContext.hidden = selectedMeals.length === 0;
-    noRecipes.textContent = recipes.length && !visible.length ? 'No recipes match this availability.' : '';
-    noRecipes.hidden = !noRecipes.textContent;
-    choices.replaceChildren(...visible);
+    choices.replaceChildren(...recipeRows);
+    filterRecipes();
     if (!selectedMeals.length) {
       summary.textContent = recipes.length ? 'Add a meal to plan your shop.' : 'Load a recipe attachment to start planning.';
       report.replaceChildren();
@@ -307,7 +323,8 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   listen(record, 'input', clearCandidates);
   listen(files, 'change', () => { requestVersion += 1; });
   listen(shop, 'change', renderGroceries);
-  listen(readiness, 'change', renderGroceries);
+  listen(readiness, 'change', filterRecipes);
+  listen(recipeSearch, 'input', filterRecipes);
   listen(inventorySearch, 'input', filterInventory);
   const unsubscribe = host.subscribe(() => {
     if (host.connection.connected && host.connection.canRead) return;
@@ -323,7 +340,7 @@ function mountCookingTopicPage(container, context, { topicName, topicRevision, r
   styles.href = new URL('./cooking.css', import.meta.url).href;
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Cooking and Pantry · ${topicName}`), node('h2', 'Kitchen sources'),
     field('Knowledge record ID or link', record), find, field('Verified kitchen attachment', files), load, status, sources,
-    node('h2', 'Recipes and pantry'), readinessPicker, pantryContext, choices, noRecipes, inventory,
+    node('h2', 'Recipes and pantry'), recipeSearchField, readinessPicker, pantryContext, choices, noRecipes, inventory,
     node('h2', 'Meal plan'), mealList, addMeal, node('h2', 'Grocery list'), field('Shopping date', shop), summary, report, offerComparison.panel);
   if (shopping) page.append(shopping.area);
   container.replaceChildren(page);
