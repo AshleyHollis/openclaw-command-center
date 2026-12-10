@@ -54,7 +54,8 @@ jobs:
           set -euo pipefail
           [[ "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$HOST_SOURCE_REPOSITORY" =~ ^AshleyHollis/[A-Za-z0-9_.-]+$ ]]
-          test "$(gh run view "$CANDIDATE_RUN_ID" --json workflowName,conclusion --jq '[.workflowName,.conclusion] | join("/")')" = 'Package rehearsal candidate/success'
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" --jq '[.path,.head_sha,.conclusion] | join(" ")')"
+          test "$run" = ".github/workflows/package-candidate.yml $GITHUB_SHA success"
           gh run download "$CANDIDATE_RUN_ID" --name "command-center-candidate-$GITHUB_SHA" --dir "$RUNNER_TEMP/candidate-artifact"
       - name: Bind the independent release inputs
         id: bind
