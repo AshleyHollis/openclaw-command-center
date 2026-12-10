@@ -414,6 +414,15 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
             const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+            if (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
+                params.input.collection?.nodeId !== undefined) {
+              runtime.listRetailerNodes = async () => {
+                authority.assertCurrent();
+                const nodes = await gateway.request('node.list', {});
+                authority.assertCurrent();
+                return nodes;
+              };
+            }
             runtime = { ...runtime, signal, async requestFinanceKnowledge(nativeMethod, nativeParams) {
               authority.assertCurrent();
               if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||

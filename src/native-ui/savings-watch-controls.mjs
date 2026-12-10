@@ -85,7 +85,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     host, signal, topicId, topicRevision, node, button, readable, writable,
     settings: () => ({ revision, cadence, available: !busy && !pending })
   });
-  const collection = mountSavingsCollectionSettings({ node, button, field, onChange: change });
+  const collection = mountSavingsCollectionSettings({ node, button, field, onChange: change, host, signal, readable });
   root.append(settings, status, upcoming, form, nativeReminder.root, collection.root, reload, retry, list);
 
   function sync() {

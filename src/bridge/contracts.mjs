@@ -322,7 +322,8 @@ function actionResultSchema(method) {
         revision: { type: 'integer', minimum: 0 },
         today: string, timeZone: string,
         sources: { type: 'array', items: source },
-        retailerCollection: { type: 'object', additionalProperties: false, properties: collectionFields, required: Object.keys(collectionFields) },
+        retailerCollection: { type: 'object', additionalProperties: false, properties: { ...collectionFields, nodeId: string },
+          required: Object.keys(collectionFields) },
         cadence: { type: ['object', 'null'], additionalProperties: false,
           properties: { anchorOn: string, everyDays: integer, reviewedOn: nullableString }, required: ['anchorOn', 'everyDays', 'reviewedOn'] }
       }, required: ['revision', 'sources', 'cadence'] };

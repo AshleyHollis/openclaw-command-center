@@ -883,7 +883,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
       }, assertCurrent, settings => verifyRetailerCollection(settings, {
-        request: runtime.requestFinanceKnowledge, assertCurrent, signal: runtime.signal
+        request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent, signal: runtime.signal
       })));
     },
     financeSavingsReminder(input, runtime) {

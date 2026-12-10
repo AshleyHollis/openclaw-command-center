@@ -53,7 +53,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const outlookGrant = { id: 'fictional-outlook', name: 'Example Outlook', principalId: 'fictional-operator', topicIds: [topicId],
     mailboxId: 'fictional-outlook-mailbox', accessTokenFile: 'fixture-secret-source', folders: [{ id: 'ExampleFolder', name: 'Example inbox' }] };
   const scheduler = fictionalSchedulerGateway();
-  const host = fakePublishedApi(stateDir, { gateway: scheduler, knowledgeAction: readKnowledgeFixture, pluginConfig: { outlookMailboxes: [outlookGrant] } });
+  let edgeConnected = true;
+  const nodeList = () => ({ nodes: [
+    { nodeId: 'fictional-edge-node', displayName: 'Fictional Edge desktop', connected: edgeConnected, commands: ['computer.act', 'screen.snapshot'] },
+    { nodeId: 'fictional-snapshot-node', displayName: 'Fictional snapshot-only desktop', connected: true, commands: ['screen.snapshot'] },
+    { nodeId: 'fictional-offline-node', displayName: 'Fictional offline desktop', connected: false, commands: ['computer.act', 'screen.snapshot'] }
+  ] });
+  const host = fakePublishedApi(stateDir, { gateway: scheduler, knowledgeAction: readKnowledgeFixture, nodeList,
+    pluginConfig: { outlookMailboxes: [outlookGrant] } });
   const outlookMessage = { id: 'ExampleMessage', changeKey: 'ExampleVersion', parentFolderId: 'ExampleFolder',
     receivedDateTime: '2026-10-05T01:00:00Z', lastModifiedDateTime: '2026-10-05T01:00:00Z', subject: 'Fictional support update',
     body: { contentType: 'text', content: 'Case EX-1 is awaiting a replacement part.' },
@@ -274,7 +281,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
-    'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
+    'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'retailer-nodes.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
@@ -346,6 +353,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
           response.setHeader('content-type', 'application/json');
           response.end(JSON.stringify(readKnowledgeFixture(params)));
+          return;
+        }
+        if (method === 'node.list') {
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify(nodeList()));
           return;
         }
         if (method === 'command-center.v1.notes.browse' && params.topicId === topicId) {
@@ -1064,6 +1076,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await listingChoice.waitFor();
     assert.equal(await listingChoice.locator('option').count(), 2);
     await listingChoice.selectOption({ label: 'Fictional Soda · 4 × 250 ml · Fictional North shop · Fictional North · pickup' });
+    const desktopChoice = collection.getByLabel('Computer Use node for Edge', { exact: true });
+    await desktopChoice.selectOption({ label: 'Fictional Edge desktop' });
+    assert.deepEqual(await desktopChoice.locator('option').allTextContents(), ['Choose a node', 'Fictional Edge desktop']);
     await collection.getByLabel('Daily collection time', { exact: true }).fill('08:15');
     const schedulerBeforeCollection = structuredClone([...scheduler.jobs]);
     await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).press('Enter');
@@ -1071,10 +1086,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await collectionSaved.waitFor();
     assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
     const settingsRequest = watchSaves.find(saved => saved.input.action === 'collect-daily');
+    assert.equal(settingsRequest.input.collection.nodeId, 'fictional-edge-node');
     const forgedSettings = { ...settingsRequest, logicalOperationId: randomUUID(), expectedRevision: settingsRequest.expectedRevision + 1,
       input: { ...settingsRequest.input, collection: { ...settingsRequest.input.collection, store: 'Fictional unrelated branch' } } };
     await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', forgedSettings),
       { code: 'not-applied' });
+    const forgedNode = { ...forgedSettings, logicalOperationId: randomUUID(),
+      input: { ...settingsRequest.input, collection: { ...settingsRequest.input.collection, nodeId: 'fictional-snapshot-node' } } };
+    await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch-save', forgedNode),
+      { code: 'not-applied', message: /approved Computer Use commands/ });
     await page.reload();
     if (!await savings.evaluate(node => node.open)) await summary.click();
     await collection.locator('summary').click();
@@ -1082,6 +1102,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
     assert.equal(await collection.getByLabel('Daily collection time', { exact: true }).inputValue(), '08:15');
     assert.equal(await listingChoice.evaluate(node => node.selectedIndex), 1);
+    await desktopChoice.locator('option[value="fictional-edge-node"]').waitFor({ state: 'attached' });
+    assert.equal(await desktopChoice.inputValue(), 'fictional-edge-node');
+    edgeConnected = false;
+    await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
+    await collection.getByText(/The saved node is unavailable/).waitFor();
+    assert.equal(await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).isDisabled(), true);
+    edgeConnected = true;
+    await collection.getByRole('button', { name: 'Refresh Computer Use nodes', exact: true }).click();
+    await desktopChoice.locator('option[value="fictional-edge-node"]').waitFor({ state: 'attached' });
+    assert.equal(await desktopChoice.inputValue(), 'fictional-edge-node');
     const reviewDay = new Date().toISOString().slice(0, 10);
     const nextReviewDay = new Date(Date.parse(`${reviewDay}T00:00:00Z`) + 14 * 86_400_000).toISOString().slice(0, 10);
     await savings.getByLabel('First review').fill(reviewDay);
@@ -1568,7 +1598,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   }
 });
 
-function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess, knowledgeAction } = {}) {
+function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess, knowledgeAction, nodeList } = {}) {
   const declarations = [];
   const descriptors = [];
   const routes = [];
@@ -1617,8 +1647,9 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
         ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
       const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
-        ...(gateway || knowledgeAction ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
+        ...(gateway || knowledgeAction || nodeList ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
           method === 'plugins.sessionAction' && knowledgeAction ? ({ params, respond }) => respond(true, knowledgeAction(params))
+            : method === 'node.list' && nodeList ? ({ respond }) => respond(true, nodeList())
             : gateway && method.startsWith('cron.') ? async ({ params, respond, sessionMutationCommitGuard }) => {
           try { respond(true, await gateway.request(method, params, sessionMutationCommitGuard)); }
           catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }

@@ -48,11 +48,12 @@ function normalize({ action, source, previousSource, anchorOn, everyDays, review
 }
 
 function collectionSettings(value, invalid) {
-  if (!value || typeof value !== 'object' || Object.keys(value).length !== 10) invalid();
-  const { productId, unit, size, count, listingUrl, area, store, channel, localTime, timeZone } = value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
+  const { productId, unit, size, count, listingUrl, area, store, channel, localTime, timeZone, nodeId, ...rest } = value;
+  if (Object.keys(rest).length) invalid();
   const label = text => typeof text === 'string' && text.length > 0 && text.length <= 160 &&
     text === text.trim() && !/[\x00-\x1f\x7f]/u.test(text);
-  if (![productId, area, store, timeZone].every(label) || !['ml', 'g', 'each'].includes(unit) ||
+  if (![productId, area, store, timeZone].every(label) || (nodeId !== undefined && !label(nodeId)) || !['ml', 'g', 'each'].includes(unit) ||
       ![size, count].every(amount => Number.isSafeInteger(amount) && amount > 0) ||
       !['in-store', 'pickup', 'delivery'].includes(channel) ||
       typeof localTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/u.test(localTime) ||
@@ -60,7 +61,8 @@ function collectionSettings(value, invalid) {
   const url = new URL(listingUrl);
   if (url.protocol !== 'https:' || url.username || url.password) invalid();
   new Intl.DateTimeFormat('en-AU', { timeZone });
-  return { productId, unit, size, count, listingUrl: url.href, area, store, channel, localTime, timeZone };
+  return { productId, unit, size, count, listingUrl: url.href, area, store, channel, localTime, timeZone,
+    ...(nodeId === undefined ? {} : { nodeId }) };
 }
 
 export function installSavingsWatch(service, { mutate, inspect, fail, operation, insert, activeTopic }) {

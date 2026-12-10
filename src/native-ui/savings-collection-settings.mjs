@@ -1,12 +1,17 @@
 import { retailerCollectionTargets } from './savings-comparison.mjs';
+import { eligibleRetailerNodes } from './retailer-nodes.mjs';
 
-export function mountSavingsCollectionSettings({ node, button, field, onChange }) {
+export function mountSavingsCollectionSettings({ node, button, field, onChange, host, signal, readable }) {
   const root = node('details');
   const form = node('fieldset');
   const status = node('p');
   status.setAttribute('role', 'status');
   const select = node('select');
   select.required = true;
+  const desktop = node('select');
+  desktop.required = true;
+  const nodeStatus = node('p');
+  nodeStatus.setAttribute('role', 'status');
   const time = node('input');
   time.type = 'time';
   time.required = true;
@@ -16,16 +21,69 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange }
   let options = [];
   let timeZone;
   let priorKey;
+  let savedNodeId;
+  let nodes = [];
+  let nodeLoad = 0;
+  let listingNodes = false;
 
   const save = button('Save daily collection settings', () => {
-    if (!form.disabled && select.reportValidity() && time.reportValidity()) {
+    if (!form.disabled && select.reportValidity() && desktop.reportValidity() && time.reportValidity() &&
+        nodes.some(item => item.nodeId === desktop.value)) {
       onChange({ action: 'collect-daily', source,
-        collection: { ...options[select.selectedIndex - 1].target, localTime: time.value, timeZone } });
+        collection: { ...options[select.selectedIndex - 1].target, nodeId: desktop.value, localTime: time.value, timeZone } });
     }
   });
   const remove = button('Remove collection settings', () => onChange({ action: 'remove-collection' }));
-  form.append(node('legend', 'Edge source and daily time'), field('Watched retailer listing', select), field('Daily collection time', time), zone, save);
-  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, form, remove);
+  const refresh = button('Refresh Computer Use nodes', () => void loadNodes());
+
+  function renderNodes(selectedId = desktop.value || savedNodeId) {
+    const prompt = node('option', 'Choose a node');
+    prompt.value = '';
+    const names = new Map();
+    for (const item of nodes) names.set(item.name, (names.get(item.name) ?? 0) + 1);
+    desktop.replaceChildren(prompt, ...nodes.map(item => {
+      const suffix = names.get(item.name) > 1 ? ' · ' + item.nodeId.slice(-8) : '';
+      const option = node('option', item.name + suffix);
+      option.value = item.nodeId;
+      return option;
+    }));
+    desktop.value = nodes.some(item => item.nodeId === selectedId) ? selectedId : '';
+    desktop.disabled = !nodes.length || listingNodes;
+    save.disabled = desktop.disabled;
+  }
+
+  async function loadNodes() {
+    if (!readable() || listingNodes) return;
+    const run = ++nodeLoad;
+    listingNodes = true;
+    refresh.disabled = true;
+    desktop.disabled = save.disabled = true;
+    nodeStatus.textContent = 'Checking connected Computer Use nodes…';
+    try {
+      const response = await host.request('node.list', {});
+      if (!readable() || run !== nodeLoad) return;
+      nodes = eligibleRetailerNodes(response?.result ?? response);
+      nodeStatus.textContent = savedNodeId && !nodes.some(item => item.nodeId === savedNodeId)
+        ? 'The saved node is unavailable. Reconnect it or choose another connected node.'
+        : nodes.length ? '' : 'Connect an approved Computer Use node and refresh.';
+    } catch {
+      if (!readable() || run !== nodeLoad) return;
+      nodes = [];
+      nodeStatus.textContent = 'The Computer Use node list is unavailable. Refresh to try again.';
+    } finally {
+      if (readable() && run === nodeLoad) {
+        listingNodes = false;
+        refresh.disabled = false;
+        renderNodes();
+      }
+    }
+  }
+
+  form.append(node('legend', 'Edge source and daily time'), field('Watched retailer listing', select),
+    field('Computer Use node for Edge', desktop), field('Daily collection time', time), zone, save);
+  root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form, remove);
+  root.addEventListener('toggle', () => { if (root.open) void loadNodes(); }, { signal });
+  renderNodes();
   return {
     root,
     sync({ watched, current, saved, zoneName, writable }) {
@@ -42,11 +100,24 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange }
         select.selectedIndex = selected + 1;
         time.value = saved?.localTime ?? '09:00';
       }
+      if (savedNodeId !== saved?.nodeId) {
+        savedNodeId = saved?.nodeId;
+        renderNodes(savedNodeId ?? '');
+      }
+      if (!readable()) {
+        nodeLoad += 1;
+        nodes = [];
+        listingNodes = false;
+        nodeStatus.textContent = '';
+        renderNodes();
+      }
+      refresh.disabled = !readable() || listingNodes;
       timeZone = zoneName;
       zone.textContent = timeZone ? `Time zone · ${timeZone}` : '';
       status.textContent = saved
         ? `Collection settings saved · ${saved.count} × ${saved.size} ${saved.unit} · ${saved.store} · ${saved.channel} · Daily at ${saved.localTime} ${saved.timeZone}. Awaiting activation.`
-        : 'Choose an Edge source and time for a daily check.';
+        : 'Choose a listing, a Computer Use node and a time for the daily check.';
+      if (saved && !savedNodeId) status.textContent += ' Choose a node before activation.';
       selectionHelp.hidden = options.length > 0;
       form.hidden = options.length === 0;
       form.disabled = !writable || !timeZone;

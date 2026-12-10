@@ -95,12 +95,13 @@ test('retailer collection preferences follow only the exact watched source and s
     const save = (revision, input) => store.saveSavingsWatch(command(revision, input), assertCurrent, verify);
     const collection = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4,
       listingUrl: 'https://grocer.example.test/products/fictional-soda', area: 'Fictional North', store: 'Fictional shop',
-      channel: 'pickup', localTime: '08:15', timeZone: 'Australia/Brisbane' };
+      channel: 'pickup', localTime: '08:15', timeZone: 'Australia/Brisbane', nodeId: 'fictional-edge-node' };
     const collect = { action: 'collect-daily', source, collection };
     assert.throws(() => save(0, collect), { code: 'conflict' });
     save(0, { action: 'watch', source });
     assert.throws(() => save(1, { ...collect, collection: { ...collection, listingUrl: 'http://grocer.example.test/example' } }), { code: 'invalid-request' });
     assert.throws(() => save(1, { ...collect, collection: { ...collection, localTime: '24:00' } }), { code: 'invalid-request' });
+    assert.throws(() => save(1, { ...collect, collection: { ...collection, nodeId: ' untrimmed node ' } }), { code: 'invalid-request' });
     const saveSettings = command(1, collect);
     let checks = 0;
     await assert.rejects(store.saveSavingsWatch(saveSettings, () => {
