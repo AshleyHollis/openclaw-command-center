@@ -72,7 +72,7 @@ function prepare({ watchedText, watchedSha256, timeZone, observation }, now) {
   updated.refresh = { replacesSha256: watchedSha256, observedOn: checkedOn };
   const candidateText = JSON.stringify(updated);
   parseSavingsComparisons(candidateText);
-  if (available !== true || cents === null) return { outcome: 'price-or-stock-unverified', checkedOn, available, cents };
+  if (available === null) return { outcome: 'price-or-stock-unverified', checkedOn, available, cents };
   if (Buffer.byteLength(candidateText) > maxSavingsComparisonBytes) throw sourceError('invalid-request', 'The update exceeds the Savings Review attachment limit.');
   const candidateSha256 = digest(candidateText);
   return { outcome: 'candidate', checkedOn, candidateText, sha256: candidateSha256,

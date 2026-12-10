@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { retailerObservationToolFactory } from '../src/open-loops/retailer-observation-tool.mjs';
-import { compareWatchedProduct, parseSavingsComparisons } from '../src/native-ui/savings-comparison.mjs';
+import { compareWatchedProduct, parseSavingsComparisons, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
 
 const pack = { productId: 'fictional-blue-soda', unit: 'ml', size: 250, count: 4 };
 const market = { area: 'Fictional North', store: 'Fictional Market', channel: 'delivery' };
@@ -48,6 +48,26 @@ test('prepares deterministic bytes for the exact store, pack and parent comparis
   assert.equal((await run(input(late, candidate))).outcome, 'observation-older-than-watch');
 });
 
+test('keeps checked listings with unavailable stock or missing prices out of savings', async () => {
+  for (const overrides of [{ cents: null, multibuy: null }, { available: false }]) {
+    const checked = { ...observation, ...overrides };
+    const result = await run(input(checked));
+    assert.equal(result.outcome, 'candidate');
+    assert.equal(result.sha256, digest(result.candidateText));
+    const candidate = JSON.parse(result.candidateText);
+    const recorded = candidate.products[0].offers[0];
+    assert.equal(recorded.evidenceSha256, checked.evidenceSha256);
+    assert.equal(recorded.available, checked.available);
+    assert.equal(recorded.cents, checked.cents);
+    const comparison = parseSavingsComparisons(result.candidateText);
+    const [offer] = compareWatchedProduct(comparison.products[0], result.checkedOn);
+    assert.equal(offer.savingCents, null);
+    assert.equal(offer.totalCents, null);
+    assert.ok(!savingsReviewTiming(comparison, result.checkedOn).timely.some(item => item.target.kind === 'product'));
+    assert.equal((await run(input(checked, candidate))).outcome, 'observation-already-recorded');
+  }
+});
+
 test('withholds candidates for moved, ambiguous, stale and unverified observations', async () => {
   for (const overrides of [{ store: 'Fictional South branch' }, { count: 1 }, { channel: 'pickup' },
     { listingUrl: 'https://grocer.example.test/products/something-else' }]) {
@@ -59,11 +79,9 @@ test('withholds candidates for moved, ambiguous, stale and unverified observatio
     assert.equal((await run(input({ ...observation, observedAt }))).outcome, 'observation-outside-current-day');
   }
   assert.equal((await run(input({ ...observation, expiresOn: '2026-10-24' }))).outcome, 'observation-expired');
-  for (const overrides of [{ cents: null, multibuy: null }, { available: false }, { available: null }]) {
-    const result = await run(input({ ...observation, ...overrides }));
-    assert.equal(result.outcome, 'price-or-stock-unverified');
-    assert.equal(result.candidateText, undefined);
-  }
+  const unverified = await run(input({ ...observation, available: null }));
+  assert.equal(unverified.outcome, 'price-or-stock-unverified');
+  assert.equal(unverified.candidateText, undefined);
   await assert.rejects(run({ ...input(), watchedSha256: '0'.repeat(64) }), { code: 'conflict' });
   await assert.rejects(run(input({ ...observation, cents: -1 })), { code: 'invalid-request' });
 });
