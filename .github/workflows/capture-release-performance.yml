@@ -87,135 +87,25 @@ jobs:
           await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
           await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
           NODE
-      - name: Prepare bounded plugin admission diagnostics
+      - name: Point the test launcher at the verified package
         run: |
+          set -euo pipefail
+          test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
+          case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
           python3 - <<'PY'
           from pathlib import Path
-          test_file = Path('test/support/first-live-native-journey.mjs')
-          source = test_file.read_text(encoding='utf-8')
-          def replace_once(before, after):
-              global source
-              assert source.count(before) == 1, before
-              source = source.replace(before, after, 1)
-          replace_once('readNativeControlUiReadiness({ world, signal }) {', 'readNativeControlUiReadiness({ world, signal, observe = () => {} }) {')
-          replace_once("    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;", """    const entry = catalog?.plugins?.find(candidate => candidate.pluginId === 'command-center');
-              observe({ state: entry?.revision ? 'catalog-ready' : 'catalog-missing-revision',
-                catalogSize: catalog?.plugins?.length ?? null, present: Boolean(entry),
-                codes: (catalog?.diagnostics ?? []).filter(item => item.pluginId === 'command-center').map(item => item.code) });
-              return !!entry?.revision;""")
-          replace_once('    if (isGatewayStartupPending(error)) return false;', """    if (isGatewayStartupPending(error)) {
-                observe({ state: 'gateway-startup-pending' });
-                return false;
-              }""")
-          replace_once('  const startedAt = Date.now();\n  const record = value => {', """  const startedAt = Date.now();
-            let lastCatalogObservation;
-            const observe = details => {
-              const key = JSON.stringify(details);
-              if (key === lastCatalogObservation) return;
-              lastCatalogObservation = key;
-              console.log('life-catalog-readiness=' + JSON.stringify({ generation: host.generations.length, elapsedMs: Date.now() - startedAt,
-                catalogWaitMs: Date.now() - catalogWaitStartedAt, ...details }));
-            };
-            const record = value => {""")
-          replace_once('probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal })', '''async probeSignal => {
-              const ready = await readNativeControlUiReadiness({ world, signal: probeSignal, observe });
-              const elapsed = Date.now() - catalogWaitStartedAt;
-              const snapshot = ready ? 'ready' : elapsed >= 30_000 ? 'after-release-cutoff' : 'first-empty';
-              if (!catalogSnapshots.has(snapshot) && (ready || lastCatalogObservation?.includes('catalog-missing-revision'))) {
-                catalogSnapshots.add(snapshot);
-                const inventory = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-                  method: 'plugins.list', responseTimeoutMs: 2500, signal: probeSignal }).then(value => {
-                    const item = value?.plugins?.find(plugin => plugin.id === 'command-center' || plugin.pluginId === 'command-center');
-                    return { listed: Boolean(item), state: item?.runtime?.state ?? null,
-                      errorClass: item?.runtime?.error ? redactBrowserEvidence(item.runtime.error).slice(0, 180) : null };
-                  }, error => ({ reason: /failed: ([A-Z_]+)/u.exec(error?.message ?? '')?.[1] ?? 'transport-or-startup' }));
-                console.log('life-catalog-inventory=' + JSON.stringify({ generation: host.generations.length, elapsedMs: elapsed, snapshot, ...inventory }));
-                const reply = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-                  method: 'command-center.v1.migration.status', params: { schemaVersion: 1 }, responseTimeoutMs: 1500, signal: probeSignal })
-                  .then(value => {
-                    const status = value?.result ?? value;
-                    return { responded: true, complete: status.complete === true };
-                  }, error => ({ responded: false,
-                    reason: /failed: ([A-Z_]+)/u.exec(error?.message ?? '')?.[1] ?? 'transport-or-startup' }));
-                console.log('life-catalog-migration-probe=' + JSON.stringify({ generation: host.generations.length, ...reply }));
-                const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
-                console.log('life-catalog-config-probe=' + JSON.stringify({ generation: host.generations.length,
-                  customPlugins: config.gateway?.controlUi?.experimental?.customPlugins === true,
-                  admitted: config.plugins?.allow?.includes('command-center') === true,
-                  enabled: config.plugins?.entries?.['command-center']?.enabled === true,
-                  candidatePathRetained: config.plugins?.load?.paths?.includes(world.manifest.candidate.root) === true }));
-              }
-              return ready;
-            }''')
-          replace_once('  // admission opens. Probe the read-only route before issuing any mutations.', '''  // admission opens. Probe the read-only route before issuing any mutations.
-            const catalogWaitStartedAt = Date.now();
-            const catalogSnapshots = new Set();''')
-          replace_once('host.earlyExit, { required: 1, deadlineMs: 30_000, delayMs: 250, signal });',
-                       'host.earlyExit, { required: 1, deadlineMs: 110_000, delayMs: 250, signal });')
-          start = source.index('async function exerciseNativeStartup(')
-          end = source.index('export async function exerciseNativeKeyboardJourney(', start)
-          old_candidate = '{ candidateRoot: process.cwd() }'
-          startup = source[start:end]
-          assert startup.count(old_candidate) == 1
-          source = source[:start] + startup.replace(old_candidate, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }') + source[end:]
-          test_file.write_text(source, encoding='utf-8')
-          harness_file = Path('src/host-harness.mjs')
-          harness = harness_file.read_text(encoding='utf-8')
-          anchor = 'COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: \'1\', NODE_OPTIONS:'
-          assert harness.count(anchor) == 1
-          harness = harness.replace(anchor, "COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1', OPENCLAW_GATEWAY_STARTUP_TRACE: '1', NODE_OPTIONS:")
-          anchor = "  for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) stream.on('data', (chunk) => {"
-          assert harness.count(anchor) == 1
-          harness = harness.replace(anchor, r"""  const traceTails = { stdout: '', stderr: '' };
-            let phaseStart;
-            let sampler;
-            const states = {};
-            const processSnapshot = () => {
-              try {
-                const stat = readFileSync(`/proc/${child.pid}/stat`, 'utf8');
-                const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/u);
-                const io = Object.fromEntries(readFileSync(`/proc/${child.pid}/io`, 'utf8').trim().split('\n')
-                  .map(line => { const [key, value] = line.split(': '); return [key, Number(value)]; }));
-                return { userTicks: Number(fields[11]), systemTicks: Number(fields[12]),
-                  majorFaults: Number(fields[9]), readBytes: io.read_bytes, writeBytes: io.write_bytes,
-                  readCalls: io.syscr, state: fields[0] };
-              } catch {
-                return undefined;
-              }
-            };
-            const measureDeferredLoad = phase => {
-              if (phase === 'plugins.runtime-post-bind') {
-                phaseStart = processSnapshot();
-                sampler = setInterval(() => {
-                  const state = processSnapshot()?.state ?? 'missing';
-                  states[state] = (states[state] ?? 0) + 1;
-                }, 500);
-                sampler.unref();
-              } else if (phase === 'plugins.runtime-attach') {
-                clearInterval(sampler);
-                const end = processSnapshot();
-                const delta = phaseStart && end ? Object.fromEntries(
-                  ['userTicks', 'systemTicks', 'majorFaults', 'readBytes', 'writeBytes', 'readCalls']
-                    .map(key => [key, end[key] - phaseStart[key]])) : null;
-                console.log('life-host-deferred-resources=' + JSON.stringify({ generation: preceding.length + 1, delta, states }));
-              }
-            };
-            child.once('close', () => clearInterval(sampler));
-          """ + anchor + r"""
-            const lines = (traceTails[key] + String(chunk)).split(/\r?\n/u);
-            traceTails[key] = lines.pop().slice(-4096);
-            for (const line of lines) {
-              const phase = /startup phase: ([a-z\d._:-]+) (?:(starting)|([\d.]+)ms) total=([\d.]+)ms/u.exec(line);
-              if (!phase) continue;
-              if (phase[2]) measureDeferredLoad(phase[1]);
-              console.log('life-host-startup-phase=' + JSON.stringify({ generation: preceding.length + 1,
-                phase: phase[1], state: phase[2] ?? 'finished', durationMs: phase[3] ? Number(phase[3]) : null, totalMs: Number(phase[4]) }));
-            }""")
-          harness_file.write_text(harness, encoding='utf-8')
+          file = Path('test/support/first-live-native-journey.mjs')
+          source = file.read_text(encoding='utf-8')
+          start = source.index('export async function exerciseNativeJourney(')
+          prefix, journey = source[:start], source[start:]
+          old = '{ candidateRoot: process.cwd() }'
+          assert journey.count(old) == 1
+          file.write_text(prefix + journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }'), encoding='utf-8')
           PY
-      - name: Observe plugin admission past the release cutoff on disposable Btrfs
+          node --check test/support/first-live-native-journey.mjs
+      - name: Run full synthetic scale and check the immutable budget
         env:
-          COMMAND_CENTER_ACCEPTANCE_SCENARIO: diagnostic-scale-startup
+          COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
         run: |
@@ -234,30 +124,10 @@ jobs:
           trap 'sudo umount "$mountpoint"' EXIT
           sudo chown "$(id -u):$(id -g)" "$mountpoint"
           test "$(findmnt -no FSTYPE --target "$mountpoint")" = btrfs
-          echo "life-host-clock-ticks-per-second=$(getconf CLK_TCK)"
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          node --input-type=module <<'NODE'
-          import { readBuiltReceipt } from './src/build.mjs';
-          import assert from 'node:assert/strict';
-          import path from 'node:path';
-          import { parseHostDescriptor } from './src/host-harness.mjs';
-          import { exerciseNativeRetainedStartup } from './test/support/first-live-native-journey.mjs';
-          import { runBoundedAcceptanceSlice } from './src/acceptance-scenario-coordinator.mjs';
-          const descriptor = parseHostDescriptor();
-          const extractedRoot = process.env.LIFE_EXTRACTED_CANDIDATE_ROOT;
-          assert.ok(extractedRoot && path.isAbsolute(extractedRoot) && !extractedRoot.startsWith(process.cwd() + path.sep));
-          const buildReceipt = await readBuiltReceipt();
-          const result = await runBoundedAcceptanceSlice('diagnostic-scale-startup', signal => exerciseNativeRetainedStartup({
-            descriptor, buildReceipt, signal,
-            onFinalization: value => console.log('life-catalog-finalization=' + JSON.stringify(value))
-          }, { scale: false, conversations: true }), { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 });
-          console.log('life-catalog-retained-result=' + JSON.stringify({ fixtureCounts: result.fixtureCounts,
-            migrationReady: result.migrationReady, retainedRestartVerified: result.retainedRestartVerified }));
-          NODE
-
-
-
+          node --test --test-isolation=none test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
+          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
 
 
