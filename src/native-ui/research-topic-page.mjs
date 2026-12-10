@@ -1,7 +1,7 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
-import { compareCurrentResearchQuotes, parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from './research-options.mjs';
+import { compareCurrentResearchQuotes, maxResearchOptionsBytes, parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from './research-options.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 
 export function mountLinkedResearchTopicPage(container, context, purchases) {
@@ -158,8 +158,6 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
           status.textContent = 'Checking the equipment attachment…';
           sync();
           try {
-            await verifyEquipmentEvidence(reader, loaded.scope, loaded.locator);
-            if (!active() || !host.connection.canWrite) return;
             const response = await host.request('command-center.v1.research.equipment-link-save', attempt);
             if (!active()) return;
             link = response.result ?? response;
@@ -290,7 +288,7 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
     renderComparison(focusOptionId);
   }
 
-  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research', clearOnSelectionChange: true, initialSelection: returning,
+  const picker = mountTopicAttachmentPicker(doc, { host, signal, kind: 'research', maxBytes: maxResearchOptionsBytes, clearOnSelectionChange: true, initialSelection: returning,
     onLoad({ text, locator, scope, restored }) {
       selected = { locator, scope, data: parseResearchOptions(text) };
       comparing.clear();

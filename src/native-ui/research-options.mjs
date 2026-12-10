@@ -1,6 +1,8 @@
 import { parseFinanceDate } from './finance-csv.mjs';
 import { sameKnowledgeScope } from './topic-knowledge.mjs';
 
+export const maxResearchOptionsBytes = 8 * 1024 * 1024;
+
 const states = new Set(['verified', 'uncertain', 'incompatible']);
 const recordId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u;
 const nonblank = value => typeof value === 'string' && value.trim().length > 0;

@@ -399,6 +399,24 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           assertCurrent();
           return { ...authority, assertCurrent };
         }
+        function readLifeKnowledge(gateway, authority) {
+          const assertKnowledgeCurrent = () => {
+            authority.assertCurrent();
+            if (!client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'The authenticated Knowledge reader is no longer current.');
+            }
+          };
+          return async (nativeMethod, nativeParams) => {
+            assertKnowledgeCurrent();
+            if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||
+                !['status', 'record_detail', 'attachment'].includes(nativeParams.actionId)) {
+              throw new SourceServiceError('invalid-request', 'Use the exact Knowledge attachment reader.');
+            }
+            const result = await gateway.request(nativeMethod, nativeParams);
+            assertKnowledgeCurrent();
+            return result;
+          };
+        }
         if (method === 'command-center.v1.dashboard.get' && authenticatedOperatorId &&
             client?.connect?.role === 'operator' &&
             client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin') &&
@@ -433,16 +451,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
                 return nodes;
               };
             }
-            runtime = { ...runtime, signal, async requestFinanceKnowledge(nativeMethod, nativeParams) {
-              authority.assertCurrent();
-              if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||
-                  !['status', 'record_detail', 'attachment'].includes(nativeParams.actionId)) {
-                throw new SourceServiceError('invalid-request', 'Use the exact Knowledge attachment reader.');
-              }
-              const result = await gateway.request(nativeMethod, nativeParams);
-              authority.assertCurrent();
-              return result;
-            } };
+            runtime = { ...runtime, signal, requestFinanceKnowledge: readLifeKnowledge(gateway, authority) };
           }
         }
         if (method.startsWith('command-center.v1.mailbox.')) {
@@ -453,7 +462,13 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           runtime = { mailboxAuthority: authority, signal };
         }
         if (method.startsWith('command-center.v1.supplier-outbound.') || method.startsWith('command-center.v1.research.')) {
-          runtime = { supplierAuthority: captureLifeAuthority() };
+          const authority = captureLifeAuthority();
+          runtime = { supplierAuthority: authority, signal };
+          if (method === 'command-center.v1.research.equipment-link-save' &&
+              client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+            const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+            runtime.requestResearchKnowledge = readLifeKnowledge(gateway, authority);
+          }
         }
         if (CHAT_CAPTURE_METHODS.includes(method)) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });

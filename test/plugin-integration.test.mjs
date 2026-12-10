@@ -1689,7 +1689,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal((await host.authenticatedGatewayRequest('command-center.v1.supplier-outbound.purchases',
       { schemaVersion: 1, topicId, view: 'source' }, { profileId: 'fictional-other-operator' })).result.purchases.length, 0);
     await service.stop();
-    const productionHost = fakePublishedApi(stateDir);
+    let afterEquipmentRead;
+    const productionHost = fakePublishedApi(stateDir, { knowledgeAction(params) {
+      const response = readKnowledgeFixture(params);
+      if (params.actionId === 'attachment' && params.payload.id === 'fictional-equipment-research') afterEquipmentRead?.();
+      return response;
+    } });
     plugin.register(productionHost.api);
     const productionService = productionHost.services[0];
     await productionService.start();
@@ -1701,10 +1706,22 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         id: 'fictional-equipment-research', path: research.filename, sha256: research.sha256 } };
       const topicReadback = (await productionHost.authenticatedGatewayRequest('command-center.v1.topics.get', { schemaVersion: 1, topicId })).result;
       const link = { assetIndex: 2, purchaseId: acceptanceId, quoteRevision: 'QuoteVersion1' };
-      const saved = (await productionHost.authenticatedGatewayRequest('command-center.v1.research.equipment-link-save', {
-        ...linkScope, ...link, expectedRevision: 2, expectedTopicRevision: topicReadback.topic.revision, logicalOperationId: randomUUID()
-      })).result;
+      const request = { ...linkScope, ...link, expectedRevision: 2, expectedTopicRevision: topicReadback.topic.revision, logicalOperationId: randomUUID() };
+      const saveLink = (params = request, options) => productionHost.authenticatedGatewayRequest(
+        'command-center.v1.research.equipment-link-save', params, options);
+      let current = true;
+      afterEquipmentRead = () => { current = false; };
+      await assert.rejects(saveLink(request, { hasCurrentClientAuthority: () => current }), { code: 'unauthenticated' });
+      afterEquipmentRead = () => { equipmentEvidence(linkScope.attachment.id, research.filename, '{"schemaVersion":1}'); };
+      await assert.rejects(saveLink(), { code: 'not-applied' });
+      afterEquipmentRead = undefined;
+      statements.set(linkScope.attachment.id, research);
+      await assert.rejects(saveLink({ ...request, assetIndex: 3, expectedRevision: 0 }), { code: 'not-applied' });
+      const saved = (await saveLink()).result;
       assert.deepEqual(saved, { ...link, revision: 3 });
+      statements.delete(linkScope.attachment.id);
+      assert.deepEqual((await saveLink()).result, saved);
+      statements.set(linkScope.attachment.id, research);
       assert.deepEqual((await productionHost.authenticatedGatewayRequest('command-center.v1.research.equipment-links', linkScope)).result.links, [saved]);
       await assert.rejects(productionHost.authenticatedGatewayRequest('command-center.v1.supplier-outbound.act', {
         schemaVersion: 1, action: 'send', logicalOperationId: sent[0].operationId, input: sent[0].draft, previewDigest: sent[0].intentDigest
@@ -1756,7 +1773,7 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
   };
   return {
     api, declarations, descriptors, routes, methods, services, lifecycles, sessionCatalogs, candidates, tools,
-    async authenticatedGatewayRequest(name, params, { profileId = 'fictional-operator' } = {}) {
+    async authenticatedGatewayRequest(name, params, { profileId = 'fictional-operator', hasCurrentClientAuthority } = {}) {
       const handler = methods.get(name);
       if (!handler) throw new Error(`Missing fake Gateway method ${name}`);
       currentBindingAvailable = true;
@@ -1775,7 +1792,8 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
           catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }
         } : undefined }) } : {}) };
       try {
-        await handler({ req: { id: 'fictional-request' }, params, client, context, respond(ok, result, error) { response = { ok, result, error }; } });
+        await handler({ req: { id: 'fictional-request' }, params, client, context, hasCurrentClientAuthority,
+          respond(ok, result, error) { response = { ok, result, error }; } });
       } finally { currentBindingAvailable = false; }
       if (!response?.ok) throw response?.error ?? new Error('Fake authenticated Gateway request failed');
       return response.result;
