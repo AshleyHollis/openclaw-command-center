@@ -91,7 +91,8 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     ['/finance-dashboard.mjs', ['text/javascript', await readFile(new URL('finance-dashboard.mjs', nativeUi))]],
     ['/finance-dashboard.css', ['text/css', await readFile(new URL('finance-dashboard.css', nativeUi))]]
   ]);
-  for (const name of ['finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-csv.mjs', 'outlook-web-link.mjs']) {
+  for (const name of ['finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
+    'finance-csv.mjs', 'outlook-web-link.mjs']) {
     assets.set('/' + name, ['text/javascript', await readFile(new URL(name, nativeUi))]);
   }
   const server = createServer((request, response) => {
@@ -158,14 +159,16 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await page.evaluate(async () => {
       const { mountFinanceCashPanel } = await import('/finance-cash-panel.mjs');
       window.chartCancellations = [];
+      window.cashGoalTarget = 3000000;
       const cash = mountFinanceCashPanel(document, {
         signal: new AbortController().signal,
-        readGoal: () => ({ name: 'Fictional renovation', savedCents: 10000, monthlyCents: 5000, targetCents: 3000000 }),
+        readGoal: () => ({ name: 'Fictional renovation', savedCents: 10000, monthlyCents: 5000, targetCents: window.cashGoalTarget }),
         readCancellations: () => window.chartCancellations,
         draft: { start: '2026-12-01', available: '1000', monthly: '100',
           bills: [{ name: 'Fictional invoice', cost: '250', date: '2026-12-15' }] }
       });
       window.refreshCashChart = cash.render;
+      window.setCashCancellationCandidates = cash.setCancellationCandidates;
       document.querySelector('main').append(cash.panel);
     });
     const forecast = page.getByRole('region', { name: 'Cash and savings forecast chart' });
@@ -204,6 +207,30 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     await date.press('ArrowRight');
     await forecast.getByText('2026-12-20 · Expected plan · Available cash $750.00 · Saved toward goal $100.00', { exact: true }).waitFor();
     await forecast.getByText('Cancel Fictional Streaming · Available cash $750.00 · Saved toward goal $130.00', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.cashGoalTarget = 30000;
+      window.chartCancellations = [];
+      window.setCashCancellationCandidates([
+        { id: 'annual', name: 'Fictional Annual', date: '2027-05-01', cents: 14400, annual: true },
+        { id: 'monthly', name: 'Fictional Streaming', date: '2026-12-20', cents: 3000 },
+        { id: 'undated', name: 'Fictional Unknown', date: '', cents: 500 },
+        { id: 'processor', name: 'Fictional Processor', date: '', cents: 1200, blocked: 'Check which service was charged.' },
+        { id: 'after-horizon', name: 'Fictional Far Future', date: '2031-12-02', cents: 600 }
+      ]);
+    });
+    await page.getByText('Subscription impact on your savings goal', { exact: true }).press('Enter');
+    const impact = page.getByRole('table', { name: 'Expected funding date 2027-04-01' });
+    await impact.getByRole('row', { name: 'Fictional Streaming 2026-12-20 $360.00 2027-03-01 31 days sooner', exact: true }).waitFor();
+    await impact.getByRole('row', { name: 'Fictional Annual 2027-05-01 $144.00 2027-04-01 Same date', exact: true }).waitFor();
+    await impact.getByRole('row', { name: /Fictional Unknown.*Enter a first avoidable charge/ }).waitFor();
+    await impact.getByRole('row', { name: /Fictional Processor.*Check the source charges/ }).waitFor();
+    await impact.getByRole('row', { name: /Fictional Far Future.*beyond the five-year forecast/ }).waitFor();
+    assert.deepEqual(await impact.getByRole('rowheader').allTextContents(), [
+      'Fictional Streaming', 'Fictional Annual', 'Fictional Far Future', 'Fictional Unknown', 'Fictional Processor'
+    ]);
+    assert.equal(await comparison.isVisible(), false);
+    const impactBounds = await impact.boundingBox();
+    assert.ok(impactBounds.x >= 0 && impactBounds.x + impactBounds.width <= 320);
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       const bounds = await forecast.boundingBox();

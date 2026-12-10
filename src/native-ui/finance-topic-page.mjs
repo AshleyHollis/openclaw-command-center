@@ -262,17 +262,18 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     clearReport();
     if (!currentSpending) {
       cancellations.clear();
-      cashPanel.render();
+      cashPanel.setCancellationCandidates([]);
       return;
     }
     view = mountFinanceDashboard(result, { coverage: `Statement comparison through ${through.input.value}`, goal: readGoal(), spending: currentSpending, opportunities }, {
       embedded: true,
       cancellations,
       openProjection: cashPanel.focus,
-      onCancellationChange(selected) {
+      openSubscriptionImpact: cashPanel.focusSubscriptionImpact,
+      onCancellationChange(selected, candidates) {
         cancellations.clear();
         for (const entry of selected) cancellations.set(entry.id, entry);
-        cashPanel.render();
+        cashPanel.setCancellationCandidates(candidates);
       },
       openSource: openStatementSource
     });

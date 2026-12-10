@@ -176,7 +176,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   statements.set('fictional-kitchen-record', { bytes: kitchenBytes, sha256: createHash('sha256').update(kitchenBytes).digest('hex'),
     filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
-    'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
+    'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
+    'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
     'finance-recurring.mjs', 'finance-spending.mjs', 'savings-comparison-panel.mjs', 'savings-comparison.mjs',
@@ -522,6 +523,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await statementResult.press('Enter');
     await addStatement(null, '2026-07-01', '2026-10-20');
     await page.getByRole('checkbox', { name: /Example Music/ }).waitFor();
+    await page.getByRole('button', { name: 'Compare all subscription impacts', exact: true }).press('Enter');
+    await page.locator('.cc-finance-subscription-impact').getByText('Enter your savings goal and Cash Plan assumptions to compare funding dates.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('checkbox', { name: /Example Music/ }).isChecked(), false);
     await page.getByText('Saved subscription reviews', { exact: true }).press('Enter');
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });
     await page.getByLabel('Review decision').selectOption('keep');
@@ -531,6 +535,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('Subscription review saved.', { exact: true }).waitFor();
     assert.deepEqual(reviewSaves[0], reviewSaves[1]);
     assert.equal(await page.getByRole('checkbox', { name: /Example Music/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Compare all subscription impacts', exact: true }).count(), 0);
     await page.getByLabel('Review decision').selectOption('act');
     await page.getByRole('button', { name: 'Save review', exact: true }).click();
     await page.getByText('Saved decision · Plan to cancel.', { exact: true }).waitFor();

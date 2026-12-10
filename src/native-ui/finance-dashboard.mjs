@@ -3,7 +3,7 @@ export const formatFinanceMoney = cents => dollars.format(cents / 100);
 const money = formatFinanceMoney;
 
 /** Mount a Finance view from an already authorized report. Scenario controls are local. */
-export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange, openProjection }) {
+export function mountFinanceDashboard(container, report, { openSource, embedded = false, cancellations = new Map(), onCancellationChange, openProjection, openSubscriptionImpact }) {
   const document = container.ownerDocument;
   const events = new AbortController();
   const listen = (node, type, callback) => node.addEventListener(type, callback, { signal: events.signal });
@@ -148,16 +148,21 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   const showProjection = element('button', 'Show cash projection');
   showProjection.type = 'button';
   if (openProjection) listen(showProjection, 'click', openProjection);
+  const showImpact = element('button', 'Compare all subscription impacts');
+  showImpact.type = 'button';
+  if (openSubscriptionImpact) listen(showImpact, 'click', openSubscriptionImpact);
   const opportunities = element('fieldset');
   opportunities.append(element('legend', 'Preview cancellations'));
   const controls = [];
   function updateScenario() {
-    const selected = controls.filter(({ input }) => input.checked && !input.disabled).map(({ date, opportunity }) => ({
+    const candidates = controls.map(({ date, opportunity }) => ({
       id: opportunity.id, name: opportunity.name, date: date.value > (opportunity.lastSeen ?? '') ? date.value : '',
       cents: opportunity.cents, annual: opportunity.annual,
+      ...(opportunity.blocked ? { blocked: opportunity.blocked } : {}),
       ...(opportunity.monthEnd && date.value === opportunity.nextAvoidableOn ? { monthEnd: true } : {})
     }));
-    onCancellationChange(selected);
+    const selected = candidates.filter((_, index) => controls[index].input.checked && !controls[index].input.disabled);
+    onCancellationChange(selected, candidates);
     const yearly = selected.reduce((sum, item) => sum + item.cents * (item.annual ? 1 : 12), 0);
     scenario.textContent = selected.length ? `${money(yearly)} estimated per year.` : '';
     showProjection.hidden = !selected.length;
@@ -209,6 +214,7 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
     ? 'Saved reviews cover the matching charges.'
     : 'No recurring charges match the selected statement coverage and classifications.'));
   forecast.append(forecastHeading, goal);
+  if (openSubscriptionImpact && controls.length) forecast.append(showImpact);
   forecast.append(opportunities, scenario);
   if (openProjection) forecast.append(showProjection);
   updateScenario();
