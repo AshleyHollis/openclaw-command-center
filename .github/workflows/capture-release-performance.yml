@@ -123,8 +123,15 @@ jobs:
                   .then(value => {
                     const status = value?.result ?? value;
                     return { responded: true, complete: status.complete === true };
-                  }, () => ({ responded: false }));
+                  }, error => ({ responded: false,
+                    reason: /failed: ([A-Z_]+)/u.exec(error?.message ?? '')?.[1] ?? 'transport-or-startup' }));
                 console.log('life-catalog-migration-probe=' + JSON.stringify({ generation: host.generations.length, ...reply }));
+                const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+                console.log('life-catalog-config-probe=' + JSON.stringify({ generation: host.generations.length,
+                  customPlugins: config.gateway?.controlUi?.experimental?.customPlugins === true,
+                  admitted: config.plugins?.allow?.includes('command-center') === true,
+                  enabled: config.plugins?.entries?.['command-center']?.enabled === true,
+                  candidatePathRetained: config.plugins?.load?.paths?.includes(world.manifest.candidate.root) === true }));
               }
               return ready;
             }''')
@@ -132,9 +139,9 @@ jobs:
             let migrationProbed = false;''')
           test_file.write_text(source, encoding='utf-8')
           PY
-      - name: Run full synthetic scale and check the immutable budget
+      - name: Diagnose retained startup with a small legacy prefix and 100 Conversations
         env:
-          COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
+          COMMAND_CENTER_ACCEPTANCE_SCENARIO: diagnostic-scale-startup
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
         run: |
@@ -156,8 +163,20 @@ jobs:
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          node --test --test-isolation=none test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
-          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
+          node --input-type=module <<'NODE'
+          import { readBuiltReceipt } from './src/build.mjs';
+          import { parseHostDescriptor } from './src/host-harness.mjs';
+          import { exerciseNativeRetainedStartup } from './test/support/first-live-native-journey.mjs';
+          import { runBoundedAcceptanceSlice } from './src/acceptance-scenario-coordinator.mjs';
+          const descriptor = parseHostDescriptor();
+          const buildReceipt = await readBuiltReceipt();
+          const result = await runBoundedAcceptanceSlice('diagnostic-scale-startup', signal => exerciseNativeRetainedStartup({
+            descriptor, buildReceipt, signal,
+            onFinalization: value => console.log('life-catalog-finalization=' + JSON.stringify(value))
+          }, { scale: false, conversations: true }), { timeoutMs: 180_000 });
+          console.log('life-catalog-retained-result=' + JSON.stringify({ fixtureCounts: result.fixtureCounts,
+            migrationReady: result.migrationReady, retainedRestartVerified: result.retainedRestartVerified }));
+          NODE
 
 
 
