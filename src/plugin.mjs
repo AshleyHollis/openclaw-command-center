@@ -19,6 +19,7 @@ import { sourceTopicResolverToolFactory, sourceNoteCaptureToolFactory, sourceCom
 import { pendingClarificationToolFactory, interpretClarificationToolFactory } from './open-loops/clarification-tool.mjs';
 import { briefingPublishToolFactory } from './daily-workspace/briefing-tool.mjs';
 import { registerConversationCaptureHook } from './open-loops/conversation-capture-hook.mjs';
+import { insuranceCollectionStatusTool, insuranceCollectionToolName, registerInsuranceScheduleGate } from './open-loops/insurance-schedule-stage.mjs';
 import { createTopicMaintenanceCompletionSubscription } from './maintenance/completion.mjs';
 import { createTopicPageActionsHandler } from './topics/page-http.mjs';
 import { createSearchRebuildHttpHandler, searchRebuildRoute } from './search/http-route.mjs';
@@ -140,6 +141,8 @@ export default definePluginEntry({
         if (property === 'financeSavingsWatch') return (input, runtime) => service.financeSavingsWatch(input, runtime);
         if (property === 'financeRetailerSchedulePreview') return (input, runtime) => service.financeRetailerSchedulePreview(input, runtime);
         if (property === 'financeInsuranceSchedulePreview') return (input, runtime) => service.financeInsuranceSchedulePreview(input, runtime);
+        if (property === 'financeInsuranceScheduleStage') return (input, runtime) => service.financeInsuranceScheduleStage(input, runtime);
+        if (property === 'financeInsuranceScheduleStatus') return (input, runtime) => service.financeInsuranceScheduleStatus(input, runtime);
         if (property === 'financeSavingsWatchSave') return (input, runtime) => service.financeSavingsWatchSave(input, runtime);
         if (property === 'financeSavingsReminder') return (input, runtime) => service.financeSavingsReminder(input, runtime);
         if (property === 'financeSavingsReminderSave') return (input, runtime) => service.financeSavingsReminderSave(input, runtime);
@@ -301,6 +304,9 @@ export default definePluginEntry({
       }
     }), { name: 'command_center_publish_briefing', optional: true });
     api.registerTool(retailerObservationToolFactory(), { name: 'command_center_prepare_retailer_refresh', optional: true });
+    api.registerTool(insuranceCollectionStatusTool, { name: insuranceCollectionToolName, optional: true });
+    registerInsuranceScheduleGate(api, context => service.currentInsuranceSchedule(context),
+      (context, receipt) => service.recordInsuranceScheduleReceipt(context, receipt));
     registerConversationCaptureHook(api);
     // The host exposes the same subscription contract in both its current
     // flat SDK form and its nested facade form. Prefer the facade where it is

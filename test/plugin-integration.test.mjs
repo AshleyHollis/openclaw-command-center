@@ -1319,6 +1319,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, checkOn: '2026-02-30' }), { code: 'invalid-request' });
     await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, expectedRevision: watchedInsurance.revision - 1 }), { code: 'conflict' });
     await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, recordId: 'fictional-wrong-comparison' }), { code: 'not-applied' });
+    await preRenewal.getByRole('button', { name: 'Stage disabled insurance check', exact: true }).waitFor();
+    const previewReceipt = (await host.authenticatedGatewayRequest(reviewRoute, insuranceReview)).result;
+    const stageRoute = 'command-center.v1.finance-plan.insurance-schedule-stage';
+    await assert.rejects(host.authenticatedGatewayRequest(stageRoute, { ...insuranceReview,
+      reviewDigest: previewReceipt.reviewDigest, checkOn: localDay(4), logicalOperationId: randomUUID()
+    }), { code: 'conflict' });
     assert.deepEqual([...scheduler.jobs], jobsBeforeReview);
     insuranceRecordAvailable = false;
     await checkQuoteRecord.press('Enter');
