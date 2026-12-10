@@ -726,6 +726,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByText('The original statement version changed. Find its CSV attachment and read it again.', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: /Remove statement fictional-first.csv/ }).count(), 0);
       assert.equal(await page.getByRole('button', { name: 'Read selected CSV', exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).isEnabled(), true);
     } finally { sameRecordFiles[0] = firstEvidence; }
     await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
     await page.getByText('2 verified CSV attachments found.', { exact: true }).waitFor();
@@ -735,7 +736,40 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByRole('group', { name: account, exact: true }).getByText('CSV postings 2026-10-05 · 1 row', { exact: true }).waitFor();
       await page.getByLabel(account + ' statement from', { exact: true }).fill('2026-07-01');
       await page.getByLabel(account + ' statement through', { exact: true }).fill('2026-10-20');
-      await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+      const reachedVerification = Promise.withResolvers();
+      const finishVerification = Promise.withResolvers();
+      const deliveredVerification = Promise.withResolvers();
+      let verifying = false;
+      const holdStatementVerification = async route => {
+        const request = route.request().postDataJSON();
+        if (request.params?.actionId !== 'record_detail' || request.params.payload.id !== 'fictional-shared-bank-record') {
+          await route.fallback();
+          return;
+        }
+        verifying = true;
+        reachedVerification.resolve();
+        await finishVerification.promise;
+        try { await route.fulfill({ response: await route.fetch() }); }
+        finally { deliveredVerification.resolve(); }
+      };
+      const held = file === 'fictional-first.csv';
+      if (held) await page.route('**/rpc', holdStatementVerification);
+      try {
+        await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
+        if (held) {
+          await reachedVerification.promise;
+          await page.getByText('Verifying fictional-first.csv before adding it…', { exact: true }).waitFor();
+          assert.equal(await page.getByLabel('Verified CSV attachment', { exact: true }).isDisabled(), true);
+          assert.equal(await page.getByLabel(account + ' statement through', { exact: true }).isDisabled(), true);
+          assert.equal(await page.getByLabel('Knowledge record ID or link', { exact: true }).isDisabled(), true);
+        }
+      } finally {
+        finishVerification.resolve();
+        if (verifying) await deliveredVerification.promise;
+        if (held) await page.unroute('**/rpc', holdStatementVerification);
+      }
+      await page.getByText(`Added ${file}.`, { exact: true }).waitFor();
+      assert.equal(await page.getByLabel('Verified CSV attachment', { exact: true }).isEnabled(), true);
       await page.getByRole('button', { name: 'Remove statement ' + file, exact: false }).waitFor();
     }
     const originalViewport = page.viewportSize();

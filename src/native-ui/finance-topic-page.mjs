@@ -370,6 +370,11 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     const active = () => version === selectionVersion && canRead();
     if (!reviewed || !active()) return;
     const { locator, records, windows } = reviewed;
+    status.textContent = `Verifying ${locator.name} before adding it…`;
+    searchForm.inert = true;
+    record.input.disabled = true;
+    attachments.disabled = true;
+    coverages.disabled = true;
     let originals;
     try {
       await requireCurrentStore();
@@ -380,6 +385,11 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     } catch (error) {
       if (active()) throw error;
       return;
+    } finally {
+      searchForm.inert = false;
+      record.input.disabled = false;
+      attachments.disabled = false;
+      coverages.disabled = false;
     }
     if (!active() || statement !== reviewed) return;
     if (!originals.some(original => original.path === locator.path && original.sha256 === locator.sha256)) {
@@ -406,6 +416,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     statement = undefined;
     refreshGroups();
     render();
+    status.textContent = `Added ${locator.name}.`;
   });
   const commands = [inspect, read, add];
   read.disabled = true;
