@@ -339,6 +339,8 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   assert.equal(await keyHeader.getAttribute('aria-sort'), 'ascending');
   const expectedKeys = await page.evaluate(keys => keys.sort((left, right) => left.localeCompare(right)), [...expectedSessions.keys()]);
   const table = roster.locator('.data-table-container');
+  const rowCount = table.getByRole('table');
+  const pageRange = roster.locator('.data-table-pagination__info');
   const rowsInWindow = () => table.locator('tr.session-data-row').evaluateAll(rows => rows.map(row => ({
     index: Number(row.getAttribute('aria-rowindex')) - 2,
     key: row.querySelector('input[type="checkbox"]').getAttribute('aria-label').replace(/^Select session: /, '')
@@ -354,7 +356,16 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
     onProgress(`roster-page-${pageIndex}`);
     const expectedPage = expectedKeys.slice(pageIndex * 50, (pageIndex + 1) * 50);
-    await ready(async () => (await rowsInWindow()).some(row => row.index === 0 && row.key === expectedPage[0]));
+    const expectedRange = `${pageIndex * 50 + 1}-${pageIndex * 50 + expectedPage.length} of ${expectedKeys.length} rows`;
+    // The host virtualizes the page, so readiness checks its full range and all
+    // mounted positions. The separate scroll walk proves the remaining rows.
+    await ready(async () => {
+      if (await pageRange.textContent() !== expectedRange ||
+          Number(await rowCount.getAttribute('aria-rowcount')) !== expectedPage.length + 1) return false;
+      const mounted = await rowsInWindow();
+      return mounted.some(row => row.index === 0) && mounted.some(row => row.index === expectedPage.length - 1)
+        && mounted.every(row => row.key === expectedPage[row.index]);
+    });
     if (pageIndex === 1) observations.conversationNextPageMs = now() - started;
 
     // The native table keeps the first and last rows mounted and windows the
