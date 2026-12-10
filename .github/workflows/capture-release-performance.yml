@@ -16,7 +16,7 @@ jobs:
         with:
           repository: AshleyHollis/openclaw
           ref: 63ecb45d19ef5f0611da1c3e06f84ef81be63791
-          path: _host/checkout
+          path: _openclaw-source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -35,24 +35,25 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/life-browser" npx --no-install playwright install --with-deps chromium
           printf 'PLAYWRIGHT_BROWSERS_PATH=%s/life-browser\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          mkdir _host/runtime
-          cp -a node_modules _host/runtime/
+          mkdir -p "$RUNNER_TEMP/life-host/runtime"
+          cp -a node_modules "$RUNNER_TEMP/life-host/runtime/"
+          mv openclaw-current.tgz "$RUNNER_TEMP/life-host/"
           node --input-type=module <<'NODE'
           import { existsSync } from 'node:fs';
           import path from 'node:path';
           import { pathToFileURL } from 'node:url';
-          const packageRoot = path.resolve('_host/runtime/node_modules/openclaw');
+          const packageRoot = path.join(process.env.RUNNER_TEMP, 'life-host/runtime/node_modules/openclaw');
           if (existsSync(path.join(packageRoot, '.openclaw-lifecycle-pending'))) {
             const entry = pathToFileURL(path.join(packageRoot, 'dist/infra/package-lifecycle.js'));
             const { completePendingPackageLifecycle } = await import(entry);
             await completePendingPackageLifecycle({ packageRoot });
           }
           NODE
-          chmod -R a-w _host/runtime
+          chmod -R a-w "$RUNNER_TEMP/life-host/runtime"
       - name: Verify package and materialize host descriptor
         run: |
           set -euo pipefail
-          git -C _host/checkout archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/life-host-source-sha256"
+          git -C _openclaw-source archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/life-host-source-sha256"
           node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
           import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -72,8 +73,8 @@ jobs:
           await cp(path.join(unpacked, 'dist'), 'dist', { recursive: true, force: false, errorOnExist: true });
           if ((await readBuiltReceipt()).digest !== expectedReceipt.buildDigest) throw new Error('Installed package digest differs');
           const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
-          const checkout = path.resolve('_host/checkout');
-          const runtimeRoot = path.resolve('_host/runtime');
+          const checkout = path.resolve('_openclaw-source');
+          const runtimeRoot = path.join(process.env.RUNNER_TEMP, 'life-host/runtime');
           const executable = 'node_modules/openclaw/openclaw.mjs';
           const integrity = {
             sourceDigest: 'sha256:' + (await readFile(path.join(process.env.RUNNER_TEMP, 'life-host-source-sha256'), 'utf8')).trim(),
@@ -83,7 +84,7 @@ jobs:
             runtimeDigest: await packagedHostDigest(runtimeRoot)
           };
           const descriptor = { schemaVersion: 2, commit: pinnedHost.commit, checkout, runtimeRoot, integrity, command: { executable, args: pinnedHost.args } };
-          await writeFile('_host/receipt.json', JSON.stringify({ schemaVersion: 2, commit: pinnedHost.commit, ...integrity }), { flag: 'wx', mode: 0o400 });
+          await writeFile(path.join(process.env.RUNNER_TEMP, 'life-host/receipt.json'), JSON.stringify({ schemaVersion: 2, commit: pinnedHost.commit, ...integrity }), { flag: 'wx', mode: 0o400 });
           await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
           await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
           NODE
@@ -108,6 +109,7 @@ jobs:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
+          COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
         run: |
           set -euo pipefail
           if ! command -v mkfs.btrfs >/dev/null; then
@@ -127,7 +129,7 @@ jobs:
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          node --test --test-isolation=none test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
+          node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
           node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
 
 
