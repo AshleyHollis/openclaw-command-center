@@ -101,7 +101,7 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
   await mkdir(peerDependencies);
   await symlink(path.dirname(path.join(descriptor.runtimeRoot, descriptor.executable)), path.join(peerDependencies, 'openclaw'), 'dir');
   await assertCandidatePluginPermissions(candidateRoot);
-  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs', ...(intakeResumeOnly ? ['support/intake-resume-installed.mjs'] : [])].map(async name => ({
+  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs', ...(intakeResumeOnly ? ['support/intake-resume-installed.mjs', 'support/redesign-decision-walkthroughs.mjs', 'support/native-topic-workspace.mjs'] : [])].map(async name => ({
     path: `test/${name}`, sha256: createHash('sha256').update(await readFile(new URL(`../${name}`, import.meta.url))).digest('hex')
   })));
   const acceptedPlanDigests = [];

@@ -8,11 +8,12 @@ import { loadIntakeSourceAccount } from '../../src/open-loops/intake-accounting.
 import { producerSourceExternalId } from '../../src/open-loops/intake-retry.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
+import { exerciseDecisionWalkthroughs } from './redesign-decision-walkthroughs.mjs';
 
 const applyMethod = 'command-center.v1.intake-resume.apply';
 const reconcileMethod = 'command-center.v1.intake-resume.reconcile';
 
-async function captureWalkthrough(page, directory, stage) {
+async function captureWalkthrough(page, directory, stage, target) {
   if (!directory) return;
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const originalViewport = page.viewportSize();
@@ -23,7 +24,8 @@ async function captureWalkthrough(page, directory, stage) {
     ]) {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme });
-      await page.screenshot({ path: path.join(directory, `${stage}-${name}.png`), timeout: 8_000 });
+      if (target) await target.scrollIntoViewIfNeeded({ timeout: 15_000 });
+      await page.screenshot({ path: path.join(directory, `${stage}-${name}.png`), animations: 'disabled', timeout: 8_000 });
     }
   } finally {
     await page.setViewportSize(originalViewport);
@@ -185,6 +187,8 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   }
   await cli(fixture, { status: 'nothing-to-retry', retryAttempt: 'fictional-installed-retry' });
   assert.deepEqual(snapshot(), committed);
+  const walkthroughs = visuals ? await exerciseDecisionWalkthroughs({ world, topic, page, plugin, rpc,
+    capture: (stage, target) => captureWalkthrough(page, visuals, stage, target) }) : [];
   return ['exact-admitted-outcome-via-installed-Intake', 'lost-assignment-response-and-restart',
-    'competing-assignment-refused', 'producer-retry-preserved-sibling-and-cursor'];
+    'competing-assignment-refused', 'producer-retry-preserved-sibling-and-cursor', ...walkthroughs];
 }

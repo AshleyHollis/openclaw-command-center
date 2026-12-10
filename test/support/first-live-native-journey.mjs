@@ -1004,6 +1004,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let browserChatAcknowledgement;
       const scaleResponses = { notePages: new Map(), rosters: [], rosterOverflow: false };
       const scaleNoteTraceOffsets = new Set([0, 50, 100, 2_500, 4_950]);
+      const scaleRpcTrace = new Set(['connect', 'plugins.controlUi.list', 'context.config.refresh', 'sessions.resolve', 'chat.history',
+        'command-center.v1.topics.list', 'command-center.v1.sources.status', 'command-center.v1.notes.read',
+        'command-center.v1.sessions.browse', 'command-center.v1.sessions.create', 'command-center.v1.sessions.resolve-native']);
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
       const messageText = 'Fictional native Conversation message for exact Session readback.';
       const attachmentMessageText = 'File this fictional native attachment into the exact Topic Documents folder.';
@@ -1021,12 +1024,16 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         catch (error) { recordBounded(evidence.errors, redactBrowserEvidence(error.message)); void socket.close(); return; }
         const server = socket.connectToServer();
         const requests = new Map();
+        const diagnostics = new Map();
         socket.onMessage((payload) => {
           server.send(payload);
           let message; try { message = JSON.parse(String(payload)); } catch { return; }
+          if (scale && message?.type === 'req' && scaleRpcTrace.has(message.method) && diagnostics.size < 32) {
+            diagnostics.set(message.id, message.method);
+            progress(`browser-rpc-request:${message.method}`);
+          }
           if (message?.type === 'req' && (['command-center.v1.topics.list', 'command-center.v1.topics.get', 'command-center.v1.notes.read', 'command-center.v1.sessions.resolve-native', ...(scale ? ['command-center.v1.notes.browse', 'command-center.v1.sessions.browse', 'command-center.v1.sessions.create'] : [])].includes(message.method) && message.params?.schemaVersion === 1 || message.method === 'sessions.list') && requests.size < 32) {
             requests.set(message.id, { method: message.method, params: message.params });
-            if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(message.method)) progress(`browser-rpc-request:${message.method}`);
             if (scale && message.method === 'command-center.v1.notes.browse' && scaleNoteTraceOffsets.has(message.params.offset)) {
               progress(`browser-note-catalog-request:${message.params.offset}`);
             }
@@ -1039,6 +1046,11 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           socket.send(payload);
           let message; try { message = JSON.parse(String(payload)); } catch { return; }
           if (message?.type !== 'res') return;
+          const tracedMethod = diagnostics.get(message.id);
+          if (tracedMethod) {
+            diagnostics.delete(message.id);
+            progress(`browser-rpc-${message.ok === true ? 'response' : 'refused'}:${tracedMethod}`);
+          }
           if (browserChatSend?.id === message.id) browserChatAcknowledgement = message;
           const request = requests.get(message.id);
           requests.delete(message.id);
@@ -1046,7 +1058,6 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
             progress(`browser-note-catalog-${message.ok === true ? 'response' : 'refused'}:${request.params.offset}`);
           }
           if (!request || message.ok !== true) return;
-          if (scale && ['command-center.v1.sessions.browse', 'command-center.v1.sessions.resolve-native', 'command-center.v1.notes.read'].includes(request.method)) progress(`browser-rpc-response:${request.method}`);
           const value = message.payload?.result ?? message.payload;
           if (request.method === 'command-center.v1.topics.list') browserTopics = value;
           if (request.method === 'command-center.v1.notes.read') browserNote = { input: request.params, value };
@@ -1062,6 +1073,10 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         return nextPage;
       };
       const page = await createPage();
+      if (scale) page.on('response', response => {
+        if (response.request().isNavigationRequest()) progress('browser-topics-document');
+        if (response.url() === entryUrl.href) progress('browser-native-entry-response');
+      });
       const entryResponse = observeBrowserResponse(page.waitForResponse((candidate) => candidate.request().method() === 'GET' && candidate.url() === entryUrl.href, { timeout: 60_000 }), (error) => recordBounded(evidence.errors, redactBrowserEvidence(error.message)));
       // Navigate only through the real host router; its native loader imports
       // the revisioned entry and reports activation on its own live connection.
