@@ -4,6 +4,7 @@ import { savedSavingsReviewDue } from '../native-ui/savings-comparison.mjs';
 
 export const savingsWatchCheckpoint = 'savings-watch.checkpoint.v1';
 export const savingsWatchReceipt = 'savings-watch.save.v1';
+export const retailerActivationIntent = 'savings-watch.retailer-activation.v1';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const empty = () => ({ revision: 0, sources: [], cadence: null });
@@ -72,6 +73,95 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
     if (row.operation_kind !== savingsWatchCheckpoint) fail('conflict', 'Saved Savings Review settings are unavailable.');
     return { ...JSON.parse(row.result_identity), revision: Number(row.observed_revision) };
   }
+  const activationSlot = (topicId, principalId, revision) =>
+    `${retailerActivationIntent}:slot:${digest([topicId, principalId, revision])}`;
+  function activationBase(db, { topicId, principalId, expectedRevision, expectedTopicRevision, parent }) {
+    const topic = activeTopic(db, topicId);
+    const watch = checkpoint(operation(db, checkpointId(principalId, topicId)));
+    if (topic.revision !== expectedTopicRevision || watch.revision !== expectedRevision) {
+      fail('conflict', 'The Topic or reviewed retailer schedule changed.');
+    }
+    const collection = watch.retailerCollection;
+    if (!collection?.nodeId) fail('not-applied', 'Save the exact listing, Computer Use node and time before activation.');
+    const session = db.prepare(`SELECT state.session_id, COALESCE(locator.locator, reference.external_source_id) AS session_key
+      FROM source_references AS reference JOIN session_state AS state USING(reference_id)
+      LEFT JOIN source_locators AS locator USING(reference_id)
+      WHERE reference.reference_id = ? AND reference.topic_id = ? AND reference.source_system = 'openclaw'
+        AND reference.source_kind = 'session' AND state.status = 'open' AND state.is_primary = 1`).get(parent.referenceId, topicId);
+    if (session?.session_id !== parent.sessionId || session.session_key !== parent.sessionKey ||
+        parent.sessionKey.split(':')[1] !== collection.source.agent) {
+      fail('conflict', 'The reviewed Primary Conversation no longer owns this retailer schedule.');
+    }
+    return collection;
+  }
+
+  service.prepareRetailerActivation = async (request, assertCurrent, verify) => {
+    const { topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, parent } = request;
+    if (typeof logicalOperationId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(logicalOperationId) ||
+        typeof parent?.referenceId !== 'string' || !parent.referenceId || typeof parent.sessionId !== 'string' || !parent.sessionId ||
+        typeof parent.sessionKey !== 'string' || !/^agent:[^:]+:(?!cron:).+$/u.test(parent.sessionKey)) {
+      fail('invalid-request', 'Retailer activation requires the exact Primary Conversation and an operation ID.');
+    }
+    const binding = { referenceId: parent.referenceId, sessionId: parent.sessionId, sessionKey: parent.sessionKey };
+    const reviewed = { topicId, principalId, expectedRevision, expectedTopicRevision, parent: binding };
+    const ticket = digest([retailerActivationIntent, reviewed]);
+    const slot = activationSlot(topicId, principalId, expectedRevision);
+    function inspectRequest(db) {
+      assertCurrent();
+      const existing = operation(db, logicalOperationId);
+      if (existing) {
+        if (existing.operation_kind !== retailerActivationIntent || existing.intent_digest !== ticket) {
+          fail('conflict', 'This operation belongs to another change.');
+        }
+        return { replay: JSON.parse(existing.result_identity) };
+      }
+      if (operation(db, slot)) fail('conflict', 'An activation already exists for this reviewed schedule. Recover that activation.');
+      return { collection: activationBase(db, reviewed) };
+    }
+    const { replay, collection } = inspect(inspectRequest);
+    if (replay) return replay;
+    if (typeof verify !== 'function') fail('capability-unavailable', 'Retailer activation requires live evidence and Conversation verification.');
+    await verify({ collection, parent: binding });
+    return mutate(null, db => {
+      const current = inspectRequest(db);
+      if (current.replay) return current.replay;
+      const now = new Date().toISOString();
+      const value = { ...reviewed, runId: logicalOperationId, collection: current.collection, preparedAt: now };
+      insert(db, { id: logicalOperationId, kind: retailerActivationIntent, intent: ticket, result: JSON.stringify(value), revision: expectedRevision, now });
+      insert(db, { id: slot, kind: retailerActivationIntent, intent: ticket, result: logicalOperationId, revision: expectedRevision, now });
+      assertCurrent();
+      return value;
+    });
+  };
+
+  service.getCurrentRetailerActivation = ({ runId, sessionId, sessionKey }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const existing = operation(db, runId);
+    if (!existing || existing.operation_kind !== retailerActivationIntent || existing.logical_operation_id.startsWith(retailerActivationIntent)) return null;
+    const approval = JSON.parse(existing.result_identity);
+    if (approval.parent.sessionId !== sessionId || approval.parent.sessionKey !== sessionKey) {
+      fail('unauthenticated', 'This turn does not own the retailer activation.');
+    }
+    activationBase(db, approval);
+    assertCurrent();
+    return approval;
+  });
+  service.findPreparedRetailerActivation = ({ topicId, principalId }, assertCurrent) => inspect(db => {
+    assertCurrent();
+    activeTopic(db, topicId);
+    const watch = checkpoint(operation(db, checkpointId(principalId, topicId)));
+    const slot = operation(db, activationSlot(topicId, principalId, watch.revision));
+    if (!slot) return null;
+    const receipt = operation(db, slot.result_identity);
+    if (slot.operation_kind !== retailerActivationIntent || receipt?.operation_kind !== retailerActivationIntent ||
+        receipt.intent_digest !== slot.intent_digest) {
+      fail('conflict', 'The original retailer activation receipt is unavailable.');
+    }
+    const approval = JSON.parse(receipt.result_identity);
+    activationBase(db, approval);
+    assertCurrent();
+    return approval;
+  });
   service.getSavingsWatch = ({ topicId, principalId }, assertCurrent) => inspect(db => {
     assertCurrent();
     activeTopic(db, topicId);

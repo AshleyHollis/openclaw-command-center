@@ -879,6 +879,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
       }));
     },
+    currentRetailerActivation(identity) {
+      const metadata = metadataService;
+      if (!metadata || recoveryOnly) return null;
+      return metadata.getCurrentRetailerActivation(identity, () => {
+        if (metadata !== metadataService || recoveryOnly) throw new SourceServiceError('unavailable', 'The retailer activation changed.');
+      });
+    },
     financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {
         const currentSettings = () => {

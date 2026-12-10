@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { retailerActivationIntent } from '../src/metadata/savings-watch.mjs';
 import { savedSavingsReviewDue } from '../src/native-ui/savings-comparison.mjs';
+import { registerRetailerActivationGate, retailerScheduleDeclaration } from '../src/open-loops/retailer-activation.mjs';
 
 const assertCurrent = () => {};
 const source = { recordId: 'fictional-savings-source', sha256: 'a'.repeat(64), agent: 'fictional-agent', vault: 'fictional-vault' };
@@ -145,6 +147,101 @@ test('retailer collection preferences follow only the exact watched source and s
     await save(6, { ...collect, source: nextVersion });
     save(7, { action: 'unwatch', source: nextVersion });
     assert.equal(read().retailerCollection, undefined);
+  } finally {
+    store.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('retailer activation approval survives restart and stays bound to the reviewed watch and native turn', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'fictional-retailer-activation-'));
+  const open = () => openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true } });
+  let store = open();
+  try {
+    const topicId = 'fictional-activation-topic';
+    const principalId = 'fictional-operator';
+    const parent = { referenceId: 'fictional-activation-parent', sessionId: 'fictional-native-incarnation',
+      sessionKey: `agent:${source.agent}:dashboard:fictional-activation` };
+    store.createTopic({ topicId, name: 'Fictional shopping', paraCategory: 'area', lifecycle: 'active' });
+    store.createSessionBinding({ reference: { version: 1, referenceId: parent.referenceId, topicId,
+      sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: parent.sessionKey },
+      state: { referenceId: parent.referenceId, sessionId: parent.sessionId, isPrimary: true, status: 'open' } });
+    const expectedTopicRevision = store.getTopic(topicId).revision;
+    const save = (expectedRevision, input) => store.saveSavingsWatch({ principalId, topicId,
+      expectedRevision, expectedTopicRevision, logicalOperationId: randomUUID(), input }, assertCurrent, async () => {});
+    const collection = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4,
+      listingUrl: 'https://retailer.example.test/fictional-soda', area: 'Fictional North', store: 'Fictional shop',
+      channel: 'pickup', localTime: '08:15', timeZone: 'Australia/Brisbane', nodeId: 'fictional-edge-node' };
+    save(0, { action: 'watch', source });
+    await save(1, { action: 'collect-daily', collection, source });
+    const command = { topicId, principalId, expectedRevision: 2, expectedTopicRevision,
+      logicalOperationId: randomUUID(), parent };
+    const currentRun = { runId: command.logicalOperationId, sessionId: parent.sessionId, sessionKey: parent.sessionKey };
+    const read = (identity = currentRun) => store.getCurrentRetailerActivation(identity, assertCurrent);
+    const prepare = (request, verify = async () => {}) => store.prepareRetailerActivation(request, assertCurrent, verify);
+    assert.equal(read(), null);
+    assert.throws(() => store.recordOperation({ logicalOperationId: command.logicalOperationId,
+      transportRequestId: command.logicalOperationId, operationKind: retailerActivationIntent,
+      intentDigest: 'fictional-forged-intent', state: 'applied', resultIdentity: '{}' }), { code: 'finance-plan-owner-required' });
+    await assert.rejects(prepare({ ...command, expectedRevision: 1 }), { code: 'conflict' });
+    await assert.rejects(prepare({ ...command, parent: { ...parent, sessionId: 'fictional-rebound' } }), { code: 'conflict' });
+    let current = true;
+    await assert.rejects(store.prepareRetailerActivation(command, () => {
+      if (!current) throw new Error('Fictional authority revoked');
+    }, async () => { current = false; }), /authority revoked/);
+    assert.equal(read(), null);
+
+    let finishRead;
+    const inFlight = prepare(command, async ({ collection: saved, parent: exact }) => {
+      assert.deepEqual(saved, { ...collection, source });
+      assert.deepEqual(exact, parent);
+      await new Promise(resolve => { finishRead = resolve; });
+    });
+    const competitor = { ...command, logicalOperationId: randomUUID() };
+    const won = await prepare(competitor);
+    finishRead();
+    await assert.rejects(inFlight, { code: 'conflict' });
+    assert.equal(read(), null);
+
+    store.close();
+    store = open();
+    assert.deepEqual(await prepare(competitor, () => assert.fail('A replay may not reverify or replace its intent.')), won);
+    assert.deepEqual(store.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent), won);
+    assert.equal(store.findPreparedRetailerActivation({ topicId, principalId: 'fictional-other' }, assertCurrent), null);
+    const admitted = { ...currentRun, runId: competitor.logicalOperationId };
+    assert.deepEqual(read(admitted), won);
+    let beforeTool;
+    registerRetailerActivationGate({ on(name, handler, options) {
+      assert.equal(name, 'before_tool_call');
+      assert.deepEqual(options.matcher, ['automations', 'cron']);
+      beforeTool = handler;
+    } }, read);
+    const job = retailerScheduleDeclaration(won);
+    assert.equal(job.enabled, false);
+    assert.deepEqual(job.schedule, { kind: 'cron', expr: '15 8 * * *', tz: 'Australia/Brisbane', staggerMs: 0 });
+    const plan = { params: { action: 'plan', names: [job.name] } };
+    const add = { params: { action: 'add', position: 1, job } };
+    assert.equal(beforeTool(plan, admitted), undefined);
+    assert.equal(beforeTool(add, admitted), undefined);
+    assert.equal(beforeTool({ params: { ...add.params, job: { ...job, enabled: true } } }, admitted)?.block, true);
+    assert.equal(beforeTool({ params: { ...add.params, job: { ...job, sessionKey: 'agent:main:other' } } }, admitted)?.block, true);
+    assert.equal(beforeTool(add, currentRun)?.block, true);
+    assert.equal(beforeTool(add, { ...admitted, sessionId: 'fictional-rebound' })?.block, true);
+    assert.equal(beforeTool({ params: { action: 'plan', names: ['Unrelated fictional agenda'] } }, currentRun), undefined);
+    assert.throws(() => read({ ...admitted, sessionKey: 'agent:main:dashboard:fictional-other' }), { code: 'unauthenticated' });
+    assert.throws(() => read({ ...admitted, sessionId: 'fictional-rebound' }), { code: 'unauthenticated' });
+    await assert.rejects(prepare({ ...competitor, principalId: 'fictional-other' }), { code: 'conflict' });
+
+    await save(2, { action: 'collect-daily', collection: { ...collection, localTime: '09:10' }, source });
+    assert.throws(() => read(admitted), { code: 'conflict' });
+    assert.equal(store.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent), null);
+    assert.equal(beforeTool(add, admitted)?.block, true);
+    assert.deepEqual(await prepare(competitor), won, 'A stale replay still describes its original intent.');
+    const replaced = await prepare({ ...command, expectedRevision: 3 });
+    assert.equal(replaced.collection.localTime, '09:10');
+    store.setSessionState({ referenceId: parent.referenceId, isPrimary: true, status: 'open', sessionId: 'fictional-rebound' });
+    assert.throws(() => read(), { code: 'conflict' });
+    assert.throws(() => store.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent), { code: 'conflict' });
   } finally {
     store.close();
     await rm(stateDir, { recursive: true, force: true });
