@@ -105,9 +105,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     if (readable() && appointmentLoopId) host.navigation.openPage({ id: 'planner', params: { topicId, appointment: appointmentLoopId } });
   });
   planner.hidden = true;
-  let plannedTopicId;
+  let plannedPayment;
   const finances = button('Open planned payment in Finances', () => {
-    if (readable() && plannedTopicId) host.navigation.openPage({ id: 'finances', params: { topicId: plannedTopicId } });
+    if (readable() && plannedPayment) host.navigation.openPage({ id: 'finances', params: plannedPayment });
   });
   finances.hidden = true;
 
@@ -210,9 +210,12 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
         status.textContent = saved.appointment.hasConflict ? 'Appointment time differs. The saved time is still in Planner.'
           : `Confirmed appointment in Planner · ${new Date(saved.appointment.startsAt).toLocaleString()}`;
       }
+      plannedPayment = undefined;
+      finances.hidden = true;
       if (saved.confirmedQuote) {
         const { cents, paymentOn, financeTopicId } = saved.confirmedQuote;
-        plannedTopicId = financeTopicId ?? topicId;
+        const plannedTopicId = financeTopicId ?? topicId;
+        plannedPayment = { topicId: plannedTopicId, purchaseReceipt: saved.observationId };
         const name = availableTargets.find(target => target.topicId === plannedTopicId)?.name;
         status.textContent = `Supplier confirmation recorded · ${aud(cents)} planned for ${paymentOn} in ${name ? `Finances · ${name}` : 'this Topic’s Finances'}.`;
         finances.hidden = false;
@@ -327,7 +330,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       pending = undefined;
       appointmentLoopId = undefined;
       planner.hidden = finances.hidden = true;
-      plannedTopicId = undefined;
+      plannedPayment = undefined;
       mailbox.replaceChildren();
       folder.replaceChildren();
       clearSelection();
