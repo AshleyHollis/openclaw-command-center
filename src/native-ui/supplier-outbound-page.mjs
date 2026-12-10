@@ -124,7 +124,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   let approval;
   let providerAvailable = false;
   let state = 'editing';
-  let booked = false;
+  let appointmentLoopId;
   let busy = false;
   const readable = () => !lifetime.aborted && host.connection.connected && host.connection.canRead;
   const writable = () => readable() && host.connection.canWrite;
@@ -143,7 +143,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
     reconcile.hidden = state !== 'unknown';
     revise.disabled = busy || !readable();
     revise.hidden = state === 'unknown';
-    planner.hidden = !booked || !readable();
+    planner.hidden = !appointmentLoopId || !readable();
   }
 
   function renderApproval(next) {
@@ -212,8 +212,9 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
         : state === 'not-applied' ? 'The provider confirmed that the request was not applied.' : 'Outcome uncertain. Check the provider result before sending again.';
       if (result.purchase) status.textContent += ` · ${money(result.purchase.cents)} planned for ${result.purchase.paymentOn} in Finances.`;
       if (result.decisionStatus === 'changed') status.textContent += ' The linked decision changed and needs review.';
-      booked = Boolean(result.receipt?.booking);
-      if (booked) status.textContent += ` · ${new Date(result.receipt.booking.startsAt).toLocaleString('en-AU')} · Confirmation ${result.receipt.booking.id} in Planner.`;
+      const booking = result.receipt?.booking;
+      appointmentLoopId = state === 'applied' && booking ? result.loopId : undefined;
+      if (booking) status.textContent += ` · ${new Date(booking.startsAt).toLocaleString('en-AU')} · Confirmation ${booking.id} in Planner.`;
       if (result.review) {
         const reason = { voicemail: 'The call reached voicemail.', 'different-slot': 'The provider offered a different time.', 'higher-fee': 'The provider requested a higher fee.',
           'additional-disclosure': 'The provider requested information outside the approved disclosure.', 'different-type': 'The provider offered a different appointment type.' }[result.review.reason];
@@ -256,9 +257,9 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
   const summary = node('div');
   const approve = button('Approve and send', () => send('send'));
   const reconcile = button('Reconcile provider result', () => send('reconcile'));
-  const revise = button('Return to draft', () => { state = 'editing'; booked = false; status.textContent = ''; renderApproval(null); sync(); subject.input.focus(); });
+  const revise = button('Return to draft', () => { state = 'editing'; appointmentLoopId = undefined; status.textContent = ''; renderApproval(null); sync(); subject.input.focus(); });
   const planner = button('View in Planner', () => {
-    if (readable() && booked) host.navigation.openPage({ id: 'planner', params: { topicId: props.topicId } });
+    if (readable() && appointmentLoopId) host.navigation.openPage({ id: 'planner', params: { topicId: props.topicId, appointment: appointmentLoopId } });
   });
   preview.append(summary, approve, reconcile, revise);
   const add = button('Add attachment', addAttachment);
@@ -379,7 +380,7 @@ function mountSupplierOutbound(container, { host, props, signal }, { topicName, 
       syncTopicFiles();
       renderApproval(null);
       state = 'editing';
-      booked = false;
+      appointmentLoopId = undefined;
       providerAvailable = false;
       emailAccounts = [];
       accountChoices.replaceChildren();
