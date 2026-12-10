@@ -590,7 +590,7 @@ export class AuthoritativeSourceService {
     const reference = matches[0];
     const service = this.requireTopicService({ topicId: reference.topicId });
     if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.');
-    const { exact } = await service.sessions.resolveStableState(reference.referenceId);
+    const { exact } = await service.sessions.resolveStableState(reference.referenceId, { selectExactKey: true });
     const current = find();
     this.requireTopicService({ topicId: reference.topicId });
     if (current.length !== 1 || current[0].referenceId !== reference.referenceId || current[0].topicId !== reference.topicId || exact.sessionKey !== input.sessionKey || this.metadata.getSessionState(reference.referenceId)?.sessionId !== exact.sessionId) throw sourceError('source-recovery', 'Topic membership changed during Session resolution.');
