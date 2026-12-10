@@ -329,6 +329,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return useReview(metadata, currentSource, review, reviewDigest);
     });
   }
+  async function resolveInsuranceParent(sources, { topicId, referenceId }, assertCurrent) {
+    const { sessionKey, sessionId } = await sources.sessionsNavigate({ topicId, referenceId, nativeChat: true });
+    assertCurrent();
+    const state = metadataService?.getSessionState(referenceId);
+    if (sourceService !== sources || !sessionId || !/^agent:[^:]+:(?!cron:).+$/u.test(sessionKey ?? '') ||
+        !state?.isPrimary || state.status !== 'open') {
+      throw new SourceServiceError('not-applied', 'The Primary Conversation could not be verified.');
+    }
+    return { referenceId, sessionKey, sessionId };
+  }
+  async function verifyInsuranceParent(sources, approval, assertCurrent) {
+    const current = await resolveInsuranceParent(sources, {
+      topicId: approval.topicId, referenceId: approval.parent.referenceId
+    }, assertCurrent);
+    if (current.sessionKey !== approval.parent.sessionKey || current.sessionId !== approval.parent.sessionId) {
+      throw new SourceServiceError('conflict', 'The Primary Conversation changed. Review the insurance check again.');
+    }
+  }
   function withSavingsReminder(request, runtime, operation) {
     return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
       const { topicId, expectedTopicRevision, expectedRevision } = request;
@@ -918,15 +936,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           item.sourceSystem === 'openclaw' && item.sourceKind === 'session' && metadata.getSessionState(item.referenceId)?.isPrimary);
         if (reference.length !== 1) throw new SourceServiceError('not-applied', 'An open Primary Conversation is required to stage this check.');
         const referenceId = reference[0].referenceId;
-        const resolveParent = async () => {
-          const { sessionKey, sessionId } = await sources.sessionsNavigate({ topicId: review.topicId, referenceId, nativeChat: true });
-          assertCurrent();
-          if (sourceService !== sources || !sessionId || !/^agent:[^:]+:(?!cron:).+$/u.test(sessionKey ?? '')) {
-            throw new SourceServiceError('not-applied', 'The Primary Conversation could not be verified.');
-          }
-          return { referenceId, sessionKey, sessionId };
-        };
-        const parent = await resolveParent();
+        const parent = await resolveInsuranceParent(sources, { topicId: review.topicId, referenceId }, assertCurrent);
         const runId = assertLogicalOperationId(request.logicalOperationId);
         const approval = metadata.prepareInsuranceSchedule({ ...review, parent, runId }, assertCurrent);
         const assertReviewed = () => {
@@ -937,27 +947,31 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         };
         const observed = await readStagedInsuranceSchedule(approval, runtime.insuranceScheduler, assertReviewed,
           () => metadata.getInsuranceScheduleReceipt(approval.runId));
+        await verifyInsuranceParent(sources, approval, assertReviewed);
         if (observed.status === 'staged') return { ...observed, runId: approval.runId };
-        const latest = await resolveParent();
-        if (latest.sessionKey !== parent.sessionKey || latest.sessionId !== parent.sessionId) {
-          throw new SourceServiceError('conflict', 'The Primary Conversation changed before staging.');
-        }
         await submitInsuranceSchedule(approval, assertReviewed, runtime.dispatchInsuranceTurn);
         return { ...observed, runId: approval.runId };
       });
     },
     financeInsuranceScheduleStatus({ topicId, runId }, runtime) {
-      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => {
+      return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
+        const sources = sourceService;
+        if (!sources || !runtime.insuranceScheduler) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
         const reviewed = () => {
           assertCurrent();
+          if (sourceService !== sources) throw new SourceServiceError('capability-unavailable', 'The insurance schedule owner changed.');
           const approval = metadata.getCurrentInsuranceSchedule(runId);
           if (!approval || approval.topicId !== topicId || approval.principalId !== principalId) {
             throw new SourceServiceError('not-applied', 'The current insurance approval is unavailable.');
           }
           return approval;
         };
-        return readStagedInsuranceSchedule(reviewed(), runtime.insuranceScheduler, reviewed,
+        const approval = reviewed();
+        await verifyInsuranceParent(sources, approval, reviewed);
+        const status = await readStagedInsuranceSchedule(approval, runtime.insuranceScheduler, reviewed,
           () => metadata.getInsuranceScheduleReceipt(runId));
+        await verifyInsuranceParent(sources, approval, reviewed);
+        return status;
       });
     },
     currentInsuranceSchedule(context) {
