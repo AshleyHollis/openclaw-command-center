@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { maxSavingsComparisonBytes, parseSavingsComparisons } from '../native-ui/savings-comparison.mjs';
 import { sourceError } from '../sources/errors.mjs';
-
-const toolName = 'command_center_prepare_retailer_refresh';
+import { retailerObservationToolName } from './retailer-capture.mjs';
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const nullable = type => ({ type: [type, 'null'] });
 const object = properties => ({ type: 'object', additionalProperties: false, properties, required: Object.keys(properties) });
@@ -17,10 +16,19 @@ const observationProperties = {
     packCount: { type: 'integer', minimum: 2 }, totalCents: { type: 'integer', minimum: 0 }, maxBundles: nullable('integer')
   })] }
 };
-const parameters = object({
+const preparationFields = {
   watchedText: { type: 'string', maxLength: maxSavingsComparisonBytes },
   watchedSha256: sha256, timeZone: string, observation: object(observationProperties)
-});
+};
+const parameters = {
+  type: 'object', additionalProperties: false,
+  properties: { ...preparationFields, action: { enum: ['begin-capture', 'capture-status'] }, nodeId: string, captureRef: sha256 },
+  anyOf: [
+    { required: Object.keys(preparationFields), not: { required: ['action'] } },
+    { required: ['action', 'nodeId', 'watchedSha256'], properties: { action: { const: 'begin-capture' } } },
+    { required: ['action'], properties: { action: { const: 'capture-status' } } }
+  ]
+};
 const digest = text => createHash('sha256').update(text).digest('hex');
 const sameLabel = (actual, expected) => typeof actual === 'string' && actual.trim().toLowerCase() === expected?.toLowerCase();
 
@@ -30,7 +38,7 @@ function localDay(date, timeZone) {
   return `${fields.year}-${fields.month}-${fields.day}`;
 }
 
-function prepare({ watchedText, watchedSha256, timeZone, observation }, now) {
+function prepare({ watchedText, watchedSha256, timeZone, observation }, now, capture) {
   if (typeof watchedText !== 'string' || Buffer.byteLength(watchedText) > maxSavingsComparisonBytes || digest(watchedText) !== watchedSha256) {
     throw sourceError('conflict', 'The supplied comparison does not match the watched attachment digest.');
   }
@@ -69,6 +77,8 @@ function prepare({ watchedText, watchedSha256, timeZone, observation }, now) {
   const { observedAt, evidence, evidenceSha256, expiresOn, available, cents, deliveryFeeCents, multibuy } = observation;
   if (expiresOn !== null && expiresOn < checkedOn) return { outcome: 'observation-expired', checkedOn };
   Object.assign(target, { checkedOn, observedAt, evidence, evidenceSha256, expiresOn, available, cents, deliveryFeeCents, multibuy });
+  if (capture) target.capture = capture;
+  else delete target.capture;
   updated.refresh = { replacesSha256: watchedSha256, observedOn: checkedOn };
   const candidateText = JSON.stringify(updated);
   parseSavingsComparisons(candidateText);
@@ -79,16 +89,35 @@ function prepare({ watchedText, watchedSha256, timeZone, observation }, now) {
     filename: `Retailer observation ${checkedOn} ${candidateSha256.slice(0, 12)}.${watchedSha256}.savings-refresh.json` };
 }
 
-export function retailerObservationToolFactory({ now = () => new Date() } = {}) {
-  return () => ({
-    name: toolName,
-    description: 'Prepare a Savings Review comparison from one retained retailer observation and the exact watched JSON. Returns candidate bytes for review. Does not contact a retailer or publish to Knowledge.',
+export function retailerObservationToolFactory({ now = () => new Date(), capture } = {}) {
+  return context => ({
+    name: retailerObservationToolName,
+    description: 'Prepare a Savings Review comparison from retained retailer evidence and the exact watched JSON. For a scheduled Edge capture, first use begin-capture with the approved node and watched digest, then list Edge windows and capture the exact window using Computer Use. Use capture-status and supply its captureRef and observation time when preparing the candidate. Returns candidate bytes for review.',
     parameters,
-    async execute(_toolCallId, input) {
+    async execute(toolCallId, input) {
       let result;
-      try { result = prepare(input, now()); }
+      try {
+        if (input.action === 'begin-capture' || input.action === 'capture-status' || input.captureRef !== undefined ||
+            capture?.isArmed(context)) {
+          if (!capture) throw sourceError('capability-unavailable', 'Native retailer capture is unavailable.');
+          if (input.action === 'begin-capture') result = capture.begin(context, toolCallId, input);
+          else {
+            const { outcome, ...receipt } = capture.receipt(context, toolCallId);
+            if (input.action === 'capture-status' || outcome !== 'capture-observed') result = { outcome, ...receipt };
+            else {
+              if (input.captureRef !== receipt.captureRef || input.watchedSha256 !== receipt.watchedSha256 ||
+                  input.observation?.observedAt !== receipt.observedAt) {
+                throw sourceError('conflict', 'Use the current capture for this exact watched comparison.');
+              }
+              result = prepare(input, now(), receipt);
+            }
+          }
+        } else {
+          result = prepare(input, now());
+        }
+      }
       catch (error) {
-        if (typeof error.code === 'string' && ['conflict', 'invalid-request'].includes(error.code)) throw error;
+        if (typeof error.code === 'string' && ['conflict', 'invalid-request', 'capability-unavailable', 'unauthenticated'].includes(error.code)) throw error;
         throw sourceError('invalid-request', 'The comparison, timezone or retailer observation is invalid.');
       }
       return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
