@@ -38,7 +38,8 @@ test('compares coverage gaps and exclusions and surfaces upcoming renewals and e
   assert.equal(uncertain.missingCover, null);
   assert.equal(uncertain.newExclusions, null);
   assert.deepEqual(savingsReviewTiming(comparisons, '2026-10-20'), { dueOn: '2026-10-20', due: true, timely: [
-    { name: 'Example soda · Exact pack', date: '2026-10-22' }, { name: 'Fictional policy renewal', date: '2026-11-06' }
+    { name: 'Example soda · Exact pack', date: '2026-10-22', target: { kind: 'product', index: 0, offerIndex: 0 } },
+    { name: 'Fictional policy renewal', date: '2026-11-06', target: { kind: 'policy', index: 0 } }
   ] });
 });
 

@@ -650,8 +650,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savingsAgenda.getByRole('button', { name: 'Review savings for Fictional supplier panel', exact: true }).press('Enter');
     await savings.getByRole('button', { name: 'Mark review complete today' }).waitFor();
     assert.equal(await summary.evaluate(node => node === document.activeElement), true);
-    await savings.getByRole('button', { name: 'Review fictional-savings.json' }).click();
+    const reviewDate = savings.getByLabel('Savings review date', { exact: true });
+    await reviewDate.fill(localDay(-8));
+    const compareUpcoming = savings.getByRole('button', { name: 'Open comparison for Fictional Soda · Fictional Grocer', exact: true });
+    await compareUpcoming.press('Enter');
     await savings.getByText('$4.50 estimated saving', { exact: true }).waitFor();
+    assert.equal(await reviewDate.inputValue(), reviewDay);
+    const focusedOffer = savings.locator('[data-savings-offer]').filter({ hasText: '$4.50 estimated saving' });
+    assert.equal(await focusedOffer.evaluate(node => node === document.activeElement), true);
+    const exactWatchedLink = savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}`, exact: true });
+    assert.equal(new URL(await exactWatchedLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-savings-record');
     await savings.getByRole('button', { name: 'Mark review complete today' }).click();
     await savings.getByText(`Next review ${nextReviewDay} · Every 14 days`, { exact: true }).waitFor();
     await page.goto(`${portal}/?planner&topicId=${topicId}`);
@@ -669,6 +677,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.reload();
     await savings.getByText('fictional-savings-record · Saved version unavailable').waitFor();
     assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);
+    assert.equal(await compareUpcoming.count(), 0);
     await savings.getByRole('button', { name: 'Review available version of fictional-savings.json' }).press('Enter');
     await savings.getByText('$12.00 estimated saving', { exact: true }).waitFor();
     assert.equal(await savings.getByRole('link', { name: /Fictional Grocer/ }).count(), 0);

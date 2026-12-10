@@ -43,9 +43,10 @@ export function mountSavingsComparisonPanel(doc, context) {
   const market = item => item.market && [item.market.store, item.market.area, item.market.channel].filter(Boolean).join(' · ');
   const listText = (values, empty = 'None recorded') => values === null ? 'Unverified' : values.join(', ') || empty;
 
-  function productPanel(item) {
+  function productPanel(item, index) {
     const section = node('section');
     section.setAttribute('aria-label', item.name);
+    section.dataset.savingsProduct = String(index);
     const quantity = node('input');
     quantity.type = 'number';
     quantity.min = '1';
@@ -59,6 +60,7 @@ export function mountSavingsComparisonPanel(doc, context) {
       const planned = quantity.validity.valid ? quantity.valueAsNumber : NaN;
       options.replaceChildren(...compareWatchedProduct(item, date.value, planned).map(offer => {
         const row = node('li');
+        row.dataset.savingsOffer = String(offer.offerIndex);
         const saving = offer.savingCents === null ? 'Comparable saving unverified'
           : offer.savingCents >= 0 ? `${money(offer.savingCents)} estimated saving` : `${money(-offer.savingCents)} more at planned quantity`;
         const regular = offer.multibuy ? ' regular price' : '';
@@ -95,9 +97,10 @@ export function mountSavingsComparisonPanel(doc, context) {
     return section;
   }
 
-  function policyPanel(item) {
+  function policyPanel(item, index) {
     const section = node('section');
     section.setAttribute('aria-label', item.name);
+    section.dataset.savingsPolicy = String(index);
     const excess = offer => offer.excessCents === null ? 'excess unverified' : `${money(offer.excessCents)} excess`;
     const current = node('div');
     current.append(node('p', `Current policy · ${item.current.provider} · ${money(item.current.premiumCents)} per year · ${excess(item.current)}`),
@@ -142,7 +145,17 @@ export function mountSavingsComparisonPanel(doc, context) {
     render();
   }
   const watch = Number.isSafeInteger(topicRevision) ? mountSavingsWatch(doc, { host, signal, topicId, topicRevision, today: localDay,
-    onPreview(value) { show(value); reviews.tabIndex = -1; reviews.focus(); },
+    onPreview(value, upcoming) {
+      if (upcoming) date.value = upcoming.reviewOn;
+      show(value);
+      const target = upcoming?.target;
+      const focus = target?.kind === 'product'
+        ? products.querySelector(`[data-savings-product="${target.index}"] [data-savings-offer="${target.offerIndex}"]`)
+        : target?.kind === 'policy' ? policies.querySelector(`[data-savings-policy="${target.index}"] h4`) : null;
+      const destination = focus ?? reviews;
+      destination.tabIndex = -1;
+      destination.focus();
+    },
     onStatus(due, count, updates) {
       const details = [due ? 'Review due' : '', count ? `${count} coming up` : '', updates ? `${updates} source ${updates === 1 ? 'update' : 'updates'} to review` : ''].filter(Boolean);
       summary.textContent = ['Watched deals and insurance renewals', ...details].join(' · ');

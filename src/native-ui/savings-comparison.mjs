@@ -123,7 +123,7 @@ function sameMarket(left, right) {
 export function compareWatchedProduct(item, on, quantity = item.quantity) {
   const expectedMarket = item.market ?? item.usual.market ?? null;
   const baseline = samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) && timing(item.usual, on) === 'current';
-  return item.offers.map(offer => {
+  return item.offers.map((offer, offerIndex) => {
     const match = samePack(item, offer);
     const marketMatch = sameMarket(expectedMarket, offer.market);
     const status = timing(offer, on);
@@ -137,7 +137,7 @@ export function compareWatchedProduct(item, on, quantity = item.quantity) {
     const totalCents = valid && planned ? (quantity - eligiblePacks) * offer.cents + bundles * (promotion?.totalCents ?? 0) : null;
     const usualTotal = item.usual.cents * quantity;
     const savingCents = baseline && Number.isSafeInteger(usualTotal) && Number.isSafeInteger(totalCents) ? usualTotal - totalCents : null;
-    return { ...offer, match, marketMatch, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
+    return { ...offer, offerIndex, match, marketMatch, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
       totalCents: Number.isSafeInteger(totalCents) ? totalCents : null, eligiblePacks,
       unitCents: offer.cents * unitFactor, promotionUnitCents: promotion ? promotion.totalCents * unitFactor / promotion.packCount : null };
   }).sort((left, right) => (right.savingCents ?? -Infinity) - (left.savingCents ?? -Infinity));
@@ -157,9 +157,13 @@ export function comparePolicyOptions(item, on) {
 export function savingsReviewTiming({ dueOn, products, policies }, on) {
   const today = parseFinanceDate(on);
   const soon = (value, days) => value && value >= on && parseFinanceDate(value) - today <= days * dayMillis;
-  const offers = products.flatMap(item => compareWatchedProduct(item, on)
-    .filter(offer => offer.savingCents > 0 && soon(offer.expiresOn, 7)).map(offer => ({ name: `${item.name} · ${offer.provider}`, date: offer.expiresOn })));
-  const renewals = policies.filter(policy => soon(policy.renewalOn, 30)).map(policy => ({ name: `${policy.name} renewal`, date: policy.renewalOn }));
+  const offers = products.flatMap((item, index) => compareWatchedProduct(item, on)
+    .filter(offer => offer.savingCents > 0 && soon(offer.expiresOn, 7)).map(offer => ({
+      name: `${item.name} · ${offer.provider}`, date: offer.expiresOn,
+      target: { kind: 'product', index, offerIndex: offer.offerIndex }
+    })));
+  const renewals = policies.flatMap((policy, index) => soon(policy.renewalOn, 30)
+    ? [{ name: `${policy.name} renewal`, date: policy.renewalOn, target: { kind: 'policy', index } }] : []);
   return { dueOn, due: Boolean(dueOn && dueOn <= on), timely: [...offers, ...renewals].sort((left, right) => left.date.localeCompare(right.date)) };
 }
 

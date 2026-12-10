@@ -199,3 +199,5 @@
 .cc-savings-comparison section { margin-block: 1rem; }
 .cc-savings-comparison ul { padding-inline-start: 1.4rem; }
 .cc-savings-comparison li p { margin-block: .35rem; }
+.cc-savings-comparison .cc-savings-upcoming ul { list-style: none; padding-inline-start: 0; }
+.cc-savings-upcoming li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
