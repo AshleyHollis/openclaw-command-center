@@ -4,6 +4,7 @@ import { createSmsRecipientEstablishment } from './sms-recipient-establishment.m
 import { readVerifiedOutlookAttachment } from './outlook-attachment.mjs';
 import { createEntityContactReview } from './entity-contact-review.mjs';
 import { createEntityReviewComposer } from './entity-review-composer.mjs';
+import { entityReviewNames } from './entity-review-cards.mjs';
 import { nativeWorkboardCardTarget } from './conversation-plan.mjs';
 
 const categories = { message: 'Message', quote: 'Quote', invoice: 'Invoice', receipt: 'Receipt', note: 'Note' };
@@ -28,8 +29,9 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
   const chooser = element('select');
   const choiceLabel = element('label', 'Person or company ');
   choiceLabel.append(chooser);
+  const nameForEntity = entityReviewNames(entities.filter(choice => choice.entityId));
   for (const [index, choice] of entities.entries()) {
-    const option = element('option', choice.label);
+    const option = element('option', choice.entityId ? nameForEntity(choice.entityId) : choice.label);
     option.value = String(index);
     chooser.append(option);
   }

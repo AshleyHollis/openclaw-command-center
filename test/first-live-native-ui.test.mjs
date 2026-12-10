@@ -6,6 +6,31 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
+test('Entity history distinguishes same-name records and opens the selected history', { timeout: 30000 }, () => fixture(async page => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.evaluate(async () => {
+    const { mountEntityHistory } = await import('/native-ui/entity-history-page.mjs');
+    window.historySelections = [];
+    mountEntityHistory(document.querySelector('#mount'), {
+      entities: [
+        { entityId: 'fictional-person-cedar-one', label: 'Fictional Cedar', kind: 'person' },
+        { entityId: 'fictional-person-cedar-two', label: 'Fictional Cedar', kind: 'person' },
+        { entityId: 'fictional-company', label: 'Fictional Company', kind: 'company' }
+      ],
+      read({ entityId }) {
+        window.historySelections.push(entityId);
+        return { rows: [{ id: 'fixture-source', kind: 'message', date: '2026-12-05', label: 'Original for ' + entityId }], cursor: null };
+      }
+    });
+  });
+  const chooser = page.getByRole('combobox', { name: 'Person or company', exact: true });
+  assert.deepEqual(await chooser.locator('option').allTextContents(),
+    ['Fictional Cedar · edar-one', 'Fictional Cedar · edar-two', 'Fictional Company']);
+  await chooser.selectOption({ label: 'Fictional Cedar · edar-two' });
+  await page.getByText(/Original for fictional-person-cedar-two/u).waitFor();
+  assert.equal(await page.evaluate(() => window.historySelections.at(-1)), 'fictional-person-cedar-two');
+}));
+
 test('Entity history can continue a selected source at a narrow viewport', { timeout: 30000 }, () => fixture(async page => {
   await page.setViewportSize({ width: 390, height: 820 });
   await page.evaluate(async () => {
