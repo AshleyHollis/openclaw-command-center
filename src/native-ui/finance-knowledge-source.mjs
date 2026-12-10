@@ -86,10 +86,9 @@ export function projectFinanceSpending({ month, through, sources }) {
   }
   const accounts = Array.from(accountWindows, ([accountId, coverage]) => ({ accountId, coverage }));
   const spending = compareFinanceSpending({ month, through, accounts, transactions });
-  if ([...statementsByAccount.values()].some(disagreeOnOverlap)) {
-    return { ...spending, status: 'conflict', categories: [], recurring: [] };
+  if (spending.status === 'conflict' || [...statementsByAccount.values()].some(disagreeOnOverlap)) {
+    return { ...spending, status: 'conflict', categories: [], recurring: [], latestDebits: new Map() };
   }
-  const usableCoverage = spending.status === 'ready' || spending.status === 'needs-classification';
-  return { ...spending, recurring: usableCoverage ? inferFinanceRecurringCharges(transactions, { through, accounts }) : [],
-    latestDebits: spending.status === 'conflict' ? new Map() : latestFinanceDebits(transactions) };
+  return { ...spending, recurring: inferFinanceRecurringCharges(transactions, { through, accounts }),
+    latestDebits: latestFinanceDebits(transactions) };
 }
