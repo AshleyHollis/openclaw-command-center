@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,15 +89,30 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   const prepareFiled = () => ({ note: { revision: filed.observedRevision, verifiedBytes: true }, assertCurrent() {}, close() {} });
   let available = true;
   let authorized = true;
-  const owner = createEntityHistoryOwner({ metadata, async prepareOriginal(exact) {
+  let currentNote = { ...note, text: 'Fictional evidence' };
+  let originalReads = 0;
+  const owner = createEntityHistoryOwner({ metadata, outlook: {
+    async listAttachments() { return null; },
+    async readMessage(locator, runtime) {
+      if (!locator?.graph) return null;
+      assert.equal(locator.graph.immutableMessageId, 'fictional-original');
+      assert.equal(await runtime.assertCurrent(), true);
+      originalReads++;
+      return { status: 'available', text: 'Fictional original email' };
+    }
+  }, async prepareOriginal(exact) {
     if (exact.sourceKind === 'document') {
       assert.deepEqual(exact, { ...filed, sourceKind: 'document' });
       return prepareFiled();
     }
-    assert.deepEqual(exact, note);
-    const assertCurrent = () => { if (!available) throw Object.assign(new Error('Fictional Note withdrawn'), { code: 'source-recovery' }); };
+    assert.equal(exact.referenceId, note.referenceId);
+    const assertCurrent = () => {
+      if (!available || exact.observedRevision !== currentNote.observedRevision) {
+        throw Object.assign(new Error('Fictional Note unavailable at selected revision'), { code: 'source-recovery' });
+      }
+    };
     assertCurrent();
-    return { note: { revision: note.observedRevision }, assertCurrent, close() {} };
+    return { note: { revision: currentNote.observedRevision, text: currentNote.text }, assertCurrent, close() {} };
   } });
   const methods = new Map();
   const gateway = { registerGatewayMethod(method, handler) { methods.set(method, handler); } };
@@ -113,7 +129,8 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
       : { record: { type: 'company', id: payload.id, hash, revision: 1 } } };
   };
   const review = createEntityReviewRequests({ metadata, attention, prepareReview: owner.prepareReviewPlan });
-  registerEntityHistoryBridge(gateway, { entityHistoryRead: owner.read, entityHistoryReviewEmail: owner.reviewEmail, entityReviewInbox: review.inbox,
+  registerEntityHistoryBridge(gateway, { entityHistoryRead: owner.read, entityHistoryReadEmail: owner.readEmail,
+    entityHistoryReviewEmail: owner.reviewEmail, entityReviewInbox: review.inbox,
     async entityReviewPreview(input, runtime) {
       const proof = await owner.prepareReviewPlan({ schemaVersion: 1, ...input }, runtime);
       try { return { plan: proof.plan, context: proof.context }; } finally { proof.close(); }
@@ -226,6 +243,46 @@ test('Entity commitments use exact intake and current Open Loop and Workboard ow
   assert.deepEqual((await read({ entityId })).currentCommitments, []);
   assert.deepEqual((await read({ entityId: other.entityId })).currentCommitments.map(row => row.loopId), [replyId]);
   assert.equal(metadata.getOpenLoop(paymentId).loopId, paymentId);
+
+  function observeNote(text) {
+    const observedRevision = 'sha256:' + createHash('sha256').update(text).digest('hex');
+    metadata.observeSourceReference({ referenceId: note.referenceId, observedRevision, updatedAt: instant });
+    currentNote = { ...note, observedRevision, text };
+    return observedRevision;
+  }
+  function publishSupportingNote(logicalOperationId, paymentState, text) {
+    const { loop, supportingNoteTarget } = metadata.recordOpenLoopPaymentStatus({ schemaVersion: 1, logicalOperationId,
+      loopId: paymentId, expectedRevision: metadata.getOpenLoop(paymentId).revision, paymentState, actorId: 'fictional-operator',
+      rationale: 'Fictional payment was reviewed.', updatedAt: instant });
+    const prepared = metadata.prepareOpenLoopSupportingNoteIntent({ schemaVersion: 1, decisionOperationId: logicalOperationId,
+      expectedLoopRevision: loop.revision, target: supportingNoteTarget.target, text });
+    const observedRevision = observeNote(text);
+    metadata.recordOperation({ logicalOperationId: prepared.logicalOperationId, transportRequestId: prepared.logicalOperationId,
+      intentDigest: 'fictional-note-intent', operationKind: 'notes.edit', state: 'applied',
+      resultStatus: 'applied', resultIdentity: '/fictional/Fictional.md', observedRevision, createdAt: instant, updatedAt: instant });
+    metadata.recordOpenLoopSupportingNoteOutcome({ schemaVersion: 1, decisionOperationId: logicalOperationId,
+      expectedLoopRevision: loop.revision, status: 'completed', observedRevision });
+  }
+  publishSupportingNote(id(35), 'payment-pending', 'Fictional evidence\nDecision: pending');
+  publishSupportingNote(id(36), 'paid', 'Fictional evidence\nDecision: paid');
+  const linkedEmail = { entityId: other.entityId, sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion };
+  metadata.recordEmailReaderLocator({ sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion,
+    messageId: 'fictional-default-id', status: 'available', observedAt: instant,
+    webLink: 'https://outlook.office.com/mail/id/fictional-default-id',
+    graph: { mailboxId: 'fictional-mailbox', immutableMessageId: 'fictional-original' } });
+  assert.equal((await read({ entityId: other.entityId, workId: replyId })).work?.loopId, replyId,
+    'a journaled Note update must preserve the independent reply');
+  assert.deepEqual((await read({ entityId: other.entityId })).rows.map(row => row.email), [linkedEmail]);
+  assert.deepEqual(await call('entity-history.email.read', { ...linkedEmail, includeOriginal: true }), {
+    retainedNote: { text: currentNote.text }, original: { status: 'available', text: 'Fictional original email' }
+  });
+  observeNote('Fictional unrelated replacement');
+  publishSupportingNote(id(37), 'paid', 'Fictional unrelated replacement\nDecision: paid');
+  assert.equal((await read({ entityId: other.entityId, workId: replyId })).code, 'not-found');
+  assert.equal((await call('entity-history.email.read', { ...linkedEmail, includeOriginal: true })).retainedNote, undefined);
+  assert.equal(originalReads, 1, 'an unproved Note revision must not open the original');
+  metadata.observeSourceReference({ referenceId: note.referenceId, observedRevision: note.observedRevision, updatedAt: instant });
+  currentNote = { ...note, text: 'Fictional evidence' };
 
   // Unrelated newer mail can fill the history page without displacing older work.
   for (let index = 0; index < 49; index++) {

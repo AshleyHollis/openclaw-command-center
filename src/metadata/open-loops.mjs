@@ -572,6 +572,52 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType })
       ORDER BY l.loop_id LIMIT 3`).all(text(topicId, 'topicId'), text(obligationId, 'obligationId'));
     return rows.map(row => mapLoop(db, row));
   });
+  service.resolveEmailSupportingNoteRevision = ({ sourceExternalId, sourceVersion }, note) => inspect(db => {
+    const reference = db.prepare(`SELECT last_observed_revision AS revision FROM source_references
+      WHERE reference_id = ? AND topic_id = ? AND source_system = 'obsidian' AND source_kind = 'note'`).get(note.referenceId, note.topicId);
+    const current = reference?.revision;
+    if (!current || current === note.observedRevision) return note.observedRevision;
+
+    // A completed annotation proves only its recorded transition. Following
+    // transitions back to intake prevents a later annotation from blessing an
+    // unrelated edit that happened between two owner operations.
+    const transitions = db.prepare(`SELECT DISTINCT
+        json_extract(op.result_json, '$.supportingNoteIntent.target.expectedRevision') AS previous,
+        effect.observed_revision AS revision
+      FROM source_observations AS capture
+      JOIN open_loop_evidence AS origin ON origin.observation_id = capture.observation_id
+      JOIN open_loop_evidence AS action ON action.loop_id = origin.loop_id
+      JOIN source_observations AS decision ON decision.observation_id = action.observation_id
+      JOIN open_loop_operations AS op ON op.logical_operation_id = decision.external_source_id
+        AND json_extract(op.result_json, '$.observation.observationId') = decision.observation_id
+      JOIN operation_journal AS effect ON effect.logical_operation_id = json_extract(op.result_json, '$.supportingNoteIntent.logicalOperationId')
+      WHERE capture.source_system = 'command-center-capture' AND capture.source_kind = 'email'
+        AND capture.external_source_id = :sourceExternalId AND capture.topic_id = :topicId
+        AND json_extract(capture.facts_json, '$.sourceVersion') = :sourceVersion
+        AND json_extract(capture.facts_json, '$.sourceReferenceId') = :referenceId
+        AND json_extract(capture.facts_json, '$.sourcePath') = :path
+        AND json_extract(capture.facts_json, '$.sourceReferenceVersion') = :observedRevision
+        AND decision.source_system = 'command-center' AND decision.source_kind IN ('user-decision', 'processor-interpretation')
+        AND op.operation_kind = :operationKind AND op.state = 'applied'
+        AND json_extract(op.result_json, '$.supportingNoteIntent.target.captureObservationId') = capture.observation_id
+        AND json_extract(op.result_json, '$.supportingNoteOutcome.status') = 'completed'
+        AND effect.operation_kind = 'notes.edit' AND effect.state = 'applied'
+        AND effect.observed_revision = json_extract(op.result_json, '$.supportingNoteOutcome.observedRevision')
+        AND effect.observed_revision = json_extract(op.result_json, '$.supportingNoteIntent.textDigest')`)
+      .all({ sourceExternalId, sourceVersion, ...note, operationKind: CHANGE_OPERATION });
+    const previousByRevision = new Map();
+    for (const { previous, revision } of transitions) {
+      if (!previousByRevision.has(revision)) previousByRevision.set(revision, []);
+      previousByRevision.get(revision).push(previous);
+    }
+    const seen = new Set([current]);
+    for (const revision of seen) {
+      if (revision === note.observedRevision) return current;
+      for (const previous of previousByRevision.get(revision) ?? []) seen.add(previous);
+    }
+    return note.observedRevision;
+  });
+
   service.hasExactEmailCommitmentEvidence = (loopId, { sourceExternalId, sourceVersion, outcomeId }, note) => inspect(db =>
     Boolean(db.prepare(`SELECT 1 FROM open_loop_evidence AS e JOIN source_observations AS o ON o.observation_id = e.observation_id
       WHERE e.loop_id = ? AND o.source_system = 'command-center-capture' AND o.source_kind = 'email'

@@ -7,6 +7,7 @@ import { isGraphReadId } from '../open-loops/email-reader-locator.mjs';
 import { createEntityHistoryCatalog } from './entity-history-catalog.mjs';
 import { createEntityFiledDocumentOwner } from './entity-filed-document-owner.mjs';
 import { createEntitySmsOwner } from './entity-sms-owner.mjs';
+import { readEntityEmailNote } from './entity-originals.mjs';
 import { contactObservation, normalizeContactEvidence } from './entity-contact-evidence.mjs';
 import { prepareEntityCurrentCommitments, readAllocationEmailCommitments, readEmailIdentityWork } from './entity-current-commitments.mjs';
 import { createEntityReviewPlanOwner } from './entity-review-plans.mjs';
@@ -493,13 +494,14 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       }
       for (const item of items) {
         assertCurrent();
-        const note = readAcceptedEmailNote(metadata, item);
+        const noteEvidence = readEntityEmailNote(metadata, item);
+        const note = noteEvidence?.accepted;
         if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) continue;
         let lease;
         try {
-          lease = await prepareOriginal(note, assertCurrent);
-          if (lease.note?.revision === note.observedRevision) {
-            leases.push({ lease, item, note });
+          lease = await prepareOriginal(noteEvidence.current, assertCurrent);
+          if (lease.note?.revision === noteEvidence.current.observedRevision) {
+            leases.push({ lease, item, noteEvidence });
             lease = undefined;
           }
         } catch (error) {
@@ -522,18 +524,18 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         read() {
           assertCurrent();
           if (!isDeepStrictEqual(list(), selected)) throw sourceError('conflict', 'Entity history changed. Refresh to continue.');
-          const rows = leases.flatMap(({ lease, item, note }) => {
+          const rows = leases.flatMap(({ lease, item, noteEvidence }) => {
             try { lease.assertCurrent(); } catch (error) {
               if (hiddenSourceErrors.has(error?.code)) return [];
               throw error;
             }
-            if (!isDeepStrictEqual(readAcceptedEmailNote(metadata, item), note)) return [];
+            if (!isDeepStrictEqual(readEntityEmailNote(metadata, item), noteEvidence)) return [];
             const email = item.quoteId ? { entityId: item.entityId, quoteId: item.quoteId, quoteRevision: item.revision,
               ...(item.quoteContext ? { quoteContext: true } : {}) }
               : { entityId: item.entityId, sourceExternalId: item.sourceExternalId, sourceVersion: item.sourceVersion,
                 ...(item.companyEmail ? { companyRevision: item.revision } : {}) };
             const id = createHash('sha256').update(JSON.stringify(email)).digest('hex');
-            const label = item.label ?? note.path.split('/').at(-1)?.replace(/\.md$/iu, '').slice(0, 200) ?? 'Outlook email';
+            const label = item.label ?? noteEvidence.accepted.path.split('/').at(-1)?.replace(/\.md$/iu, '').slice(0, 200) ?? 'Outlook email';
             return [{ id: 'email:' + id, email, kind: item.kind, date: item.date, documentRevision: item.documentRevision,
               label: item.quoteContext ? label.slice(0, 182) + ' · Confirmed quote' : label }];
           });
@@ -732,18 +734,19 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         || !await verifyKnowledgeLink(link, runtime)) throw emailUnavailable();
 
       const outcome = { ...(byQuote ? binding : input), outcomeId: binding.outcomeId };
-      const note = readAcceptedEmailNote(metadata, outcome);
+      const noteEvidence = readEntityEmailNote(metadata, outcome);
+      const note = noteEvidence?.accepted;
       if (!note || byCompany && note.observedRevision !== binding.noteRevision) throw emailUnavailable();
-      const lease = await prepareOriginal(note, assertCurrent);
+      const lease = await prepareOriginal(noteEvidence.current, assertCurrent);
       try {
         const assertEvidenceCurrent = () => {
           assertCurrent();
           lease.assertCurrent();
-          if (lease.note?.revision !== note.observedRevision || typeof lease.note.text !== 'string'
+          if (lease.note?.revision !== noteEvidence.current.observedRevision || typeof lease.note.text !== 'string'
             || Buffer.byteLength(JSON.stringify(lease.note.text)) > 256 * 1024
             || !isDeepStrictEqual(resolve(), binding)
             || (byQuote && !isDeepStrictEqual(metadata.getEntityKnowledgeLink(input.entityId), link))
-            || !isDeepStrictEqual(readAcceptedEmailNote(metadata, outcome), note)) throw emailUnavailable();
+            || !isDeepStrictEqual(readEntityEmailNote(metadata, outcome), noteEvidence)) throw emailUnavailable();
         };
         const locate = () => metadata.getEmailReaderLocator(outcome.sourceExternalId, outcome.sourceVersion);
         const wantsAttachment = !!(attachmentId || (byQuote && input.byteOffset !== undefined));

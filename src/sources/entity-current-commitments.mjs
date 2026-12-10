@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { listAcceptedEmailCommitmentOutcomes, readAcceptedEmailNote } from '../open-loops/intake-accounting.mjs';
+import { listAcceptedEmailCommitmentOutcomes } from '../open-loops/intake-accounting.mjs';
 import { readBoundBillWorkboardCard } from '../open-loops/bill-actions.mjs';
 import { openLoopDeadlineMs } from '../open-loops/quiet-attention.mjs';
 import { hiddenSourceErrors } from './entity-history.mjs';
 import { entityReviewSlots as slots } from './entity-review-slots.mjs';
 import { sourceError } from './errors.mjs';
+import { readEntityEmailNote } from './entity-originals.mjs';
 
 const sourceLimit = 48;
 const commitmentLimit = 12;
@@ -63,13 +64,13 @@ export async function prepareEntityCurrentCommitments({ entityId, workId, metada
       sourceExternalId: source.item.sourceExternalId, sourceVersion: source.item.sourceVersion, outcomeId: outcome.outcomeId
     }, source.note);
   }
-  function sourceVisible({ lease, item, note, document }) {
+  function sourceVisible({ lease, item, noteEvidence, document }) {
     try { lease.assertCurrent(); } catch (error) {
       if (hiddenSourceErrors.has(error?.code)) return false;
       throw error;
     }
     return document ? isDeepStrictEqual(metadata.getFiledDocumentAssociation(document.referenceId), document)
-      && !metadata.isEntitySlotUnresolved(slots.document(document)) : isDeepStrictEqual(readAcceptedEmailNote(metadata, item), note);
+      && !metadata.isEntitySlotUnresolved(slots.document(document)) : isDeepStrictEqual(readEntityEmailNote(metadata, item), noteEvidence);
   }
   function add(source, outcomes) {
     leases.push(source);
@@ -81,7 +82,8 @@ export async function prepareEntityCurrentCommitments({ entityId, workId, metada
   try {
     for (const item of selection.slice(0, sourceLimit)) {
       assertCurrent();
-      const note = readAcceptedEmailNote(metadata, item);
+      const noteEvidence = readEntityEmailNote(metadata, item);
+      const note = noteEvidence?.accepted;
       if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) continue;
       const outcomes = listAcceptedEmailCommitmentOutcomes(metadata, item)
         .filter(outcome => !workId || outcome.loopId === workId)
@@ -89,9 +91,9 @@ export async function prepareEntityCurrentCommitments({ entityId, workId, metada
       if (!outcomes.length) continue;
       let lease;
       try {
-        lease = await prepareOriginal(note, assertCurrent, { retainContent: false });
-        if (lease.note?.revision !== note.observedRevision) continue;
-        const source = { lease, item, note };
+        lease = await prepareOriginal(noteEvidence.current, assertCurrent, { retainContent: false });
+        if (lease.note?.revision !== noteEvidence.current.observedRevision) continue;
+        const source = { lease, item, note, noteEvidence };
         add(source, outcomes);
         lease = undefined;
       } catch (error) {

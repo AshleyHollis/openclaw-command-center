@@ -1,4 +1,12 @@
 import { sourceError } from './errors.mjs';
+import { readAcceptedEmailNote } from '../open-loops/intake-accounting.mjs';
+
+export function readEntityEmailNote(metadata, item) {
+  const accepted = readAcceptedEmailNote(metadata, item);
+  if (!accepted) return null;
+  const revision = metadata.resolveEmailSupportingNoteRevision?.(item, accepted) ?? accepted.observedRevision;
+  return { accepted, current: { ...accepted, observedRevision: revision } };
+}
 
 function unavailable() {
   return sourceError('source-recovery', 'The exact Entity evidence original is unavailable.');
