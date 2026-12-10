@@ -29,7 +29,7 @@ export function createFinanceSubscriptionImpact(doc, signal) {
     const table = node('table');
     table.append(node('caption', expected.fundedOn ? `Expected funding date ${expected.fundedOn}` : 'The expected plan has no funding date in five years.'));
     const head = table.createTHead().insertRow();
-    for (const label of ['Subscription', 'First charge avoided', 'Estimated annual saving', 'Goal funding']) {
+    for (const label of ['Service', 'First charge avoided', 'Annual saving', 'Goal funding']) {
       const cell = node('th', label);
       cell.scope = 'col';
       head.append(cell);
@@ -62,7 +62,7 @@ export function createFinanceSubscriptionImpact(doc, signal) {
       result.append(node('div', note));
       row.append(name, node('td', charge.blocked ? '—' : charge.date || '—'), node('td', annual === null ? '—' : money(annual)), result);
     }
-    content.append(node('p', 'Each row previews one cancellation at the expected bill amounts. Include only charges already in your regular costs.'), table);
+    content.append(node('p', 'Savings are estimated at the expected bill amounts. Each row previews one cancellation of a charge already in your regular costs.'), table);
   }
 
   details.addEventListener('toggle', render, { signal });

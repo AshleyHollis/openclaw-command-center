@@ -186,6 +186,12 @@
 .cc-finance-subscription-impact summary { cursor: pointer; }
 .cc-finance-subscription-impact table { table-layout: fixed; overflow-wrap: anywhere; }
 .cc-finance-subscription-impact caption { font-weight: 600; text-align: start; }
+@media (max-width: 36rem) {
+  .cc-finance-subscription-impact :is(th, td) { box-sizing: border-box; padding-inline: .2rem; }
+  .cc-finance-subscription-impact thead th:nth-child(1) { inline-size: 30%; }
+  .cc-finance-subscription-impact thead th:nth-child(2) { inline-size: 23%; }
+  .cc-finance-subscription-impact thead th:nth-child(3) { inline-size: 19%; }
+}
 
 .cc-savings-comparison { margin-block-start: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
 .cc-savings-comparison label { display: inline-grid; gap: .25rem; grid-template-columns: minmax(0, 1fr); max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }
