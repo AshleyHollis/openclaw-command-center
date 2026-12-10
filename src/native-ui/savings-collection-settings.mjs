@@ -126,7 +126,7 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
         node('p', `Daily at ${localTime} (${timeZone}) on ${nodeName}.`),
         link
       );
-      reviewStatus.textContent = 'Listing and node verified. Daily collection is awaiting activation.';
+      reviewStatus.textContent = 'Listing and node verified.';
       reviewed = true;
     } catch (error) {
       if (current()) reviewStatus.textContent = host.redact(error.message || 'The daily schedule could not be verified.');
@@ -226,7 +226,7 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
       timeZone = zoneName;
       zone.textContent = timeZone ? `Time zone · ${timeZone}` : '';
       status.textContent = saved
-        ? `Collection settings saved · ${saved.count} × ${saved.size} ${saved.unit} · ${saved.store} · ${saved.channel} · Daily at ${saved.localTime} ${saved.timeZone}. Awaiting activation.`
+        ? `Collection settings saved · ${saved.count} × ${saved.size} ${saved.unit} · ${saved.store} · ${saved.channel} · Daily at ${saved.localTime} ${saved.timeZone}.`
         : 'Choose a listing, a Computer Use node and a time for the daily check.';
       if (saved && !savedNodeId) status.textContent += ' Choose a node before activation.';
       selectionHelp.hidden = options.length > 0;

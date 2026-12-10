@@ -1082,7 +1082,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await collection.getByLabel('Daily collection time', { exact: true }).fill('08:15');
     const schedulerBeforeCollection = structuredClone([...scheduler.jobs]);
     await collection.getByRole('button', { name: 'Save daily collection settings', exact: true }).press('Enter');
-    const collectionSaved = collection.getByText(/Collection settings saved.*Daily at 08:15 UTC.*Awaiting activation/);
+    const collectionSaved = collection.getByText(/Collection settings saved.*Daily at 08:15 UTC\./);
     await collectionSaved.waitFor();
     assert.deepEqual([...scheduler.jobs], schedulerBeforeCollection);
     const settingsRequest = watchSaves.find(saved => saved.input.action === 'collect-daily');
