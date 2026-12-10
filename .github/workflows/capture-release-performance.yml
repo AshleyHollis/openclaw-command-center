@@ -52,9 +52,9 @@ jobs:
       - name: Verify package and materialize host descriptor
         run: |
           set -euo pipefail
+          git -C _host/checkout archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/life-host-source-sha256"
           node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
-          import { execFileSync } from 'node:child_process';
           import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
           import path from 'node:path';
           import { verifyPluginArtifact } from './src/plugin-artifact.mjs';
@@ -75,7 +75,7 @@ jobs:
           const runtimeRoot = path.resolve('_host/runtime');
           const executable = 'node_modules/openclaw/openclaw.mjs';
           const integrity = {
-            sourceDigest: digest(execFileSync('git', ['archive', '--format=tar', pinnedHost.commit], { cwd: checkout, maxBuffer: 256 * 1024 * 1024 })),
+            sourceDigest: 'sha256:' + (await readFile(path.join(process.env.RUNNER_TEMP, 'life-host-source-sha256'), 'utf8')).trim(),
             executableDigest: digest(await readFile(path.join(runtimeRoot, executable))),
             contractDigest: digest(Buffer.from(JSON.stringify(JSON.parse(await readFile('src/runtime-capability.json', 'utf8'))))),
             packageDigest: pinnedHost.packageDigest,
@@ -112,4 +112,5 @@ jobs:
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
           node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
+
 
