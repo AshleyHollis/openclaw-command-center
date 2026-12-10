@@ -159,13 +159,48 @@ jobs:
           harness = harness.replace(anchor, "COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1', OPENCLAW_GATEWAY_STARTUP_TRACE: '1', NODE_OPTIONS:")
           anchor = "  for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) stream.on('data', (chunk) => {"
           assert harness.count(anchor) == 1
-          harness = harness.replace(anchor, """  const traceTails = { stdout: '', stderr: '' };
+          harness = harness.replace(anchor, r"""  const traceTails = { stdout: '', stderr: '' };
+            let phaseStart;
+            let sampler;
+            const states = {};
+            const processSnapshot = () => {
+              try {
+                const stat = readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+                const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/u);
+                const io = Object.fromEntries(readFileSync(`/proc/${child.pid}/io`, 'utf8').trim().split('\n')
+                  .map(line => { const [key, value] = line.split(': '); return [key, Number(value)]; }));
+                return { userTicks: Number(fields[11]), systemTicks: Number(fields[12]),
+                  majorFaults: Number(fields[9]), readBytes: io.read_bytes, writeBytes: io.write_bytes,
+                  readCalls: io.syscr, state: fields[0] };
+              } catch {
+                return undefined;
+              }
+            };
+            const measureDeferredLoad = phase => {
+              if (phase === 'plugins.runtime-post-bind') {
+                phaseStart = processSnapshot();
+                sampler = setInterval(() => {
+                  const state = processSnapshot()?.state ?? 'missing';
+                  states[state] = (states[state] ?? 0) + 1;
+                }, 500);
+                sampler.unref();
+              } else if (phase === 'plugins.runtime-attach') {
+                clearInterval(sampler);
+                const end = processSnapshot();
+                const delta = phaseStart && end ? Object.fromEntries(
+                  ['userTicks', 'systemTicks', 'majorFaults', 'readBytes', 'writeBytes', 'readCalls']
+                    .map(key => [key, end[key] - phaseStart[key]])) : null;
+                console.log('life-host-deferred-resources=' + JSON.stringify({ generation: preceding.length + 1, delta, states }));
+              }
+            };
+            child.once('close', () => clearInterval(sampler));
           """ + anchor + r"""
             const lines = (traceTails[key] + String(chunk)).split(/\r?\n/u);
             traceTails[key] = lines.pop().slice(-4096);
             for (const line of lines) {
               const phase = /startup phase: ([a-z\d._:-]+) (?:(starting)|([\d.]+)ms) total=([\d.]+)ms/u.exec(line);
               if (!phase) continue;
+              if (phase[2]) measureDeferredLoad(phase[1]);
               console.log('life-host-startup-phase=' + JSON.stringify({ generation: preceding.length + 1,
                 phase: phase[1], state: phase[2] ?? 'finished', durationMs: phase[3] ? Number(phase[3]) : null, totalMs: Number(phase[4]) }));
             }""")
@@ -192,6 +227,7 @@ jobs:
           trap 'sudo umount "$mountpoint"' EXIT
           sudo chown "$(id -u):$(id -g)" "$mountpoint"
           test "$(findmnt -no FSTYPE --target "$mountpoint")" = btrfs
+          echo "life-host-clock-ticks-per-second=$(getconf CLK_TCK)"
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
