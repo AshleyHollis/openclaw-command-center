@@ -44,7 +44,7 @@ test('the built first-live plugin can register without optional services or miss
       assert.equal(error.code, 'not-found');
     }
   });
-  assert.deepEqual(tools, ['command_center_recall_topic_notes', 'command_center_capture_commitment', 'command_center_open_capacity_review', 'command_center_resolve_source_topic', 'command_center_save_source_note', 'command_center_capture_source_commitment', 'command_center_plan_intake_source', 'command_center_get_intake_source_account', 'command_center_get_pending_clarification', 'command_center_interpret_clarification', 'command_center_record_intake_outcome', 'command_center_record_intake_receipt', 'command_center_publish_briefing', 'command_center_prepare_retailer_refresh']);
+  assert.deepEqual(tools, ['command_center_recall_topic_notes', 'command_center_capture_commitment', 'command_center_open_capacity_review', 'command_center_resolve_source_topic', 'command_center_save_source_note', 'command_center_capture_source_commitment', 'command_center_plan_intake_source', 'command_center_get_intake_source_account', 'command_center_get_pending_clarification', 'command_center_interpret_clarification', 'command_center_record_intake_outcome', 'command_center_record_intake_receipt', 'command_center_publish_briefing', 'command_center_prepare_retailer_refresh', 'command_center_check_insurance_evidence']);
   assert.ok(receipt.files.some(file => file.path === 'native-ui/entry.mjs'));
   for (const path of ['native-ui/note-render.mjs', 'native-ui/vendor/markdown-it.mjs', 'native-ui/vendor/purify.es.mjs', 'native-ui/vendor/markdown-it-LICENSE.txt', 'native-ui/vendor/dompurify-LICENSE.txt']) {
     assert.ok(receipt.files.some(file => file.path === path), `sealed native asset is missing: ${path}`);

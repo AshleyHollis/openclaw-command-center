@@ -21,12 +21,19 @@ export function createTopicKnowledgeReader(host, signal) {
     return response.result;
   }
 
+  async function recordDetail(id, includeEvidence) {
+    const detail = await query('record_detail', { id, view: 'summary', metadataView: 'none', includeEvidence, maxEvidenceChars: 0 });
+    if (detail?.record?.id !== id) throw new Error('The selected Knowledge record is unavailable.');
+    return detail;
+  }
+  async function readScope() {
+    const state = await query('status', {});
+    if (state?.store !== 'ready' || !state.agent || !state.vault) throw new Error('The current Knowledge store is unavailable.');
+    return { agent: state.agent, vault: state.vault };
+  }
+
   return {
-    async scope() {
-      const state = await query('status', {});
-      if (state?.store !== 'ready' || !state.agent || !state.vault) throw new Error('The current Knowledge store is unavailable.');
-      return { agent: state.agent, vault: state.vault };
-    },
+    scope: readScope,
     async searchPages(queryText) {
       const result = await query('grep', { query: queryText, kind: 'page', limit: 12 });
       if (result?.index?.state !== 'ready' || !Array.isArray(result.hits)) throw new Error('Knowledge search is unavailable.');
@@ -34,11 +41,18 @@ export function createTopicKnowledgeReader(host, signal) {
         /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(record?.id ?? '') && typeof record.title === 'string' && record.title.trim());
     },
     async attachments(id, extension) {
-      const detail = await query('record_detail', { id, view: 'summary', metadataView: 'none', includeEvidence: true, maxEvidenceChars: 0 });
-      if (detail.record?.id !== id) throw new Error('The selected Knowledge record is unavailable.');
+      const detail = await recordDetail(id, true);
       return (detail.sourceFiles ?? []).map(entry => entry.evidence)
         .filter(entry => entry.verified && entry.filename?.toLowerCase().endsWith(extension) && /^[a-f0-9]{64}$/u.test(entry.sha256))
         .map(entry => ({ id, path: entry.path, sha256: entry.sha256, name: entry.filename }));
+    },
+    async checkRecord(id, scope) {
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$/u.test(id) || !sameKnowledgeScope(scope, await readScope())) {
+        throw new Error('The selected Knowledge record is unavailable.');
+      }
+      const { record } = await recordDetail(id, false);
+      if (!sameKnowledgeScope(scope, await readScope())) throw new Error('The selected Knowledge store changed.');
+      return record;
     },
     attachment: input => query('attachment', input)
   };

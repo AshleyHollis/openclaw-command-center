@@ -63,6 +63,8 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.finance-plan.shopping-plans',
   'command-center.v1.finance-plan.savings-watch',
   'command-center.v1.finance-plan.retailer-schedule-preview',
+  'command-center.v1.finance-plan.insurance-schedule-preview',
+  'command-center.v1.finance-plan.insurance-schedule-status',
   'command-center.v1.finance-plan.savings-reminder',
   'command-center.v1.finance-plan.subscription-reviews',
   'command-center.v1.supplier-outbound.purchases',
@@ -136,6 +138,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.finance-plan.save',
   'command-center.v1.finance-plan.shopping-plan-save',
   'command-center.v1.finance-plan.savings-watch-save',
+  'command-center.v1.finance-plan.insurance-schedule-stage',
   'command-center.v1.finance-plan.savings-reminder-save',
   'command-center.v1.finance-plan.subscription-save',
   'command-center.v1.finance-plan.subscription-observe',
@@ -194,6 +197,9 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (field === 'policyIndex') return Object.freeze({ type: 'integer', minimum: 0 });
+  if (field === 'checkOn') return Object.freeze({ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+  if (field === 'sha256' || field === 'reviewDigest') return Object.freeze({ type: 'string', pattern: '^[a-f0-9]{64}$' });
   if (method.startsWith('command-center.v1.research.')) {
     if (field === 'attachment') return Object.freeze({ type: 'object' });
     if (field === 'assetIndex') return Object.freeze({ type: 'integer', minimum: 0, maximum: 499 });
@@ -312,8 +318,21 @@ function actionResultSchema(method) {
         type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields)
       } } }, required: ['plans'] };
     }
+    if (method.endsWith('.insurance-schedule-stage') || method.endsWith('.insurance-schedule-status')) {
+      return { type: 'object', additionalProperties: false,
+        properties: { status: { enum: ['pending', 'staged'] }, runId: string }, required: ['status'] };
+    }
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
+    if (method.endsWith('.insurance-schedule-preview')) {
+      const recordFields = { kind: { enum: ['policy', 'quote'] }, provider: string, recordId: nullableString, version: {
+        type: ['object', 'null'], additionalProperties: false, properties: { revision, hash: string }, required: ['revision', 'hash']
+      } };
+      const fields = { name: string, renewalOn: string, checkOn: string, checkAt: string, timeZone: string, reviewDigest: string, sources: {
+        type: 'array', items: { type: 'object', additionalProperties: false, properties: recordFields, required: Object.keys(recordFields) }
+      } };
+      return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    }
     if (method.endsWith('.retailer-schedule-preview')) {
       const fields = { revision, productName: string, count: integer, size: integer, unit: string, store: string,
         area: string, channel: string, listingUrl: string, nodeName: string, localTime: string, timeZone: string, cron: string };
@@ -690,6 +709,9 @@ const required = Object.freeze({
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
   'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
+  'command-center.v1.finance-plan.insurance-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn'],
+  'command-center.v1.finance-plan.insurance-schedule-stage': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn', 'reviewDigest'],
+  'command-center.v1.finance-plan.insurance-schedule-status': ['topicId', 'runId'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-reminder': ['topicId'],
   'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
@@ -829,6 +851,9 @@ const fields = Object.freeze({
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-watch': ['topicId'],
   'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
+  'command-center.v1.finance-plan.insurance-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn'],
+  'command-center.v1.finance-plan.insurance-schedule-stage': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn', 'reviewDigest'],
+  'command-center.v1.finance-plan.insurance-schedule-status': ['topicId', 'runId'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-reminder': ['topicId'],
   'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],

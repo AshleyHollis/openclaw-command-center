@@ -4,6 +4,7 @@ import test from 'node:test';
 import { loadFinanceSpending, projectFinanceSpending, readFinanceKnowledgeSource } from '../src/native-ui/finance-knowledge-source.mjs';
 import { parseFinanceCsv } from '../src/native-ui/finance-csv.mjs';
 import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
+import { createTopicKnowledgeReader } from '../src/native-ui/topic-knowledge.mjs';
 
 const amountLine = (index) => `example-${index},2026-09-03,fictional-account,-12.34,Café Example,expense\n`;
 const exportBytes = Buffer.from('transaction_id,date,account,amount,description,kind\n' + Array.from({ length: 1800 }, (_, index) => amountLine(index)).join(''));
@@ -43,6 +44,39 @@ test('rejects a changed original, a truncated chunk and access revoked mid-read'
     return attachment(call);
   } }), { name: 'AbortError' });
   assert.equal(requests, 2);
+});
+
+test('checks the cited record in the current Knowledge store and rejects a replacement identity or scope', async () => {
+  const scope = { agent: 'fictional-agent', vault: 'fictional-vault' };
+  const cited = 'fictional-insurance-record';
+  const calls = [];
+  let detailId = cited;
+  let activeScope = scope;
+  let switchScope = false;
+  const reader = createTopicKnowledgeReader({
+    connection: { connected: true, canRead: true },
+    async request(method, input) {
+      assert.equal(method, 'plugins.sessionAction');
+      assert.equal(input.pluginId, 'knowledge');
+      calls.push(input.actionId);
+      if (input.actionId === 'status') return { ok: true, result: { store: 'ready', ...activeScope } };
+      assert.deepEqual(input.payload, { id: cited, view: 'summary', metadataView: 'none', includeEvidence: false, maxEvidenceChars: 0 });
+      if (switchScope) activeScope = { ...scope, vault: 'fictional-other-vault' };
+      return { ok: true, result: { record: { id: detailId } } };
+    }
+  }, new AbortController().signal);
+  await reader.checkRecord(cited, scope);
+  assert.deepEqual(calls.splice(0), ['status', 'record_detail', 'status']);
+  await assert.rejects(reader.checkRecord(undefined, scope), /unavailable/);
+  assert.deepEqual(calls, []);
+  detailId = 'fictional-replacement-record';
+  await assert.rejects(reader.checkRecord(cited, scope), /unavailable/);
+  detailId = cited;
+  switchScope = true;
+  await assert.rejects(reader.checkRecord(cited, scope), /store changed/);
+  calls.length = 0;
+  await assert.rejects(reader.checkRecord(cited, scope), /unavailable/);
+  assert.deepEqual(calls, ['status']);
 });
 
 test('combines selected statement coverage without treating export rows as coverage or counting overlap twice', async () => {

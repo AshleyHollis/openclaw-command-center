@@ -254,10 +254,17 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   signal.addEventListener('abort', unsubscribe, { once: true });
   sync();
   void perform();
-  return { root, watch, watchNote, select(value) {
-    selected = value;
-    sync();
-  } };
+  return { root, watch, watchNote,
+    insuranceReviewRevision(value) {
+      if (!readable() || busy || pending || !value) return undefined;
+      const source = watchedVersion(value);
+      return entries.some(entry => entry.value && identity(entry.source) === identity(source)) ? revision : undefined;
+    },
+    select(value) {
+      selected = value;
+      sync();
+    }
+  };
 }
 
 function mountNativeSavingsReminder({ host, signal, topicId, topicRevision, node, button, readable, writable, settings }) {

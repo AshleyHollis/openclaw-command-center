@@ -52,6 +52,24 @@ test('adds one recorded excess to the premium and preserves missing or unsafe to
   assert.equal(policyCostWithOneExcess({ ...quote, excessCents: Number.MAX_SAFE_INTEGER }), null);
 });
 
+test('only surfaces sourced quote deadlines active in the next seven days and on or before renewal', () => {
+  const sourced = { ...quote, evidence: 'fictional-quote-record' };
+  const comparisons = parseSavingsComparisons(JSON.stringify({ schemaVersion: 1, policies: [
+    { name: 'Fictional home', renewalOn: '2026-10-27', current, quotes: [
+      quote,
+      { ...sourced, expiresOn: '2026-10-27' },
+      { ...sourced, checkedOn: '2026-10-21' },
+      { ...sourced, expiresOn: '2026-10-19' },
+      { ...sourced, expiresOn: null },
+      { ...sourced, expiresOn: '2026-10-28' }
+    ] },
+    { name: 'Fictional car', renewalOn: '2026-11-02', current, quotes: [{ ...sourced, expiresOn: '2026-10-28' }] }
+  ] }));
+  assert.deepEqual(savingsReviewTiming(comparisons, '2026-10-20').timely.filter(row => row.target.quoteIndex !== undefined), [
+    { name: 'Fictional home · Example Cover quote expires', date: '2026-10-27', target: { kind: 'policy', index: 0, quoteIndex: 1 } }
+  ]);
+});
+
 test('prices only whole qualifying multi-buy groups and respects the verified cap', () => {
   const [item] = input.products;
   const multibuy = { packCount: 2, totalCents: 1300, maxBundles: 2 };

@@ -287,6 +287,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
     'conversation-plan.mjs', 'conversation-plan-workspace.mjs', 'intake-coverage.mjs', 'intake-review.mjs',
     'topic-source-navigation.mjs', 'topic-overview.mjs', 'release-scope.mjs']);
+  let insuranceRecordAvailable = true;
   function readKnowledgeFixture({ actionId, payload }) {
     const primary = statements.get(payload.id);
     const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
@@ -303,6 +304,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     }
     if (actionId === 'record_detail' && files.length) result = { record: { id: payload.id },
       sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
+    if (actionId === 'record_detail' && payload.id === 'fictional-excess-quote' && insuranceRecordAvailable) {
+      assert.equal(payload.includeEvidence, false);
+      result = { record: { id: payload.id, revision: 3, hash: '9'.repeat(64) } };
+    }
     if (actionId === 'attachment' && file) {
       const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
       result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
@@ -1274,6 +1279,57 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(await collection.getByRole('button', { name: 'Remove collection settings' }).count(), 0);
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
+    await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-preview');
+    await savings.getByRole('button', { name: 'Find savings attachments', exact: true }).click();
+    await savings.getByRole('button', { name: 'Load savings options', exact: true }).click();
+    await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).click();
+    const quoteDeadline = savings.getByRole('button', { name: 'Open comparison for Fictional home policy · Fictional Quote quote expires', exact: true });
+    await quoteDeadline.waitFor();
+    assert.equal(await savings.getByRole('button', { name: /Fictional Missing quote expires|Fictional Expired quote expires/ }).count(), 0);
+    await reviewDate.fill(localDay(-8));
+    await quoteDeadline.press('Enter');
+    assert.equal(await reviewDate.inputValue(), reviewDay);
+    assert.equal(await page.locator(':focus').textContent(), 'Fictional Quote');
+    assert.equal(new URL(await quoteLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-excess-quote');
+    const checkQuoteRecord = savings.getByRole('button', { name: 'Check linked evidence for Fictional Quote', exact: true });
+    await checkQuoteRecord.press('Enter');
+    await insuranceOption.getByRole('status').getByText('Linked Knowledge record is available.', { exact: true }).waitFor();
+    assert.equal(await checkQuoteRecord.evaluate(button => button === document.activeElement), true);
+    const preRenewal = savings.locator('details').filter({ has: page.getByText('Pre-renewal evidence check', { exact: true }) });
+    await preRenewal.locator('summary').press('Enter');
+    const checkDate = preRenewal.getByLabel('Pre-renewal check date');
+    const reviewCheck = preRenewal.getByRole('button', { name: 'Review insurance check', exact: true });
+    const jobsBeforeReview = structuredClone([...scheduler.jobs]);
+    await checkDate.fill(localDay(8));
+    await reviewCheck.press('Enter');
+    await preRenewal.getByText('Choose a future check at 9 am before the policy renews.', { exact: true }).waitFor()
+      .catch(async error => { throw new Error(await preRenewal.innerText(), { cause: error }); });
+    await checkDate.fill(localDay(3));
+    await reviewCheck.press('Enter');
+    await preRenewal.getByText('Schedule preview ready.', { exact: true }).waitFor();
+    await preRenewal.getByText(`Proposed check ${localDay(3)} at 9 am (UTC).`, { exact: true }).waitFor();
+    const reviewedQuote = preRenewal.getByRole('link', { name: 'Quote · Fictional Quote', exact: true });
+    assert.equal(new URL(await reviewedQuote.getAttribute('href')).searchParams.get('p.record'), 'fictional-excess-quote');
+    assert.match(await preRenewal.getByRole('listitem').filter({ hasText: 'Fictional Quote' }).textContent(), /Version 3/);
+    const watchedInsurance = (await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch', watchQuery)).result;
+    const insuranceReview = { ...watchQuery, expectedTopicRevision: replacementAttempts[0].expectedTopicRevision,
+      expectedRevision: watchedInsurance.revision, recordId: 'fictional-savings-preview', sha256: watchedInsurance.sources[0].sha256,
+      policyIndex: 0, checkOn: localDay(3) };
+    const reviewRoute = 'command-center.v1.finance-plan.insurance-schedule-preview';
+    await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, checkOn: '2026-02-30' }), { code: 'invalid-request' });
+    await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, expectedRevision: watchedInsurance.revision - 1 }), { code: 'conflict' });
+    await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, recordId: 'fictional-wrong-comparison' }), { code: 'not-applied' });
+    await preRenewal.getByRole('button', { name: 'Stage disabled insurance check', exact: true }).waitFor();
+    const previewReceipt = (await host.authenticatedGatewayRequest(reviewRoute, insuranceReview)).result;
+    const stageRoute = 'command-center.v1.finance-plan.insurance-schedule-stage';
+    await assert.rejects(host.authenticatedGatewayRequest(stageRoute, { ...insuranceReview,
+      reviewDigest: previewReceipt.reviewDigest, checkOn: localDay(4), logicalOperationId: randomUUID()
+    }), { code: 'conflict' });
+    assert.deepEqual([...scheduler.jobs], jobsBeforeReview);
+    insuranceRecordAvailable = false;
+    await checkQuoteRecord.press('Enter');
+    await insuranceOption.getByRole('status').getByText('Linked Knowledge record could not be verified.', { exact: true }).waitFor();
+    assert.equal(await savings.getByRole('button', { name: 'Check linked evidence for Fictional Missing', exact: true }).count(), 0);
     await page.goto(`http://127.0.0.1:${server.address().port}/?cooking&topicId=${kitchenTopicId}`);
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-kitchen-record');
     await page.getByRole('button', { name: 'Find kitchen attachments' }).press('Enter');
