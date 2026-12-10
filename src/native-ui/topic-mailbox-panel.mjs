@@ -100,8 +100,9 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   const appointmentFields = node('div');
   appointmentFields.append(field('Booking confirmation reference', confirmation), field('Confirmed start (local time)', startsAt),
     field('Confirmed end (local time, optional)', endsAt));
+  let appointmentLoopId;
   const planner = button('Open appointment in Planner', () => {
-    if (readable()) host.navigation.openPage({ id: 'planner', params: { topicId } });
+    if (readable() && appointmentLoopId) host.navigation.openPage({ id: 'planner', params: { topicId, appointment: appointmentLoopId } });
   });
   planner.hidden = true;
   let plannedTopicId;
@@ -203,10 +204,11 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       status.textContent = saved.disposition === 'duplicate' ? 'This exact message outcome was already recorded.'
         : saved.state === 'waiting' ? 'Support update recorded in Waiting.'
           : saved.state === 'decision-needed' ? 'Quote recorded for review in Attention.' : 'Message recorded as evidence.';
+      appointmentLoopId = saved.appointment ? saved.loopId : undefined;
+      planner.hidden = !appointmentLoopId;
       if (saved.appointment) {
         status.textContent = saved.appointment.hasConflict ? 'Appointment time differs. The saved time is still in Planner.'
           : `Confirmed appointment in Planner · ${new Date(saved.appointment.startsAt).toLocaleString()}`;
-        planner.hidden = false;
       }
       if (saved.confirmedQuote) {
         const { cents, paymentOn, financeTopicId } = saved.confirmedQuote;
@@ -323,6 +325,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       busy = initialized = false;
       bindingRows = [];
       pending = undefined;
+      appointmentLoopId = undefined;
       planner.hidden = finances.hidden = true;
       plannedTopicId = undefined;
       mailbox.replaceChildren();
