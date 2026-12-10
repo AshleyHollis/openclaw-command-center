@@ -6,17 +6,23 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
-test('Entity history distinguishes same-name records and opens the selected history', { timeout: 30000 }, () => fixture(async page => {
+test('Entity history and affiliation review distinguish exact same-name records', { timeout: 30000 }, () => fixture(async page => {
   await page.setViewportSize({ width: 390, height: 820 });
   await page.evaluate(async () => {
     const { mountEntityHistory } = await import('/native-ui/entity-history-page.mjs');
     window.historySelections = [];
+    window.affiliationConfirmations = [];
     mountEntityHistory(document.querySelector('#mount'), {
       entities: [
-        { entityId: 'fictional-person-cedar-one', label: 'Fictional Cedar', kind: 'person' },
-        { entityId: 'fictional-person-cedar-two', label: 'Fictional Cedar', kind: 'person' },
-        { entityId: 'fictional-company', label: 'Fictional Company', kind: 'company' }
+        { entityId: 'fictional-person-cedar-one', entityRevision: 1, label: 'Fictional Cedar', kind: 'person' },
+        { entityId: 'fictional-person-cedar-two', entityRevision: 2, label: 'Fictional Cedar', kind: 'person' },
+        { entityId: 'fictional-company', entityRevision: 3, label: 'Fictional Company', kind: 'company' }
       ],
+      confirmation: {
+        canWrite: () => true,
+        confirm: intent => window.affiliationConfirmations.push(intent),
+        onConfirmed() {}
+      },
       read({ entityId }) {
         window.historySelections.push(entityId);
         return { rows: [{ id: 'fixture-source', kind: 'message', date: '2026-12-05', label: 'Original for ' + entityId }], cursor: null };
@@ -29,6 +35,20 @@ test('Entity history distinguishes same-name records and opens the selected hist
   await chooser.selectOption({ label: 'Fictional Cedar · edar-two' });
   await page.getByText(/Original for fictional-person-cedar-two/u).waitFor();
   assert.equal(await page.evaluate(() => window.historySelections.at(-1)), 'fictional-person-cedar-two');
+  await page.getByText('Confirm identities and affiliations', { exact: true }).press('Enter');
+  const person = page.getByRole('combobox', { name: 'Person', exact: true });
+  assert.deepEqual(await person.locator('option').allTextContents(),
+    ['Select a person', 'Fictional Cedar · edar-one', 'Fictional Cedar · edar-two']);
+  await person.selectOption({ label: 'Fictional Cedar · edar-two' });
+  await page.getByRole('combobox', { name: 'Company', exact: true }).selectOption({ label: 'Fictional Company' });
+  await page.getByRole('button', { name: 'Review affiliation', exact: true }).press('Enter');
+  await page.getByText('Fictional Cedar · edar-two works for Fictional Company', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.affiliationConfirmations.length), 0);
+  await page.getByRole('button', { name: 'Confirm affiliation', exact: true }).press('Enter');
+  const [intent] = await page.evaluate(() => window.affiliationConfirmations);
+  assert.equal(intent.personId, 'fictional-person-cedar-two');
+  assert.equal(intent.personRevision, 2);
+  assert.equal(intent.companyId, 'fictional-company');
 }));
 
 test('Entity history can continue a selected source at a narrow viewport', { timeout: 30000 }, () => fixture(async page => {

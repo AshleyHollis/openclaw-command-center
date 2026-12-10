@@ -1,4 +1,7 @@
+import { entityReviewNames } from './entity-review-cards.mjs';
+
 export function createEntityConfirmation({ document, entities, signal, lookup, confirm, canWrite, onConfirmed, notice }) {
+  const nameForEntity = entityReviewNames(entities.filter(item => item.entityId));
   const element = (tag, text) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -26,7 +29,7 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
   const control = (entries, prompt) => {
     const select = element('select');
     select.required = true;
-    select.append(option(prompt, ''), ...entries.map(({ label, entityId }) => option(label, entityId)));
+    select.append(option(prompt, ''), ...entries.map(({ entityId }) => option(nameForEntity(entityId), entityId)));
     return select;
   };
   const panel = element('details');
@@ -209,7 +212,8 @@ export function createEntityConfirmation({ document, entities, signal, lookup, c
       save.addEventListener('click', () => confirmSelection(intent,
         intent.affiliationId ? 'Affiliation dates updated.' : 'Affiliation confirmed.'), { signal });
       review.replaceChildren(element('h3', 'Review affiliation'),
-        element('p', selectedPerson.label + (intent.relationship === 'employment' ? ' works for ' : ' represents ') + selectedCompany.label),
+        element('p', nameForEntity(intent.personId) + (intent.relationship === 'employment' ? ' works for ' : ' represents ')
+          + nameForEntity(intent.companyId)),
         element('p', (intent.from ? 'From ' + intent.from : 'Start date unknown') + (intent.until ? ' · Ends before ' + intent.until : '')), save);
       status.textContent = '';
       review.focus();
