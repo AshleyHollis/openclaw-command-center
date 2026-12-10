@@ -1,12 +1,13 @@
-import { closeSync, constants, fstatSync, openSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, lstatSync, readFileSync, openSync, realpathSync } from 'node:fs';
+import { assertAcceptedChatNote } from '../open-loops/accepted-chat-scope.mjs';
 import { link, mkdir, open, readdir, rename, rmdir, writeFile, lstat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createSourceReference, effectiveSourceLocator, revisionForBytes } from './reference.mjs';
 import { SourceServiceError, sourceError, nonBlank } from './errors.mjs';
-import { assertSafeDirectory, assertSafeNotePath, assertSafeTopicFilePath, isWithin, normalizeNotePath, normalizeTopicFilePath, sourceKindForTopicFilePath } from './note-path.mjs';
+import { assertSafeDirectory, assertSafeNotePath, assertSafeTopicFilePath, isFilesSyncStatusName, isWithin, normalizeNotePath, normalizeTopicFilePath, sourceKindForTopicFilePath } from './note-path.mjs';
 import { NoteRecovery } from './note-recovery.mjs';
-import { readNoteFolderIdentity } from './note-folder-identity.mjs';
+import { readNoteFolderIdentity, withVerifiedNoteFolderIdentity } from './note-folder-identity.mjs';
 import { sameTransientFilesystemIdentity } from './filesystem-object-identity.mjs';
 
 const NOTE_BROWSE_CONCURRENCY = 32;
@@ -226,7 +227,7 @@ export class NoteAdapter {
     }
   }
 
-  async readState(root, relativePath, operation = 'read', sourceKind = sourceKindForTopicFilePath(relativePath)) {
+  async readState(root, relativePath, operation = 'read', sourceKind = sourceKindForTopicFilePath(relativePath), useVerifiedState) {
     await assertSafeTopicFilePath(root, relativePath, { sourceKind });
     const parent = await this.openParent(root, relativePath, { operation, sourceKind });
     let file;
@@ -241,7 +242,16 @@ export class NoteAdapter {
       const named = await lstat(parent.target);
       await this.assertChainStable(parent.chain);
       if (!sameStat(before, after) || !sameIdentity(after, named)) throw sourceError('conflict', 'The Note changed while it was being read.', { currentRevision: revisionForBytes(bytes), currentPath: parent.relativePath });
-      return { bytes, stat: after, relativePath: parent.relativePath };
+      const state = { bytes, stat: after, relativePath: parent.relativePath };
+      if (!useVerifiedState) return state;
+      const assertCurrent = () => {
+        try {
+          if (sameStat(after, fstatSync(file.fd)) && sameStat(after, lstatSync(parent.target))
+            && parent.chain.every(entry => sameIdentity(entry.stat, lstatSync(entry.namedPath)))) return;
+        } catch { /* Closed descriptors and missing names are stale evidence. */ }
+        throw sourceError('conflict', 'The exact Note changed before the Intake write.');
+      };
+      return useVerifiedState(state, assertCurrent);
     } finally {
       await file?.close();
       await parent.handle.close();
@@ -309,6 +319,94 @@ export class NoteAdapter {
     });
   }
 
+  // Internal read lease: retain descriptor identities until the model publication
+  // fence. No new filesystem writes or projection observations are performed.
+  async prepareRecallRead(input = {}) {
+    const note = await this.read({ ...input, observe: false });
+    const root = this.fsSafeRoot.rootReal;
+    const rootStat = fstatSync(this.rootDescriptor);
+    const parent = await this.openParent(root, input.path, { operation: 'read' });
+    const descriptors = [];
+    let closed = false;
+    try {
+      await this.assertChainStable(parent.chain);
+      const fd = openSync(parent.target, constants.O_RDONLY | constants.O_NOFOLLOW);
+      descriptors.push(fd);
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw sourceError('unsafe-path', 'A Note must be a regular file.');
+      // The durable Note writer retains its staging hard link as recovery proof.
+      // Every additional link must be owned by the current folder binding.
+      const notePath = path.join(root, ...note.path.split('/'));
+      const aliases = stat.nlink === 1 ? [] : [...await this.recovery.knownAliases(stat)];
+      if (aliases.includes(notePath) || aliases.length + 1 !== stat.nlink) {
+        throw sourceError('unsafe-path', 'The Note has an unproven hard link.');
+      }
+      if (revisionForBytes(readFileSync(fd)) !== note.revision) throw sourceError('conflict', 'The Note changed before recall publication.');
+      const markerPath = this.descriptorPath({ fd: this.rootDescriptor }, '.command-center-folder-identity');
+      const markerFd = openSync(markerPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+      descriptors.push(markerFd);
+      const markerStat = fstatSync(markerFd);
+      readFileSync(markerFd);
+      const rootRevision = this.rootObservedRevision;
+      const locatorVersion = this.rootLocatorVersion;
+      const assertCurrent = () => {
+        if (closed) throw sourceError('source-recovery', 'The Note recall lease ended.');
+        this.assertCurrentRoot(root);
+        const namedRoot = lstatSync(root);
+        if (this.rootObservedRevision !== rootRevision || this.rootLocatorVersion !== locatorVersion || !sameStat(rootStat, namedRoot)
+          || rootStat.mode !== namedRoot.mode || rootStat.uid !== namedRoot.uid || rootStat.gid !== namedRoot.gid) {
+          throw sourceError('source-recovery', 'The recall folder was replaced.');
+        }
+        for (const component of parent.chain.slice(1)) {
+          const named = lstatSync(component.namedPath);
+          if (!named.isDirectory() || named.isSymbolicLink() || !sameIdentity(component.stat, named) || component.stat.mode !== named.mode || component.stat.uid !== named.uid || component.stat.gid !== named.gid || component.stat.ctimeMs !== named.ctimeMs) throw sourceError('source-recovery', 'The recall directory was replaced.');
+        }
+        const named = lstatSync(notePath);
+        if (!sameStat(stat, fstatSync(fd)) || !sameStat(stat, named) || named.isSymbolicLink()) throw sourceError('conflict', 'The recall Note changed.');
+        try {
+          for (const alias of aliases) {
+            if (realpathSync(alias) !== alias || !sameStat(stat, lstatSync(alias))) throw new Error('changed');
+          }
+        } catch { throw sourceError('source-recovery', 'A retained Note recovery link changed before commit.'); }
+        if (!sameStat(markerStat, fstatSync(markerFd)) || !sameStat(markerStat, lstatSync(markerPath))) throw sourceError('source-recovery', 'The recall folder witness changed.');
+      };
+      await parent.handle.close();
+      assertCurrent();
+      return Object.freeze({ note, assertCurrent, close() { if (!closed) { closed = true; for (const descriptor of descriptors) closeSync(descriptor); } } });
+    } catch (error) {
+      for (const descriptor of descriptors) closeSync(descriptor);
+      await parent.handle.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  async commitWithExactNoteRevision({ referenceId, path: notePath, observedRevision }, commit) {
+    if (!this.recovery.owned) return this.recovery.run(() => this.commitWithExactNoteRevision({ referenceId, path: notePath, observedRevision }, commit));
+    this.recovery.assertReadAdmission();
+    nonBlank(referenceId, 'referenceId');
+    nonBlank(observedRevision, 'observedRevision');
+    const root = await this.resolveRoot();
+    return this.readState(root, notePath, 'read', 'note', (state, assertCurrentFile) => {
+      if (revisionForBytes(state.bytes) !== observedRevision) throw sourceError('conflict', 'The exact retained Note revision changed.');
+      const assertCurrent = () => {
+        this.assertCurrentRoot(root);
+        const reference = this.metadata?.getSourceReference?.(referenceId);
+        if (reference?.topicId !== this.topicId || reference.sourceSystem !== 'obsidian' || reference.sourceKind !== 'note'
+          || reference.observedRevision !== observedRevision || effectiveSourceLocator(this.metadata, reference) !== `${root}/${state.relativePath}`) {
+          throw sourceError('source-recovery', 'The exact retained Note binding is unavailable.');
+        }
+        assertCurrentFile();
+      };
+      assertCurrent();
+      const result = commit(assertCurrent);
+      if (result?.then) {
+        void Promise.resolve(result).catch(() => {});
+        throw sourceError('capability-unavailable', 'The retained Note commit must be synchronous.');
+      }
+      return result;
+    });
+  }
+
   async browse(input = {}) {
     if (!this.recovery.owned) return this.recovery.run(() => this.browse(input));
     this.recovery.assertReadAdmission();
@@ -328,6 +426,7 @@ export class NoteAdapter {
       const entries = await readdir(this.descriptorPath(directoryHandle), { withFileTypes: true });
       entries.sort((left, right) => left.name.localeCompare(right.name));
       const visitEntry = async (entry) => {
+        if (!relative && isFilesSyncStatusName(entry.name)) return;
         const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
         await this.beforePathIo?.({ operation: 'browse', path: childRelative });
         const child = this.descriptorPath(directoryHandle, entry.name);
@@ -414,6 +513,7 @@ export class NoteAdapter {
       const directoryEntries = await readdir(this.descriptorPath(directoryHandle), { withFileTypes: true });
       directoryEntries.sort((left, right) => left.name.localeCompare(right.name));
       const visitEntry = async (entry) => {
+        if (!relative && isFilesSyncStatusName(entry.name)) return;
         const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
         await this.beforePathIo?.({ operation: 'browse', path: childRelative });
         const child = this.descriptorPath(directoryHandle, entry.name);
@@ -463,10 +563,12 @@ export class NoteAdapter {
       const state = await this.readState(snapshot.root, entry.path, 'browse', entry.sourceKind);
       if (!sameStat(entry.stat, state.stat)) throw sourceError('conflict', 'The Note catalog changed after its snapshot was created.');
       const revision = revisionForBytes(state.bytes);
+      const modified = new Date(state.stat.mtimeMs);
       return {
         schemaVersion: 1,
         path: entry.path,
         revision,
+        ...(!Number.isNaN(modified.valueOf()) ? { modifiedAt: modified.toISOString() } : {}),
         sourceReference: this.noteReference(snapshot.root, entry.path, revision, snapshot.referencesByExternalSourceId, entry.sourceKind),
         sourceKind: entry.sourceKind,
         ...(snapshot.includeText ? { text: state.bytes.toString('utf8') } : {})
@@ -512,8 +614,13 @@ export class NoteAdapter {
     return Object.freeze({ schemaVersion: 1, notes, total, offset, nextOffset, hasMore: nextOffset !== null, cursor: snapshot.cursor });
   }
 
-  async create(input = {}) {
-    if (!this.recovery.owned) return this.recovery.run(() => this.create(input));
+  async create(input = {}, runtime) {
+    assertAcceptedChatNote(this.metadata, input);
+    if (!this.recovery.owned) return this.recovery.run(() => this.create(input, runtime));
+    if (runtime !== undefined && !runtime.folderWitness) {
+      const root = await this.resolveRoot();
+      return withVerifiedNoteFolderIdentity(root, this.rootObservedRevision, folderWitness => this.create(input, { ...runtime, folderWitness }));
+    }
     const recovered = await this.recovery.reconcile(input, 'create');
     if (recovered?.outcome === 'applied') return recovered.value;
     if (recovered && recovered.outcome !== 'not-applied') throw sourceError(recovered.outcome, 'The prior Note create is not safely replayable.');
@@ -553,7 +660,28 @@ export class NoteAdapter {
       // cannot distinguish an unstarted create from a published-then-deleted one.
       if (recoveryRecord) recoveryRecord = this.recovery.record(recoveryRecord, 'pending', 'publication-attempting');
       try {
-        await link(temporary, parent.target);
+        if (runtime !== undefined) {
+          if (typeof runtime.publish !== 'function') throw sourceError('unauthenticated', 'Trusted native create publication is required.');
+          let published = false;
+          let consumed = false;
+          let active = true;
+          const publish = () => {
+            if (!active) throw sourceError('unauthenticated', 'The create admission callback expired.');
+            if (consumed) throw sourceError('conflict', 'The create admission callback was already consumed.');
+            consumed = true;
+            this.assertCurrentRoot(root);
+            runtime.folderWitness.assertCurrent();
+            for (const part of parent.chain) if (!sameIdentity(lstatSync(part.namedPath), part.stat)) throw sourceError('conflict', 'The destination directory changed before publication.');
+            const staged = lstatSync(temporary);
+            if (!sameStat(staged, temporaryStat)) throw sourceError('conflict', 'The staged original changed before publication.');
+            assertAcceptedChatNote(this.metadata, input);
+            linkSync(temporary, parent.target);
+            published = true;
+          };
+          try { await runtime.publish(publish); } finally { active = false; }
+          if (!published) throw sourceError('unauthenticated', 'Create admission must publish exactly once.');
+        } else if (assertAcceptedChatNote(this.metadata, input)) linkSync(temporary, parent.target);
+        else await link(temporary, parent.target);
         publishedIdentity = temporaryStat;
       } catch (error) {
         if (error?.code === 'EEXIST') throw await this.pathConflict(parent.target, notePath, 'The destination Note appeared before commit.');
@@ -578,8 +706,10 @@ export class NoteAdapter {
     }
     this.assertCurrentRoot(root);
     const note = { schemaVersion: 1, path: notePath, text: bytes.toString('utf8'), revision, sourceReference };
+    assertAcceptedChatNote(this.metadata, input);
     note.sourceReference = await this.observe(note.sourceReference);
     this.assertCurrentRoot(root);
+    assertAcceptedChatNote(this.metadata, input);
     if (recoveryRecord) this.recovery.record(recoveryRecord, 'applied', 'metadata-applied');
     return mutationResult('applied', note, { logicalOperationId: input.logicalOperationId ?? null });
   }
@@ -723,6 +853,7 @@ export class NoteAdapter {
       await this.assertChainStable(parent.chain);
       if (!sameIdentity(sourceStat, await lstat(parent.target))) throw sourceError('conflict', 'The Note identity changed before its recovery claim was prepared.');
       recoveryRecord = await this.recovery.prepare({ input, operation: 'edit', root, sourceParent: parent, sourceStat, claim, temporary, temporaryStat, sourceReference });
+      input.assertPublication?.();
       await rename(parent.target, claim);
       claimed = true;
       claimStat = await lstat(claim);
@@ -736,6 +867,7 @@ export class NoteAdapter {
       }
       await this.afterSourceClaim?.({ operation: 'edit', path: relativePath, expectedRevision });
       await this.assertChainStable(parent.chain);
+      input.assertPublication?.();
       try {
         await link(temporary, parent.target);
         published = true;

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { lstat, mkdtemp, mkdir, readFile, readdir, rename, symlink, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { NoteAdapter } from '../src/sources/notes.mjs';
 import { normalizeNotePath } from '../src/sources/note-path.mjs';
+import { revisionForBytes } from '../src/sources/reference.mjs';
 import { enrollNoteFolderIdentity } from '../src/sources/note-folder-identity.mjs';
 import { installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
 
@@ -32,6 +34,30 @@ test('nested Note browse/create/read/edit/rename/move stays within one Topic roo
     assert.deepEqual((await adapter.browse()).map((entry) => entry.path), ['renamed.md']);
     assert.equal(await readFile(path.join(root, 'renamed.md'), 'utf8'), 'edited');
     assert.equal(await readFile(path.join(root, 'nested/folder/note.md'), 'utf8').catch(() => null), null);
+  });
+});
+
+test('an exact retained Note fence detects a content change before the Intake effect', { skip: process.platform === 'win32' && 'Descriptor-anchored Note access requires a supported Unix host' }, async () => {
+  await withRoot(async root => {
+    const bytes = Buffer.from('Fictional retained evidence');
+    const filename = path.join(root, 'retained.md');
+    await writeFile(filename, bytes);
+    const retained = { referenceId: 'note:retained', topicId: 'topic-fictional', sourceSystem: 'obsidian',
+      sourceKind: 'note', externalSourceId: root + '/retained.md', observedRevision: revisionForBytes(bytes) };
+    const metadata = { getSourceReference: id => id === retained.referenceId ? retained : null, listSourceReferences: () => [retained] };
+    const adapter = new NoteAdapter({ fsSafeRootFactory, metadata, topicId: retained.topicId, root });
+    const input = { referenceId: retained.referenceId, path: 'retained.md', observedRevision: retained.observedRevision };
+    let effects = 0;
+    try {
+      const success = await adapter.commitWithExactNoteRevision(input, check => { check(); effects += 1; return 'recorded'; });
+      assert.equal(success, 'recorded');
+      await assert.rejects(() => adapter.commitWithExactNoteRevision(input, check => {
+        writeFileSync(filename, 'Fictional replacement evidence with different bytes');
+        check();
+        effects += 1;
+      }), { code: 'conflict' });
+      assert.equal(effects, 1);
+    } finally { adapter.close(); }
   });
 });
 

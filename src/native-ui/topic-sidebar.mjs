@@ -1,16 +1,26 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
+import { mountTopicConversationDialog } from './topic-creation-dialog.mjs';
+import { mountTopicPage } from './topic-page.mjs';
+import { createNativeState } from './mutations.mjs';
+import { topicSourceAvailable } from './topic-source-availability.mjs';
 
-/** Display preferences outlive a Session-scoped mount, never its plugin activation.
- * No catalogs, source authority, DOM nodes or scoped host callbacks are retained. */
+const liveChats = entry => entry.topic.paraCategory !== 'archive' && topicSourceAvailable(entry.topic, 'session')
+  ? entry.conversations.filter(row => !row.availability) : [];
+
+/** Presentation outlives a Session-scoped mount, never its plugin activation.
+ * A retained projection may render during revalidation, but grants no authority. */
 export function createTopicSidebarState(signal) {
-  const state = { expandedTopics: new Set(), collapsedCategories: new Set(['project', 'area', 'resource', 'archive']), lastConversations: new Map(), inboxOpen: false, nativeOpen: false, scrollTop: null, focusKey: null, active: !signal?.aborted,
-    retire() { state.active = false; state.expandedTopics.clear(); state.collapsedCategories.clear(); state.lastConversations.clear(); state.inboxOpen = false; state.nativeOpen = false; state.scrollTop = null; state.focusKey = null; signal?.removeEventListener('abort', state.retire); } };
+  const state = { expandedTopics: new Set(), collapsedCategories: new Set(['project', 'area', 'resource', 'archive']), inboxOpen: false, nativeOpen: false, scrollTop: null, focusKey: null, active: !signal?.aborted,
+    topicProjection: null, expandedTopicActions: new Set(), selection: null,
+    retire() { state.active = false; state.expandedTopics.clear(); state.collapsedCategories.clear(); state.expandedTopicActions.clear(); state.inboxOpen = false; state.nativeOpen = false; state.scrollTop = null; state.focusKey = null; state.topicProjection = null; state.selection = null; signal?.removeEventListener('abort', state.retire); } };
   signal?.addEventListener('abort', state.retire, { once: true });
   return state;
 }
 
 /** PARA is presentation only; exact Topic references remain the authority. */
-export function mountTopicSidebar(container, context, viewState = createTopicSidebarState()) {
+export function mountTopicSidebar(container, context, viewState = createTopicSidebarState(), creationState = createNativeState(context.signal), {
+  mountShell, mountDirectory, mountWorkspace = mountTopicPage, readInitialTopics
+} = {}) {
   const { host } = context;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([context.signal, host.signal, lifetime.signal]);
@@ -18,18 +28,27 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   let activeContext = context;
   let presented = context.presented;
   let generation = 0;
+  const authorityRevision = () => JSON.stringify([host.connection.connected, host.connection.canRead, host.connection.canWrite]);
+  let observedAuthority = authorityRevision();
   let defaultView;
   let destination;
-  let topicRows = [];
+  let topicRows = viewState.topicProjection?.authority === observedAuthority ? viewState.topicProjection.rows : [];
+  let verifiedGeneration = -1;
   let assignments = new Map();
+  let selectedBinding;
   let assignmentFailures = 0;
   let renderedSnapshot = '';
-  const { expandedTopics, collapsedCategories, lastConversations } = viewState;
+  const { expandedTopics, collapsedCategories } = viewState;
   let hasRendered = false;
   let restoringScroll = false;
   const paraId = `topic-para-${crypto.randomUUID()}`;
   const assignmentOperations = new Map();
-  const navigation = createNativeTopicNavigation({ signal, get connection() { return host.connection; }, request: (method, params) => host.request(method, params), sessions: host.sessions });
+  const assignmentPickers = [];
+  let creationDialog;
+  let closeFiles;
+  let disposeDirectory;
+  const dialogContainer = document.createElement('div');
+  const navigation = createNativeTopicNavigation({ signal, get connection() { return host.connection; }, request: (method, params) => host.request(method, params), sessions: host.sessions, ui: host.ui });
   const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = 'Refresh Topic workspace';
   const status = document.createElement('p'); status.setAttribute('role', 'status');
   const projection = document.createElement('nav'); projection.setAttribute('aria-label', 'Topics and Conversations');
@@ -39,7 +58,6 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   // Keep host-native conversation rendering in its own mount. The optional
   // pagination control must not become part of, or be removed by, that view.
   const nativeMount = document.createElement('div'); native.append(nativeMount);
-  const shell = document.createElement('div'); shell.className = 'topic-sidebar';
   const header = document.createElement('div'); header.className = 'topic-sidebar-header';
   const title = document.createElement('span'); title.textContent = 'Topics';
   refresh.textContent = '↻'; refresh.setAttribute('aria-label', 'Refresh Topic workspace'); refresh.title = 'Refresh Topics';
@@ -48,7 +66,12 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   styles.textContent = `
     .topic-sidebar { font:inherit; font-size:13px; color:var(--text,inherit); padding:4px 8px; }
     .topic-sidebar [hidden] { display:none !important; }
-    .topic-sidebar-header { display:flex; align-items:center; justify-content:space-between; padding:4px 8px; color:var(--muted,inherit); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; }
+    .topic-sidebar-header { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:2px 8px; font-weight:650; }
+    .topic-sidebar .topic-options { position:relative; }
+    .topic-sidebar .topic-options > summary { justify-content:center; min-inline-size:40px; font-size:18px; }
+    .topic-sidebar .topic-options > summary::before { display:none; }
+    .topic-sidebar .topic-options > div { position:absolute; inset-inline-end:0; z-index:2; inline-size:max-content; max-inline-size:200px; padding:4px; border:1px solid var(--border,currentColor); border-radius:8px; background:var(--card,var(--bg,Canvas)); }
+    .topic-sidebar .topic-options button { display:block; inline-size:100%; }
     .topic-sidebar button, .topic-sidebar summary { font:inherit; color:inherit; cursor:pointer; border:0; background:transparent; border-radius:var(--radius-md,6px); box-sizing:border-box; min-height:30px; padding:6px 8px; text-align:start; }
     .topic-sidebar button:hover, .topic-sidebar summary:hover { background:var(--bg-hover,color-mix(in srgb,currentColor 8%,transparent)); }
     .topic-sidebar :is(button,summary,select):focus-visible { outline:2px solid var(--accent,currentColor); outline-offset:-2px; }
@@ -59,12 +82,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     .topic-sidebar h2 > button::before { content:''; inline-size:5px; block-size:5px; border-inline-end:1px solid; border-block-end:1px solid; transform:rotate(-45deg); transition:transform .1s; }
     .topic-sidebar h2 > button[aria-expanded=true]::before { transform:rotate(45deg); }
     .topic-sidebar ul { list-style:none; margin:0; padding:0; }
-    .topic-sidebar .topic-para-body { padding-inline-start:14px; }
-    .topic-sidebar .topic-entry { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; }
-    .topic-sidebar .topic-entry-children { grid-column:1 / -1; padding-inline-start:15px; border-inline-start:1px solid var(--border,color-mix(in srgb,currentColor 12%,transparent)); margin-inline-start:42px; }
-    .topic-sidebar .topic-name { min-width:0; text-align:start; }
-    .topic-sidebar .topic-toggle { inline-size:30px; padding-inline:8px; }
-    .topic-sidebar .topic-toggle::before { content:''; display:inline-block; inline-size:5px; block-size:5px; border-inline-end:1px solid; border-block-end:1px solid; transform:rotate(-45deg); }
+    .topic-sidebar .topic-para-body { padding-inline-start:12px; }
+    .topic-sidebar .topic-entry { display:grid; grid-template-columns:minmax(0,1fr); align-items:center; }
+    .topic-sidebar .topic-entry-children { grid-column:1 / -1; padding-inline-start:8px; border-inline-start:1px solid var(--border,color-mix(in srgb,currentColor 12%,transparent)); margin-inline-start:22px; }
+    .topic-sidebar .topic-toggle::before { content:''; display:inline-block; inline-size:5px; block-size:5px; margin-inline:4px 13px; border-inline-end:1px solid; border-block-end:1px solid; transform:rotate(-45deg); }
     .topic-sidebar .topic-entry[data-expanded=true] > .topic-toggle::before { transform:rotate(45deg); }
     .topic-sidebar li button { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .topic-sidebar summary { list-style:none; display:flex; align-items:center; gap:6px; }
@@ -74,15 +95,22 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     .topic-sidebar p { font-size:12px; line-height:1.4; margin:4px 8px; color:var(--muted,inherit); }
     .topic-sidebar p:empty { display:none; }
     .topic-sidebar .topic-empty { font-size:12px; margin:4px 8px 8px; color:var(--muted,inherit); }
-    .topic-sidebar .topic-history-label { margin:6px 8px 2px 27px; font-size:11px; }
-    .topic-sidebar .topic-tools { display:flex; gap:2px; padding-inline-start:22px; }
-    .topic-sidebar .topic-tools button { width:auto; font-size:12px; color:var(--muted,inherit); }
+    .topic-sidebar .topic-tools { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:start; gap:2px; }
+    .topic-sidebar .topic-tools button { width:auto; max-width:100%; white-space:normal; overflow-wrap:anywhere; font-size:12px; color:var(--muted,inherit); }
+    .topic-sidebar .topic-tools summary { width:fit-content; font-size:12px; color:var(--muted,inherit); }
+    .topic-sidebar [data-topic-catalog-action][aria-disabled=true] { cursor:default; }
     .topic-sidebar .topic-general { display:block; width:100%; }
     .topic-sidebar > details { margin-top:8px; border-top:1px solid var(--border,color-mix(in srgb,currentColor 12%,transparent)); }
     .topic-sidebar select { max-width:100%; font:inherit; background:var(--bg,transparent); color:inherit; border:1px solid var(--border,currentColor); border-radius:6px; padding:5px; }
     @media (prefers-reduced-motion:reduce) { .topic-sidebar h2 > button::before { transition:none; } }
   `;
-  shell.append(header, status, projection, native); container.replaceChildren(styles, shell);
+  const shellContents = { styles, header, status, projection, native, dialogContainer };
+  let disposeShell;
+  if (mountShell) disposeShell = mountShell(container, shellContents);
+  else {
+    const shell = document.createElement('div'); shell.className = 'topic-sidebar';
+    shell.append(header, status, projection, native); container.replaceChildren(styles, shell, dialogContainer);
+  }
 
   // The host owns the scroll region. Locate it by scrolling behavior, not a
   // private host selector; a replacement can also be mounted through a shadow root.
@@ -109,11 +137,28 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
 
   const current = generationId => !signal.aborted && presented && host.connection.connected && host.connection.canRead && generationId === generation;
   const button = (label, action) => { const value = document.createElement('button'); value.type = 'button'; value.textContent = label; value.addEventListener('click', action, { signal }); return value; };
+  const catalogButton = (label, action) => {
+    const value = button(label, () => { if (current(verifiedGeneration) && observedAuthority === authorityRevision()) action(); });
+    value.dataset.topicCatalogAction = '';
+    if (!current(verifiedGeneration)) value.setAttribute('aria-disabled', 'true');
+    return value;
+  };
   const unwrap = value => value?.result ?? value;
-  const selectedSessionId = () => activeContext.props.sessions?.find(row => row.key === activeContext.props.sessionKey)?.sessionId;
+  const selectedSessionId = () => activeContext.props.sessions?.find(row => row.key === activeContext.props.sessionKey)?.sessionId
+    ?? host.sessions.rows?.find(row => row.key === activeContext.props.sessionKey)?.sessionId;
+  async function resolveSelectedBinding(sessionKey) {
+    if (selectedSessionId() || !sessionKey?.startsWith('agent:') || sessionKey === activeContext.props.mainSessionKey) return null;
+    try {
+      const value = unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey }));
+      if (value?.status !== 'bound' || value.sessionKey !== sessionKey ||
+          [value.topicId, value.referenceId, value.sessionId].some(id => typeof id !== 'string' || !id)) return null;
+      const { topicId, referenceId, sessionId } = value;
+      return { sessionKey, topicId, referenceId, sessionId };
+    } catch { return null; }
+  }
   const allTopics = () => [...Object.values(destination?.activeGroups ?? {}).flat(), ...(destination?.recovery ?? [])]
     .filter((topic, index, rows) => topic?.lifecycle === 'active' && topicSourceAvailable(topic, 'session') && rows.findIndex(candidate => candidate.topicId === topic.topicId) === index);
-  const visibleTopics = () => [...allTopics(), ...(destination?.recovery ?? []).filter(topic => topic?.lifecycle === 'active'), ...(destination?.archived ?? []).filter(topic => topic?.usable === true && topic?.lifecycle === 'archived')]
+  const visibleTopics = () => [...allTopics(), ...(destination?.recovery ?? []).filter(topic => topic?.lifecycle === 'active'), ...(destination?.archived ?? []).filter(topic => topic?.lifecycle === 'active' && topic.paraCategory === 'archive')]
     .filter((topic, index, rows) => rows.findIndex(candidate => candidate.topicId === topic.topicId) === index);
   const eligibleSessions = () => (activeContext.props.sessions ?? []).filter(row => {
     const main = activeContext.props.mainSessionKey;
@@ -135,8 +180,9 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   });
 
   async function browseTopic(topic, generationId) {
+    const archived = topic.paraCategory === 'archive';
     const [conversationResponse, historyResponse] = await Promise.all([
-      host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId: topic.topicId, includeClosed: false }),
+      archived ? null : host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId: topic.topicId, includeClosed: false }),
       host.request('command-center.v1.histories.list', { schemaVersion: 1, topicId: topic.topicId }).catch(error => {
         // Histories are optional for an active Topic. Their unavailable source
         // must not hide its exact Primary and linked native Conversations, but
@@ -147,12 +193,13 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       })
     ]);
     if (!current(generationId)) return null;
-    const conversations = unwrap(conversationResponse);
+    const catalog = unwrap(conversationResponse);
+    const conversations = archived ? [] : catalog?.conversations;
     const histories = unwrap(historyResponse);
-    if (conversations?.topicId !== topic.topicId || !Array.isArray(conversations?.conversations) || !Array.isArray(histories?.histories)) throw new Error(`The exact Conversation catalog for ${topic.name} is unavailable.`);
-    const active = conversations.conversations.filter(row => row?.status === 'open' && typeof row.referenceId === 'string' && typeof row.sessionId === 'string');
+    if ((!archived && catalog?.topicId !== topic.topicId) || !Array.isArray(conversations) || !Array.isArray(histories?.histories)) throw new Error(`The exact Conversation catalog for ${topic.name} is unavailable.`);
+    const active = conversations.filter(row => row?.status === 'open' && typeof row.referenceId === 'string' && typeof row.sessionId === 'string');
     const primary = active.filter(row => row.isPrimary === true);
-    if (primary.length !== 1) throw new Error(`The exact Primary Conversation for ${topic.name} is unavailable.`);
+    if (active.length && primary.length !== 1) throw new Error(`The exact Primary Conversation for ${topic.name} is unavailable.`);
     const seen = new Set();
     for (const row of active) { const identity = `${row.referenceId}\u0000${row.sessionId}`; if (seen.has(identity)) throw new Error(`The exact Conversation catalog for ${topic.name} is unavailable.`); seen.add(identity); }
     return {
@@ -163,8 +210,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     };
   }
 
-  function renderAssignment(generationId) {
-    const box = document.createElement('section'); const heading = document.createElement('h2');
+  function assignmentView(generationId) {
     // Inbox is an admission result, not a list of candidates. A bound or
     // unknown Conversation stays out until its authoritative membership is known.
     const rows = eligibleSessions().filter(row => assignments.get(row.key)?.status === 'unbound');
@@ -174,116 +220,291 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       body.hidden = !viewState.inboxOpen; disclosure.setAttribute('aria-expanded', String(viewState.inboxOpen));
     });
     disclosure.setAttribute('aria-expanded', String(viewState.inboxOpen)); disclosure.setAttribute('aria-controls', body.id);
-    disclosure.setAttribute('data-topic-control-key', 'inbox'); heading.append(disclosure); box.append(heading, body);
-    if (!rows.length) { const empty = document.createElement('p'); empty.textContent = 'No unassigned conversations'; body.append(empty); return box; }
-    const list = document.createElement('ul');
-    for (const row of rows) {
-      const item = document.createElement('li'); const name = row.displayName || row.title || row.key;
-      const label = document.createElement('strong'); label.textContent = name; item.append(label, document.createElement('br'));
-      item.append(button('Open Chat', () => host.sessions.openChat({ sessionKey: row.key })));
-      const message = document.createElement('p'); message.textContent = 'No Topic assigned.';
+    disclosure.setAttribute('data-topic-control-key', 'inbox');
+    const empty = rows.length ? '' : current(verifiedGeneration) ? 'No unassigned conversations' : 'Checking unassigned conversations…';
+    const entries = rows.map(row => {
+      const name = row.displayName || row.title || row.key;
+      const chat = catalogButton('Open Chat', () => { creationDialog?.cancel(); host.sessions.open({ sessionKey: row.key }); });
       const targetLabel = document.createElement('label'); targetLabel.textContent = `Assign ${name} to Topic`;
-      const select = document.createElement('select');
-      for (const topic of allTopics()) { const option = document.createElement('option'); option.value = topic.topicId; option.textContent = topic.name; select.append(option); }
-      targetLabel.append(select);
+      const options = allTopics().map(topic => ({ value: topic.topicId, label: topic.name, description: `${topic.paraCategory} · ${topic.topicId}` }));
+      let selectedTopicId = '';
+      let assigning = false;
+      const selection = document.createElement('p'); selection.textContent = 'Choose a Topic before assigning.';
       const assign = button('Assign to Topic', () => void (async () => {
-        const target = allTopics().find(topic => topic.topicId === select.value);
-        if (!target || !current(generationId)) return;
+        const target = allTopics().find(topic => topic.topicId === selectedTopicId);
+        if (!target || !current(generationId) || !host.connection.canWrite || assigning) return;
+        assigning = true;
         assign.disabled = true; status.textContent = 'Assigning exact Conversation…';
         const operationKey = `${target.topicId}\u0000${row.key}\u0000${row.sessionId}\u0000${row.updatedAt}`;
-        const logicalOperationId = assignmentOperations.get(operationKey) ?? crypto.randomUUID();
-        assignmentOperations.set(operationKey, logicalOperationId);
+        const input = assignmentOperations.get(operationKey) ?? Object.freeze({ schemaVersion: 1, logicalOperationId: crypto.randomUUID(), topicId: target.topicId, expectedTopicRevision: target.revision, sessionKey: row.key, expectedSessionId: row.sessionId, expectedSessionRevision: String(row.updatedAt), expectedMembership: 'unassigned' });
+        const { logicalOperationId } = input;
+        assignmentOperations.set(operationKey, input);
         try {
-          const result = unwrap(await host.request('command-center.v1.sessions.assign-topic', { schemaVersion: 1, logicalOperationId, topicId: target.topicId, expectedTopicRevision: target.revision, sessionKey: row.key, expectedSessionId: row.sessionId, expectedSessionRevision: String(row.updatedAt), expectedMembership: 'unassigned' }));
+          const result = unwrap(await host.request('command-center.v1.sessions.assign-topic', input));
           if (!current(generationId)) return;
           if (!['applied', 'replayed'].includes(result?.status ?? '') || result?.logicalOperationId !== logicalOperationId || result?.referenceId !== `conversation-assignment:${logicalOperationId}` || result?.topicId !== target.topicId || result?.sessionKey !== row.key || result?.sessionId !== row.sessionId) throw new Error('The exact Topic assignment did not return an authoritative receipt.');
           assignmentOperations.delete(operationKey);
           status.textContent = `Assigned to ${target.name}.`; await load();
-        } catch (error) { if (current(generationId)) { status.textContent = host.redact(error?.message || 'Topic assignment was not applied.'); assign.disabled = false; } }
+        } catch (error) { if (current(generationId)) status.textContent = host.redact(error?.message || 'Topic assignment outcome is unavailable.'); }
+        finally { assigning = false; if (current(generationId)) assign.disabled = !host.connection.canWrite || !allTopics().some(topic => topic.topicId === selectedTopicId); }
       })());
-      assign.disabled = allTopics().length === 0;
-      item.append(message, targetLabel, assign); list.append(item);
-    }
-    body.append(list); return box;
+      assign.disabled = true;
+      const choose = value => {
+        selectedTopicId = current(generationId) && allTopics().some(topic => topic.topicId === value) ? value : '';
+        const target = allTopics().find(topic => topic.topicId === selectedTopicId);
+        selection.textContent = target ? `Selected Topic: ${target.name} (${target.paraCategory} · ${target.topicId})` : 'Choose a Topic before assigning.';
+        assign.disabled = !target || !host.connection.canWrite || assigning;
+      };
+      if (typeof host.components?.mountSelectPicker === 'function') {
+        const picker = document.createElement('div'); targetLabel.append(picker);
+        assignmentPickers.push(host.components.mountSelectPicker(picker, { options: [{ value: '', label: 'Choose a Topic…' }, ...options], value: '', searchable: true,
+          accessibleLabel: targetLabel.textContent, disabled: !host.connection.canWrite, onSelect: choose }));
+      } else {
+        const select = document.createElement('select');
+        for (const option of [{ value: '', label: 'Choose a Topic…' }, ...options]) {
+          const node = document.createElement('option'); node.value = option.value; node.textContent = option.description ? `${option.label} (${option.description})` : option.label; select.append(node);
+        }
+        select.disabled = !host.connection.canWrite;
+        select.addEventListener('change', () => choose(select.value), { signal }); targetLabel.append(select);
+      }
+      return { name, chat, targetLabel, selection, assign };
+    });
+    return { body, disclosure, empty, entries };
   }
 
   const publishNavigationError = error => { if (!signal.aborted && error?.name !== 'AbortError') status.textContent = host.redact(error.message); };
   async function openConversation(entry, conversation) {
-    const opened = await navigation.open({ topicId: entry.topic.topicId, referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId });
-    lastConversations.set(entry.topic.topicId, opened);
+    creationDialog?.cancel();
+    await navigation.open({ topicId: entry.topic.topicId, referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId });
   }
-  async function openTopic(entry) {
-    const currentId = selectedSessionId();
-    const current = entry.conversations.find(row => row.sessionId === currentId);
-    const opened = await navigation.openPreferred(entry.topic.topicId, current ?? lastConversations.get(entry.topic.topicId) ?? null);
-    lastConversations.set(entry.topic.topicId, opened);
+  function openOverview(entry) {
+    creationDialog?.cancel();
+    navigation.cancel();
+    host.navigation.openPage({ id: 'topic', params: { topicId: entry.topic.topicId } });
+  }
+  function openTopicFiles(entry, returnFocusTarget) {
+    creationDialog?.cancel();
+    navigation.cancel();
+    closeFiles?.();
+    const content = document.createElement('div');
+    const reader = document.createElement('div');
+    reader.style.cssText = 'block-size:65dvh;min-inline-size:0';
+    const lifetime = new AbortController();
+    const readerSignal = AbortSignal.any([signal, lifetime.signal]);
+    let dialog;
+    let page;
+    const close = () => {
+      if (closeFiles !== close) return;
+      closeFiles = undefined;
+      lifetime.abort();
+      page?.dispose();
+      dialog?.dispose();
+    };
+    closeFiles = close;
+    content.append(reader, button('Close Files', close));
+    try {
+      dialog = host.components.mountDialog(dialogContainer, {
+        label: `Files for ${entry.topic.name}`, content, returnFocusTarget, style: '--openclaw-modal-width:52rem',
+        onCancel: () => { close(); return false; }
+      });
+      page = mountWorkspace(reader, { ...activeContext, signal: readerSignal, props: { topicId: entry.topic.topicId } }, creationState, { panel: true, docked: true, useNativeExplorer: false });
+    } catch (error) {
+      close();
+      publishNavigationError(error);
+    }
   }
   const collapseAllTopics = () => { for (const category of ['project', 'area', 'resource', 'archive']) collapsedCategories.add(category); expandedTopics.clear(); renderedSnapshot = ''; render({ preserveDomExpansion: false }); };
   const expandAllTopics = () => { for (const category of ['project', 'area', 'resource', 'archive']) collapsedCategories.delete(category); for (const entry of topicRows) expandedTopics.add(entry.topic.topicId); renderedSnapshot = ''; render({ preserveDomExpansion: false }); };
-  const collapseAll = button('Collapse all Topics', collapseAllTopics); collapseAll.setAttribute('aria-label', 'Collapse all Topics');
-  const expandAll = button('Expand all Topics', expandAllTopics); expandAll.setAttribute('aria-label', 'Expand all Topics');
-  const headerActions = document.createElement('div'); headerActions.className = 'topic-sidebar-header-actions'; headerActions.append(collapseAll, expandAll, refresh); header.replaceChildren(title, headerActions);
+  const options = document.createElement('details'); options.className = 'topic-options';
+  const optionsToggle = document.createElement('summary'); optionsToggle.textContent = '⋯'; optionsToggle.setAttribute('aria-label', 'Topic options');
+  const closeOptions = () => { options.open = false; optionsToggle.focus({ preventScroll: true }); };
+  const collapseAll = button('Collapse all Topics', () => { collapseAllTopics(); closeOptions(); });
+  const expandAll = button('Expand all Topics', () => { expandAllTopics(); closeOptions(); });
+  const headerActions = document.createElement('div'); headerActions.append(collapseAll, expandAll, refresh);
+  refresh.textContent = 'Refresh Topics'; options.append(optionsToggle, headerActions); header.replaceChildren(title, options);
+  options.addEventListener('keydown', event => { if (options.open && event.key === 'Escape') { event.preventDefault(); closeOptions(); } }, { signal });
+
+  function clearDirectory() {
+    disposeDirectory?.();
+    disposeDirectory = undefined;
+    projection.replaceChildren();
+  }
+
+  function renderDirectory(general, inbox, categories) {
+    const fragment = document.createDocumentFragment();
+    const paragraph = value => { const node = document.createElement('p'); node.textContent = value; return node; };
+    const list = items => {
+      const group = document.createElement('ul');
+      for (const item of items) {
+        const row = document.createElement('li');
+        row.append(item);
+        group.append(row);
+      }
+      return group;
+    };
+    const generalSection = document.createElement('section');
+    if (general) generalSection.append(general);
+    const inboxSection = document.createElement('section');
+    const inboxHeading = document.createElement('h2');
+    inboxHeading.append(inbox.disclosure);
+    inboxSection.append(inboxHeading, inbox.body);
+    if (inbox.empty) inbox.body.append(paragraph(inbox.empty));
+    else inbox.body.append(list(inbox.entries.map(entry => {
+      const row = document.createDocumentFragment();
+      const name = document.createElement('strong'); name.textContent = entry.name;
+      row.append(name, document.createElement('br'), entry.chat, paragraph('No Topic assigned.'), entry.targetLabel, entry.selection, entry.assign);
+      return row;
+    })));
+    fragment.append(generalSection, inboxSection);
+    for (const { body, disclosure, entries, empty } of categories) {
+      const section = document.createElement('section');
+      const heading = document.createElement('h2');
+      heading.append(disclosure);
+      section.append(heading, body);
+      if (empty) {
+        const message = paragraph(empty); message.className = 'topic-empty';
+        body.append(message);
+      } else {
+        for (const { children, notices, chats, chatListLabel, actions } of entries) {
+          children.append(...notices.map(paragraph));
+          if (chats.length) {
+            const group = list(chats); group.setAttribute('aria-label', chatListLabel);
+            children.append(group);
+          }
+          children.append(actions);
+        }
+        body.append(list(entries.map(entry => entry.details)));
+      }
+      fragment.append(section);
+    }
+    projection.append(fragment);
+  }
 
   function render({ preserveDomExpansion = true } = {}) {
     const focusedKey = activeElement()?.getAttribute?.('data-topic-control-key') ?? (!hasRendered ? viewState.focusKey : null);
     const selectedKey = activeContext.props.sessionKey;
     const selectedSessionIdValue = selectedSessionId();
-    const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), assignments: [...assignments.entries()].map(([key, value]) => [key, value?.status, value?.topicId ?? null]), inbox: eligibleSessions().map(row => [row.key, row.sessionId, row.updatedAt, row.displayName ?? null, row.title ?? null]), more: activeContext.props.nativeSessionsHaveMore === true });
-    if (snapshot === renderedSnapshot) return;
-    const scrollTop = hasRendered ? scrollRegion?.scrollTop : viewState.scrollTop;
-    renderedSnapshot = snapshot;
-    const fragment = document.createDocumentFragment();
+    const binding = selectedBinding?.sessionKey === selectedKey ? selectedBinding : null;
+    const isSelectedChat = (entry, row) => selectedSessionIdValue
+      ? row.sessionId === selectedSessionIdValue
+      : entry.topic.topicId === binding?.topicId && row.referenceId === binding.referenceId && row.sessionId === binding.sessionId;
     if (preserveDomExpansion) for (const entry of projection.querySelectorAll('[data-topic-id]')) {
       if (entry.dataset.expanded === 'true') expandedTopics.add(entry.dataset.topicId); else expandedTopics.delete(entry.dataset.topicId);
     }
-    const general = document.createElement('section');
+    if (!viewState.selection || viewState.selection.key !== selectedKey) viewState.selection = { key: selectedKey, revealed: false };
+    if (!viewState.selection.revealed) {
+      const selectedTopic = topicRows.find(entry => liveChats(entry).some(row => isSelectedChat(entry, row)));
+      if (selectedTopic) {
+        expandedTopics.add(selectedTopic.topic.topicId);
+        collapsedCategories.delete(selectedTopic.topic.paraCategory);
+        viewState.selection.revealed = true;
+      }
+    }
+    const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.availability, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), assignments: [...assignments.entries()].map(([key, value]) => [key, value?.status, value?.topicId ?? null]), inbox: eligibleSessions().map(row => [row.key, row.sessionId, row.updatedAt, row.displayName ?? null, row.title ?? null]), more: activeContext.props.nativeSessionsHaveMore === true });
+    const renderIdentity = `${generation}:${authorityRevision()}:${JSON.stringify(binding)}:${snapshot}`;
+    if (renderIdentity === renderedSnapshot) return;
+    for (const picker of assignmentPickers.splice(0)) picker.dispose();
+    const scrollTop = hasRendered ? scrollRegion?.scrollTop : viewState.scrollTop;
+    renderedSnapshot = renderIdentity;
     const main = activeContext.props.mainSessionKey;
-    if (typeof main === 'string' && main.trim()) { const control = button('General', () => host.sessions.openChat({ sessionKey: main })); control.className = 'topic-general'; control.setAttribute('aria-label', 'Open General'); if (selectedKey === main) control.setAttribute('aria-current', 'page'); general.append(control); }
-    fragment.append(general, renderAssignment(generation));
+    let general;
+    if (typeof main === 'string' && main.trim()) { general = button('General', () => { creationDialog?.cancel(); host.sessions.open({ sessionKey: main }); }); general.className = 'topic-general'; general.setAttribute('aria-label', 'Open General'); if (selectedKey === main) general.setAttribute('aria-current', 'page'); }
+    const inbox = assignmentView(generation);
+    const categories = [];
     for (const [category, label] of [['project', 'Projects'], ['area', 'Areas'], ['resource', 'Resources'], ['archive', 'Archives']]) {
-      const section = document.createElement('section'); const heading = document.createElement('h2');
       const body = document.createElement('div'); body.className = 'topic-para-body'; body.id = `${paraId}-${category}`; body.hidden = collapsedCategories.has(category);
       const disclosure = button(label, () => {
         if (collapsedCategories.has(category)) collapsedCategories.delete(category); else collapsedCategories.add(category);
         body.hidden = collapsedCategories.has(category); disclosure.setAttribute('aria-expanded', String(!body.hidden));
       });
       disclosure.setAttribute('aria-label', label); disclosure.setAttribute('aria-expanded', String(!body.hidden)); disclosure.setAttribute('aria-controls', body.id); disclosure.setAttribute('data-topic-control-key', `para:${category}`);
-      heading.append(disclosure); section.append(heading, body);
-      const entries = topicRows.filter(row => category === 'archive' ? row.topic.paraCategory === 'archive' || row.topic.lifecycle === 'archived' : row.topic.paraCategory === category && row.topic.lifecycle === 'active');
-      if (!entries.length) { const empty = document.createElement('p'); empty.className = 'topic-empty'; empty.textContent = `No ${label.toLocaleLowerCase()}`; body.append(empty); fragment.append(section); continue; }
-      const list = document.createElement('ul');
+      const entries = topicRows.filter(row => row.topic.paraCategory === category);
+      const categoryView = { body, disclosure, entries: [], empty: entries.length ? '' : `No ${label.toLocaleLowerCase()}` };
+      categories.push(categoryView);
       for (const entry of entries) {
-        const item = document.createElement('li'); const details = document.createElement('section'); details.className = 'topic-entry'; details.dataset.topicId = entry.topic.topicId; const setOpen = (open) => { details.dataset.expanded = String(open); children.hidden = !open; if (open) expandedTopics.add(entry.topic.topicId); else expandedTopics.delete(entry.topic.topicId); summary.setAttribute('aria-expanded', String(open)); summary.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} ${entry.topic.name}`); }; const initialOpen = expandedTopics.has(entry.topic.topicId); const summary = button('', () => setOpen(details.dataset.expanded !== 'true')); summary.className = 'topic-toggle'; summary.setAttribute('data-topic-control-key', `toggle:${entry.topic.topicId}`); const required = entry.topic.recovery?.filter(row => row.state === 'required') ?? []; const notesRecovering = required.some(row => row.sourceKind === 'note_folder'); const sessionsRecovering = required.some(row => row.sourceKind === 'session'); const recoveryLabel = notesRecovering && sessionsRecovering ? 'Sources unavailable' : notesRecovering ? 'Notes unavailable' : sessionsRecovering ? 'Conversations unavailable' : entry.topic.health === 'source-recovery' ? 'Source Recovery required' : null; const topicName = button(entry.error ? `${entry.topic.name} · unavailable` : recoveryLabel ? `${entry.topic.name} · ${recoveryLabel}` : entry.topic.name, () => void openTopic(entry).catch(publishNavigationError)); topicName.className = 'topic-name'; topicName.setAttribute('data-topic-control-key', `topic:${entry.topic.topicId}`); const children = document.createElement('div'); children.className = 'topic-entry-children'; details.append(summary, topicName, children); setOpen(initialOpen);
-        if (entry.error) { const notice = document.createElement('p'); notice.textContent = host.redact(entry.error.message || `The exact Topic catalog for ${entry.topic.name} is unavailable.`); children.append(notice); item.append(details); list.append(item); continue; }
-        if (notesRecovering) { const notice = document.createElement('p'); notice.textContent = 'Notes require Source Recovery. Independently verified Conversations remain available.'; children.append(notice); }
-        if (sessionsRecovering) { const notice = document.createElement('p'); notice.textContent = 'One or more Conversations require Source Recovery. Other independently verified Conversations remain available.'; children.append(notice); }
-        const conversations = document.createElement('ul');
-        for (const conversation of entry.conversations) {
-          const label = conversation.isPrimary ? 'Primary Conversation' : (conversation.displayName || 'Linked Conversation');
-          const child = document.createElement('li'); const control = button(label, () => void openConversation(entry, conversation).catch(publishNavigationError)); control.setAttribute('data-topic-control-key', `conversation:${entry.topic.topicId}:${conversation.referenceId}`); child.append(control); conversations.append(child);
-          if (selectedSessionIdValue === conversation.sessionId) control.setAttribute('aria-current', 'page');
+        const details = document.createElement('section'); details.className = 'topic-entry'; details.dataset.topicId = entry.topic.topicId;
+        const children = document.createElement('div'); children.className = 'topic-entry-children'; children.id = `${paraId}-topic-${entry.topic.topicId}`;
+        const required = entry.topic.recovery?.filter(row => row.state === 'required') ?? [];
+        const notesRecovering = required.some(row => row.sourceKind === 'note_folder');
+        const sessionsRecovering = required.some(row => row.sourceKind === 'session');
+        const recoveryLabel = notesRecovering && sessionsRecovering ? 'Sources unavailable' : notesRecovering ? 'Notes unavailable' : sessionsRecovering ? 'Conversations unavailable' : entry.topic.health === 'source-recovery' ? 'Source Recovery required' : null;
+        const label = recoveryLabel ? `${entry.topic.name} · ${recoveryLabel}` : entry.error ? `${entry.topic.name} · unavailable` : entry.topic.name;
+        const disclosure = button(label, () => setOpen(details.dataset.expanded !== 'true'));
+        disclosure.className = 'topic-toggle'; disclosure.title = label;
+        disclosure.setAttribute('data-topic-control-key', `topic:${entry.topic.topicId}`);
+        disclosure.setAttribute('aria-controls', children.id);
+        const setOpen = open => {
+          details.dataset.expanded = String(open); children.hidden = !open;
+          if (open) expandedTopics.add(entry.topic.topicId); else expandedTopics.delete(entry.topic.topicId);
+          disclosure.setAttribute('aria-expanded', String(open));
+        };
+        details.append(disclosure, children); setOpen(expandedTopics.has(entry.topic.topicId));
+        const notices = [];
+        if (entry.error && !recoveryLabel) notices.push(host.redact(entry.error.message || `The exact Topic catalog for ${entry.topic.name} is unavailable.`));
+        if (notesRecovering) notices.push('Notes require Source Recovery. Independently verified Conversations remain available.');
+        if (sessionsRecovering) notices.push('Conversations require Source Recovery.');
+        const chats = liveChats(entry).map(conversation => {
+          const label = conversation.displayName || (conversation.isPrimary ? 'Primary Conversation' : 'Linked Conversation');
+          const control = catalogButton(label, () => void openConversation(entry, conversation).catch(publishNavigationError));
+          control.setAttribute('data-topic-control-key', `conversation:${entry.topic.topicId}:${conversation.referenceId}`);
+          if (isSelectedChat(entry, conversation)) control.setAttribute('aria-current', 'page');
           control.title = label;
+          return control;
+        });
+        if (!chats.length && !entry.error && !sessionsRecovering) notices.push('No live conversations');
+        const more = document.createElement('details');
+        const moreLabel = document.createElement('summary'); moreLabel.textContent = 'More';
+        moreLabel.setAttribute('aria-label', `More options for ${entry.topic.name}`);
+        moreLabel.setAttribute('data-topic-control-key', `more:${entry.topic.topicId}`);
+        more.open = viewState.expandedTopicActions.has(entry.topic.topicId);
+        more.addEventListener('toggle', () => {
+          if (!more.isConnected || signal.aborted) return;
+          if (more.open) viewState.expandedTopicActions.add(entry.topic.topicId);
+          else viewState.expandedTopicActions.delete(entry.topic.topicId);
+        }, { signal });
+        const overview = catalogButton('Topic overview', () => openOverview(entry));
+        overview.setAttribute('data-topic-control-key', `overview:${entry.topic.topicId}`);
+        more.append(moreLabel, overview);
+        if (entry.topic.paraCategory !== 'archive' && !sessionsRecovering && entry.conversations.some(row => row.isPrimary && row.availability !== 'replaced-unavailable')) {
+          const create = catalogButton('New Conversation', () => {
+            if (!current(generation) || !host.connection.canWrite) return;
+            creationDialog?.dispose(); navigation.cancel();
+            creationDialog = mountTopicConversationDialog(dialogContainer, { host, state: creationState, signal, presented: () => presented,
+              topicId: entry.topic.topicId, returnFocusTarget: create });
+          }); create.setAttribute('aria-label', 'New Topic Conversation'); create.disabled = !host.connection.canWrite;
+          create.setAttribute('data-topic-control-key', `create:${entry.topic.topicId}`);
+          more.append(create);
         }
-        const openFiles = button('Open Topic Files', () => void navigation.openPrimaryFiles(entry.topic.topicId).catch(error => { if (!signal.aborted) status.textContent = host.redact(error.message); })); openFiles.setAttribute('data-topic-control-key', `files:${entry.topic.topicId}`);
-        openFiles.textContent = 'Files'; openFiles.setAttribute('aria-label', 'Open Topic Files');
-        const create = button('New Conversation', () => host.navigation.openPage({ id: 'topic', params: { topicId: entry.topic.topicId } })); create.setAttribute('aria-label', 'New Topic Conversation');
-        const actions = document.createElement('div'); actions.className = 'topic-tools'; actions.append(openFiles, create); children.append(conversations, actions);
         if (entry.histories.length) {
-          const historyLabel = document.createElement('p'); historyLabel.className = 'topic-history-label'; historyLabel.textContent = 'Imported History · read-only'; children.append(historyLabel);
-          const histories = document.createElement('ul'); histories.setAttribute('aria-label', `${entry.topic.name} imported history`);
-          for (const history of entry.histories) { const child = document.createElement('li'); const control = button(history.title, () => host.navigation.openPage({ id: 'histories', params: { topicId: entry.topic.topicId, historyId: history.historyId } })); control.title = history.title; control.setAttribute('aria-label', `${history.title} · Imported History (read-only)`); child.append(control); histories.append(child); }
-          children.append(histories);
+          const history = catalogButton('Imported History', () => {
+            creationDialog?.cancel();
+            navigation.cancel();
+            host.navigation.openPage({ id: 'histories', params: { topicId: entry.topic.topicId,
+              ...(entry.histories.length === 1 ? { historyId: entry.histories[0].historyId } : {}) } });
+          });
+          history.setAttribute('aria-label', 'Imported History (read-only)');
+          history.setAttribute('data-topic-control-key', `history:${entry.topic.topicId}`);
+          more.append(history);
         }
         if (entry.historyUnavailable) {
           const notice = document.createElement('p');
           notice.textContent = 'Imported History is currently unavailable; existing preserved history remains unchanged.';
-          children.append(notice);
+          more.append(notice);
         }
-        item.append(details); list.append(item);
+        const actions = document.createElement('div'); actions.className = 'topic-tools';
+        if (!notesRecovering && typeof host.components?.mountDialog === 'function') {
+          const openFiles = catalogButton('Files', () => openTopicFiles(entry, openFiles));
+          openFiles.setAttribute('data-topic-control-key', `files:${entry.topic.topicId}`);
+          openFiles.setAttribute('aria-label', 'Open Topic Files');
+          actions.append(openFiles);
+        }
+        actions.append(more);
+        categoryView.entries.push({ details, children, notices, chats, chatListLabel: `${entry.topic.name} conversations`, actions });
       }
-      body.append(list); fragment.append(section);
     }
-    projection.replaceChildren(fragment);
+    clearDirectory();
+    if (mountDirectory) disposeDirectory = mountDirectory(projection, { general, inbox, categories });
+    else renderDirectory(general, inbox, categories);
     hasRendered = true;
     const focused = activeElement();
     // Restore the originating control only if the user has not moved focus to
@@ -301,25 +522,37 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (assignmentFailures) status.textContent = `${assignmentFailures} native Conversation membership check${assignmentFailures === 1 ? '' : 's'} is unavailable; only verified unassigned Conversations appear in Inbox.`;
   }
 
-  async function load() {
+  async function load(initial = false) {
     const generationId = ++generation; navigation.cancel(); assignments = new Map(); assignmentFailures = 0;
-    if (!current(generationId)) { status.textContent = 'Connect with read access to view Topics.'; return; }
+    if (!host.connection.connected || !host.connection.canRead || (viewState.topicProjection && viewState.topicProjection.authority !== authorityRevision())) {
+      viewState.topicProjection = null; topicRows = []; selectedBinding = null; renderedSnapshot = '';
+      for (const picker of assignmentPickers.splice(0)) picker.dispose();
+      clearDirectory(); hasRendered = false;
+    }
+    if (!current(generationId)) { for (const picker of assignmentPickers.splice(0)) picker.dispose(); clearDirectory(); hasRendered = false; status.textContent = 'Connect with read access to view Topics.'; return; }
     status.textContent = 'Loading Topic workspace…';
+    projection.setAttribute('aria-busy', 'true');
+    if (!hasRendered) render();
+    for (const control of projection.querySelectorAll('[data-topic-catalog-action]')) control.setAttribute('aria-disabled', 'true');
     try {
-      const listed = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
+      const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
       if (!current(generationId) || !listed?.activeGroups) return;
       destination = listed;
       const candidates = eligibleSessions();
-      const [rows, memberships] = await Promise.all([
+      const [rows, memberships, binding] = await Promise.all([
         Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
-        Promise.all(candidates.map(async row => { try { return [row.key, unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey: row.key }))]; } catch { assignmentFailures += 1; return [row.key, { status: 'unavailable' }]; } }))
+        Promise.all(candidates.map(async row => { try { return [row.key, unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey: row.key }))]; } catch { assignmentFailures += 1; return [row.key, { status: 'unavailable' }]; } })),
+        resolveSelectedBinding(activeContext.props.sessionKey)
       ]);
       if (!current(generationId)) return;
-      topicRows = rows.filter(Boolean); assignments = new Map(memberships); render();
+      topicRows = rows.filter(Boolean); assignments = new Map(memberships); selectedBinding = binding; verifiedGeneration = generationId;
+      if (viewState.active) viewState.topicProjection = { authority: authorityRevision(), rows: topicRows };
+      render();
       status.textContent = assignmentFailures ? String(assignmentFailures) + ' native Conversation membership check' + (assignmentFailures === 1 ? '' : 's') + ' is unavailable; only verified unassigned Conversations appear in Inbox.' : '';
     } catch (error) { if (current(generationId)) status.textContent = host.redact(error?.message || 'Topics are unavailable.'); }
+    finally { if (generationId === generation) projection.removeAttribute('aria-busy'); }
   }
-  refresh.addEventListener('click', () => void load(), { signal });
+  refresh.addEventListener('click', () => { closeOptions(); creationDialog?.cancel(); void load(); }, { signal });
   defaultView = context.mountDefault(nativeMount);
   const loadMore = button('Load more native Conversations', () => void (async () => {
     if (!activeContext.props.nativeSessionsHaveMore || typeof activeContext.props.loadMoreNativeSessions !== 'function') return;
@@ -328,7 +561,6 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     catch (error) { if (!signal.aborted) { status.textContent = host.redact(error?.message || 'Additional native Conversations are unavailable.'); loadMore.disabled = false; } }
   })());
   native.append(loadMore); loadMore.hidden = !context.props.nativeSessionsHaveMore || typeof context.props.loadMoreNativeSessions !== 'function';
-  void load();
-  return { update(next) { const changed = contextRevision(activeContext) !== contextRevision(next); activeContext = next; presented = next.presented; loadMore.hidden = !next.props.nativeSessionsHaveMore || typeof next.props.loadMoreNativeSessions !== 'function'; if (changed) void load(); }, focus() { refresh.focus(); }, dispose() { lifetime.abort(); navigation.cancel(); defaultView?.(); container.replaceChildren(); } };
+  void load(true);
+  return { update(next) { const authorityChanged = observedAuthority !== authorityRevision(); observedAuthority = authorityRevision(); const changed = contextRevision(activeContext) !== contextRevision(next); if (next.props.sessionKey !== activeContext.props.sessionKey) { creationDialog?.cancel(); closeFiles?.(); } if (authorityChanged || !next.presented) closeFiles?.(); activeContext = next; presented = next.presented; creationDialog?.sync(); loadMore.hidden = !next.props.nativeSessionsHaveMore || typeof next.props.loadMoreNativeSessions !== 'function'; if (changed || authorityChanged) void load(); }, focus() { optionsToggle.focus(); }, dispose() { closeFiles?.(); creationDialog?.dispose(); for (const picker of assignmentPickers.splice(0)) picker.dispose(); lifetime.abort(); navigation.cancel(); defaultView?.(); clearDirectory(); disposeShell?.(); container.replaceChildren(); } };
 }
-import { topicSourceAvailable } from './topic-source-availability.mjs';

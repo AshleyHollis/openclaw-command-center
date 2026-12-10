@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
-import { ensureConventionalFolder, setHostDurableDirectoryPublisher } from '../../src/topics/conventions.mjs';
+import { ensureConventionalFolder, publishConventionalFolder, setHostDurableDirectoryPublisher } from '../../src/topics/conventions.mjs';
 import { finishConditionalProvisioning } from '../../src/topics/provisioning-primary.mjs';
 import { resolveStorePath } from 'openclaw/plugin-sdk/session-store-paths';
-import { setHostDurableFolderStager, setHostFilesystemIdentityReader } from '../../src/sources/note-folder-identity.mjs';
+import { setHostFilesystemIdentityReader } from '../../src/sources/note-folder-identity.mjs';
 import { setHostNoteFilesystemCoordinator } from '../../src/sources/note-filesystem-owner.mjs';
 
 const [stateDir, vault, mode] = process.argv.slice(2);
@@ -13,17 +13,12 @@ const name = 'Fictional Recovery';
 const folderPath = `${vault}/Projects/${name}`;
 const fileAccess = await import('openclaw/plugin-sdk/file-access-runtime');
 const sqlite = await import('openclaw/plugin-sdk/sqlite-runtime');
-for (const method of ['stageDurableFileInDirectory', 'readDurableFilesystemIdentity', 'publishDurableDirectoryNoReplace']) {
-  if (typeof fileAccess[method] !== 'function') throw new Error(`Candidate host lacks ${method}`);
-}
-setHostDurableFolderStager(fileAccess.stageDurableFileInDirectory);
 setHostFilesystemIdentityReader(fileAccess.readDurableFilesystemIdentity);
 setHostNoteFilesystemCoordinator(sqlite.tryAcquireExclusiveSqliteCoordinator);
-setHostDurableDirectoryPublisher(options => {
+setHostDurableDirectoryPublisher(async options => {
   if (mode === 'before-publication') process.kill(process.pid, 'SIGKILL');
-  const result = fileAccess.publishDurableDirectoryNoReplace(options);
+  await publishConventionalFolder(options);
   if (mode === 'after-publication') process.kill(process.pid, 'SIGKILL');
-  return result;
 });
 const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
 metadata.reserveConditionalProvisioning({ logicalOperationId: operationId, topicId, name, paraCategory: 'project', folderPath,

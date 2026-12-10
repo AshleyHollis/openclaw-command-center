@@ -3,7 +3,7 @@ const integer = { type: 'integer' };
 const boolean = { type: 'boolean' };
 const object = properties => ({ type: 'object', additionalProperties: false, properties, required: Object.keys(properties) });
 const attachment = object({ attachmentId: string, filename: string, totalBytes: integer, revision: string, declaredBytes: integer,
-  preservationStatus: { enum: ['declared-size-matched', 'declared-representation-unverified'] } });
+  preservationStatus: { enum: ['declared-size-matched', 'declared-representation-unverified', 'verified-export-copy', 'export-copy-pending-verification'] } });
 const history = { historyId: string, topicId: { type: ['string', 'null'] }, title: string, totalMessages: integer, readOnly: { const: true } };
 const schemas = {
   'command-center.v1.histories.list': object({ schemaVersion: { const: 1 }, histories: { type: 'array', items: object(history) } }),

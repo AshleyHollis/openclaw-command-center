@@ -132,6 +132,12 @@ workflows. Do not add duplicate tooling solely to turn an advisory status green.
    run the class-appropriate smoke test. Use the release owner's recovery policy
    if a live check fails.
 
+The repository's package workflow can build both review and main-branch
+archives. Use its main-branch artifact for the production release and qualify
+it in the protected lane with the matching Gateway digest. The hosted
+2026.9.5 receipt and performance workflows reproduce the historical comparison
+baseline for that host.
+
 For combined milestones, prefer this order when the pieces are independently
 useful: Class 1 workspace UI, Class 2 read-only intake/preview, then Class 3
 producer activation or state mutation. This makes visible progress available

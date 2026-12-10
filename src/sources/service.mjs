@@ -1,12 +1,17 @@
 import { gzipSync } from 'node:zlib';
+import { prepareEntityHistoryOriginal } from './entity-originals.mjs';
+import { createEntityHistoryOwner } from './entity-history-owner.mjs';
+import { readBoundEntityHistory } from './entity-history.mjs';
+import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { assertAcceptedChatNote } from '../open-loops/accepted-chat-scope.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import { createActivityService } from '../activity/service.mjs';
 import { createAnalysisAdapter } from './analysis.mjs';
 import { createAttentionAdapter } from './attention.mjs';
 import { capabilityDiagnostics, normalizeSourceCapabilities, requireCapability } from './capabilities.mjs';
 import { sourceError, assertNoUnexpectedKeys } from './errors.mjs';
-import { effectiveSourceLocator } from './reference.mjs';
+import { effectiveSourceLocator, intentDigest as digestIntent, revisionForBytes } from './reference.mjs';
 import { createMutationCoordinator } from './mutation-coordinator.mjs';
 import { createNoteAdapter } from './notes.mjs';
 import { readNoteFolderIdentity } from './note-folder-identity.mjs';
@@ -17,23 +22,46 @@ import { createSessionAdapter } from './sessions.mjs';
 import { createSchedulerAdapter } from './scheduler.mjs';
 import { createTopicDocumentFilingService } from '../documents/filing.mjs';
 import { createTopicMaintenanceSchedule } from '../maintenance/schedule.mjs';
+import { NoteProposalService } from '../maintenance/proposals.mjs';
 import { getSessionEntry as readPublishedSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
+import { readPoolLog, writePoolLogEntry } from '../native-ui/pool-log-format.mjs';
 
 function adapterInput(input = {}) {
   const { topicId: _topicId, ...rest } = input;
   return rest;
 }
 
+// Each call owns one descriptive worker read. The host reader releases its
+// worker before returning; it retains only a physical-source fence, not a
+// disposable handle or authority to replace Topic/Session identity checks.
+export async function readPublishedSessionRows(store, params) {
+  const usesReader = typeof store?.createSessionEntryListReader === 'function';
+  if (!usesReader && params.storePath === undefined && typeof store.resolveStorePath !== 'function') return store.listSessionEntries(params);
+  const scope = { agentId: params.agentId, ...(params.env ? { env: params.env } : {}) };
+  if (params.storePath === undefined && typeof store.resolveStorePath !== 'function') {
+    throw sourceError('capability-unavailable', 'The host Session store locator is unavailable.', { capability: 'sessions' });
+  }
+  const storePath = params.storePath !== undefined ? params.storePath : store.resolveStorePath(undefined, scope);
+  if (typeof storePath !== 'string' || storePath.trim() === '') {
+    throw sourceError('capability-unavailable', 'The host Session store locator is unavailable.', { capability: 'sessions' });
+  }
+  if (!usesReader) return store.listSessionEntries({ ...params, storePath });
+  const reader = await store.createSessionEntryListReader({ ...scope, storePath });
+  const result = await reader();
+  result.assertCurrent();
+  return result.entries;
+}
+
 function sessionStoreWithPublishedReadback(api, store) {
-  if (!store || typeof store.listSessionEntries !== 'function' || typeof store.getSessionEntry === 'function' || api?.runtime?.agent?.session !== store) return store;
-  // OpenClaw's published runtime surface keeps the row-list helper available
-  // on every compatible host, while some host wrappers omit the exact-row
-  // convenience method. Use the published SDK read owner for the missing
-  // operation; do not inspect host-private storage or synthesize a row.
+  if (!store || typeof store.listSessionEntries !== 'function' || api?.runtime?.agent?.session !== store) return store;
   const storePath = typeof store.resolveStorePath === 'function' ? store.resolveStorePath(undefined, { agentId: 'main' }) : undefined;
-  return Object.freeze({ ...store, getSessionEntry(params) {
-    return readPublishedSessionEntry({ ...params, ...(storePath ? { storePath } : {}) });
-  } });
+  return Object.freeze({ ...store,
+    listSessionEntries: params => readPublishedSessionRows(store, params),
+    // Publication and mutation fences require the SDK's synchronous exact reader.
+    // Keep getSessionEntryAsync separate under its published name from ...store.
+    getSessionEntry: params => typeof store.getSessionEntry === 'function' ? store.getSessionEntry(params)
+      : readPublishedSessionEntry({ ...params, ...(storePath ? { storePath } : {}) })
+  });
 }
 
 export class AuthoritativeSourceService {
@@ -49,6 +77,8 @@ export class AuthoritativeSourceService {
     this.migration = options.migration;
     this.attentionService = options.attentionService ?? null;
     this.defaults = options;
+    this.entityHistory = createEntityHistoryOwner({ config: options.api?.pluginConfig?.entityHistorySource,
+      prepareOriginal: (source, assertCurrent) => prepareEntityHistoryOriginal(this, source, assertCurrent), getOpenLoop: loopId => this.metadata.getOpenLoop?.(loopId) });
     this.coordinator = options.coordinator ?? createMutationCoordinator({ metadata: this.metadata });
     this.topicServices = new Map();
     this.activity = options.activity ?? createActivityService({ metadata: this.metadata });
@@ -58,6 +88,7 @@ export class AuthoritativeSourceService {
     this.documents = options.documents ?? createTopicDocumentFilingService({
       sourceService: this,
       metadata: this.metadata,
+      noteRoot: options.api?.pluginConfig?.topics?.noteRoot,
       mediaLoader: options.api?.runtime?.media?.loadWebMedia ?? (async () => {
         throw sourceError('capability-unavailable', 'The host managed-media capability is unavailable.');
       }),
@@ -201,13 +232,49 @@ export class AuthoritativeSourceService {
     if (configured && durableRow?.phase !== 'complete') throw sourceError('source-recovery', 'The migrated Topic has not completed destination verification.');
   }
 
+  commitWithExactNoteRevision(input, commit) {
+    const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['note_folder'] });
+    requireCapability(this.capabilities, 'notes');
+    this.assertExactNoteReference(input, { read: true });
+    return service.notes.commitWithExactNoteRevision(adapterInput(input), commit);
+  }
+
   async notesBrowse(input = {}) { const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] }); requireCapability(this.capabilities, 'notes'); return service.notes.browsePage(adapterInput(input)); }
+  notesProposalPrepare(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).prepare(input, runtime); }
+  notesProposalContext(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).context(input, runtime); }
+  notesProposalPublish(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).publish(input, runtime); }
+  notesProposalInspect(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).inspect(input, runtime); }
+  notesProposalDiscard(input, runtime) { return new NoteProposalService({ sourceService: this, metadata: this.metadata }).discard(input, runtime); }
+  assertDocumentReviewConversation(binding) {
+    this.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['note_folder', 'session'] });
+    const store = sessionStoreWithPublishedReadback(this.api, this.defaults.sessionStore ?? this.api?.runtime?.agent?.session);
+    if (typeof store?.getSessionEntry !== 'function') throw sourceError('capability-unavailable', 'The synchronous native Conversation read owner is unavailable.');
+    const entry = store.getSessionEntry({ agentId: binding.sessionKey.split(':')[1], sessionKey: binding.sessionKey, readConsistency: 'latest' });
+    if (entry?.then) throw sourceError('capability-unavailable', 'The native Conversation review fence requires synchronous readback.');
+    if (entry?.sessionId !== binding.sessionId) throw sourceError('source-recovery', 'The Conversation was replaced before attachment review delivery.');
+  }
+  async documentsListAttachments(input = {}, runtime) {
+    const { schemaVersion: _version, topicId, ...selection } = input;
+    const result = await this.documents.listAttachments({ topicId, ...selection }, runtime);
+    if (result.topicId !== topicId) throw sourceError('cross-topic', 'Attachment selection requires the exact linked Topic.');
+    return result;
+  }
+  async documentsReviewAttachment(input = {}, runtime) {
+    const { schemaVersion: _version, topicId, ...selection } = input;
+    const result = await this.documents.reviewAttachment({ topicId, ...selection }, runtime);
+    if (result.topicId !== topicId) throw sourceError('cross-topic', 'Attachment review requires the exact linked Topic.');
+    return result;
+  }
+  async documentsPrepareAttachment({ schemaVersion: _version, ...input }, runtime) { return this.documents.prepareAttachment(input, runtime); }
+  async documentsPublishAttachment({ schemaVersion: _version, ...input }, runtime) { return this.documents.filePreparedAttachment(input, runtime); }
+  async documentsCheckAttachment({ schemaVersion: _version, ...input }, runtime) { return this.documents.checkPreparedAttachment(input, runtime, true); }
+  async documentsReopenAttachment({ schemaVersion: _version, ...input }, runtime) { return this.documents.reopenPreparedAttachment(input, runtime); }
   async documentsFileAttachment(input = {}) {
     const result = await this.documents.file(input);
     // Filing is the durable source-of-truth phase. Only an applied/reconciled
     // result may make a native maintenance turn pending; a retry reaches this
     // point after the filing owner has recovered its exact receipt.
-    if (this.maintenanceSchedule && ['applied', 'reconciled'].includes(result?.status)) {
+    if (FIRST_LIVE_FEATURES.noteMaintenance && this.maintenanceSchedule && ['applied', 'reconciled'].includes(result?.status)) {
       await this.maintenanceSchedule.schedule({ sessionKey: input.sessionKey, reason: 'a permanently filed attachment' });
     }
     return result;
@@ -240,14 +307,60 @@ export class AuthoritativeSourceService {
   historiesList(input, runtime) { return this.readImportedHistory('list', input, runtime); }
   historiesRead(input, runtime) { return this.readImportedHistory('read', input, runtime); }
   historiesAttachmentRead(input, runtime) { return this.readImportedHistory('attachmentRead', input, runtime); }
-  async notesRead(input = {}) {
+  entityHistoryList(runtime) {
+    return this.entityHistory.list(this.entityHistoryRuntime(runtime));
+  }
+  entityHistoryRuntime(runtime) {
+    return { ...runtime, assertCurrent: () => {
+      if (this.closed || typeof runtime?.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+        throw sourceError('unauthenticated', 'Current Entity history read authority is required.');
+      }
+    } };
+  }
+  entityHistoryRead(input, runtime) {
+    if (runtime?.readKnowledge) return this.entityHistory.read(input, this.entityHistoryRuntime(runtime));
+    const assertCurrent = () => {
+      if (this.closed || typeof runtime?.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+        throw sourceError('unauthenticated', 'Current Entity history read authority is required.');
+      }
+    };
+    assertCurrent();
+    if (typeof this.defaults.entityHistoryBindings !== 'function' || typeof this.defaults.entityHistoryKnowledgeRead !== 'function') {
+      throw sourceError('capability-unavailable', 'Entity history bindings are unavailable.');
+    }
+    return readBoundEntityHistory({
+      input, assertCurrent, loadBindings: this.defaults.entityHistoryBindings,
+      readKnowledge: this.defaults.entityHistoryKnowledgeRead,
+      prepareOriginal: source => this.prepareNotesRecall(source)
+    });
+  }
+  assertNotesRecallAuthority(topicId) {
+    if (this.closed) throw sourceError('capability-unavailable', 'The Note source activation ended.');
+    requireCapability(this.capabilities, 'notes');
+    this.requireTopicService({ topicId }, { requiredSourceKinds: ['note_folder'] });
+  }
+  async prepareNotesRecall(input = {}) {
+    const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });
+    requireCapability(this.capabilities, 'notes');
+    this.assertExactNoteReference(input, { read: true });
+    const lease = await service.notes.prepareRecallRead(adapterInput(input));
+    return Object.freeze({ note: lease.note, close: lease.close, assertCurrent: () => {
+      if (this.closed) throw sourceError('capability-unavailable', 'The Note source activation ended.');
+      requireCapability(this.capabilities, 'notes');
+      this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });
+      this.assertExactNoteReference(input, { read: true });
+      lease.assertCurrent();
+    } });
+  }
+  async notesRead(input = {}, originalReadOwned = false) {
+    if (input.sourceKind === 'document' && !originalReadOwned) return this.documents.readOriginalDocument(input, owned => this.notesRead(input, owned || 'legacy'));
     const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');
     this.assertExactNoteReference(input, { read: true });
     const { offset: _offset, ...noteInput } = adapterInput(input);
     // Original attachments are opaque bytes, not UTF-8 Notes. This internal
     // option never crosses the public bridge boundary.
-    const note = await service.notes.read({ ...noteInput, ...(input.sourceKind === 'document' ? { returnBytes: true } : {}) });
+    const note = await service.notes.read({ ...noteInput, ...(input.sourceKind === 'document' ? { returnBytes: true } : {}), ...(originalReadOwned === true ? { observe: false } : {}) });
     if (input.offset === undefined) return note;
     if (!Number.isInteger(input.offset) || input.offset < 0) throw sourceError('invalid-request', 'A non-negative byte offset is required.');
     if (input.offset > 0 && (typeof input.observedRevision !== 'string' || input.observedRevision !== note.revision)) throw sourceError('conflict', 'The Note changed during chunk retrieval.');
@@ -273,25 +386,62 @@ export class AuthoritativeSourceService {
       sourceReference: note.sourceReference
     };
   }
-  async guardedNoteMutation(input, operationKind, method, { reconcileOnly = false, recoveryChecked = false } = {}) {
+  async guardedNoteMutation(input, operationKind, method, { reconcileOnly = false, recoveryChecked = false, assertCurrent } = {}) {
+    if (method === 'create') assertAcceptedChatNote(this.metadata, input);
     const service = this.requireTopicService(input, { write: !reconcileOnly, requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');
+    const { requestId: _requestId, schemaVersion: _schemaVersion, ...intentInput } = input;
+    const poolLog = operationKind === 'notes.pool-log.edit';
+    assertCurrent?.();
+    const priorPoolOperation = poolLog ? this.metadata.getOperation(input.logicalOperationId) : null;
+    const assertPoolTopic = () => {
+      assertCurrent?.();
+      const topic = this.metadata.getTopic(input.topicId);
+      if (topic?.revision !== input.expectedTopicRevision || topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw sourceError('conflict', 'The Pool Log Topic changed before saving.');
+    };
+    if (priorPoolOperation && (priorPoolOperation.operationKind !== operationKind
+      || priorPoolOperation.intentDigest !== digestIntent({ action: operationKind, topicId: null, referenceId: null, input: intentInput }))) {
+      throw sourceError('intent-mismatch', 'The Pool Log operation identity belongs to different work.');
+    }
     // Re-enter policy validation after obtaining cross-process ownership, and
     // keep it through coordinator reconciliation and the durable result receipt.
-    if (reconcileOnly && !recoveryChecked && service.notes.recovery && input.logicalOperationId) {
+    if (reconcileOnly && !recoveryChecked && service.notes.recovery && input.logicalOperationId && (!poolLog || priorPoolOperation)) {
       this.assertExactNoteReference(input, { create: method === 'create' });
       return service.notes.recovery.runExactReconciliation(adapterInput(input), method,
-        () => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked: true }));
+        () => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked: true, assertCurrent }), { assertCurrent });
     }
-    if (service.notes.recovery && !service.notes.recovery.owned) return service.notes.recovery.run(() => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked }));
+    if (service.notes.recovery && !service.notes.recovery.owned) return service.notes.recovery.run(() => this.guardedNoteMutation(input, operationKind, method, { reconcileOnly, recoveryChecked, assertCurrent }));
     this.assertExactNoteReference(input, { create: method === 'create' });
-    const execute = () => service.notes[method](adapterInput(input));
+    const poolText = async () => {
+      const current = await service.notes.read({ path: input.path });
+      if (current.revision !== input.expectedRevision) {
+        throw sourceError('conflict', 'The Pool Log or its Topic changed before saving.');
+      }
+      assertPoolTopic();
+      this.assertExactNoteReference(input);
+      try {
+        const compact = input.poolLogEntry !== undefined;
+        const entry = compact ? input.poolLogEntry : readPoolLog(input.text)?.entries.find(item => item.id === input.poolLogEntryId);
+        if (!entry) throw new Error();
+        const after = writePoolLogEntry(current.text, entry);
+        if (compact ? revisionForBytes(Buffer.from(after)) !== input.contentRevision : after !== input.text) throw new Error();
+        return after;
+      } catch {
+        throw sourceError('invalid-request', 'Only one entry in an existing Pool Log can be changed.');
+      }
+    };
+    const verifiedText = poolLog && !reconcileOnly && !priorPoolOperation ? await poolText() : undefined;
+    const execute = async () => {
+      if (method === 'create') assertAcceptedChatNote(this.metadata, input);
+      const compact = poolLog && input.poolLogEntry !== undefined;
+      return service.notes[method]({ ...adapterInput(input), ...(compact ? { text: verifiedText ?? await poolText() } : {}),
+        ...(poolLog ? { assertPublication: assertPoolTopic } : {}) });
+    };
     if (!this.coordinator) {
       if (reconcileOnly) throw sourceError('unknown', 'The durable mutation coordinator is unavailable.');
       return execute();
     }
     const logicalOperationId = input.logicalOperationId;
-    const { requestId: _requestId, schemaVersion: _schemaVersion, ...intentInput } = input;
     return this.coordinator[reconcileOnly ? 'reconcile' : 'mutate']({
       operationKind,
       requestId: input.requestId ?? logicalOperationId,
@@ -299,8 +449,10 @@ export class AuthoritativeSourceService {
       intent: intentInput,
       execute,
       reconcile: async ({ applied = false, resultIdentity = null, observedRevision = null } = {}) => {
+        if (method === 'create') assertAcceptedChatNote(this.metadata, input);
         if (service.notes.recovery?.enabled) {
           const recovered = await service.notes.recovery.reconcile(adapterInput(input), method);
+          if (method === 'create') assertAcceptedChatNote(this.metadata, input);
           if (recovered) return recovered;
           if (method === 'create') return { outcome: 'unknown' };
           // Without an inode-proven effect receipt, equal bytes are not evidence
@@ -410,6 +562,60 @@ export class AuthoritativeSourceService {
   async notesCreateReconcile(input = {}) { return this.noteMutationWithRecovery(input, 'notes.create', 'create', { reconcileOnly: true }); }
   async notesEdit(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.edit', 'edit'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async notesEditReconcile(input = {}) { return this.noteMutationWithRecovery(input, 'notes.edit', 'edit', { reconcileOnly: true }); }
+  async poolLogRestock(input, runtime) {
+    const { topicId, referenceId, path, expectedRevision, poolLogEntryId, sourceUrl } = input;
+    if (!FIRST_LIVE_FEATURES.poolLogWrite || runtime?.canWrite !== true || typeof runtime?.assertCurrent !== 'function' || typeof runtime?.nativeRequest !== 'function') throw sourceError('unauthenticated', 'Workboard write authority is required.');
+    runtime.assertCurrent();
+    const source = { topicId, referenceId, path, observedRevision: expectedRevision };
+    const lease = await this.prepareNotesRecall(source);
+    try {
+      const entry = readPoolLog(lease.note.text)?.entries.find(row => row.id === poolLogEntryId && row.additions.length);
+      if (!entry || lease.note.revision !== expectedRevision) throw sourceError('conflict', 'The exact Pool Log treatment is unavailable.');
+      const canonicalPath = '/plugin?' + new URLSearchParams({ plugin: 'command-center', id: 'topic',
+        'p.topicId': topicId, 'p.poolLogSourceReferenceId': referenceId, 'p.poolLogEntryId': entry.id });
+      let link;
+      try { link = new URL(sourceUrl); } catch { throw sourceError('invalid-request', 'The Pool Log source link is invalid.'); }
+      if (!['http:', 'https:'].includes(link.protocol) || link.username || link.password || link.hash || sourceUrl.length > 2048
+        || link.pathname !== '/plugin' || [...link.searchParams].length !== 5
+        || [...new URLSearchParams(canonicalPath.split('?')[1])].some(([key, value]) => link.searchParams.get(key) !== value)) {
+        throw sourceError('invalid-request', 'The Pool Log source link does not match the exact entry.');
+      }
+      const assertCurrent = () => {
+        runtime.assertCurrent();
+        this.requireTopicService(source, { write: true, requiredSourceKinds: ['note_folder'] });
+        lease.assertCurrent();
+      };
+      const key = digestIntent([topicId, referenceId, entry.id]);
+      const { card } = await runtime.nativeRequest('workboard.cards.create', {
+        title: 'Restock pool supplies', status: 'todo', sourceUrl: canonicalPath, idempotencyKey: `command-center:pool-restock:${key}`
+      }, { assertCurrent });
+      if (typeof card?.id !== 'string' || !card.id || card.sourceUrl !== canonicalPath) {
+        throw sourceError('unknown', 'The exact Workboard card could not be confirmed.');
+      }
+      return { cardId: card.id };
+    } finally { lease.close(); }
+  }
+  async poolLogNativeEdit(input, { assertCurrent } = {}, { reconcileOnly = false } = {}) {
+    if (typeof assertCurrent !== 'function') throw sourceError('unauthenticated', 'Pool Log write authority is required.');
+    assertCurrent();
+    const { poolLogEntry, contentRevision, topicId, path, referenceId } = input;
+    try { writePoolLogEntry('```pool-log\n```\n', poolLogEntry); }
+    catch { throw sourceError('invalid-request', 'The Pool Log entry is invalid.'); }
+    if (!/^sha256:[a-f0-9]{64}$/u.test(contentRevision)) throw sourceError('invalid-request', 'The Pool Log content revision is invalid.');
+    const receipt = await this.notesPoolLogEdit(input, { reconcileOnly, assertCurrent });
+    assertCurrent();
+    const note = receipt.value?.note ?? receipt.note;
+    if (receipt.status === 'applied' && (note?.sourceReference?.referenceId !== referenceId || note.path !== path || note.revision !== contentRevision)) {
+      throw sourceError('unknown', 'The exact Pool Log save could not be confirmed.');
+    }
+    return { status: receipt.status, action: reconcileOnly ? 'notes.pool-log.edit.reconcile' : 'notes.pool-log.edit',
+      topicId, path, referenceId, ...(note?.revision ? { revision: note.revision } : {}) };
+  }
+  async notesPoolLogEdit(input = {}, { reconcileOnly = false, assertCurrent } = {}) {
+    const result = await this.noteMutationWithRecovery(input, 'notes.pool-log.edit', 'edit', { reconcileOnly, assertCurrent });
+    if (!reconcileOnly) await this.refreshSearchAfterMutation(input.topicId);
+    return result;
+  }
   async notesRename(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.rename', 'rename'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async notesMove(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.move', 'move'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async sessionsHistory(input = {}) { const service = this.requireTopicService(input); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); return service.sessions.history(adapterInput(input)); }
@@ -430,6 +636,40 @@ export class AuthoritativeSourceService {
     const navigation = await service.sessions.navigate(adapterInput(input));
     this.requireTopicService(input, { write: input.nativeChat === true, requiredSourceKinds: ['session'] });
     return navigation;
+  }
+  assertAcceptedChatBinding(binding) {
+    if (this.closed || !binding || binding.version !== 1) throw sourceError('source-recovery', 'Accepted Chat source ownership is unavailable.');
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    this.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+    const reference = this.metadata.getSourceReference(binding.referenceId);
+    const topic = this.metadata.getTopic(binding.topicId);
+    const matches = this.metadata.listSourceReferences().filter(item => item.sourceSystem === 'openclaw' && item.sourceKind === 'session' && effectiveSourceLocator(this.metadata, item) === binding.sessionKey);
+    if (matches.length !== 1 || matches[0].referenceId !== binding.referenceId || !same(reference, binding.sessionReference) || !same(this.metadata.getSessionState(binding.referenceId), binding.sessionState) || !same(this.metadata.getSourceLocator(binding.referenceId), binding.sessionLocator) || topic?.revision !== binding.topicRevision) throw sourceError('conflict', 'The accepted Chat Conversation or Topic binding changed.');
+    const store = this.defaults.sessionStore ?? this.api?.runtime?.agent?.session;
+    let exact;
+    if (store && this.api?.runtime?.agent?.session === store) {
+      // This final mutation fence cannot await a descriptive worker list. Read
+      // the exact current incarnation through the public synchronous SDK owner
+      // and the host's locator; never infer a private storage path.
+      const storePath = store.resolveStorePath?.(undefined, { agentId: 'main' });
+      if (typeof storePath !== 'string' || storePath.trim() === '') throw sourceError('capability-unavailable', 'The host Session store locator is unavailable.', { capability: 'sessions' });
+      const entry = readPublishedSessionEntry({ agentId: 'main', sessionKey: binding.sessionKey, storePath, readConsistency: 'latest' });
+      exact = !entry?.then && entry?.sessionId === binding.sessionId;
+    } else {
+      const rows = store?.listSessionEntries?.({ agentId: 'main', readOnly: true });
+      exact = Array.isArray(rows) && rows.filter(row => row.sessionKey === binding.sessionKey && (row.entry?.sessionId ?? row.sessionId) === binding.sessionId).length === 1;
+    }
+    if (!exact) throw sourceError('source-recovery', 'The exact accepted native Conversation is unavailable.');
+    if (binding.noteFolderReferenceId && (!same(this.metadata.getSourceReference(binding.noteFolderReferenceId), binding.noteFolderReference) || !same(this.metadata.getSourceLocator(binding.noteFolderReferenceId), binding.noteFolderLocator))) throw sourceError('conflict', 'The accepted Chat Note Folder binding changed.');
+  }
+  async verifyAcceptedChatBinding(binding) {
+    this.assertAcceptedChatBinding(binding);
+    if (binding.noteFolderReferenceId) {
+      const service = this.requireTopicService({ topicId: binding.topicId }, { requiredSourceKinds: ['note_folder'] });
+      if (!service.notes) throw sourceError('capability-unavailable', 'The accepted Chat Note owner is unavailable.');
+      await service.notes.resolveRoot();
+      this.assertAcceptedChatBinding(binding);
+    }
   }
   async sessionTopicContext(input = {}) {
     assertNoUnexpectedKeys(input, ['schemaVersion', 'sessionKey', 'requestId'], 'Session Topic context request');
@@ -454,7 +694,7 @@ export class AuthoritativeSourceService {
       const target = history.target;
       const sessionStore = sessionStoreWithPublishedReadback(this.api, this.defaults.sessionStore ?? this.api?.runtime?.agent?.session);
       const rows = sessionStore?.listSessionEntries
-        ? sessionStore.listSessionEntries({ agentId: 'main', readOnly: true })
+        ? await sessionStore.listSessionEntries({ agentId: 'main', readOnly: true })
         : [];
       const exact = Array.isArray(rows) && target?.agentId === 'main' && typeof target.sessionId === 'string'
         && target.sessionKey === input.sessionKey && input.sessionKey.startsWith('agent:main:')
@@ -473,7 +713,7 @@ export class AuthoritativeSourceService {
     const reference = matches[0];
     const service = this.requireTopicService({ topicId: reference.topicId });
     if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.');
-    const { exact } = await service.sessions.resolveStableState(reference.referenceId);
+    const { exact } = await service.sessions.resolveStableState(reference.referenceId, { selectExactKey: true });
     const current = find();
     this.requireTopicService({ topicId: reference.topicId });
     if (current.length !== 1 || current[0].referenceId !== reference.referenceId || current[0].topicId !== reference.topicId || exact.sessionKey !== input.sessionKey || this.metadata.getSessionState(reference.referenceId)?.sessionId !== exact.sessionId) throw sourceError('source-recovery', 'Topic membership changed during Session resolution.');

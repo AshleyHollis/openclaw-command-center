@@ -23,10 +23,8 @@ function installHostBinding(bindings, installed, assign) {
   };
 }
 
-// The host injects this during plugin activation. Unit-only callers retain
-// the published SDK fallback below; a real host must supply the live runtime
-// capability so its native binding, not the plugin dependency tree, owns the
-// durable publish operation.
+// Fixtures may observe the staging and publication boundary without replacing
+// the installed SDK used by normal folder enrollment.
 export function setHostDurableFolderStager(stager) {
   const installed = typeof stager === 'function' ? stager : undefined;
   return installHostBinding(durableStagerBindings, installed, value => { hostDurableStager = value; });
@@ -40,7 +38,7 @@ const directoryIdentity = (stat, filesystemIdentity) => createHash('sha256').upd
 // The marker is a logical identity, not an uncopyable credential. Its physical
 // identity and the directory identity are also bound in metadata; Note recovery
 // separately requires the exact locator generation and operation/file proofs.
-async function folderIdentity(root, enroll, bootstrap) {
+async function folderIdentity(root, enroll, bootstrap, retainedRead) {
   let directory; let marker;
   try {
     const canonical = await assertSafeDirectory(root);
@@ -57,24 +55,30 @@ async function folderIdentity(root, enroll, bootstrap) {
     if (enroll) {
       const existing = await lstat(target).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
       if (!existing) {
-        // Exact fork runtime contract: the host owns native staging and its patched
-        // dependency. Never toggle global native mode or publish unfinished bytes.
-        const { stageDurableFileInDirectory } = hostDurableStager
-          ? { stageDurableFileInDirectory: hostDurableStager }
-          : await import('openclaw/plugin-sdk/file-access-runtime');
-        if (typeof stageDurableFileInDirectory !== 'function') throw sourceError('capability-unavailable', 'The host durable folder enrollment contract is unavailable.');
+        const content = `${JSON.stringify({ version: 1, id: bootstrap?.markerId ?? randomUUID() })}\n`;
+        const assertBeforeMutation = () => {
+          bootstrap?.assertCurrent();
+          if (!sameIdentity(held, lstatSync(canonical, { bigint: true })) || !sameIdentity(held, fstatSync(directory.fd, { bigint: true }))) {
+            throw sourceError('source-recovery', 'The approved Note Folder changed before marker publication.');
+          }
+        };
         let staged;
         try {
-          bootstrap?.assertCurrent();
-          staged = await stageDurableFileInDirectory({
-            directory: { path: canonical, realPath: canonical, identity: { dev: held.dev, ino: held.ino } },
-            content: `${JSON.stringify({ version: 1, id: bootstrap?.markerId ?? randomUUID() })}\n`, mode: 0o600
-          });
-          bootstrap?.assertCurrent();
-          if (!sameIdentity(held, lstatSync(canonical, { bigint: true })) || !sameIdentity(held, fstatSync(directory.fd, { bigint: true }))) throw sourceError('source-recovery', 'The approved Note Folder changed before marker publication.');
-          // The host's retained-directory publish performs its commit without an
-          // await, so this authority fence also guards the point of effect.
-          await staged.publish(NOTE_FOLDER_IDENTITY_FILE, { overwrite: false });
+          assertBeforeMutation();
+          if (hostDurableStager) {
+            staged = await hostDurableStager({
+              directory: { path: canonical, realPath: canonical, identity: { dev: held.dev, ino: held.ino } },
+              content, mode: 0o600
+            });
+            assertBeforeMutation();
+            await staged.publish(NOTE_FOLDER_IDENTITY_FILE, { overwrite: false });
+          } else {
+            const { root: bindRoot } = await import('openclaw/plugin-sdk/file-access-runtime');
+            const folder = await bindRoot(canonical, { symlinks: 'reject', hardlinks: 'reject', allowDrvfsRenameRecovery: false });
+            await folder.create(NOTE_FOLDER_IDENTITY_FILE, content, {
+              atomic: true, durable: 'file', private: true, mode: 0o600, mutationSymlinks: 'reject', assertBeforeMutation
+            });
+          }
         } catch (error) {
           if (!(error.code === 'already-exists' && error.details?.phase === 'publish' && error.details?.publication?.status === 'not-published')) throw error;
         } finally {
@@ -97,6 +101,7 @@ async function folderIdentity(root, enroll, bootstrap) {
     if (bootstrap && bootstrap.expectedIdentity === null && value.id !== bootstrap.markerId) throw sourceError('source-recovery', 'Another operation owns this folder enrollment marker.');
     if (!sameIdentity(held, await lstat(canonical, { bigint: true }))) throw sourceError('source-recovery', 'The Note Folder identity changed during verification.');
     const identity = createNoteFolderIdentityV2({ markerId: value.id, filesystemIdentity, directory: held, marker: last });
+    if (retainedRead && identity !== retainedRead.expectedIdentity) throw sourceError('source-recovery', 'The original verified Note Folder identity changed.');
     if (bootstrap && bootstrap.expectedIdentity !== null && identity !== bootstrap.expectedIdentity) throw sourceError('source-recovery', 'The bound Note Folder identity changed.');
     const assertCurrent = () => {
       bootstrap?.assertCurrent();
@@ -115,6 +120,7 @@ async function folderIdentity(root, enroll, bootstrap) {
     // descriptors, then revalidate the SAME pre-sync snapshot, not newer bytes.
     if (enroll) { await marker.sync(); await directory.sync(); }
     assertCurrent();
+    if (retainedRead) return await retainedRead.run(Object.freeze({ identity, assertCurrent, directoryPath: path.dirname(target) }));
     if (!bootstrap) return identity;
     return await bootstrap.run(Object.freeze({ identity, assertCurrent }));
   } catch (error) {
@@ -124,6 +130,10 @@ async function folderIdentity(root, enroll, bootstrap) {
 }
 
 export function readNoteFolderIdentity(root) { return folderIdentity(root, false); }
+export function withVerifiedNoteFolderIdentity(root, expectedIdentity, run) {
+  if (typeof expectedIdentity !== 'string' || typeof run !== 'function') throw sourceError('invalid-request', 'An exact verified Folder identity and owning callback are required.');
+  return folderIdentity(root, false, undefined, { expectedIdentity, run });
+}
 // Only explicit creation, adoption and authorized Source Recovery call this.
 export function enrollNoteFolderIdentity(root) { return folderIdentity(root, true); }
 

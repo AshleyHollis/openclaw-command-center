@@ -19,7 +19,7 @@ export function createNativeTopicNavigation(host) {
   async function open({ topicId, referenceId, expectedSessionId, expectedSessionKey }, current = ++generation) {
       const target = await resolve({ topicId, referenceId, expectedSessionId }, current);
       if (expectedSessionKey && target.sessionKey !== expectedSessionKey) throw new Error('The authoritative Conversation changed after this result was created.');
-      host.sessions.openChat(target);
+      host.sessions.open(target);
       return Object.freeze({ referenceId, sessionId: expectedSessionId });
   }
   async function resolve({ topicId, referenceId, expectedSessionId }, current = ++generation) {
@@ -46,11 +46,22 @@ export function createNativeTopicNavigation(host) {
     const response = await request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: false }, current);
     assertCurrent(current); assertCurrentConnection();
     const catalog = response?.result ?? response;
-    const candidates = catalog?.conversations?.filter((item) => item?.status === 'open' && typeof item.referenceId === 'string' && typeof item.sessionId === 'string');
+    const candidates = catalog?.conversations?.filter((item) => item?.status === 'open' && !item.availability && typeof item.referenceId === 'string' && typeof item.sessionId === 'string');
     const primary = candidates?.filter((item) => item.isPrimary === true);
     if (catalog?.topicId !== topicId || primary?.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
     const match = preferred && candidates.find((item) => item.referenceId === preferred.referenceId && item.sessionId === preferred.sessionId);
     return match ?? primary[0];
+  }
+  async function openPreferredFiles(topicId, preferred) {
+    requireIdentity(topicId);
+    assertCurrentConnection();
+    const current = ++generation;
+    const chosen = await selectOpenConversation(topicId, preferred, current);
+    const target = await resolve({ topicId, referenceId: chosen.referenceId, expectedSessionId: chosen.sessionId }, current);
+    if (typeof host.sessions.openFiles === 'function') host.sessions.openFiles(target);
+    else if (typeof host.ui?.openPanel === 'function') host.ui.openPanel('topic-files', target);
+    else throw new Error('This OpenClaw host cannot open Topic Files beside Chat.');
+    return Object.freeze({ referenceId: chosen.referenceId, sessionId: chosen.sessionId });
   }
   return Object.freeze({
     cancel() { generation += 1; },
@@ -64,18 +75,12 @@ export function createNativeTopicNavigation(host) {
     },
     async openPreferred(topicId, preferred) {
       requireIdentity(topicId);
+      assertCurrentConnection();
       const current = ++generation;
       const chosen = await selectOpenConversation(topicId, preferred, current);
       return open({ topicId, referenceId: chosen.referenceId, expectedSessionId: chosen.sessionId }, current);
     },
-    async openPrimaryFiles(topicId) {
-      requireIdentity(topicId);
-      assertCurrentConnection();
-      const current = ++generation;
-      const primary = await selectOpenConversation(topicId, null, current);
-      const target = await resolve({ topicId, referenceId: primary.referenceId, expectedSessionId: primary.sessionId }, current);
-      if (typeof host.sessions.openFiles !== 'function') throw new Error('This OpenClaw host cannot open the native Files pane.');
-      host.sessions.openFiles({ sessionKey: target.sessionKey, agentId: target.agentId });
-    }
+    openPreferredFiles,
+    openPrimaryFiles: (topicId) => openPreferredFiles(topicId, null)
   });
 }

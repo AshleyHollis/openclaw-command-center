@@ -1,12 +1,20 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
+import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+import { mountTopicOverview, readTopicAttention } from './topic-overview.mjs';
 import { readNativeNote, readNativeDocument } from './note-read.mjs';
 import { encodeNoteText, beginNativeNoteOperation, settleNativeNoteOperation, createNativeState, subscribeNativeState } from './mutations.mjs';
 import { createNativeCreationForm, createNativeNoteCreationForm } from './creation-form.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
+import { mountConversationPlanWorkspace } from './conversation-plan-workspace.mjs';
 import { readerStyles } from './reader-layout.mjs';
 import { loadTopicCatalog, topicCatalogPageSize } from './topic-catalog.mjs';
+import { createTopicFileTree } from './topic-file-tree.mjs';
 import { topicSourceAvailable } from './topic-source-availability.mjs';
 import { renderGroupedSearchResults } from './search-results.mjs';
+import { createNoteSuggestionActions } from './note-proposals.mjs';
+import { renderFilesSyncStatus } from './files-sync-status.mjs';
+import { renderPoolLog } from './pool-log.mjs';
+import { readPoolLog, writePoolLogEntry } from './pool-log-format.mjs';
 
 export const nativeExplorerCompleteCatalogLimit = 500;
 
@@ -16,7 +24,20 @@ export function nativeExplorerCatalogEntries(allNotes, pageNotes, limit = native
 }
 
 /** Topic policy stays in the backend; OpenClaw owns routing and Chat. */
-export function mountTopicPage(container, context, state = createNativeState(), { panel = false, verifyContext } = {}) {
+function mountReaderChrome(reader, { breadcrumb, noteTitle, noteModes, documentAction, content, source,
+  suggestionMenu, suggestionDialog, backToOverview }) {
+  const documentHeader = reader.ownerDocument.createElement('div'); documentHeader.className = 'reader-document-header';
+  const readerBody = reader.ownerDocument.createElement('div'); readerBody.className = 'reader-body';
+  documentHeader.append(noteTitle, noteModes, documentAction);
+  if (suggestionMenu) documentHeader.append(suggestionMenu);
+  if (backToOverview) documentHeader.append(backToOverview);
+  readerBody.append(content, source);
+  reader.append(breadcrumb, documentHeader, readerBody);
+  if (suggestionDialog) reader.append(suggestionDialog);
+  return { readerBody, dispose: () => reader.replaceChildren() };
+}
+
+export function mountTopicPage(container, context, state = createNativeState(), { panel = false, docked = false, useNativeExplorer = true, verifyContext, proposalPanel, lastConversations = new Map(), renderOverview, renderReader } = {}) {
   const host = context.host;
   let activeContext = context;
   const lifetime = new AbortController();
@@ -28,10 +49,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   let reading = new AbortController();
   let writing = new AbortController();
   let topic;
+  let planWorkspace;
+  const planHost = container.ownerDocument.createElement('div');
   let selected;
   let catalogAllNotes = [];
   let catalogNotes = [];
   let catalogOffset = 0;
+  let filterOffset = 0;
   let catalogTotal = 0;
   let catalogNextOffset = null;
   let pendingCatalogOffset = null;
@@ -43,6 +67,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const documentUrls = new Set();
   let preview;
   let handledSourceRequest;
+  let verifiedCitation;
+  let restoreAttentionFocus = context.props.returnTo === 'needs-you';
   const drafts = state.drafts;
   const views = state.readerViews ??= new Map();
   let viewState;
@@ -53,42 +79,45 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   // The native layout is authoritative after its first activation. A later
   // file selection must never undo an explicit user pane swap.
   let panelPromotionRequested = false;
-  const canUseNativeExplorer = panel && typeof host.components?.mountFileExplorer === 'function';
+  const canUseNativeExplorer = panel && useNativeExplorer && typeof host.components?.mountFileExplorer === 'function';
   const navigation = createNativeTopicNavigation({ signal, get connection() { return host.connection; },
     request: (method, params) => host.request(method, params), sessions: host.sessions });
   const document = container.ownerDocument;
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; if (tag === 'button') node.className = 'btn btn--sm'; return node; };
   const sourceRequest = props => {
     if (props?.sourceReferenceId === undefined && props?.sourcePath === undefined && props?.evidenceSourceVersion === undefined) return null;
-    const values = [props?.sourceReferenceId, props?.sourcePath, props?.evidenceSourceVersion];
-    if (values.some(value => typeof value !== 'string' || !value.trim()) || props.sourceReferenceId.length > 500 || props.sourcePath.length > 1000 || props.evidenceSourceVersion.length > 500) return Object.freeze({ invalid: true });
-    return Object.freeze({ referenceId: props.sourceReferenceId, path: props.sourcePath, evidenceSourceVersion: props.evidenceSourceVersion });
+    const target = exactTopicSourcePage({ ...props, topicId });
+    if (!target) return Object.freeze({ invalid: true });
+    return Object.freeze({ referenceId: target.params.sourceReferenceId, path: target.params.sourcePath, evidenceSourceVersion: target.params.evidenceSourceVersion });
   };
-  const sourceRequestKey = props => JSON.stringify([props?.sourceReferenceId ?? null, props?.sourcePath ?? null, props?.evidenceSourceVersion ?? null]);
-  const heading = element('h1', 'Topic');
+  const sourceRequestKey = props => JSON.stringify([props?.topicId ?? null, props?.sourceReferenceId ?? null, props?.sourcePath ?? null,
+    props?.evidenceSourceVersion ?? null, props?.routineSourceReferenceId ?? null, props?.poolLogSourceReferenceId ?? null, props?.poolLogEntryId ?? null]);
+  const heading = element('h1', 'Topic'); heading.tabIndex = -1;
   const status = element('p'); status.setAttribute('role', 'status');
   const announcement = element('p'); announcement.className = 'reader-announcement'; announcement.setAttribute('role', 'status');
   const announce = (text) => { status.textContent = ''; announcement.textContent = text; };
   const back = element('button', 'All Topics'); back.type = 'button';
-  const chat = element('button', 'Open Topic in Chat'); chat.type = 'button'; chat.disabled = true;
+  const chat = element('button', 'Continue Chat'); chat.type = 'button'; chat.disabled = true; chat.classList.add('topic-continue');
   const history = element('button', 'View Imported History'); history.type = 'button';
   const refresh = element('button', 'Refresh Notes'); refresh.type = 'button';
   const creationActions = element('section'); creationActions.setAttribute('aria-label', 'Topic Conversation actions');
   const conversationsLabel = element('h2', 'Conversations'); conversationsLabel.id = `native-topic-conversations-${crypto.randomUUID()}`;
   const conversationStatus = element('p'); conversationStatus.setAttribute('role', 'status');
   const conversations = element('ul'); conversations.id = `native-topic-conversations-${crypto.randomUUID()}`; conversations.dataset.topicConversations = ''; conversations.setAttribute('aria-labelledby', conversationsLabel.id);
-  conversations.style.listStyle = 'none'; conversations.style.paddingInlineStart = '0';
   const historiesLabel = element('h2', 'Imported History'); historiesLabel.id = `native-topic-histories-${crypto.randomUUID()}`;
   const historyStatus = element('p'); historyStatus.setAttribute('role', 'status');
   const histories = element('ul'); histories.id = `native-topic-histories-list-${crypto.randomUUID()}`; histories.setAttribute('aria-labelledby', historiesLabel.id);
-  histories.style.listStyle = 'none'; histories.style.paddingInlineStart = '0';
-  const notesLabel = element('h2', 'Notes'); notesLabel.id = `native-topic-notes-${crypto.randomUUID()}`;
   const filterLabel = element('label', 'Filter filenames'); filterLabel.htmlFor = `native-note-filter-${crypto.randomUUID()}`;
   const filter = element('input'); filter.type = 'search'; filter.id = filterLabel.htmlFor; filter.placeholder = 'Filter filenames'; filter.autocomplete = 'off';
   const filterStatus = element('p'); filterStatus.setAttribute('role', 'status'); filterStatus.id = `native-note-filter-status-${crypto.randomUUID()}`;
   filter.setAttribute('aria-describedby', filterStatus.id);
-  const tree = element('section'); tree.id = `native-topic-notes-tree-${crypto.randomUUID()}`; tree.dataset.topicNotes = ''; tree.setAttribute('aria-labelledby', notesLabel.id);
+  const tree = element('section'); tree.id = `native-topic-notes-tree-${crypto.randomUUID()}`; tree.dataset.topicNotes = ''; tree.setAttribute('aria-label', 'Topic files');
   tree.style.maxInlineSize = '100%';
+  const fileTree = createTopicFileTree(tree, { sourceKindFor, filterControl: filter, signal, onSelect: note => {
+    if (!presented || !readable() || signal.aborted) return;
+    if (sourceKindFor(note) === 'document') void openDocument(note, { userInitiated: true });
+    else void openNote(note, { userInitiated: true });
+  } });
   const notePageStatus = element('p'); notePageStatus.setAttribute('role', 'status');
   const previousNotes = element('button', 'Previous Notes'); previousNotes.type = 'button'; previousNotes.disabled = true;
   const nextNotes = element('button', 'Next Notes'); nextNotes.type = 'button'; nextNotes.disabled = true;
@@ -102,7 +131,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const searchStatus = element('p'); searchStatus.setAttribute('role', 'status');
   const searchResults = element('div'); searchResults.dataset.topicSearchResults = '';
   searchForm.append(searchLabel, searchSubmit); searchPane.append(searchForm, searchStatus, searchResults);
-  const noteTitle = element('h2', 'Select a Note');
+  const emptyReaderTitle = panel ? 'Select a Note' : 'Choose a file to preview';
+  const noteTitle = element('h2', emptyReaderTitle);
   const breadcrumb = element('nav'); breadcrumb.className = 'reader-breadcrumb'; breadcrumb.setAttribute('aria-label', 'File path');
   const noteModes = element('div'); noteModes.setAttribute('role', 'group'); noteModes.setAttribute('aria-label', 'Note view');
   const readingMode = element('button', 'Reading'); readingMode.type = 'button';
@@ -112,14 +142,22 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const source = element('pre'); source.setAttribute('role', 'region'); source.setAttribute('aria-label', 'Note source'); source.tabIndex = 0;
   source.style.whiteSpace = 'pre-wrap'; source.style.overflowWrap = 'anywhere'; source.style.lineHeight = '1.65'; source.style.maxInlineSize = '80ch'; source.hidden = true;
   const documentAction = element('button', 'Download'); documentAction.setAttribute('aria-label', 'Download original attachment'); documentAction.type = 'button'; documentAction.hidden = true;
-  noteModes.append(readingMode, sourceMode);
-  const notesWorkspace = element('section'); notesWorkspace.dataset.topicNotesWorkspace = ''; notesWorkspace.setAttribute('aria-labelledby', notesLabel.id);
+  const copyCitation = element('button', 'Copy citation'); copyCitation.type = 'button'; copyCitation.hidden = true;
+  noteModes.append(readingMode, sourceMode, copyCitation);
+  const notesWorkspace = element('section'); notesWorkspace.dataset.topicNotesWorkspace = ''; notesWorkspace.setAttribute('aria-label', 'Topic Notes workspace');
   notesWorkspace.style.minInlineSize = '0';
   const files = element('section'); files.className = 'reader-files'; files.setAttribute('aria-label', 'Files');
+  const filesSyncStatus = element('p'); filesSyncStatus.className = 'reader-sync-status';
+  renderFilesSyncStatus(filesSyncStatus);
   const nativeExplorerHost = element('section'); nativeExplorerHost.dataset.nativeTopicFiles = '';
-  tree.removeAttribute('aria-labelledby'); tree.setAttribute('aria-label', 'Topic files');
-  notesWorkspace.removeAttribute('aria-labelledby'); notesWorkspace.setAttribute('aria-label', 'Topic Notes workspace');
-  files.append(nativeExplorerHost, filterLabel, filter, filterStatus, tree, notePageStatus, notePagination);
+  nativeExplorerHost.hidden = !canUseNativeExplorer;
+  if (!panel) {
+    const filesHeader = element('div'); filesHeader.className = 'reader-files-header';
+    filesHeader.append(element('h2', 'Files'), refresh);
+    files.append(filesHeader);
+    filterLabel.className = 'reader-visually-hidden';
+  }
+  files.append(filesSyncStatus, nativeExplorerHost, filterLabel, filter, filterStatus, tree, notePageStatus, notePagination);
   if (canUseNativeExplorer) {
     // The selected replacement is still an ordinary native Files panel. The
     // host rail supplies its own search and keyboard semantics, so avoid
@@ -133,18 +171,47 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     refresh.hidden = true;
   }
   const reader = element('section'); reader.className = 'reader-document'; reader.setAttribute('aria-label', 'Reader');
-  const readerBody = element('div'); readerBody.className = 'reader-body'; readerBody.append(content, source);
-  const documentHeader = element('div'); documentHeader.className = 'reader-document-header'; documentHeader.append(noteTitle, noteModes, documentAction);
-  reader.append(breadcrumb, documentHeader, readerBody);
+  const suggestion = FIRST_LIVE_FEATURES.noteProposals ? createNoteSuggestionActions(document, signal) : undefined;
+
   notesWorkspace.append(files, reader);
   const toggleFiles = element('button', 'Hide Files'); toggleFiles.type = 'button'; toggleFiles.setAttribute('aria-expanded', 'true'); toggleFiles.setAttribute('aria-controls', tree.id);
   const focusReader = element('button', 'Go to reader'); focusReader.type = 'button';
   const focusFiles = element('button', 'Go to Files'); focusFiles.type = 'button'; noteModes.append(focusFiles);
   focusReader.classList.add('reader-skip'); focusFiles.classList.add('reader-skip');
-  const toolbar = element('div'); toolbar.className = 'reader-toolbar'; toolbar.append(heading, refresh, toggleFiles, focusReader);
+  const overview = panel ? null : mountTopicOverview({ element, signal, chat, heading, render: renderOverview,
+    onReview(episode) {
+      if (!presented || !readable()) return;
+      cancel();
+      host.navigation.openPage({ id: 'attention', params: { topicId, topicAttentionEpisode: episode.episodeId } });
+    },
+    onNote: note => openNote(note, { userInitiated: true }),
+    onConversation: conversation => void openOverviewConversation(conversation)
+  });
+  const readerControls = { breadcrumb, noteTitle, noteModes, documentAction, content, source,
+    suggestionMenu: suggestion?.menu, suggestionDialog: suggestion?.dialog, backToOverview: overview?.back };
+  const { readerBody, dispose: disposeReader } = (renderReader ?? mountReaderChrome)(reader, readerControls);
+  const toolbar = element('div'); toolbar.className = 'reader-toolbar';
+  const sections = [];
+  if (panel) {
+    toolbar.append(heading, refresh, toggleFiles, focusReader);
+  } else {
+    const header = element('header'); header.className = 'reader-topic-header';
+    toolbar.append(heading, refresh, toggleFiles, focusReader);
+    header.append(back, toolbar, overview.root);
+    const details = element('details'); details.className = 'reader-topic-details';
+    const conversationSection = element('section');
+    conversationSection.append(conversationsLabel, conversationStatus, conversations, creationActions);
+    if (FIRST_LIVE_FEATURES.conversationPlans) conversationSection.append(planHost);
+    const historySection = element('section');
+    historySection.append(historiesLabel, historyStatus, histories);
+    const detailBody = element('div'); detailBody.className = 'reader-topic-detail-body';
+    detailBody.append(conversationSection, historySection);
+    details.append(element('summary', 'Conversations and history'), detailBody);
+    sections.push(header, details);
+  }
   status.className = 'reader-status';
   const paneHelp = element('details'); paneHelp.append(element('summary', 'Workspace help'), element('p', 'Use the native pane controls alongside Chat to return Chat to the centre or change its docking. Hide or Show Files keeps this browser available. Session files are separate from Topic Notes; uploads are not automatically filed or incorporated into Notes.'));
-  paneHelp.className = 'reader-pane-help'; paneHelp.hidden = !panel;
+  paneHelp.className = 'reader-pane-help'; paneHelp.hidden = !panel || docked;
   const editorLabel = element('label', 'Note draft');
   const editor = element('textarea'); editor.rows = 18; editor.style.inlineSize = '100%'; editor.style.boxSizing = 'border-box'; editorLabel.append(editor);
   const noteState = element('p'); noteState.dataset.noteState = ''; noteState.setAttribute('role', 'status'); noteState.id = `native-note-state-${crypto.randomUUID()}`; noteState.tabIndex = -1;
@@ -154,17 +221,20 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const reload = element('button', 'Reload authoritative Note'); reload.type = 'button';
   const discard = element('button', 'Discard draft and use authoritative Note'); discard.type = 'button'; discard.hidden = true;
   const editing = element('section'); editing.hidden = true;
-  editing.append(editorLabel, noteState, save, reconcile, reload, discard, element('p', 'Drafts and uncertain save inputs are retained only during this plugin activation. Reloading or reconnecting loses these local drafts; reopening a Note reads authoritative content, not the lost draft. Ctrl+S or Cmd+S saves this Note.'));
+  const editorHelp = element('p', 'Drafts and uncertain save inputs are retained only during this plugin activation. Reloading or reconnecting loses these local drafts. Ctrl+S or Cmd+S saves this Note.');
+  editing.append(...(FIRST_LIVE_FEATURES.noteWrite ? [editorLabel, noteState, save, reconcile, reload, discard, editorHelp] : [noteState, reconcile, reload]));
   const footer = element('p', 'Read-only · Edit Notes in your external Note application.'); footer.className = 'reader-footer';
   // A native host may mount a page into a ShadowRoot. Keep the view marker on
   // its host in that case without assuming the supplied mount is an element.
-  const pageMarker = container instanceof HTMLElement ? container : container.host;
+  const shadowRoot = container instanceof ShadowRoot;
+  const pageMarker = shadowRoot ? container.host : container;
   if (pageMarker?.dataset) pageMarker.dataset.topicReaderPage = panel ? 'panel' : 'page';
-  container.replaceChildren(readerStyles(document), toolbar, ...(panel ? [] : [back, chat, history]), status, announcement, paneHelp, ...(panel ? [] : [creationActions, conversationsLabel, conversationStatus, conversations, historiesLabel, historyStatus, histories]), notesWorkspace, ...(FIRST_LIVE_FEATURES.search && !panel ? [searchPane] : []),
-    ...(FIRST_LIVE_FEATURES.noteWrite ? [editing] : [footer]));
+  container.replaceChildren(readerStyles(document, shadowRoot), ...(panel ? [toolbar] : sections), status, announcement, paneHelp, notesWorkspace, ...(FIRST_LIVE_FEATURES.search && !panel ? [searchPane] : []),
+    ...(FIRST_LIVE_FEATURES.noteWrite || FIRST_LIVE_FEATURES.poolLogWrite ? [editing] : []), footer);
   const readable = () => host.connection.connected && host.connection.canRead;
+  const topicWritable = () => topic?.lifecycle === 'active' && topic.paraCategory !== 'archive';
   function showPanelInMain() {
-    if (!panel) return true;
+    if (!panel || docked) return true;
     if (typeof activeContext.panel?.showInMain !== 'function') {
       status.textContent = 'This OpenClaw host cannot show Topic Notes in the centre pane.';
       return false;
@@ -179,20 +249,21 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const currentCatalog = (pending) => !signal.aborted && presented && readable() && pending === catalogGeneration;
   const report = (error) => { if (!signal.aborted && presented && error?.name !== 'AbortError') { status.textContent = host.redact(error?.message || 'Topic is unavailable.'); renderNativeExplorer(); } };
   let searchGeneration = 0;
-  function cancel() { generation += 1; catalogGeneration += 1; searchGeneration += 1; reading.abort(); preview?.dispose(); preview = undefined; writing.abort(); writing = new AbortController(); navigation.cancel(); }
+  function cancel() { planWorkspace?.dispose(); planWorkspace = undefined; suggestion?.reset(); generation += 1; catalogGeneration += 1; searchGeneration += 1; reading.abort(); preview?.dispose(); preview = undefined; writing.abort(); writing = new AbortController(); navigation.cancel(); }
   function clearDocumentUrls() { for (const url of documentUrls) URL.revokeObjectURL(url); documentUrls.clear(); }
   const draftKey = (descriptor) => JSON.stringify([descriptor.topicId, descriptor.referenceId]);
   const sameDocumentSelection = (candidate, descriptor) => candidate?.sourceKind === 'document' && candidate.topicId === descriptor.topicId && candidate.referenceId === descriptor.referenceId && candidate.path === descriptor.path && candidate.observedRevision === descriptor.observedRevision;
   const fileName = (path) => path.split('/').filter(Boolean).at(-1) || path;
   function showReaderPath(path = '') {
     const parts = path.split('/').filter(Boolean);
-    noteTitle.textContent = parts.length ? parts.at(-1) : 'Select a Note';
+    noteTitle.textContent = parts.length ? parts.at(-1) : emptyReaderTitle;
+    if (!panel) noteModes.hidden = !parts.length;
     noteTitle.title = path; breadcrumb.hidden = parts.length < 2;
     const items = document.createDocumentFragment();
     for (const part of parts.slice(0, -1)) items.append(element('li', part));
     const list = element('ol'); list.append(items); breadcrumb.replaceChildren(list);
   }
-  function rememberSelection() {
+  function rememberSelection(userInitiated) {
     if (viewState) viewState.selected = selected && { ...selected };
     for (const button of tree.querySelectorAll('button[data-path]')) {
       if (button.dataset.path === selected?.path && button.dataset.referenceId === selected?.referenceId) button.setAttribute('aria-current', 'true');
@@ -200,9 +271,12 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     }
     readerBody.scrollTop = 0;
     renderNativeExplorer();
-    if (compact) { setFilesVisible(false); toggleFiles.focus({ preventScroll: true }); }
+    if (compact && userInitiated) { setFilesVisible(false); toggleFiles.focus({ preventScroll: true }); }
   }
+  const citationIsCurrent = () => Boolean(verifiedCitation && selected === verifiedCitation && !signal.aborted && presented && readable() && noteView === 'reading');
+  const refreshCitation = () => { copyCitation.hidden = !citationIsCurrent(); };
   async function renderNoteView() {
+    refreshCitation();
     const pending = ++renderGeneration;
     const reading = noteView === 'reading';
     readingMode.setAttribute('aria-pressed', String(reading)); sourceMode.setAttribute('aria-pressed', String(!reading));
@@ -228,81 +302,56 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     try {
       const { renderReadOnlyMarkdown } = await import('./note-render.mjs');
       if (signal.aborted || !presented || noteView !== 'reading' || pending !== renderGeneration) return;
-      renderReadOnlyMarkdown(content, noteText);
+      const history = document.createElement('div');
+      const descriptor = selected;
+      const poolLog = renderPoolLog(history, noteText, {
+        fromRoutine: activeContext.props?.routineSourceReferenceId === descriptor?.referenceId,
+        focusEntryId: activeContext.props?.poolLogSourceReferenceId === descriptor?.referenceId ? activeContext.props?.poolLogEntryId : undefined,
+        saveEntry: FIRST_LIVE_FEATURES.poolLogWrite && !panel && descriptor && topicWritable()
+          && topicSourceAvailable(topic, 'note_folder') && host.connection.canWrite
+          ? entry => savePoolEntry(descriptor, entry)
+          : undefined,
+        createFollowUp: !panel && descriptor && topicWritable() && host.connection.canWrite
+          && typeof host.navigation.pageHref === 'function' ? entry => createPoolFollowUp(descriptor, entry) : undefined
+      });
+      if (!poolLog) { renderReadOnlyMarkdown(content, noteText); return; }
+      if (poolLog.markdown.trim()) renderReadOnlyMarkdown(content, poolLog.markdown);
+      else content.replaceChildren();
+      content.append(history);
     } catch (error) { if (!signal.aborted && presented && noteView === 'reading' && pending === renderGeneration) report(error); }
   }
-  const sourceKindFor = (item) => item.sourceKind ?? item.sourceReference?.sourceKind ?? (item.path.toLocaleLowerCase().endsWith('.md') ? 'note' : 'document');
-  function buildNoteTree(notes) {
-    const root = { folders: new Map(), notes: [] };
-    for (const note of notes) {
-      const parts = note.path.split('/').filter(Boolean);
-      let branch = root;
-      for (const part of parts.slice(0, -1)) {
-        if (!branch.folders.has(part)) branch.folders.set(part, { folders: new Map(), notes: [] });
-        branch = branch.folders.get(part);
-      }
-      branch.notes.push(note);
-    }
-    return root;
+  function sourceKindFor(item) {
+    return item.sourceKind ?? item.sourceReference?.sourceKind ?? (item.path.toLocaleLowerCase().endsWith('.md') ? 'note' : 'document');
   }
-  function renderNoteTree() {
+  function catalogMatches() {
     const query = filter.value.trim().toLocaleLowerCase();
-    const visibleNotes = catalogNotes.filter((note) => note.path.toLocaleLowerCase().includes(query));
-    const root = buildNoteTree(visibleNotes);
-    const renderBranch = (branch, depth = 0, parent = '') => {
-      const list = element('ul'); list.style.listStyle = 'none'; list.style.paddingInlineStart = depth ? '1rem' : '0'; list.style.marginBlock = '0';
-      for (const [name, folder] of [...branch.folders].sort(([left], [right]) => left.localeCompare(right))) {
-        const row = element('li');
-        const path = parent ? `${parent}/${name}` : name;
-        const details = element('details'); details.open = query.length > 0 || (viewState?.folders.get(path) ?? false);
-        const summary = element('summary', name); summary.title = path;
-        details.addEventListener('toggle', () => { if (!filter.value.trim() && details.isConnected && viewState) viewState.folders.set(path, details.open); }, { signal });
-        details.append(summary, renderBranch(folder, depth + 1, path)); row.append(details); list.append(row);
-      }
-      for (const note of [...branch.notes].sort((left, right) => left.path.localeCompare(right.path))) {
-        const row = element('li'); row.style.marginBlock = '2px'; const sourceKind = sourceKindFor(note);
-        const button = element('button', `${fileName(note.path)}${sourceKind === 'document' ? ' · original attachment' : ''}`); button.type = 'button'; button.classList.add('note-tree-item'); button.dataset.path = note.path;
-        button.dataset.referenceId = note.sourceReference.referenceId;
-        button.setAttribute('aria-label', `${sourceKind === 'document' ? 'View attachment information for' : 'Read'} ${note.path}`); button.title = note.path;
-        if (selected?.referenceId === note.sourceReference.referenceId && selected?.path === note.path) button.setAttribute('aria-current', 'true');
-        button.addEventListener('click', () => sourceKind === 'document' ? void openDocument(note, { userInitiated: true }) : void openNote(note, { userInitiated: true }), { signal }); row.append(button); list.append(row);
-      }
-      return list;
-    };
-    tree.replaceChildren(renderBranch(root));
-    tree.scrollTop = query ? 0 : (viewState?.scroll ?? 0);
-    filterStatus.textContent = query ? `${visibleNotes.length} of ${catalogNotes.length} Topic files match “${filter.value.trim()}”.` : `${catalogNotes.length} Topic files available.`;
-    renderNativeExplorer();
+    return query ? catalogAllNotes.filter(note => note.path.toLocaleLowerCase().includes(query)) : null;
   }
-  function nativeEntries() {
-    const query = filter.value.trim().toLocaleLowerCase();
-    const path = viewState?.browserPath ?? '';
-    const prefix = path ? `${path}/` : '';
-    const entries = new Map();
-    const notes = catalogNotes.filter((note) => note.path.toLocaleLowerCase().includes(query));
-    for (const note of notes) {
-      if (query) {
-        entries.set(`file:${note.path}`, { path: note.path, name: note.path, kind: 'file' });
-        continue;
-      }
-      if (!note.path.startsWith(prefix)) continue;
-      const remainder = note.path.slice(prefix.length);
-      if (!remainder) continue;
-      const [name, ...rest] = remainder.split('/');
-      if (rest.length) entries.set(`directory:${prefix}${name}`, { path: `${prefix}${name}`, name, kind: 'directory' });
-      else entries.set(`file:${note.path}`, { path: note.path, name, kind: 'file' });
-    }
-    return [...entries.values()].sort((left, right) => left.kind.localeCompare(right.kind) || left.name.localeCompare(right.name));
+  function changeCatalogQuery(query) {
+    filter.value = query;
+    if (viewState) viewState.filter = query;
+    filterOffset = 0;
+    renderNoteTree(catalogMatches(), { resetPosition: true });
   }
-  function nativeTreeEntries() {
-    const query = filter.value.trim().toLocaleLowerCase();
-    return nativeExplorerCatalogEntries(catalogAllNotes, catalogNotes)
-      .filter((note) => note.path.toLocaleLowerCase().includes(query))
-      .map((note) => ({ path: note.path, name: fileName(note.path), kind: 'file' }));
+  function renderNoteTree(matches = catalogMatches(), { resetPosition = false } = {}) {
+    // The host uses its own Files presentation. Only the fallback needs the
+    // full hierarchy and per-folder pages; filtered results keep one pager.
+    const remaining = catalogAllNotes.length < catalogTotal;
+    if (!canUseNativeExplorer) fileTree.render(
+      matches ? matches.slice(filterOffset, filterOffset + topicCatalogPageSize) : catalogAllNotes,
+      { viewState, searching: matches !== null, selection: selected, complete: !remaining, resetPosition }
+    );
+    filterStatus.textContent = matches
+      ? `${matches.length} matching Topic file${matches.length === 1 ? '' : 's'}.${remaining ? ' Checking more files…' : ''}`
+      : `${catalogTotal} Topic files available.`;
+    renderCatalogPagination(matches);
+    renderNativeExplorer(matches);
   }
-  function renderNativeExplorer() {
+  function renderNativeExplorer(matches = catalogMatches()) {
     if (!canUseNativeExplorer || !viewState) return;
-    const entries = nativeTreeEntries();
+    const page = matches ? matches.slice(filterOffset, filterOffset + topicCatalogPageSize) : catalogNotes;
+    const entries = nativeExplorerCatalogEntries(matches ?? catalogAllNotes, page)
+      .map(note => ({ path: note.path, name: fileName(note.path), kind: 'file' }));
     const persistedExpandedPaths = [...(viewState.folders ?? new Map()).entries()].filter(([, open]) => open).map(([path]) => path);
     // A quick filename/path filter must reveal its nested matches. Keep this
     // derived expansion separate from the user's persistent tree preference,
@@ -356,11 +405,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         const note = catalogAllNotes.find((candidate) => candidate.path === path);
         if (note) void (sourceKindFor(note) === 'document' ? openDocument(note, { userInitiated: true }) : openNote(note, { userInitiated: true }));
       },
-      onQueryChange: (query) => {
-        filter.value = query;
-        if (viewState) viewState.filter = query;
-        renderNoteTree();
-      },
+      onQueryChange: changeCatalogQuery,
       onRefresh: () => void load()
     };
     if (nativeExplorer) nativeExplorer.update(props);
@@ -375,17 +420,27 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const fragment = document.createDocumentFragment();
     for (const conversation of catalogConversations) {
       const row = element('li'); row.dataset.referenceId = conversation.referenceId; row.dataset.sessionId = conversation.sessionId; row.style.marginBlock = '2px';
+      if (conversation.availability) {
+        row.textContent = `${conversation.displayName} · ${conversation.availability === 'native-archived' ? 'Archived' : 'Unavailable'}`;
+        fragment.append(row);
+        continue;
+      }
       const button = element('button', conversation.displayName); button.type = 'button'; button.style.minBlockSize = '2.75rem'; button.style.maxInlineSize = '100%'; button.style.whiteSpace = 'normal'; button.style.overflowWrap = 'anywhere'; button.style.textAlign = 'start';
-      button.addEventListener('click', () => {
-        if (!presented || !readable()) return;
-        reading.abort(); const pending = ++generation;
-        void navigation.open({ topicId, referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId }).catch((error) => { if (current(pending)) report(error); });
-      }, { signal });
+      button.addEventListener('click', () => void openOverviewConversation(conversation), { signal });
       row.append(button, element('span', conversation.isPrimary ? ' · Primary' : ' · Linked'));
+      if (FIRST_LIVE_FEATURES.conversationPlans && !panel) {
+        const plan = element('button', 'Review agreed plan'); plan.type = 'button';
+        plan.addEventListener('click', () => {
+          if (!presented || !readable()) return;
+          planWorkspace?.dispose();
+          const originalTopic = topicId;
+          planWorkspace = mountConversationPlanWorkspace(planHost, { host, signal, topicId, referenceId: conversation.referenceId, current: () => presented && readable() && topicId === originalTopic });
+        }, { signal }); row.append(plan);
+      }
       fragment.append(row);
     }
     conversations.replaceChildren(fragment);
-    conversationStatus.textContent = catalogConversations.length ? `${catalogConversations.length} active Conversations available.` : 'No active Conversations in this Topic.';
+    conversationStatus.textContent = catalogConversations.some(row => !row.availability) ? '' : 'No active Conversations in this Topic.';
   }
   function renderHistories() {
     const fragment = document.createDocumentFragment();
@@ -396,7 +451,45 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       row.append(button, element('span', ` · ${historyDescriptor.totalMessages} messages · Read-only`)); fragment.append(row);
     }
     histories.replaceChildren(fragment);
-    historyStatus.textContent = catalogHistories.length ? `${catalogHistories.length} read-only preserved histories available.` : 'No preserved histories in this Topic.';
+    historyStatus.textContent = catalogHistories.length ? '' : 'No preserved histories in this Topic.';
+  }
+  function nativeTopicSession() {
+    const key = host.sessions.selectedKey;
+    return key && host.sessions.rows?.find(row => row.key === key);
+  }
+  function continueConversation() {
+    const currentSession = nativeTopicSession();
+    const last = lastConversations.get(topicId);
+    const eligible = catalogConversations.filter(row => !row.availability);
+    return eligible.find(row => row.sessionId === currentSession?.sessionId)
+      ?? eligible.find(row => row.referenceId === last?.referenceId && row.sessionId === last?.sessionId)
+      ?? eligible.find(row => row.isPrimary);
+  }
+  function refreshOverviewChat() {
+    if (!overview || !topic) return;
+    const available = topicSourceAvailable(topic, 'session') && topicWritable();
+    const conversation = available ? continueConversation() : null;
+    chat.disabled = !conversation;
+    overview.chatDestination(conversation, available);
+    const sessionIds = new Set(catalogConversations.map(row => row.sessionId));
+    let latestActivity = 0;
+    for (const session of host.sessions.rows ?? []) {
+      if (sessionIds.has(session.sessionId) && Number.isFinite(session.updatedAt)) latestActivity = Math.max(latestActivity, session.updatedAt);
+    }
+    const activeAt = new Date(latestActivity);
+    overview.describeTopic(topic, latestActivity && !Number.isNaN(activeAt.valueOf()) ? activeAt.toISOString() : undefined);
+  }
+  async function openOverviewConversation(conversation) {
+    if (!conversation || !currentCatalog(catalogGeneration) || !catalogConversations.includes(conversation)
+        || conversation.availability || !topicWritable() || !topicSourceAvailable(topic, 'session')) return;
+    const openingTopic = topicId;
+    reading.abort();
+    const pending = ++generation;
+    try {
+      const opened = await navigation.open({ topicId: openingTopic, referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId });
+      if (!host.signal.aborted) lastConversations.set(openingTopic, opened);
+      if (current(pending)) refreshOverviewChat();
+    } catch (error) { if (current(pending) && error?.name !== 'AbortError') report(error); }
   }
   async function loadConversations(pending) {
     const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: false });
@@ -413,10 +506,11 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       identities.add(identity);
       if (row.status !== 'open') continue;
       active.push({ referenceId: row.referenceId, sessionId: row.sessionId, isPrimary: row.isPrimary,
+        availability: row.availability, updatedAt: row.updatedAt,
         displayName: typeof row.displayName === 'string' && row.displayName.trim() ? row.displayName : row.isPrimary ? 'Primary Conversation' : 'Linked Conversation' });
     }
     const primary = active.filter((row) => row.isPrimary);
-    if (primary.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
+    if (active.length && primary.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
     return [...primary, ...active.filter((row) => !row.isPrimary).sort((left, right) => left.displayName.localeCompare(right.displayName) || left.referenceId.localeCompare(right.referenceId))];
   }
   async function loadHistories(pending) {
@@ -439,14 +533,25 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     });
   }
   function presentCatalogPage(offset = 0) {
+    // Completing the same immutable catalogue must not detach a first-page
+    // control that the user is already reading or navigating by keyboard.
     catalogOffset = offset;
     catalogNotes = catalogAllNotes.slice(offset, offset + topicCatalogPageSize);
     catalogNextOffset = offset + catalogNotes.length < catalogTotal ? offset + catalogNotes.length : null;
     renderNoteTree();
-    const first = catalogTotal === 0 ? 0 : catalogOffset + 1;
-    notePageStatus.textContent = catalogTotal === 0 ? 'No Notes.' : `Notes ${first}–${catalogOffset + catalogNotes.length} of ${catalogTotal}.`;
-    previousNotes.disabled = catalogOffset === 0;
-    nextNotes.disabled = catalogNextOffset === null;
+  }
+  function renderCatalogPagination(matches) {
+    const total = matches?.length ?? catalogTotal;
+    const offset = matches ? filterOffset : catalogOffset;
+    const end = matches ? Math.min(offset + topicCatalogPageSize, total) : offset + catalogNotes.length;
+    const limit = canUseNativeExplorer ? nativeExplorerCompleteCatalogLimit : topicCatalogPageSize;
+    notePagination.hidden = matches === null ? !canUseNativeExplorer || total <= limit : total <= limit;
+    notePageStatus.hidden = notePagination.hidden;
+    notePageStatus.textContent = matches
+      ? total ? `Matches ${offset + 1}–${end} of ${total}.` : ''
+      : total ? `Notes ${offset + 1}–${end} of ${total}.` : 'No Notes.';
+    previousNotes.disabled = offset === 0;
+    nextNotes.disabled = matches ? end >= total : catalogNextOffset === null;
   }
   async function loadCatalogPage(offset) {
     if (!presented || !readable() || offset < 0 || offset >= catalogTotal) return;
@@ -461,24 +566,26 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     presentCatalogPage(offset);
   }
   function showDraft() {
-    if (!FIRST_LIVE_FEATURES.noteWrite) return;
-    const draft = selected && drafts.get(draftKey(selected));
+    const draft = selected?.sourceKind === 'note' ? drafts.get(draftKey(selected)) : undefined;
     editing.hidden = !draft;
+    const rawEditor = FIRST_LIVE_FEATURES.noteWrite;
+    footer.hidden = rawEditor || !!draft?.poolLog;
     if (!draft) return;
     editor.value = draft.text;
-    editor.readOnly = topic?.lifecycle !== 'active' || !topicSourceAvailable(topic, 'note_folder') || !readable();
+    editor.readOnly = !topicWritable() || !topicSourceAvailable(topic, 'note_folder') || !readable();
     save.disabled = editor.readOnly || !host.connection.canWrite || typeof host.httpRequest !== 'function' || !!draft.operation;
     reconcile.hidden = !draft.operation?.unknown;
-    reconcile.disabled = !readable() || !host.connection.canWrite || typeof host.httpRequest !== 'function' || !!draft.operation?.attempt;
+    reconcile.disabled = !readable() || !host.connection.canWrite || (!draft.poolLog && typeof host.httpRequest !== 'function') || !!draft.operation?.attempt;
     discard.hidden = !!draft.operation || draft.text === draft.baseText;
     noteState.textContent = `${draft.baseRevision} · ${draft.text === draft.baseText ? 'saved' : 'unsaved draft'}${draft.operation ? draft.operation.checking ? ' · checking save outcome…' : draft.operation.unknown ? ` · outcome unknown (${draft.operation.input.logicalOperationId}); check save outcome` : ' · saving…' : ''}${save.disabled && !draft.operation ? ' · writing unavailable' : ''}${draft.error ? ` · ${draft.error}` : ''}`;
   }
   async function openDocument(documentEntry, { userInitiated = false } = {}) {
+    suggestion?.reset();
     if (!presented || !readable() || signal.aborted) return;
     navigation.cancel(); reading.abort(); preview?.dispose(); preview = undefined; reading = new AbortController(); const pending = ++generation;
     const readSignal = AbortSignal.any([signal, reading.signal]);
     const descriptor = { topicId, referenceId: documentEntry.sourceReference.referenceId, path: documentEntry.path, observedRevision: documentEntry.revision, sourceKind: 'document' };
-    selected = descriptor; rememberSelection();
+    selected = descriptor; refreshCitation(); showDraft(); rememberSelection(userInitiated);
     noteText = ''; renderGeneration += 1; showReaderPath(documentEntry.path);
     content.hidden = false; source.hidden = true; source.textContent = ''; documentAction.hidden = false; documentAction.disabled = false;
     readingMode.hidden = true; sourceMode.hidden = true;
@@ -527,6 +634,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     finally { if (!documentSignal.aborted && current(pending)) documentAction.disabled = false; }
   })(), { signal });
   async function openNote(note, { discardDraft = false, userInitiated = false } = {}) {
+    suggestion?.reset();
     if (!presented || !readable() || signal.aborted) return;
     navigation.cancel();
     reading.abort(); reading = new AbortController();
@@ -536,9 +644,9 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const descriptor = { topicId, referenceId: note.sourceReference.referenceId, path: note.path, observedRevision: note.revision, sourceKind: 'note' };
     const key = draftKey(descriptor);
     const existing = drafts.get(key); const version = existing?.version;
-    selected = descriptor; noteText = ''; documentAction.hidden = true; content.replaceChildren(); source.textContent = ''; showReaderPath(note.path); showDraft();
+    selected = descriptor; refreshCitation(); noteText = ''; documentAction.hidden = true; content.replaceChildren(); source.textContent = ''; showReaderPath(note.path); showDraft();
     readingMode.hidden = false; sourceMode.hidden = false;
-    rememberSelection();
+    rememberSelection(userInitiated);
     status.textContent = 'Opening authoritative Note…';
     try {
       await verifyContext?.();
@@ -551,8 +659,25 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       if (readSignal.aborted || !current(pending)) return;
       noteText = result.text; await renderNoteView();
       if (readSignal.aborted || !current(pending)) return;
+      if (result.revision === descriptor.observedRevision) verifiedCitation = descriptor;
+      refreshCitation();
+      if (suggestion && topicWritable()) {
+        const target = { referenceId: descriptor.referenceId, path: descriptor.path, revision: result.revision };
+        suggestion.offer(() => ({
+          host, signal: readSignal, current: () => current(pending) && selected?.referenceId === target.referenceId,
+          verifyContext, topic, target, panel: proposalPanel, pointers: state.noteProposalPointers ??= new Map(),
+          sources: catalogAllNotes.filter(row => row.sourceReference?.referenceId && row.revision && row.sourceReference.sourceKind !== 'document')
+            .map(row => ({ referenceId: row.sourceReference.referenceId, path: row.path, revision: row.revision }))
+        }));
+      }
       // Read-only browsing must not create a local authoring/operation owner.
-      if (!FIRST_LIVE_FEATURES.noteWrite) {
+      let poolLog = false;
+      if (FIRST_LIVE_FEATURES.poolLogWrite && !panel) {
+        try { poolLog = !!readPoolLog(result.text); } catch { /* Reading displays malformed log records. */ }
+      }
+      if (!FIRST_LIVE_FEATURES.noteWrite && !poolLog && !existing?.operation) {
+        drafts.delete(key);
+        showDraft();
         announce(`Note opened · ${result.revision}`); status.title = result.revision;
         if (userInitiated) {
           if (panel && !showPanelInMain()) return;
@@ -562,7 +687,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }
       let draft = drafts.get(key);
       if (!draft || (!draft.operation && draft.version === version && (discardDraft || draft.text === draft.baseText))) {
-        draft = { text: result.text, baseText: result.text, baseRevision: result.revision, path: descriptor.path, version: (draft?.version ?? 0) + 1, operation: null };
+        draft = { text: result.text, baseText: result.text, baseRevision: result.revision, path: descriptor.path, version: (draft?.version ?? 0) + 1, operation: null, poolLog };
         drafts.set(key, draft);
       }
       showDraft();
@@ -572,16 +697,30 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     } catch (error) { if (!readSignal.aborted && current(pending)) report(error); }
   }
   async function load() {
+    planWorkspace?.dispose(); planWorkspace = undefined;
     cancel(); const pending = catalogGeneration;
+    const readerAtLoad = generation;
+    filterOffset = 0;
+    back.textContent = activeContext.props?.routineSourceReferenceId === undefined ? 'All Topics' : 'Back to Dashboard';
     searchResults.replaceChildren(); searchStatus.textContent = ''; searchInput.value = '';
     pendingCatalogOffset = null;
-    showReaderPath(); status.title = '';
+    showReaderPath(); status.title = ''; overview?.reset();
+    const overviewUnavailable = () => {
+      if (!overview) return;
+      overview.chatDestination(null, false);
+      overview.attention(null, false);
+      overview.notes(null);
+      overview.conversations(null);
+    };
+    filter.disabled = true; filterStatus.textContent = '';
+    conversationStatus.textContent = ''; historyStatus.textContent = '';
     creation?.dispose(); creation?.form.remove(); creation = undefined;
     noteCreation?.dispose(); noteCreation?.form.remove(); noteCreation = undefined;
-    tree.replaceChildren(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
+    fileTree.clear(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; refreshCitation(); showDraft(); editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
+    renderFilesSyncStatus(filesSyncStatus);
     if (signal.aborted || !presented) return;
-    if (!readable()) { status.textContent = 'Connect with read access to view Notes.'; renderNativeExplorer(); return; }
-    if (typeof topicId !== 'string' || !topicId.trim()) { status.textContent = 'Select a Topic from All Topics.'; renderNativeExplorer(); return; }
+    if (!readable()) { overviewUnavailable(); status.textContent = 'Connect with read access to view Notes.'; renderNativeExplorer(); return; }
+    if (typeof topicId !== 'string' || !topicId.trim()) { overviewUnavailable(); status.textContent = 'Select a Topic from All Topics.'; renderNativeExplorer(); return; }
     status.textContent = 'Loading Topic Notes…'; filterStatus.textContent = ''; renderNativeExplorer();
     try {
       const topicResponse = await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId });
@@ -589,54 +728,38 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const verifiedTopic = (topicResponse?.result ?? topicResponse)?.topic;
       if (verifiedTopic?.topicId !== topicId) throw new Error('The exact Topic is unavailable.');
       topic = verifiedTopic;
+      renderFilesSyncStatus(filesSyncStatus, topic.filesSyncStatus);
       // View preferences grant no authority. Every restored selection must also
       // match the newly read catalogue before the ordinary exact reader runs.
       const viewKey = JSON.stringify([topicId, topic.noteFolderReferenceId ?? null]);
-      if (!views.has(viewKey)) views.set(viewKey, { folders: new Map(), filter: '', scroll: 0, selected: undefined, browserPath: '' });
+      if (!views.has(viewKey)) views.set(viewKey, { folders: new Map(), filePages: new Map(), filter: '', scroll: 0, selected: undefined, browserPath: '' });
       viewState = views.get(viewKey);
       viewState.browserPath ??= '';
       filter.value = viewState.filter;
       heading.textContent = topic.name;
-      chat.disabled = !topicSourceAvailable(topic, 'session') || topic.lifecycle !== 'active';
-      if (!panel) creation = createNativeCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic,
-        beginNavigation: () => { reading.abort(); navigation.cancel(); const selection = ++generation; return () => current(selection); },
-        captureNavigation: () => { const selection = generation; return () => current(selection); },
-        onCreated: async (result, input) => {
-          reading.abort(); navigation.cancel(); const selection = ++generation;
-          const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId: input.topicId, includeClosed: false });
-          if (!current(selection)) return;
-          const catalog = response?.result ?? response;
-          const matches = catalog?.conversations?.filter((row) => row.referenceId === result.referenceId && row.status === 'open');
-          if (catalog?.topicId !== input.topicId || matches?.length !== 1) throw new Error('The exact created Conversation is unavailable; refresh the Topic.');
-          await navigation.open({ topicId: input.topicId, referenceId: result.referenceId, expectedSessionId: matches[0].sessionId });
-        } });
-      if (!panel) creationActions.append(creation.form);
-      if (!panel && FIRST_LIVE_FEATURES.noteWrite) {
+      if (overview) {
+        overview.describeTopic(topic);
+        if (!topicSourceAvailable(topic, 'session') || topic.lifecycle !== 'active') overview.chatDestination(null, false);
+        const showAttention = result => {
+          if (!currentCatalog(pending)) return;
+          const restore = restoreAttentionFocus;
+          restoreAttentionFocus = false;
+          overview.attention(result, restore);
+        };
+        void readTopicAttention(host, topicId).then(showAttention, () => showAttention(null));
+      }
+      chat.hidden = topic.paraCategory === 'archive';
+      if (!panel && topicWritable() && FIRST_LIVE_FEATURES.noteWrite) {
         noteCreation = createNativeNoteCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic });
         creationActions.append(noteCreation.form);
       }
-      // Topic membership owns Session controls; an unavailable Note source must
-      // not disable healthy native Chat or Conversation creation.
-      // Conversations and Notes have independent authoritative owners. A slow
-      // Note Folder must never hide already-resolved native Chat navigation.
-      if (!panel) void loadConversations(pending).then((value) => {
-        if (!currentCatalog(pending) || !value) return;
-        catalogConversations = value;
-        renderConversations();
-      }).catch((error) => {
-        if (currentCatalog(pending)) conversationStatus.textContent = host.redact(error?.message || 'Topic Conversations are unavailable.');
-      });
-      if (!panel) void loadHistories(pending).then((value) => {
-        if (!currentCatalog(pending) || !value) return;
-        catalogHistories = value;
-        renderHistories();
-      }).catch((error) => {
-        if (currentCatalog(pending)) historyStatus.textContent = host.redact(error?.message || 'Preserved history is unavailable.');
-      });
-      const catalog = await loadCatalog(pending, firstPage => {
+      // The Files surface needs the first catalogue page immediately. Queue it
+      // before the independent Conversations and History reads for this Topic.
+      const notesCatalog = loadCatalog(pending, firstPage => {
         if (!currentCatalog(pending)) return;
         catalogAllNotes = firstPage.notes;
         catalogTotal = firstPage.total;
+        filter.disabled = false;
         presentCatalogPage(0);
         status.textContent = firstPage.complete ? '' : 'Loading remaining Topic files…';
       }, page => {
@@ -646,21 +769,87 @@ export function mountTopicPage(container, context, state = createNativeState(), 
           const requestedOffset = pendingCatalogOffset;
           pendingCatalogOffset = null;
           presentCatalogPage(requestedOffset);
+        } else if (!canUseNativeExplorer || filter.value.trim()) renderNoteTree();
+      });
+      // Topic membership owns Session controls; an unavailable Note source must
+      // not disable healthy native Chat or Conversation creation.
+      // Conversations and Notes have independent authoritative owners. A slow
+      // Note Folder must never hide already-resolved native Chat navigation.
+      if (!panel && topic.paraCategory === 'archive') renderConversations();
+      if (!panel && topic.paraCategory !== 'archive') void loadConversations(pending).then((value) => {
+        if (!currentCatalog(pending) || !value) return;
+        catalogConversations = value;
+        const primary = value.find(row => row.isPrimary);
+        const sessionsWritable = topicWritable() && topicSourceAvailable(topic, 'session');
+        chat.disabled = !sessionsWritable || !primary || !!primary.availability;
+        if (sessionsWritable && primary && primary.availability !== 'replaced-unavailable') {
+          creation = createNativeCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic,
+            beginNavigation: () => { reading.abort(); navigation.cancel(); const selection = ++generation; return () => current(selection); },
+            captureNavigation: () => { const selection = generation; return () => current(selection); },
+            onCreated: async (result, input) => {
+              reading.abort(); navigation.cancel(); const selection = ++generation;
+              // The verified receipt carries the expected generation. Native
+              // resolution still checks the current persisted link before opening Chat.
+              if (typeof result.sessionId === 'string' && result.sessionId.trim()) {
+                await navigation.open({ topicId: input.topicId, referenceId: result.referenceId, expectedSessionId: result.sessionId });
+                return;
+              }
+              // Older receipt projections may omit the Session ID.
+              const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId: input.topicId, includeClosed: false });
+              if (!current(selection)) return;
+              const catalog = response?.result ?? response;
+              const matches = catalog?.conversations?.filter(row => row.referenceId === result.referenceId && row.status === 'open');
+              if (catalog?.topicId !== input.topicId || matches?.length !== 1) throw new Error('The exact created Conversation is unavailable; refresh the Topic.');
+              await navigation.open({ topicId: input.topicId, referenceId: result.referenceId, expectedSessionId: matches[0].sessionId });
+            } });
+          creationActions.prepend(creation.form);
+        }
+        renderConversations();
+        overview.conversations(value.filter(row => !row.availability));
+        refreshOverviewChat();
+      }).catch((error) => {
+        if (currentCatalog(pending)) {
+          overview.conversations(null);
+          refreshOverviewChat();
+          conversationStatus.textContent = host.redact(error?.message || 'Topic Conversations are unavailable.');
         }
       });
+      if (!panel) void loadHistories(pending).then((value) => {
+        if (!currentCatalog(pending) || !value) return;
+        catalogHistories = value;
+        renderHistories();
+      }).catch((error) => {
+        if (currentCatalog(pending)) historyStatus.textContent = host.redact(error?.message || 'Preserved history is unavailable.');
+      });
+      const catalog = await notesCatalog;
       if (!currentCatalog(pending)) return;
       if (!catalog) return;
       catalogAllNotes = catalog.notes;
       catalogTotal = catalog.total;
+      overview?.notes(catalog.notes);
       const requestedOffset = pendingCatalogOffset;
       pendingCatalogOffset = null;
       const retainedOffset = Number.isSafeInteger(requestedOffset) ? requestedOffset : catalogOffset;
       presentCatalogPage(retainedOffset >= 0 && retainedOffset < catalogTotal ? retainedOffset : 0);
+      // A delayed catalog may populate Files, but cannot take back navigation
+      // from a newer reader selection or an explicit native Chat handoff.
+      if (!current(readerAtLoad)) return;
       // The folder tree begins collapsed. Direct selection and filtering may
       // temporarily reveal only the ancestors needed for that exact result.
       status.textContent = catalogTotal ? '' : 'No Notes or filed attachments in this Topic.';
       const requested = sourceRequest(activeContext.props);
       const requestedKey = sourceRequestKey(activeContext.props);
+      const routineReference = activeContext.props?.routineSourceReferenceId;
+      const poolLogReference = activeContext.props?.poolLogSourceReferenceId;
+      const currentNoteReference = poolLogReference ?? routineReference;
+      if (!requested && currentNoteReference !== undefined && requestedKey !== handledSourceRequest) {
+        handledSourceRequest = requestedKey;
+        const matches = typeof currentNoteReference === 'string' && currentNoteReference.trim() && currentNoteReference.length <= 500
+          ? catalogAllNotes.filter(note => note.sourceReference?.topicId === topicId && note.sourceReference.referenceId === currentNoteReference && sourceKindFor(note) === 'note') : [];
+        if (matches.length === 1) await openNote(matches[0], { userInitiated: true });
+        else status.textContent = poolLogReference === undefined ? 'The routine’s Note is unavailable in this Topic.' : 'The linked Pool Log Note is unavailable in this Topic.';
+        return;
+      }
       if (requested && requestedKey !== handledSourceRequest) {
         handledSourceRequest = requestedKey;
         if (requested.invalid) {
@@ -688,8 +877,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
           }
           return;
         }
-        if (sourceKindFor(matches[0]) === 'note') await openNote(matches[0]);
-        else await openDocument(matches[0]);
+        if (sourceKindFor(matches[0]) === 'note') await openNote(matches[0], { userInitiated: true });
+        else await openDocument(matches[0], { userInitiated: true });
         return;
       }
       const prior = viewState.selected;
@@ -704,22 +893,42 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       } else if (prior) { viewState.selected = undefined; }
     } catch (error) {
       if (currentCatalog(pending)) {
-        catalogAllNotes = []; catalogTotal = 0; presentCatalogPage(0);
+        if (!topic) overviewUnavailable();
+        else overview?.notes(null);
+        catalogAllNotes = []; catalogTotal = 0; fileTree.clear(); presentCatalogPage(0);
+        filter.disabled = true; filterStatus.textContent = '';
         report(error);
       }
     }
   }
-  async function saveNote({ reconcileOnly = false } = {}) {
-    if (!FIRST_LIVE_FEATURES.noteWrite) return;
-    if (!selected || !presented || !readable() || !host.connection.canWrite || (!reconcileOnly && (topic?.lifecycle !== 'active' || !topicSourceAvailable(topic, 'note_folder')))) return;
+  async function saveNote({ reconcileOnly = false, poolLogEntry } = {}) {
+    if (!selected || !presented || !readable() || !host.connection.canWrite || (!reconcileOnly && (!topicWritable() || !topicSourceAvailable(topic, 'note_folder')))) return;
     const descriptor = { ...selected }; const key = draftKey(descriptor); const draft = drafts.get(key);
     if (!draft || (reconcileOnly ? !draft.operation?.unknown || draft.operation.attempt : draft.operation)) return;
+    const poolWrite = !!poolLogEntry || (reconcileOnly && draft.operation.input.action === 'notes.pool-log.edit');
+    if (poolWrite ? !FIRST_LIVE_FEATURES.poolLogWrite : !FIRST_LIVE_FEATURES.noteWrite) return;
     if (draft.path !== descriptor.path) { noteState.textContent = 'The Note moved while this draft was open. Source Recovery is required before saving.'; return; }
     const pending = generation;
     const focusControl = reconcileOnly ? reconcile : save;
     const restoreSaveFocus = document.activeElement === focusControl;
     try {
-      const operation = reconcileOnly ? draft.operation : beginNativeNoteOperation(state, key, draft, { schemaVersion: 1, action: 'notes.edit', topicId, referenceId: descriptor.referenceId, path: draft.path, contentBase64: encodeNoteText(draft.text), expectedRevision: draft.baseRevision, expectedTopicRevision: topic.revision, logicalOperationId: crypto.randomUUID() });
+      const compact = !!poolLogEntry && typeof host.httpRequest !== 'function';
+      let contentFields;
+      if (compact) {
+        const bytes = new TextEncoder().encode(draft.text);
+        if (bytes.length > 8 * 1024 * 1024 + 1) throw new Error('The Note exceeds the supported 8 MiB content limit.');
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        if (!current(pending) || !host.connection.canWrite || draftKey(selected) !== key) return;
+        const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        contentFields = { poolLogEntry, contentRevision: 'sha256:' + hex };
+      } else if (!reconcileOnly) {
+        contentFields = { contentBase64: encodeNoteText(draft.text), ...(poolWrite ? { poolLogEntryId: poolLogEntry.id } : {}) };
+      }
+      const operation = reconcileOnly ? draft.operation : beginNativeNoteOperation(state, key, draft, {
+        schemaVersion: 1, action: poolWrite ? 'notes.pool-log.edit' : 'notes.edit', topicId, referenceId: descriptor.referenceId,
+        path: draft.path, expectedRevision: draft.baseRevision,
+        expectedTopicRevision: topic.revision, logicalOperationId: crypto.randomUUID(), ...contentFields
+      });
       if (restoreSaveFocus) noteState.focus();
       const settlement = settleNativeNoteOperation({ state, key, draft, operation, host, signal: AbortSignal.any([signal, writing.signal]), reconcile: reconcileOnly });
       showDraft();
@@ -729,15 +938,59 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       for (const note of catalogAllNotes) {
         if (receipt.status === 'applied' && note.sourceReference?.topicId === input.topicId && note.sourceReference?.referenceId === input.referenceId && note.path === input.path) note.revision = result.revision;
       }
-      if (receipt.status === 'applied') { noteText = receipt.text; renderNoteView(); }
+      if (receipt.status === 'applied') {
+        selected.observedRevision = result.revision;
+        verifiedCitation = undefined;
+        noteText = receipt.text;
+        renderNoteView();
+      }
+      else if (poolWrite && draft.text === receipt.text) { draft.text = draft.baseText; draft.version++; }
       showDraft(); status.textContent = receipt.status === 'applied' ? 'Note saved.' : 'Save was not applied; no write was retried.';
+      return receipt;
     } catch (error) {
       draft.error = host.redact(error.message);
       if (current(pending) && selected && draftKey(selected) === key) showDraft();
     } finally {
-      const target = !focusControl.hidden && !focusControl.disabled ? focusControl : save;
+      const target = !focusControl.hidden && !focusControl.disabled ? focusControl : poolWrite ? content : save;
       if (current(pending) && selected && draftKey(selected) === key && restoreSaveFocus && document.activeElement === noteState && !target.disabled) target.focus();
     }
+  }
+  async function savePoolEntry(descriptor, entry) {
+    if (selected !== descriptor || !presented || !readable() || !host.connection.canWrite
+      || !topicWritable() || !topicSourceAvailable(topic, 'note_folder')) throw new Error('The Pool Log is no longer writable.');
+    const draft = drafts.get(draftKey(descriptor));
+    if (!draft?.poolLog || draft.operation || draft.text !== draft.baseText || draft.baseText !== noteText) {
+      throw new Error('Resolve the current Note draft or check the outstanding save before logging another entry.');
+    }
+    const next = writePoolLogEntry(draft.baseText, entry);
+    draft.text = next;
+    draft.version++;
+    const receipt = await saveNote({ poolLogEntry: entry });
+    if (receipt?.status === 'applied') { content.focus(); return; }
+    if (!draft.operation && draft.text === next && draft.baseText !== next) { draft.text = draft.baseText; draft.version++; showDraft(); }
+    throw new Error(draft.error || 'The log entry has not been confirmed.');
+  }
+  async function createPoolFollowUp(descriptor, entry) {
+    const available = () => selected === descriptor && presented && !signal.aborted && readable() && host.connection.canWrite && topicWritable();
+    if (!available() || !readPoolLog(noteText)?.entries.some(item => item.id === entry.id)) throw new Error('The selected Pool Log entry is unavailable.');
+    const href = host.navigation.pageHref({ id: 'topic', params: {
+      topicId: descriptor.topicId, poolLogSourceReferenceId: descriptor.referenceId, poolLogEntryId: entry.id
+    } }, { preserveSearch: false });
+    const source = new URL(href, document.location.href);
+    if (source.origin !== document.location.origin || !['https:', 'http:'].includes(source.protocol) || source.username || source.password
+      || source.searchParams.get('p.poolLogEntryId') !== entry.id || source.searchParams.get('p.poolLogSourceReferenceId') !== descriptor.referenceId) {
+      throw new Error('The host did not provide a valid link to this Pool Log entry.');
+    }
+    const input = { schemaVersion: 1, topicId: descriptor.topicId, referenceId: descriptor.referenceId, path: descriptor.path,
+      expectedRevision: descriptor.observedRevision, poolLogEntryId: entry.id, sourceUrl: source.href, logicalOperationId: entry.id };
+    let timeout;
+    try {
+      const expiry = new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Workboard confirmation timed out.')), 30_000); });
+      const response = await Promise.race([expiry, host.request('command-center.v1.pool-log.restock', input)]);
+      if (typeof response?.result?.cardId !== 'string' || !response.result.cardId) {
+        throw new Error('Workboard did not confirm the linked card. Try the same action again to check.');
+      }
+    } finally { clearTimeout(timeout); }
   }
   async function reloadNote(discardDraft = false) {
     if (!selected || !presented || !readable()) return;
@@ -768,7 +1021,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   reconcile.addEventListener('click', () => void saveNote({ reconcileOnly: true }), { signal });
   reload.addEventListener('click', () => void reloadNote(), { signal });
   discard.addEventListener('click', () => void reloadNote(true), { signal });
-  filter.addEventListener('input', () => { if (viewState) viewState.filter = filter.value; renderNoteTree(); }, { signal });
+  filter.addEventListener('input', () => changeCatalogQuery(filter.value), { signal });
   searchForm.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!FIRST_LIVE_FEATURES.search || !presented || !readable() || !topic || !searchInput.value.trim()) return;
@@ -790,23 +1043,45 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       searchStatus.textContent = `${grouped.notes.results.length} Notes · ${grouped.conversations.results.length} Conversations`;
     }).catch((error) => { if (pending === searchGeneration) searchStatus.textContent = host.redact(error?.message || 'Search is unavailable.'); });
   }, { signal });
-  previousNotes.addEventListener('click', () => void loadCatalogPage(Math.max(0, catalogOffset - 50)), { signal });
-  nextNotes.addEventListener('click', () => { if (catalogNextOffset !== null) void loadCatalogPage(catalogNextOffset); }, { signal });
-  tree.addEventListener('scroll', () => { if (viewState && tree.childNodes.length && !filter.value.trim()) viewState.scroll = tree.scrollTop; }, { signal });
+  function changeCatalogPage(direction) {
+    const matches = catalogMatches();
+    if (matches) {
+      const offset = filterOffset + direction * topicCatalogPageSize;
+      if (offset >= 0 && offset < matches.length) {
+        filterOffset = offset;
+        renderNoteTree(matches, { resetPosition: true });
+      }
+    } else {
+      const offset = direction < 0 ? Math.max(0, catalogOffset - topicCatalogPageSize) : catalogNextOffset;
+      if (offset !== null) void loadCatalogPage(offset);
+    }
+  }
+  previousNotes.addEventListener('click', () => changeCatalogPage(-1), { signal });
+  nextNotes.addEventListener('click', () => changeCatalogPage(1), { signal });
   function setFilesVisible(visible) {
     files.hidden = !visible; notesWorkspace.toggleAttribute('data-files-hidden', !visible);
     reader.hidden = compact && visible;
     toggleFiles.textContent = visible ? 'Hide Files' : 'Show Files'; toggleFiles.setAttribute('aria-expanded', String(visible));
   }
+  let measuredLayout = false;
   const resize = new ResizeObserver(entries => {
     // Native Files is a retained host pane: its default width is narrower
     // than the legacy page breakpoint, but it must remain available beside
     // the selected document. Compact swapping is only for the legacy tree.
     const next = !canUseNativeExplorer && entries[0].contentRect.width < 480;
+    const initialLayout = !measuredLayout;
+    measuredLayout = true;
     if (next === compact) return;
     compact = next; notesWorkspace.toggleAttribute('data-compact', compact);
     const movingFocus = files.contains(document.activeElement) || reader.contains(document.activeElement);
-    setFilesVisible(!compact);
+    const requested = sourceRequest(activeContext.props);
+    const selectedEvidence = selected && requested?.path === selected.path &&
+      requested.referenceId === selected.referenceId && requested.evidenceSourceVersion === selected.observedRevision;
+    const selectedPoolLog = selected && (
+      activeContext.props?.routineSourceReferenceId === selected.referenceId ||
+      activeContext.props?.poolLogSourceReferenceId === selected.referenceId
+    );
+    setFilesVisible(!compact || !selected || (initialLayout && !selectedEvidence && !selectedPoolLog));
     if (movingFocus) toggleFiles.focus({ preventScroll: true });
   });
   resize.observe(notesWorkspace);
@@ -816,25 +1091,59 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const nativeSearch = nativeExplorerHost.querySelector('input[type="search"]');
     (nativeSearch ?? filter).focus({ preventScroll: true });
   }, { signal });
-  focusReader.addEventListener('click', () => (noteView === 'reading' ? content : source).focus({ preventScroll: true }), { signal });
+  focusReader.addEventListener('click', () => {
+    if (reader.hidden) setFilesVisible(false);
+    (source.hidden ? content : source).focus({ preventScroll: true });
+  }, { signal });
+  copyCitation.addEventListener('click', () => void (async () => {
+    if (!citationIsCurrent() || copyCitation.getAttribute('aria-disabled') === 'true') return;
+    const descriptor = verifiedCitation;
+    const target = exactTopicSourcePage({
+      topicId: descriptor.topicId, sourceReferenceId: descriptor.referenceId,
+      sourcePath: descriptor.path, evidenceSourceVersion: descriptor.observedRevision
+    });
+    copyCitation.setAttribute('aria-disabled', 'true');
+    try {
+      const href = target && host.navigation?.pageHref?.(target, { preserveSearch: false });
+      if (typeof href !== 'string' || !href) throw new Error('Citation route unavailable');
+      const url = new URL(href, document.location.href);
+      if (url.origin !== document.location.origin || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
+        throw new Error('Citation route unavailable');
+      }
+      await document.defaultView.navigator.clipboard.writeText(fileName(descriptor.path) + '\n' + url.href);
+      if (citationIsCurrent() && verifiedCitation === descriptor) announce('Note citation copied.');
+    } catch {
+      if (citationIsCurrent() && verifiedCitation === descriptor) announce('The Note citation could not be copied.');
+    } finally {
+      copyCitation.removeAttribute('aria-disabled');
+    }
+  })(), { signal });
   readingMode.addEventListener('click', () => { noteView = 'reading'; renderNoteView(); }, { signal });
   sourceMode.addEventListener('click', () => { noteView = 'source'; renderNoteView(); }, { signal });
-  back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: 'topics' }); }, { signal });
-  history.addEventListener('click', () => { if (presented && readable() && topic?.topicId === topicId) { cancel(); host.navigation.openPage({ id: 'histories', params: { topicId } }); } }, { signal });
+  back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: activeContext.props?.routineSourceReferenceId === undefined ? 'topics' : 'attention' }); }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
-  chat.addEventListener('click', () => { if (presented) { generation++; reading.abort(); void navigation.openPrimary(topicId).catch(report); } }, { signal });
+  chat.addEventListener('click', () => void openOverviewConversation(continueConversation()), { signal });
   let connected = readable();
   const unsubscribeDraft = subscribeNativeState(state, () => { if (!signal.aborted && presented && selected) showDraft(); });
   const unsubscribe = host.subscribe(() => {
+    suggestion?.sync();
     creation?.sync();
     noteCreation?.sync();
     if (!host.connection.canWrite) { writing.abort(); writing = new AbortController(); }
-    if (connected !== readable()) { connected = readable(); void load(); } else showDraft();
+    if (connected !== readable()) { connected = readable(); void load(); } else { showDraft(); refreshOverviewChat(); }
   });
   void load();
   return {
+    async openFiledDocument(document) {
+      if (!document || typeof document.referenceId !== 'string' || typeof document.path !== 'string' || typeof document.revision !== 'string') throw new Error('The exact filed document is unavailable.');
+      await load();
+      const entry = { path: document.path, revision: document.revision, sourceKind: 'document', sourceReference: { topicId, referenceId: document.referenceId, sourceKind: 'document' } };
+      validateCatalogNote(entry);
+      await openDocument(entry, { userInitiated: true });
+    },
     update(next) {
-      const sourceChanged = sourceRequestKey(activeContext.props) !== sourceRequestKey(next.props);
+      const sourceChanged = sourceRequestKey(activeContext.props) !== sourceRequestKey(next.props) || activeContext.props.returnTo !== next.props.returnTo;
+      if (activeContext.props.returnTo !== next.props.returnTo) restoreAttentionFocus = next.props.returnTo === 'needs-you';
       activeContext = next;
       if (topicId === next.props.topicId && presented === next.presented && !sourceChanged) return;
       topicId = next.props.topicId; presented = next.presented; void load();
@@ -844,6 +1153,6 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const nativeSearch = nativeExplorerHost.querySelector('input[type="search"]');
       (nativeSearch ?? (selected ? (noteView === 'reading' ? content : source) : refresh)).focus();
     },
-    dispose() { resize.disconnect(); cancel(); clearDocumentUrls(); nativeExplorer?.dispose(); creation?.dispose(); noteCreation?.dispose(); lifetime.abort(); unsubscribe(); unsubscribeDraft(); container.replaceChildren(); }
+    dispose() { resize.disconnect(); cancel(); clearDocumentUrls(); nativeExplorer?.dispose(); creation?.dispose(); noteCreation?.dispose(); lifetime.abort(); disposeReader(); overview?.dispose(); unsubscribe(); unsubscribeDraft(); container.replaceChildren(); }
   };
 }
