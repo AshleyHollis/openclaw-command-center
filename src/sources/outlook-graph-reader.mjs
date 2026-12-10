@@ -7,6 +7,7 @@ const graphRoot = 'https://graph.microsoft.com/v1.0';
 const maxResponse = 384 * 1024;
 const maxToken = 16 * 1024;
 const maxFile = 16 * 1024 * 1024;
+const jsonDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 async function loadAccessToken(filename) {
   const file = await open(filename, 'r');
@@ -29,7 +30,7 @@ async function readJson(response, limit) {
     if (!response.ok) return null;
     while (true) {
       const { done, value } = await stream.read();
-      if (done) return JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
+      if (done) return JSON.parse(jsonDecoder.decode(Buffer.concat(chunks, length)));
       length += value.byteLength;
       if (length > limit) return null;
       chunks.push(value);

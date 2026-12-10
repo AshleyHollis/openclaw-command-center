@@ -358,6 +358,22 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.deepEqual(await call(readback, readEmail), retainedOnly);
   serveGraph = () => new Response('x'.repeat(400 * 1024));
   assert.deepEqual(await call(readback, readEmail), retainedOnly);
+  const unicodeText = 'Fictional Caf\u00e9 quote';
+  const unicodeJson = Buffer.from(JSON.stringify({ ...message, body: { ...message.body, content: unicodeText } }));
+  const unicodeOffset = unicodeJson.indexOf(Buffer.from('\u00e9'));
+  assert.ok(unicodeOffset >= 0);
+  serveGraph = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(unicodeJson.subarray(0, unicodeOffset + 1));
+      controller.enqueue(unicodeJson.subarray(unicodeOffset + 1));
+      controller.close();
+    }
+  }));
+  assert.equal((await call(readback, readEmail)).original.text, unicodeText);
+  const malformedJson = Buffer.from(unicodeJson);
+  malformedJson[unicodeOffset + 1] = 0x28;
+  serveGraph = () => new Response(malformedJson);
+  assert.deepEqual(await call(readback, readEmail), retainedOnly);
   serveGraph = () => {
     recordLocation('fictional-new-move', '05');
     return Response.json(message);
