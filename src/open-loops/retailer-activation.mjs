@@ -1,8 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import { retailerObservationToolName } from './retailer-capture.mjs';
 import { sourceError } from '../sources/errors.mjs';
+import { intentDigest } from '../sources/reference.mjs';
+import { assertLogicalOperationId } from '../sources/operation-journal.mjs';
 
 const jobPrefix = 'Life retailer check ';
+const enableKind = 'retailer-schedule.enable.v1';
+const enableMarker = 'Life retailer enable ';
+const markedOperation = job => /^Life retailer enable ([0-9a-f-]{36})$/u.exec(job?.description ?? '')?.[1];
+const enableIntent = (approval, receipt) => intentDigest({ action: enableKind, topicId: approval.topicId, referenceId: null,
+  input: { principalId: approval.principalId, runId: approval.runId, jobId: receipt.jobId, expectedConfigRevision: receipt.configRevision } });
 
 export function retailerScheduleDeclaration(approval) {
   const { runId, parent, collection } = approval;
@@ -50,14 +57,23 @@ function matchingRetailerJob(job, expected) {
     ['kind', 'message', 'toolsAllow'].every(key => isDeepStrictEqual(job.payload?.[key], expected.payload[key]));
 }
 
-export function assertRunnableRetailerJob(job, binding) {
+function verifiedEnable(job, { approval, receipt }, getOperation) {
+  const logicalOperationId = markedOperation(job);
+  const entry = logicalOperationId && getOperation(logicalOperationId);
+  if (entry?.operationKind !== enableKind || entry.intentDigest !== enableIntent(approval, receipt)) return null;
+  return entry;
+}
+
+export function assertRunnableRetailerJob(job, binding, getOperation) {
   const expected = { ...retailerScheduleDeclaration(binding.approval), enabled: true };
-  if (job?.id !== binding.receipt.jobId || !matchingRetailerJob(job, expected) || job.reauthorizationRequired === true) {
+  const witnessed = verifiedEnable(job, binding, getOperation);
+  if (job?.id !== binding.receipt.jobId || !matchingRetailerJob(job, expected) || job.reauthorizationRequired === true ||
+      witnessed?.state !== 'applied' || witnessed.resultIdentity !== job.id || witnessed.observedRevision !== job.configRevision) {
     throw sourceError('unauthenticated', 'The enabled native job no longer matches the approved retailer check.');
   }
 }
 
-export async function readStagedRetailerSchedule(approval, gateway, assertCurrent, receipt) {
+export async function readStagedRetailerSchedule(approval, gateway, assertCurrent, receipt, getOperation) {
   const expected = retailerScheduleDeclaration(approval);
   assertCurrent();
   const found = await gateway.request('cron.list', { includeDisabled: true, query: expected.name });
@@ -72,15 +88,65 @@ export async function readStagedRetailerSchedule(approval, gateway, assertCurren
   }
   const job = await gateway.request('cron.get', { id: matches[0].id });
   assertCurrent();
-  if (job?.id !== matches[0].id || !matchingRetailerJob(job, expected)) {
+  if (job?.id !== matches[0].id || !matchingRetailerJob(job, { ...expected, enabled: job?.enabled === true })) {
     throw sourceError('conflict', 'The native job differs from this reviewed disabled schedule.');
   }
   const admitted = receipt();
   if (!admitted) throw sourceError('unknown', 'The native job is present and its creation receipt is unverified.');
+  if (job.enabled) {
+    const entry = verifiedEnable(job, { approval, receipt: admitted }, getOperation);
+    if (entry && ['pending', 'unknown', 'not-applied'].includes(entry.state)) {
+      return { status: 'enable-recovery', logicalOperationId: entry.logicalOperationId, configRevision: admitted.configRevision };
+    }
+    assertRunnableRetailerJob(job, { approval, receipt: admitted }, getOperation);
+    return { status: 'active' };
+  }
   if (job.id !== admitted.jobId || job.configRevision !== admitted.configRevision) {
     throw sourceError('conflict', 'The native job changed after the approved staging turn.');
   }
-  return { status: 'staged' };
+  return { status: 'staged', configRevision: admitted.configRevision };
+}
+
+export async function enableRetailerSchedule({ approval, receipt, expectedConfigRevision, logicalOperationId, coordinator, gateway, assertCurrent }) {
+  if (receipt.configRevision !== expectedConfigRevision) throw sourceError('conflict', 'Recheck the original staged scheduler revision.');
+  const staged = retailerScheduleDeclaration(approval);
+  const active = { ...staged, enabled: true };
+  const commandId = assertLogicalOperationId(logicalOperationId);
+  const marker = enableMarker + commandId;
+  const read = async () => {
+    assertCurrent();
+    const job = await gateway.request('cron.get', { id: receipt.jobId });
+    assertCurrent();
+    if (job?.id !== receipt.jobId) throw sourceError('conflict', 'The staged retailer job is unavailable.');
+    return job;
+  };
+  const sameEnable = job => job.description === marker && matchingRetailerJob(job, active) && job.reauthorizationRequired !== true;
+  const sameStage = job => job.configRevision === expectedConfigRevision && matchingRetailerJob(job, staged);
+  const value = job => ({ id: job.id, revision: job.configRevision });
+  const result = await coordinator.mutate({
+    operationKind: enableKind, logicalOperationId: commandId, requestId: commandId,
+    intentDigest: enableIntent(approval, receipt),
+    async execute() {
+      if (!sameStage(await read())) throw sourceError('conflict', 'The staged retailer job changed before enabling.');
+      assertCurrent();
+      const after = await gateway.request('cron.update', { id: receipt.jobId, expectedConfigRevision,
+        patch: { enabled: true, description: marker } }, { requestId: commandId });
+      assertCurrent();
+      if (after?.id !== receipt.jobId || !sameEnable(after)) throw sourceError('unavailable', 'The native enable response could not be verified.');
+      return value(after);
+    },
+    async reconcile({ applied, resultIdentity, observedRevision }) {
+      const job = await read();
+      if (sameEnable(job) && (!applied || (resultIdentity === job.id && observedRevision === job.configRevision))) {
+        return { outcome: 'applied', value: value(job) };
+      }
+      if (!applied && sameStage(job)) return { outcome: 'not-applied' };
+      return { outcome: 'unknown' };
+    }
+  });
+  assertCurrent();
+  if (result.status !== 'applied') throw sourceError('conflict', 'The scheduled enable operation requires review.');
+  return { status: 'active' };
 }
 
 const addCommand = job => ({ action: 'add', position: 1, job });

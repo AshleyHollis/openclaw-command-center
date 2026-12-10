@@ -55,6 +55,7 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.finance-plan.savings-watch', 'command-center.v1.finance-plan.savings-watch-save',
     'command-center.v1.finance-plan.retailer-schedule-preview',
     'command-center.v1.finance-plan.retailer-schedule-status', 'command-center.v1.finance-plan.retailer-schedule-stage',
+    'command-center.v1.finance-plan.retailer-schedule-enable',
     'command-center.v1.finance-plan.savings-reminder', 'command-center.v1.finance-plan.savings-reminder-save',
     'command-center.v1.finance-plan.subscription-reviews', 'command-center.v1.finance-plan.subscription-save', 'command-center.v1.finance-plan.subscription-observe',
     'command-center.v1.open-loops.intake-selected', 'command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.open-loops.interpret-clarification', 'command-center.v1.open-loops.resume-follow-up',

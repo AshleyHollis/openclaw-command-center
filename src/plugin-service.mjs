@@ -1,6 +1,7 @@
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
-import { assertRunnableRetailerJob, readStagedRetailerSchedule, submitRetailerSchedule } from './open-loops/retailer-activation.mjs';
+import { assertRunnableRetailerJob, enableRetailerSchedule, readStagedRetailerSchedule, submitRetailerSchedule } from './open-loops/retailer-activation.mjs';
+import { createMutationCoordinator } from './sources/mutation-coordinator.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
@@ -142,6 +143,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
   let releaseTopicMaintenanceOwners;
   let recoveryOnly = false;
   let getRetailerCron;
+  let retailerEnableCoordinator;
   const closeActivation = () => {
     if (clarificationWorkerTimer) clearTimeout(clarificationWorkerTimer);
     clarificationWorkerTimer = undefined;
@@ -165,6 +167,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     metadataService?.close();
     metadataService = undefined;
     getRetailerCron = undefined;
+    retailerEnableCoordinator = undefined;
     sourceService = undefined;
     attentionService = undefined;
     dashboardService = undefined;
@@ -590,6 +593,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         search: false, analysis: false, attention: FIRST_LIVE_FEATURES.dashboard
       };
       metadataService = openCommandCenterMetadataService({ stateDir, capabilities });
+      retailerEnableCoordinator = createMutationCoordinator({ metadata: metadataService });
       dailyWorkspace = createDailyWorkspaceService({ metadata: metadataService, routines: api.pluginConfig?.routines ?? [] });
       recoveryOnly = metadataService.getOperatingStatus().mode === 'recovery-only';
       if (recoveryOnly) {
@@ -927,7 +931,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           parent.sessionId !== activation.parent.sessionId || parent.sessionKey !== activation.parent.sessionKey) {
         throw new SourceServiceError('unauthenticated', 'The native retailer job or Primary Conversation changed.');
       }
-      assertRunnableRetailerJob(job, bound);
+      assertRunnableRetailerJob(job, bound, id => metadata.getOperation(id));
     },
     financeRetailerScheduleStatus({ topicId }, runtime) {
       return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
@@ -939,7 +943,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           }
         };
         return readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed,
-          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent));
+          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent), id => metadata.getOperation(id));
       });
     },
     financeRetailerScheduleStage({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId }, runtime) {
@@ -978,8 +982,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           }
         };
         const native = await readStagedRetailerSchedule(approval, runtime.retailerScheduler, assertReviewed,
-          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent));
-        if (native.status === 'staged') return native;
+          () => metadata.getRetailerScheduleReceipt(approval, assertCurrent), id => metadata.getOperation(id));
+        if (native.status !== 'pending') return native;
         if (recovered) {
           // Reuse the same reviewed run and refresh live evidence before
           // dispatching again if its acknowledgement was lost.
@@ -994,6 +998,36 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         }
         await submitRetailerSchedule(approval, assertReviewed, runtime.dispatchRetailerTurn);
         return native;
+      });
+    },
+    financeRetailerScheduleEnable({ topicId, expectedRevision, expectedTopicRevision, expectedConfigRevision, logicalOperationId }, runtime) {
+      return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
+        const approval = metadata.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent);
+        const sources = sourceService;
+        const coordinator = retailerEnableCoordinator;
+        if (!approval || !sources || !coordinator) throw new SourceServiceError('not-applied', 'Stage the exact disabled schedule before enabling it.');
+        const assertReviewed = () => {
+          if (metadata.getTopic(topicId)?.revision !== expectedTopicRevision ||
+              metadata.getSavingsWatch({ topicId, principalId }, assertCurrent).revision !== expectedRevision ||
+              metadata.findPreparedRetailerActivation({ topicId, principalId }, assertCurrent)?.runId !== approval.runId ||
+              sourceService !== sources || retailerEnableCoordinator !== coordinator) {
+            throw new SourceServiceError('conflict', 'The reviewed retailer schedule changed.');
+          }
+        };
+        assertReviewed();
+        const receipt = metadata.getRetailerScheduleReceipt(approval, assertCurrent);
+        if (!receipt) throw new SourceServiceError('not-applied', 'Confirm the native staged job receipt before enabling collection.');
+        const collection = approval.collection;
+        await verifyRetailerCollection({ action: 'collect-daily', source: collection.source, collection }, {
+          request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent: assertReviewed, signal: runtime.signal
+        });
+        const parent = await sources.sessionsNavigate({ topicId, referenceId: approval.parent.referenceId, nativeChat: true });
+        assertReviewed();
+        if (parent.sessionId !== approval.parent.sessionId || parent.sessionKey !== approval.parent.sessionKey) {
+          throw new SourceServiceError('conflict', 'The reviewed Primary Conversation changed before enabling.');
+        }
+        return enableRetailerSchedule({ approval, receipt, expectedConfigRevision, logicalOperationId, coordinator, assertCurrent: assertReviewed,
+          gateway: runtime.retailerScheduleMutation(assertReviewed) });
       });
     },
     financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {

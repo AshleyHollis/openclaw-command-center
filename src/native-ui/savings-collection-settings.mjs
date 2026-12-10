@@ -31,6 +31,8 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   let reviewed = false;
   let scheduleState;
   let stageOperation;
+  let enableOperation;
+  let configRevision;
   let checkingStage = false;
   let stageWritable = false;
   const reviewStatus = node('p');
@@ -49,35 +51,50 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   const remove = button('Remove collection settings', () => onChange({ action: 'remove-collection' }));
   const refresh = button('Refresh Computer Use nodes', () => void loadNodes());
   const review = button('Review daily schedule', () => void loadSchedule());
-  const stage = button('Stage disabled schedule', () => void checkStage(true));
-  const check = button('Check staged schedule', () => void checkStage(false));
+  const stage = button('Stage disabled schedule', () => void checkStage('stage'));
+  const check = button('Check staged schedule', () => void checkStage('status'));
+  const enable = button('Enable daily collection', () => void checkStage('enable'));
 
   function renderStage() {
-    stage.hidden = !reviewed || !stageWritable || scheduleState === 'staged';
+    stage.hidden = !reviewed || !stageWritable || ['staged', 'enable-recovery', 'active'].includes(scheduleState);
     stage.disabled = checkingStage || reviewing;
     stage.textContent = scheduleState === 'pending' || stageOperation ? 'Retry schedule staging' : 'Stage disabled schedule';
     check.hidden = !savedNodeId;
     check.disabled = !Number.isSafeInteger(reviewRevision) || checkingStage || reviewing;
+    enable.hidden = !reviewed || !stageWritable || !configRevision || !['staged', 'enable-recovery'].includes(scheduleState);
+    enable.disabled = checkingStage || reviewing;
+    enable.textContent = scheduleState === 'enable-recovery' ? 'Verify schedule activation' : 'Enable daily collection';
   }
 
-  async function checkStage(write) {
-    if (!readable() || checkingStage || reviewing || !Number.isSafeInteger(reviewRevision) || (write && (!reviewed || !stageWritable))) return;
+  async function checkStage(action) {
+    const write = action !== 'status';
+    if (!readable() || checkingStage || reviewing || !Number.isSafeInteger(reviewRevision) || (write && (!reviewed || !stageWritable)) ||
+        (action === 'enable' && enable.hidden)) return;
     const generation = reviewGeneration;
     const current = () => readable() && generation === reviewGeneration;
     checkingStage = true;
-    stageStatus.textContent = write ? 'Requesting the disabled schedule…' : 'Checking OpenClaw for the staged schedule…';
+    stageStatus.textContent = action === 'enable' ? 'Verifying daily collection with OpenClaw…'
+      : write ? 'Requesting the disabled schedule…' : 'Checking OpenClaw for the staged schedule…';
     renderStage();
     try {
       const params = { schemaVersion: 1, topicId };
-      const response = write ? await host.request('command-center.v1.finance-plan.retailer-schedule-stage', {
-        ...params, expectedRevision: reviewRevision, expectedTopicRevision: topicRevision,
-        logicalOperationId: stageOperation ??= crypto.randomUUID()
-      }) : await host.request('command-center.v1.finance-plan.retailer-schedule-status', params);
+      if (write) Object.assign(params, { expectedRevision: reviewRevision, expectedTopicRevision: topicRevision });
+      if (action === 'stage') params.logicalOperationId = stageOperation ??= crypto.randomUUID();
+      if (action === 'enable') Object.assign(params, { expectedConfigRevision: configRevision,
+        logicalOperationId: enableOperation ??= crypto.randomUUID() });
+      const response = await host.request(`command-center.v1.finance-plan.retailer-schedule-${action}`, params);
       if (!current()) return;
-      scheduleState = (response.result ?? response).status;
-      stageStatus.textContent = scheduleState === 'staged' ? 'The schedule is staged in OpenClaw. Daily collection is paused.'
-        : scheduleState === 'pending' ? 'OpenClaw has yet to return the staged job. Check its status before retrying.'
-        : 'No schedule has been staged.';
+      const state = response.result ?? response;
+      scheduleState = state.status;
+      configRevision = state.configRevision;
+      if (state.logicalOperationId) enableOperation = state.logicalOperationId;
+      stageStatus.textContent = {
+        staged: 'The schedule is staged in OpenClaw. Daily collection is paused.',
+        pending: 'OpenClaw has yet to return the staged job. Check its status before retrying.',
+        unprepared: 'No schedule has been staged.',
+        active: 'Daily collection is enabled in OpenClaw.',
+        'enable-recovery': 'OpenClaw enabled the job. Verify activation to confirm the original request.'
+      }[scheduleState] ?? '';
     } catch (error) {
       if (current()) stageStatus.textContent = host.redact(error.message || 'OpenClaw could not verify schedule staging.');
     } finally {
@@ -164,7 +181,7 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
   form.append(node('legend', 'Edge source and daily time'), field('Watched retailer listing', select),
     field('Computer Use node for Edge', desktop), field('Daily collection time', time), zone, save);
   root.append(node('summary', 'Daily retailer collection'), status, selectionHelp, refresh, nodeStatus, form,
-    review, reviewStatus, reviewDetails, stage, check, stageStatus, remove);
+    review, reviewStatus, reviewDetails, stage, check, enable, stageStatus, remove);
   root.addEventListener('toggle', () => { if (root.open) void loadNodes(); }, { signal });
   renderNodes();
   return {
@@ -200,7 +217,7 @@ export function mountSavingsCollectionSettings({ node, button, field, onChange, 
         reviewGeneration += 1;
         reviewing = false;
         reviewed = checkingStage = false;
-        scheduleState = stageOperation = undefined;
+        scheduleState = stageOperation = enableOperation = configRevision = undefined;
         reviewStatus.textContent = '';
         stageStatus.textContent = '';
         reviewDetails.replaceChildren();

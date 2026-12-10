@@ -138,6 +138,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.finance-plan.shopping-plan-save',
   'command-center.v1.finance-plan.savings-watch-save',
   'command-center.v1.finance-plan.retailer-schedule-stage',
+  'command-center.v1.finance-plan.retailer-schedule-enable',
   'command-center.v1.finance-plan.savings-reminder-save',
   'command-center.v1.finance-plan.subscription-save',
   'command-center.v1.finance-plan.subscription-observe',
@@ -314,9 +315,10 @@ function actionResultSchema(method) {
         type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields)
       } } }, required: ['plans'] };
     }
-    if (method.endsWith('.retailer-schedule-status') || method.endsWith('.retailer-schedule-stage')) {
+    if (['.retailer-schedule-status', '.retailer-schedule-stage', '.retailer-schedule-enable'].some(suffix => method.endsWith(suffix))) {
       return { type: 'object', additionalProperties: false,
-        properties: { status: { type: 'string', enum: ['unprepared', 'pending', 'staged'] } }, required: ['status'] };
+        properties: { status: { type: 'string', enum: ['unprepared', 'pending', 'staged', 'enable-recovery', 'active'] },
+          logicalOperationId: string, configRevision: string }, required: ['status'] };
     }
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
@@ -698,6 +700,7 @@ const required = Object.freeze({
   'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
   'command-center.v1.finance-plan.retailer-schedule-status': ['topicId'],
   'command-center.v1.finance-plan.retailer-schedule-stage': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
+  'command-center.v1.finance-plan.retailer-schedule-enable': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-reminder': ['topicId'],
   'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
@@ -839,6 +842,7 @@ const fields = Object.freeze({
   'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
   'command-center.v1.finance-plan.retailer-schedule-status': ['topicId'],
   'command-center.v1.finance-plan.retailer-schedule-stage': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
+  'command-center.v1.finance-plan.retailer-schedule-enable': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision'],
   'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.savings-reminder': ['topicId'],
   'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],

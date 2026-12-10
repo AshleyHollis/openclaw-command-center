@@ -7,7 +7,8 @@ import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { retailerActivationIntent } from '../src/metadata/savings-watch.mjs';
 import { savedSavingsReviewDue } from '../src/native-ui/savings-comparison.mjs';
-import { readStagedRetailerSchedule, registerRetailerActivationGate, retailerScheduleDeclaration, submitRetailerSchedule } from '../src/open-loops/retailer-activation.mjs';
+import { assertRunnableRetailerJob, enableRetailerSchedule, readStagedRetailerSchedule, registerRetailerActivationGate, retailerScheduleDeclaration, submitRetailerSchedule } from '../src/open-loops/retailer-activation.mjs';
+import { createMutationCoordinator } from '../src/sources/mutation-coordinator.mjs';
 
 const assertCurrent = () => {};
 const source = { recordId: 'fictional-savings-source', sha256: 'a'.repeat(64), agent: 'fictional-agent', vault: 'fictional-vault' };
@@ -258,7 +259,8 @@ test('retailer activation approval survives restart and stays bound to the revie
       assert.deepEqual(params, { id: receipt.id });
       return actual;
     } };
-    const status = () => readStagedRetailerSchedule(won, gateway, fence, exactReceipt);
+    const operation = id => store.getOperation(id);
+    const status = () => readStagedRetailerSchedule(won, gateway, fence, exactReceipt, operation);
     assert.deepEqual(await status(), { status: 'pending' });
     listed = [receipt];
     await assert.rejects(status(), { code: 'unknown' });
@@ -273,13 +275,55 @@ test('retailer activation approval survives restart and stays bound to the revie
     assert.deepEqual(exactReceipt(), { jobId: receipt.id, configRevision: receipt.configRevision, runId: won.runId });
     assert.deepEqual(store.getRetailerScheduleBinding(receipt.id, assertCurrent), { approval: won, receipt: exactReceipt() });
     assert.equal(store.getRetailerScheduleBinding('fictional-unrelated-job', assertCurrent), null);
-    assert.deepEqual(await status(), { status: 'staged' });
+    assert.deepEqual(await status(), { status: 'staged', configRevision: receipt.configRevision });
     actual = { ...receipt, configRevision: 'fictional-changed-revision' };
     await assert.rejects(status(), { code: 'conflict' });
     actual = { ...receipt, enabled: true };
-    await assert.rejects(status(), { code: 'conflict' });
+    await assert.rejects(status(), { code: 'unauthenticated' });
     listed.push({ ...receipt, id: 'fictional-competing-job' });
     await assert.rejects(status(), { code: 'conflict' });
+    listed.pop();
+    actual = receipt;
+    const activationOperation = randomUUID();
+    let coordinator = createMutationCoordinator({ metadata: store });
+    let authority = true;
+    let updates = 0;
+    const checkAuthority = () => {
+      if (!authority) throw Object.assign(new Error('Fictional operator disconnected.'), { code: 'unauthenticated' });
+      fence();
+    };
+    const updateGateway = { async request(method, params) {
+      if (method !== 'cron.update') return gateway.request(method, params);
+      checkAuthority();
+      assert.equal(params.expectedConfigRevision, receipt.configRevision);
+      assert.deepEqual(params.patch, { enabled: true, description: 'Life retailer enable ' + activationOperation });
+      assert.equal(actual.enabled, false);
+      updates++;
+      actual = { ...actual, ...params.patch, configRevision: 'fictional-enabled-revision' };
+      authority = false;
+      return actual;
+    } };
+    const enable = (expectedConfigRevision = receipt.configRevision, logicalOperationId = activationOperation) =>
+      enableRetailerSchedule({ approval: won, receipt: exactReceipt(), expectedConfigRevision, logicalOperationId, coordinator,
+        gateway: updateGateway, assertCurrent: checkAuthority });
+    await assert.rejects(enable('fictional-stale-config'), { code: 'conflict' });
+    assert.equal(updates, 0);
+    await assert.rejects(enable(), { code: 'unauthenticated' });
+    assert.equal(updates, 1);
+    store.close();
+    store = open();
+    coordinator = createMutationCoordinator({ metadata: store });
+    const binding = store.getRetailerScheduleBinding(receipt.id, assertCurrent);
+    assert.throws(() => assertRunnableRetailerJob(actual, binding, operation), { code: 'unauthenticated' });
+    assert.deepEqual(await status(), { status: 'enable-recovery', logicalOperationId: activationOperation, configRevision: receipt.configRevision });
+    authority = true;
+    assert.deepEqual(await enable(), { status: 'active' });
+    assert.deepEqual(await enable(), { status: 'active' });
+    assert.equal(updates, 1);
+    assert.doesNotThrow(() => assertRunnableRetailerJob(actual, binding, operation));
+    assert.deepEqual(await status(), { status: 'active' });
+    assert.throws(() => assertRunnableRetailerJob({ ...actual, configRevision: 'fictional-replaced' }, binding, operation), { code: 'unauthenticated' });
+    await assert.rejects(enable(receipt.configRevision, randomUUID()), { code: 'conflict' });
     assert.throws(() => read({ ...admitted, sessionKey: 'agent:main:dashboard:fictional-other' }), { code: 'unauthenticated' });
     assert.throws(() => read({ ...admitted, sessionId: 'fictional-rebound' }), { code: 'unauthenticated' });
     await assert.rejects(prepare({ ...competitor, principalId: 'fictional-other' }), { code: 'conflict' });

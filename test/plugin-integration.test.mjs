@@ -1098,6 +1098,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal((await schedulePreview(scheduleRequest)).result.cron, '15 8 * * *');
     await collection.getByRole('button', { name: 'Check staged schedule', exact: true }).press('Enter');
     await collection.getByText('No schedule has been staged.', { exact: true }).waitFor();
+    assert.equal(await collection.getByRole('button', { name: 'Enable daily collection', exact: true }).count(), 0);
     await assert.rejects(host.authenticatedGatewayRequest('command-center.v1.finance-plan.retailer-schedule-stage',
       { ...scheduleRequest, logicalOperationId: randomUUID() }), { code: 'not-applied', message: /Primary Conversation/ });
     await assert.rejects(schedulePreview({ ...scheduleRequest, expectedRevision: scheduleRequest.expectedRevision - 1 }), { code: 'conflict' });

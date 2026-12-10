@@ -143,6 +143,7 @@ export default definePluginEntry({
         if (property === 'financeRetailerSchedulePreview') return (input, runtime) => service.financeRetailerSchedulePreview(input, runtime);
         if (property === 'financeRetailerScheduleStatus') return (input, runtime) => service.financeRetailerScheduleStatus(input, runtime);
         if (property === 'financeRetailerScheduleStage') return (input, runtime) => service.financeRetailerScheduleStage(input, runtime);
+        if (property === 'financeRetailerScheduleEnable') return (input, runtime) => service.financeRetailerScheduleEnable(input, runtime);
         if (property === 'financeSavingsWatchSave') return (input, runtime) => service.financeSavingsWatchSave(input, runtime);
         if (property === 'financeSavingsReminder') return (input, runtime) => service.financeSavingsReminder(input, runtime);
         if (property === 'financeSavingsReminderSave') return (input, runtime) => service.financeSavingsReminderSave(input, runtime);
