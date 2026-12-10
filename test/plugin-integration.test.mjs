@@ -109,6 +109,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const service = createMetadataService(host.api, { supplierProvider, mailboxReader });
   const planSaves = [];
   const reviewSaves = [];
+  const chargeObservations = [];
   const watchSaves = [];
   const shoppingSaves = [];
   const equipmentSaves = [];
@@ -119,6 +120,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const statements = new Map([
     ['fictional-music-first', statement(['07', '08', '09', '10'].map(month =>
       `music-${month},2026-${month}-08,fictional-subscriptions,-75.00,Example Music,debit,Entertainment,expense`))],
+    ['fictional-music-disputed', statement(['music-later,2026-10-12,fictional-subscriptions,-95.00,Example Music,debit,Entertainment,expense'])],
     ['fictional-music-later', statement(['music-later,2026-11-10,fictional-subscriptions,-82.00,Example Music,debit,Entertainment,expense'])]
   ]);
   const localDay = offset => {
@@ -259,6 +261,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the save receipt.' }));
           return;
         }
+        if (method === 'command-center.v1.finance-plan.subscription-observe') chargeObservations.push(params);
         if (method === 'command-center.v1.finance-plan.subscription-save' && reviewSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the subscription review receipt.' }));
@@ -556,6 +559,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
     await page.reload();
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    await addStatement('fictional-music-disputed', '2026-10-01', '2026-11-30');
+    await addStatement('fictional-music-later', '2026-11-01', '2026-11-30');
+    await page.getByText('The exports disagree about a transaction. Review the sources before comparing spending.', { exact: true }).waitFor();
+    assert.equal(chargeObservations.length, 0);
+    await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    await page.reload();
+    await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
     await addStatement('fictional-music-later', '2026-11-01', '2026-11-30');
     await page.getByText('Saved subscription reviews (1 needs review)', { exact: true }).waitFor();
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });
@@ -565,6 +575,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     assert.equal(new URL(await page.getByRole('link', { name: 'Open Knowledge source record for CSV row 1' }).getAttribute('href')).searchParams.get('p.record'),
       'fictional-music-later');
     await page.getByText('Later charge recorded for review.', { exact: true }).waitFor();
+    assert.equal(chargeObservations.length, 1);
     await page.reload();
     await page.getByText('Saved subscription reviews (1 needs review)', { exact: true }).waitFor();
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });

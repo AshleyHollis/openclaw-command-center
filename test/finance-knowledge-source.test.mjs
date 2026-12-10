@@ -58,6 +58,25 @@ test('combines selected statement coverage without treating export rows as cover
   await assert.rejects(loadFinanceSpending({ ...options, sources: [{ ...first, accounts: [] }] }), /outside the selected statement coverage/);
 });
 
+test('rejects conflicting statement identities before using partial coverage as later-charge evidence', () => {
+  const accounts = [{ accountId: 'fictional-account', coverage: [{ from: '2026-10-01', through: '2026-11-30' }] }];
+  const initial = { id: 'fictional-posting', accountId: 'fictional-account', date: '2026-10-12', kind: 'expense',
+    description: 'Example Music', amountCents: -900, sourceReference: { export: locator, record: 2 } };
+  const later = { ...initial, date: '2026-11-10', amountCents: -1900 };
+  const project = (...entries) => projectFinanceSpending({
+    month: '2026-10', through: '2026-10-18', sources: entries.map(row => ({ accounts, records: [row] }))
+  });
+  const agreeing = project(later, later);
+  assert.equal(agreeing.status, 'partial');
+  assert.equal(agreeing.latestDebits.size, 1);
+  assert.equal([...agreeing.latestDebits.values()][0].date, '2026-11-10');
+  for (const conflict of [project(initial, later), project(later, initial)]) {
+    assert.equal(conflict.status, 'conflict');
+    assert.equal(conflict.latestDebits.size, 0);
+    assert.deepEqual(conflict.recurring, []);
+  }
+});
+
 test('suggests recent fixed monthly charges and keeps their original evidence', () => {
   const row = (id, date, cents = 1100, accountId = 'fictional-account') => ({ id, accountId, date, description: 'Example Music', kind: 'expense', amountCents: -cents, sourceReference: id });
   const recurring = [row('july', '2026-07-08'), row('aug', '2026-08-11'), row('sept', '2026-09-08')];
