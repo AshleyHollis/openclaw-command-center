@@ -347,6 +347,45 @@ test('Entity refresh reloads the authorized catalogue after the last source is w
   } finally { mounted.dispose(); }
 });
 
+test('a bounded Entity catalogue can find and explicitly select an Entity beyond the first page', async () => {
+  const document = { createElement: tag => new Element(document, tag) };
+  const container = new Element(document);
+  const { signal } = new AbortController();
+  const found = { entityId: 'fictional-later-company', label: 'Cuttlebrick Works', kind: 'company' };
+  const calls = [];
+  const host = {
+    connection: { connected: true, canRead: true }, signal, subscribe() { return () => {}; },
+    async request(method, input) {
+      calls.push({ method, input });
+      if (method.endsWith('.list')) return input.query
+        ? { configured: true, entities: [found] }
+        : { configured: true, entityListTruncated: true, entities: [{ entity, label: 'Initial company' }] };
+      return { rows: [], cursor: null };
+    }
+  };
+  const mounted = mountNativeEntityHistory(container, { host, signal, presented: true });
+  try {
+    await tick();
+    const form = container.find(node => node.attributes['aria-label'] === 'Find a person or company');
+    assert.ok(form);
+    form.find(node => node.tag === 'input').value = '  Cuttlebrick  ';
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await tick();
+    assert.deepEqual(calls.at(-1).input, { schemaVersion: 1, query: 'Cuttlebrick' });
+    const chooser = container.find(node => node.tag === 'select');
+    assert.equal(chooser.children[1].textContent, found.label);
+    assert.equal(chooser.value, '');
+    chooser.value = chooser.children[1].value;
+    chooser.dispatchEvent(new Event('change'));
+    await tick();
+    assert.equal(calls.at(-1).input.entityId, found.entityId);
+    form.find(node => node.tag === 'button' && node.textContent === 'Clear search').dispatchEvent(new Event('click'));
+    await tick();
+    assert.match(container.textContent, /Initial company/u);
+    assert.doesNotMatch(container.textContent, /Cuttlebrick Works/u);
+  } finally { mounted.dispose(); }
+});
+
 test('current commitments open the exact Workboard destination after detail readback', async () => {
   const document = { createElement: tag => new Element(document, tag) };
   const container = new Element(document);

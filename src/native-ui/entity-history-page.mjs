@@ -11,7 +11,7 @@ const categories = { message: 'Message', quote: 'Quote', invoice: 'Invoice', rec
 const sourceNames = { messenger: 'Messenger', 'filed-documents': 'Filed documents', sms: 'SMS', email: 'Retained email and quote Notes' };
 
 /** Mount with an owner-authorized entity list and a request-scoped history reader. */
-export function mountEntityHistory(container, { entities, initialEntityId, read, claimScope, signal, refreshCatalog, readDocument, readEmail, readMessenger, openImportedMessage, readFiledDocument, readSms, reviewSms, openWorkboard, entityListTruncated, confirmation, reviewComposer, confirmQuoteCopy }) {
+export function mountEntityHistory(container, { entities, initialEntityId, read, claimScope, signal, refreshCatalog, readDocument, readEmail, readMessenger, openImportedMessage, readFiledDocument, readSms, reviewSms, openWorkboard, entityListTruncated, catalogSearch, catalogQuery, focusChooser, confirmation, reviewComposer, confirmQuoteCopy }) {
   const document = container.ownerDocument;
   const lifetime = new AbortController();
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
@@ -27,8 +27,15 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
   };
 
   const chooser = element('select');
+  chooser.disabled = !entities.length;
   const choiceLabel = element('label', 'Person or company ');
   choiceLabel.append(chooser);
+  if (catalogQuery && entities.length) {
+    const placeholder = element('option', 'Choose a search result');
+    placeholder.value = '';
+    placeholder.disabled = true;
+    chooser.append(placeholder);
+  }
   const nameForEntity = entityReviewNames(entities.filter(choice => choice.entityId));
   for (const [index, choice] of entities.entries()) {
     const option = element('option', choice.entityId ? nameForEntity(choice.entityId) : choice.label);
@@ -37,6 +44,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
   }
   const initialIndex = initialEntityId ? entities.findIndex(item => item.entityId === initialEntityId) : -1;
   if (initialIndex >= 0) chooser.value = String(initialIndex);
+  else if (catalogQuery) chooser.value = '';
 
   const filters = element('form');
   filters.setAttribute('aria-label', 'History filters');
@@ -95,7 +103,7 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
     onConfirmed: message => confirmation.onConfirmed(message, selected()?.entityId)
   });
   container.replaceChildren(element('h1', 'Entity history'), ...(entityConfirmation ? [entityConfirmation.panel] : []),
-    choiceLabel, refresh, filters, status, identityDetails, topologyReview, claims, work, coverage, list, more, original,
+    ...(catalogSearch ? [catalogSearch] : []), choiceLabel, refresh, filters, status, identityDetails, topologyReview, claims, work, coverage, list, more, original,
     ...(reviewSms ? [browseSms, smsPanel] : []));
 
   let originalUrl;
@@ -624,7 +632,9 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
       coverage.replaceChildren();
     }
     if (!entity) {
-      status.textContent = 'No entities are available.';
+      status.textContent = catalogQuery
+        ? entities.length ? 'Choose a person or company to open their history.' : 'No confirmed people or companies in these results. Try a more specific name.'
+        : 'No entities are available.';
       loading = false;
       return;
     }
@@ -729,11 +739,11 @@ export function mountEntityHistory(container, { entities, initialEntityId, read,
     void load();
   }, { signal: active });
   chooser.addEventListener('change', () => void load(), { signal: active });
-  refresh.addEventListener('click', () => refreshCatalog ? refreshCatalog() : void load(), { signal: active });
+  refresh.addEventListener('click', () => refreshCatalog ? refreshCatalog(selected()?.entityId) : void load(), { signal: active });
   more.addEventListener('click', () => void load(true), { signal: active });
   active.addEventListener('abort', () => { clearOriginal(); container.replaceChildren(); }, { once: true });
   void load();
-  if (confirmation?.notice && entities.length) chooser.focus();
+  if ((confirmation?.notice || focusChooser) && entities.length) chooser.focus();
   return () => lifetime.abort();
 }
 
@@ -746,9 +756,36 @@ export function mountNativeEntityHistory(container, context) {
   let generation = 0;
   let unmount;
   let confirmationNotice;
+  let query = '';
   const readable = () => !signal.aborted && presented && host.connection.connected && host.connection.canRead;
   const writable = () => readable() && host.connection.canWrite === true;
-  async function render(initialEntityId) {
+  const search = document.createElement('form');
+  search.setAttribute('aria-label', 'Find a person or company');
+  Object.assign(search.style, { display: 'flex', flexWrap: 'wrap', alignItems: 'end', gap: '0.5rem' });
+  const searchLabel = document.createElement('label');
+  searchLabel.textContent = 'Name';
+  const searchInput = document.createElement('input');
+  searchInput.type = 'search';
+  searchInput.maxLength = 160;
+  searchLabel.append(' ', searchInput);
+  const searchButton = document.createElement('button');
+  searchButton.type = 'submit';
+  searchButton.textContent = 'Find Entity';
+  const clearSearch = document.createElement('button');
+  clearSearch.type = 'button';
+  clearSearch.textContent = 'Clear search';
+  search.append(searchLabel, searchButton, clearSearch);
+  search.addEventListener('submit', event => {
+    event.preventDefault();
+    query = searchInput.value.trim();
+    void render(undefined, true);
+  }, { signal });
+  clearSearch.addEventListener('click', () => {
+    query = '';
+    searchInput.value = '';
+    void render(undefined, true);
+  }, { signal });
+  async function render(initialEntityId, fromSearch = false) {
     const onPage = ++generation;
     unmount?.();
     unmount = undefined;
@@ -759,9 +796,11 @@ export function mountNativeEntityHistory(container, context) {
     status.tabIndex = -1;
     status.textContent = 'Loading Entity history…';
     container.append(status);
+    clearSearch.hidden = !query;
+    if (query || fromSearch) container.append(search);
     const current = () => readable() && onPage === generation;
     try {
-      const response = await host.request('command-center.v1.entity-history.list', { schemaVersion: 1 });
+      const response = await host.request('command-center.v1.entity-history.list', { schemaVersion: 1, ...(query ? { query } : {}) });
       if (!current()) return;
       const result = response?.result ?? response;
       if (!result?.configured && !writable()) {
@@ -770,7 +809,9 @@ export function mountNativeEntityHistory(container, context) {
       }
       const restoreFocus = status.getRootNode().activeElement === status;
       unmount = mountEntityHistory(container, {
-        entities: result?.entities ?? [], initialEntityId, entityListTruncated: result?.entityListTruncated, signal, refreshCatalog: () => void render(),
+        entities: result?.entities ?? [], initialEntityId, entityListTruncated: result?.entityListTruncated, signal,
+        catalogSearch: query || result?.entityListTruncated ? search : undefined, catalogQuery: query,
+        focusChooser: fromSearch && Boolean(query), refreshCatalog: entityId => void render(entityId),
         ...(host.navigation?.openPage ? { openWorkboard: value => host.navigation.openPage(nativeWorkboardCardTarget(value)) } : {}),
         ...(writable() ? { confirmation: {
           canWrite: () => current() && writable(),
@@ -876,8 +917,12 @@ export function mountNativeEntityHistory(container, context) {
         }
       });
       if (restoreFocus) focusPage();
+      if (fromSearch && (!query || !result?.entities?.length) && (query || result?.entityListTruncated)) searchInput.focus();
     } catch {
-      if (current()) status.textContent = 'Entity history is unavailable.';
+      if (current()) {
+        status.textContent = query ? 'Entity search is unavailable. Try again or clear the search.' : 'Entity history is unavailable.';
+        if (fromSearch) searchInput.focus();
+      }
     }
   }
   function focusPage() {
@@ -895,6 +940,10 @@ export function mountNativeEntityHistory(container, context) {
       connected = next;
       canConfirm = nextCanConfirm;
       confirmationNotice = undefined;
+      if (!next) {
+        query = '';
+        searchInput.value = '';
+      }
       void render();
     }
   });

@@ -27,7 +27,7 @@ const entityOperatorId = client => client.authenticatedUserProfile !== undefined
   ? client.authenticatedUserProfile.profileId : client.authenticatedOperatorId ?? client.authenticatedUserId;
 
 export function validateEntityHistoryReadParams(params, method) {
-  const allowed = method === listMethod ? ['schemaVersion']
+  const allowed = method === listMethod ? ['schemaVersion', 'query']
     : method === lookupMethod ? ['schemaVersion', 'query']
     : method === reviewContactMethod ? ['schemaVersion', 'entityId', 'evidence']
     : method === previewReviewMethod ? ['schemaVersion', 'action', 'survivor', 'absorbed', 'mergeId', 'mergeRevision', 'candidate', 'workId', 'workRevision', 'email']
@@ -77,12 +77,12 @@ function knowledgeReader(request, assertCurrent) {
   }
 
   return {
-    async findKnowledge(query) {
+    async findKnowledge(query, { ranked = false } = {}) {
       const agentId = 'main';
       const status = await scopedStatus(agentId);
       if (!status?.vault) return null;
-      const result = await action(agentId, 'lookup', { query });
-      if (!Array.isArray(result?.hits)) return null;
+      const result = await action(agentId, ranked ? 'grep' : 'lookup', ranked ? { query, limit: 12 } : { query });
+      if (!Array.isArray(result?.hits) || (ranked && (result.total === null || result.index && result.index.state !== 'ready'))) return null;
       return { agentId, vaultId: status.vault, recordIds: [...new Set(result.hits.slice(0, 12)
         .map(hit => (hit?.record ?? hit)?.id).filter(id => typeof id === 'string' && id.length > 0 && id.length <= 300))] };
     },
@@ -109,7 +109,7 @@ function knowledgeReader(request, assertCurrent) {
 
 export function registerEntityHistoryBridge(api, sourceService, request = createRequestScopedGatewayRequest()) {
   const readers = new Map([
-    [listMethod, (_input, runtime) => sourceService.entityHistoryList(runtime)],
+    [listMethod, (input, runtime) => sourceService.entityHistoryList(runtime, input)],
     [readMethod, (input, runtime) => sourceService.entityHistoryRead(input, runtime)],
     [lookupMethod, (input, runtime) => sourceService.entityIdentityLookup(input, runtime)],
     [reviewContactMethod, (input, runtime) => sourceService.entityContactAssignmentReview(input, runtime)],

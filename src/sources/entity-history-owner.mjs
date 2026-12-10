@@ -794,18 +794,30 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
         throw error;
       }
     },
-    async list(runtime) {
+    async list(runtime, { query } = {}) {
       const { assertCurrent, assertKnowledgeCurrent } = runtime;
+      const searching = query !== undefined;
+      let links;
+      if (searching) {
+        if (!emailKey(query, 160)) throw sourceError('invalid-request', 'Enter a person or company name.');
+        const scope = await runtime.findKnowledge(query, { ranked: true });
+        if (!scope) throw unavailable();
+        const { agentId, vaultId, recordIds } = scope;
+        links = metadata ? recordIds.map(recordId => {
+          const entityId = metadata.getEntityByKnowledgeRecord({ agentId, vaultId, recordId });
+          const link = entityId && metadata.getEntityKnowledgeLink(entityId);
+          return link?.agentId === agentId && link.vaultId === vaultId && link.recordId === recordId ? link : null;
+        }).filter(Boolean) : [];
+      } else links = metadata?.listEntityKnowledgeLinks?.(101) ?? [];
       const checks = [];
       try {
-        const links = metadata?.listEntityKnowledgeLinks?.(101) ?? [];
         const durable = [];
         for (const link of links.slice(0, 100)) {
           const record = await verifyKnowledgeLink(link, runtime);
           if (!record) continue;
           durable.push({ link, label: knowledgeLabel(record, link.kind) });
         }
-        for (const entry of await catalog.list(assertCurrent)) {
+        for (const entry of searching ? [] : await catalog.list(assertCurrent)) {
           const visibility = await readEntry({ entity: entry.entity, limit: 1 }, [entry], runtime, true);
           checks.push({ entry, visibility });
           assertCurrent();
@@ -824,7 +836,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
           });
         entities.push(...legacy);
         entities.sort((a, b) => a.label.localeCompare(b.label));
-        return { schemaVersion: 1, configured: catalog.configured || entities.length > 0, entities,
+        return { schemaVersion: 1, configured: searching || catalog.configured || entities.length > 0, entities,
           ...(smsConfig ? { smsConfigured: true } : {}),
           ...(links.length > 100 ? { entityListTruncated: true } : {}) };
       } finally {

@@ -17,6 +17,72 @@ import { recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/i
 
 const digest = content => createHash('sha256').update(content).digest('hex');
 
+test('read-authorized Entity search finds an established record beyond the catalogue limit', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-fictional-entity-search-'));
+  const metadata = openCommandCenterMetadataService({ stateDir: root });
+  t.after(async () => { metadata.close(); await rm(root, { recursive: true, force: true }); });
+  const records = new Map();
+  const ids = [];
+  for (let index = 0; index < 101; index++) {
+    const recordId = 'fictional-company-' + index;
+    const record = { id: recordId, type: 'company', title: 'Cuttlebrick ' + index, revision: 1, hash: digest(recordId) };
+    records.set(recordId, record);
+    const { entityId } = metadata.commitEntityIdentity({ schemaVersion: 1, action: 'establish', logicalOperationId: recordId,
+      knowledge: { kind: 'company', agentId: 'main', vaultId: 'fixture-vault', recordId, revision: 1, hash: record.hash }
+    }, { principalId: 'fictional-operator', assertCurrent() {} });
+    ids.push({ entityId, recordId });
+  }
+  const owner = createEntityHistoryOwner({ metadata });
+  let list;
+  let snapshotVersion = 1;
+  let movement = false;
+  let resultIds = [];
+  const recordReads = [];
+  registerEntityHistoryBridge({ registerGatewayMethod(method, handler) {
+    if (method === 'command-center.v1.entity-history.list') list = handler;
+  } }, { entityHistoryList: owner.list }, async (method, { actionId, payload }) => {
+    assert.equal(method, 'plugins.sessionAction');
+    if (actionId === 'status') return { ok: true, result: {
+      agent: 'main', vault: 'fixture-vault', store: 'ready', scope: 'private', snapshot: String(snapshotVersion)
+    } };
+    if (actionId === 'grep') {
+      assert.equal(payload.limit, 12);
+      return { ok: true, result: { hits: resultIds.map(id => ({ record: { id, title: 'Untrusted search hit' } })) } };
+    }
+    assert.equal(actionId, 'record');
+    recordReads.push(payload.id);
+    if (movement) snapshotVersion++;
+    return { ok: true, result: { record: records.get(payload.id) } };
+  });
+  const call = async (input, allowed = true) => {
+    let response;
+    await list({ params: { schemaVersion: 1, ...input }, context: {},
+      client: { connId: 'fixture', connect: { role: 'operator', scopes: ['operator.read'] } },
+      hasCurrentClientAuthority: () => allowed, respond(ok, value, error) { response = ok ? value.result : error; }
+    });
+    return response;
+  };
+  const defaultList = await call({});
+  assert.equal(defaultList.entityListTruncated, true);
+  assert.equal(defaultList.entities.length, 100);
+  const target = ids.find(({ entityId }) => !defaultList.entities.some(item => item.entityId === entityId));
+  resultIds = [target.recordId, target.recordId, 'unestablished-record'];
+  recordReads.length = 0;
+  const query = { query: records.get(target.recordId).title };
+  const found = await call(query);
+  assert.equal(found.entities.length, 1);
+  assert.equal(found.entities[0].entityId, target.entityId);
+  assert.equal(found.entities[0].label, query.query);
+  assert.deepEqual(recordReads, [target.recordId]);
+  assert.equal((await call(query, false)).code, 'unauthenticated');
+  assert.equal((await call({ query: ' ' })).code, 'invalid-request');
+  movement = true;
+  assert.equal((await call(query)).code, 'conflict');
+  movement = false;
+  records.delete(target.recordId);
+  assert.deepEqual((await call(query)).entities, []);
+});
+
 test('reviewed merges and separations preserve separate claims and their protected lineage from one original', async t => {
   const root = await mkdtemp(join(tmpdir(), 'cc-fictional-claim-review-'));
   const metadata = openCommandCenterMetadataService({ stateDir: join(root, 'state'), capabilities: { notes: true } });

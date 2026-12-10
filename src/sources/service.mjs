@@ -378,8 +378,8 @@ export class AuthoritativeSourceService {
     return this.entityHistory.lookup(input, this.entityHistoryRuntime(runtime));
   }
 
-  entityHistoryList(runtime) {
-    return this.entityHistory.list(this.entityHistoryRuntime(runtime));
+  entityHistoryList(runtime, input) {
+    return this.entityHistory.list(this.entityHistoryRuntime(runtime), input);
   }
   entityHistoryReadEmail(input, runtime) {
     return this.entityHistory.readEmail(input, this.entityHistoryRuntime(runtime));
