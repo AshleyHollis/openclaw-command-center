@@ -58,6 +58,7 @@ function listingUrl(input) {
 
 function multibuy(input, cents) {
   if (input == null) return null;
+  if (cents === null) throw new TypeError('A multi-buy requires the regular pack price.');
   const packCount = integer(input.packCount, 2);
   const totalCents = integer(input.totalCents);
   const maxBundles = input.maxBundles === null ? null : integer(input.maxBundles, 1);
@@ -67,7 +68,7 @@ function multibuy(input, cents) {
 
 function deal(input, allowMultibuy = false) {
   if (![true, false, null].includes(input.available)) throw new TypeError('Availability must be true, false or null.');
-  const cents = integer(input.cents);
+  const cents = input.cents === null ? null : integer(input.cents);
   return { ...pack(input), ...check(input), provider: text(input.provider), cents, available: input.available,
     market: market(input.market, true), listingUrl: listingUrl(input.listingUrl), multibuy: allowMultibuy ? multibuy(input.multibuy, cents) : null };
 }
@@ -122,13 +123,13 @@ function sameMarket(left, right) {
 
 export function compareWatchedProduct(item, on, quantity = item.quantity) {
   const expectedMarket = item.market ?? item.usual.market ?? null;
-  const baseline = samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) &&
+  const baseline = item.usual.cents !== null && samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) &&
     timing(item.usual, on) === 'current' && item.usual.available === true;
   return item.offers.map((offer, offerIndex) => {
     const match = samePack(item, offer);
     const marketMatch = sameMarket(expectedMarket, offer.market);
     const status = timing(offer, on);
-    const valid = match && marketMatch && status === 'current' && offer.available === true;
+    const valid = match && marketMatch && status === 'current' && offer.available === true && offer.cents !== null;
     const planned = Number.isSafeInteger(quantity) && quantity > 0;
     const promotion = offer.multibuy;
     const bundles = valid && planned && promotion
@@ -140,7 +141,8 @@ export function compareWatchedProduct(item, on, quantity = item.quantity) {
     const savingCents = baseline && Number.isSafeInteger(usualTotal) && Number.isSafeInteger(totalCents) ? usualTotal - totalCents : null;
     return { ...offer, offerIndex, match, marketMatch, status, savingCents: Number.isSafeInteger(savingCents) ? savingCents : null,
       totalCents: Number.isSafeInteger(totalCents) ? totalCents : null, eligiblePacks,
-      unitCents: offer.cents * unitFactor, promotionUnitCents: promotion ? promotion.totalCents * unitFactor / promotion.packCount : null };
+      unitCents: offer.cents === null ? null : offer.cents * unitFactor,
+      promotionUnitCents: promotion ? promotion.totalCents * unitFactor / promotion.packCount : null };
   }).sort((left, right) => (right.savingCents ?? -Infinity) - (left.savingCents ?? -Infinity));
 }
 

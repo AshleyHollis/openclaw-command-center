@@ -24,6 +24,7 @@ In Finances, open **Watched deals and insurance renewals**. Load a verified JSON
 ```
 
 - `quantity` is the planned number of packs. `count` is the number of items in one pack. The unit price is per litre, kilogram, or item based on `unit` (`ml`, `g`, or `each`). Available exact matches with a current usual price contribute to estimated savings.
+- Set `cents` to `null` when the evidence does not show a pack price. The comparison retains the observation and its original evidence. It calculates no unit price, total, or saving for an unpriced offer. An unpriced usual price also leaves the saving unverified.
 - Enter annual premiums and excesses in Australian cents. Use matching terms for the same cover across records. Use `null` when you have yet to verify cover, exclusions, excess, or effective dates. The coverage gap uses the last date of current cover and first date of proposed cover as inclusive dates.
 - An `evidence` value can point to the exact provider evidence in the same Knowledge store. When omitted, the view links back to the selected comparison record.
 - For a local retailer comparison, set the product's `market` to its shopping `area` and fulfilment `channel`. Use `in-store`, `pickup`, or `delivery`. Each local usual price and offer also records the checked `store` in its `market`. A price with a missing or different area or channel stays visible with its savings unverified. `listingUrl` can link to the original HTTPS retailer listing.

@@ -194,7 +194,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     ]
   }], otherOffers: [
     { ...offer, provider: 'Fictional bundle', cents: 850, market: { ...market, store: 'Fictional North bundle shop' },
-      multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } }
+      multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } },
+    { ...offer, provider: 'Fictional stock check', cents: null, available: false,
+      market: { ...market, store: 'Fictional North stock check' }, evidence: 'fictional-store-stock' }
   ] }));
   const appendedSavingsSources = [];
   const kitchenTopicId = 'fictional-kitchen-topic';
@@ -981,6 +983,12 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     const unscoped = savings.getByRole('listitem').filter({ hasText: 'Fictional unscoped listing' });
     await unscoped.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).waitFor();
     assert.equal(await unscoped.getByText(/estimated saving/).count(), 0);
+    const missingPrice = savings.getByRole('listitem').filter({ hasText: 'Fictional stock check' });
+    await missingPrice.getByText('4 × 250 ml · Price unverified', { exact: true }).waitFor();
+    await missingPrice.getByText('Comparable saving unverified', { exact: true }).waitFor();
+    await missingPrice.getByText(/Unavailable at check/).waitFor();
+    assert.equal(new URL(await missingPrice.getByRole('link', { name: 'Open offer evidence' }).getAttribute('href'))
+      .searchParams.get('p.record'), 'fictional-store-stock');
     const listing = savings.getByRole('link', { name: 'Open retailer listing', exact: true });
     assert.equal(await listing.getAttribute('href'), 'https://grocer.example.test/products/fictional-soda');
     await savings.getByText('2 of 3 planned packs qualify · $21.50 total', { exact: true }).waitFor();

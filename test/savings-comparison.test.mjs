@@ -109,6 +109,28 @@ test('keeps unscoped and unavailable baseline prices visible without recommendin
   }
 });
 
+test('retains unpriced observations and keeps them out of savings and upcoming offers', () => {
+  const [item] = input.products;
+  const noPrice = deal('Fictional unavailable shop', null, { available: false, evidence: 'fictional-stock-check' });
+  const fixture = { schemaVersion: 1, products: [{ ...item, offers: [noPrice] }] };
+  const on = '2026-10-20';
+  const comparison = parseSavingsComparisons(JSON.stringify(fixture));
+  const [offer] = compareWatchedProduct(comparison.products[0], on);
+  assert.equal(offer.available, false);
+  assert.equal(offer.evidence, 'fictional-stock-check');
+  assert.deepEqual([offer.cents, offer.unitCents, offer.totalCents, offer.savingCents], [null, null, null, null]);
+  assert.deepEqual(savingsReviewTiming(comparison, on).timely, []);
+
+  fixture.products[0].usual = { ...item.usual, cents: null };
+  fixture.products[0].offers = [deal('Fictional free sample', 0)];
+  const [sample] = compareWatchedProduct(parseSavingsComparisons(JSON.stringify(fixture)).products[0], on);
+  assert.equal(sample.totalCents, 0);
+  assert.equal(sample.savingCents, null);
+
+  fixture.products[0].offers = [{ ...noPrice, multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } }];
+  assert.throws(() => parseSavingsComparisons(JSON.stringify(fixture)), /requires the regular pack price/);
+});
+
 test('parses a published update with an exact predecessor and supports older comparison records', () => {
   const digest = 'a'.repeat(64);
   const refresh = { replacesSha256: digest, observedOn: '2026-10-18' };
