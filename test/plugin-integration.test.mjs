@@ -1240,7 +1240,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('Outcome for this email').selectOption('appointment-confirmed');
     const linkBooking = page.getByLabel('Planner appointment', { exact: true });
     await linkBooking.selectOption({ value: '0' });
-    assert.match(await linkBooking.locator('option:checked').textContent(), /Link Example maintenance appointment.*fictional-visit-43.*fictional-provider/);
+    assert.match(await linkBooking.locator('option:checked').textContent(), /Link fictional-booking-desk.*Example maintenance appointment.*fictional-visit-43/);
+    await page.getByText(/Call to fictional-booking-desk · fictional-provider/).waitFor();
     assert.equal(await page.getByLabel('Booking confirmation reference', { exact: true }).inputValue(), 'fictional-visit-43');
     await page.getByLabel('Confirmed start (local time)', { exact: true }).fill(slotLabel(1));
     await page.getByLabel('Confirmed end (local time, optional)', { exact: true }).fill(slotLabel(2));

@@ -100,11 +100,12 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
   const appointmentTarget = node('select');
   appointmentTarget.required = true;
   const appointmentTargetField = field('Planner appointment', appointmentTarget);
+  const appointmentContext = node('p');
   const verifiedProvider = input('checkbox');
   const verifiedProviderField = field('I verified that this email is from the provider that booked the call', verifiedProvider);
   const selectedAppointment = () => appointmentTargets[Number.parseInt(appointmentTarget.value, 10)];
   const appointmentFields = node('div');
-  appointmentFields.append(appointmentTargetField, verifiedProviderField, field('Booking confirmation reference', confirmation), field('Confirmed start (local time)', startsAt),
+  appointmentFields.append(appointmentTargetField, appointmentContext, verifiedProviderField, field('Booking confirmation reference', confirmation), field('Confirmed start (local time)', startsAt),
     field('Confirmed end (local time, optional)', endsAt));
   let appointmentLoopId;
   const planner = button('Open appointment in Planner', () => {
@@ -161,7 +162,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       appointmentTargets = value.appointments ?? [];
       appointmentTarget.replaceChildren(option('', 'Choose how to record this booking'), option('new', 'Create a new appointment'),
         ...appointmentTargets.map((target, index) => {
-          const choice = option(String(index), `Link ${target.title} · ${target.confirmationId} · ${target.provider} · ${target.recipient} · ${new Date(target.startsAt).toLocaleString()}${target.senderStatus === 'differs' ? ' · Sender differs' : target.senderStatus === 'unverified' ? ' · Verify sender' : ''}`);
+          const choice = option(String(index), `Link ${target.recipient} · ${target.title} · ${target.confirmationId} · ${target.provider} · ${new Date(target.startsAt).toLocaleString()}${target.senderStatus === 'differs' ? ' · Sender differs' : target.senderStatus === 'unverified' ? ' · Verify sender' : ''}`);
           choice.disabled = target.senderStatus === 'differs';
           return choice;
         }));
@@ -290,7 +291,10 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
     confirmedQuoteFields.hidden = outcome.value !== 'quote-confirmed';
     appointmentFields.hidden = outcome.value !== 'appointment-confirmed';
     appointmentTargetField.hidden = !appointmentTargets.length;
-    verifiedProviderField.hidden = selectedAppointment()?.senderStatus !== 'unverified';
+    const target = selectedAppointment();
+    appointmentContext.hidden = !target;
+    appointmentContext.textContent = target ? `Call to ${target.recipient} · ${target.provider} · ${new Date(target.startsAt).toLocaleString()}` : '';
+    verifiedProviderField.hidden = target?.senderStatus !== 'unverified';
     verifiedProvider.required = !verifiedProviderField.hidden;
     record.disabled = busy || (!reviewed && !pending) || !writable();
     record.textContent = pending ? 'Retry recording outcome' : 'Record reviewed outcome';
