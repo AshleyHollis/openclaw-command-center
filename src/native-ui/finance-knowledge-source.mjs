@@ -14,9 +14,11 @@ export async function readFinancePostingEvidence({ reader, reference, scope, sig
   const { recordId, path, sha256, row } = reference;
   signal?.throwIfAborted();
   const selectedScope = await reader.scope();
+  signal?.throwIfAborted();
   if (scope && !sameKnowledgeScope(scope, selectedScope)) throw unavailable();
   const matches = (await reader.attachments(recordId, '.csv')).filter(file => file.sha256 === sha256 && (!path || file.path === path));
   if (matches.length !== 1) throw unavailable();
+  signal?.throwIfAborted();
   const [locator] = matches;
   const postings = await readFinanceKnowledgeSource({ locator, readAttachment: reader.attachment, signal });
   const posting = postings[row - 1];

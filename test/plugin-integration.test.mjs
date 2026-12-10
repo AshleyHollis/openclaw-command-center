@@ -822,6 +822,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await evidencePanel.getByText('Account in subscription review · fictional-subscriptions', { exact: true }).waitFor();
     await evidencePanel.getByText('Subscription in review · Example Music', { exact: true }).waitFor();
     assert.equal(await evidencePanel.getByText(/^Account in export/).count(), 0);
+    await evidencePanel.getByText('Transaction direction · Debit', { exact: true }).waitFor();
+    await page.getByLabel('Subscription to review').selectOption('');
+    assert.equal(await evidencePanel.isVisible(), false);
     await page.reload();
     await confirmedSavings.waitFor();
     await addStatement('fictional-music-later', '2026-11-01', '2026-11-30');

@@ -198,7 +198,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     cashPanel.placePlanActions(billControls.area, planControls.area);
     subscriptionControls = mountSubscriptionReview(doc, { host, signal, topicId: context.props.topicId, topicRevision,
       openSource: openStatementSource,
-      openSavedSource: statementEvidence.openSaved,
+      openSavedSource: statementEvidence.openSaved, clearReviewSource: statementEvidence.clearReview,
       project({ opportunities, confirmed }) {
         cashPanel.setConfirmedCancellations(confirmed);
         renderSpending(opportunities);

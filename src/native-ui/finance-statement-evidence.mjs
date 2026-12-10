@@ -20,10 +20,12 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
   panel.append(title, status, contents);
   let generation = 0;
   let reading;
+  let reviewing = false;
   const readable = () => !signal.aborted && host.connection.connected && host.connection.canRead;
   function clear() {
     generation += 1;
     reading?.abort();
+    reviewing = false;
     contents.replaceChildren();
     status.textContent = '';
     panel.hidden = true;
@@ -37,6 +39,7 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
     const readSignal = AbortSignal.any([signal, reading.signal]);
     const current = () => run === generation && readable() && stillSelected();
     if (!current()) return;
+    reviewing = Boolean(review);
     const unavailable = saved ? 'The saved statement version is unavailable.' : 'The original statement version is unavailable. Select the statement again.';
     contents.replaceChildren();
     status.textContent = 'Checking the original statement row...';
@@ -56,6 +59,9 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
       identity.append(element('summary', 'Attachment version'), element('p', locator.path + ' · SHA-256 ' + sha256));
       contents.append(element('p', locator.name + ' · CSV row ' + reference.record),
         element('p', [posting.date, formatFinanceMoney(posting.amountCents), posting.description].join(' · ')));
+      if (posting.direction === 'debit' || posting.direction === 'credit') {
+        contents.append(element('p', 'Transaction direction · ' + (posting.direction === 'debit' ? 'Debit' : 'Credit')));
+      }
       if (posting.accountId) contents.append(element('p', 'Account in export · ' + posting.accountId));
       else if (review) contents.append(element('p', 'This export does not contain an account identifier.'));
       if (posting.recurringPayee) contents.append(element('p', 'Payee in export · ' + posting.recurringPayee));
@@ -75,6 +81,7 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
 
   return {
     panel, clear, open,
+    clearReview() { if (reviewing) clear(); },
     openSaved(evidence, stillSelected, scope, review) {
       return open({ export: { id: evidence.recordId, sha256: evidence.sha256 }, record: evidence.row }, scope, { saved: true, stillSelected, review });
     }

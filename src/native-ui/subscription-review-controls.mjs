@@ -13,7 +13,7 @@ const localDate = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 };
 
-export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevision, project, openSource, openSavedSource }) {
+export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevision, project, openSource, openSavedSource, clearReviewSource }) {
   const node = (tag, text) => {
     const result = doc.createElement(tag);
     if (text !== undefined) result.textContent = text;
@@ -158,6 +158,7 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
       picker.append(option);
     }
     if (options.has(previous)) picker.value = previous;
+    else if (previous) clearReviewSource();
     if (states.size) area.open = true;
     summary.textContent = states.size
       ? `Saved subscription reviews (${states.size} ${states.size === 1 ? 'needs review' : 'need review'})`
@@ -289,7 +290,10 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
     }
   }
 
-  picker.addEventListener('change', () => refreshEditor(true), { signal });
+  picker.addEventListener('change', () => {
+    clearReviewSource();
+    refreshEditor(true);
+  }, { signal });
   choice.addEventListener('change', () => {
     const { candidate, saved } = selected();
     date.value = choice.value === 'revisit' ? saved?.revisitOn ?? '' : saved?.effectiveOn ?? candidate?.nextAvoidableOn ?? '';
