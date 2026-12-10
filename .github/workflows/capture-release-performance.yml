@@ -187,10 +187,11 @@ jobs:
           const result = await runBoundedAcceptanceSlice('diagnostic-scale-startup', signal => exerciseNativeRetainedStartup({
             descriptor, buildReceipt, signal,
             onFinalization: value => console.log('life-catalog-finalization=' + JSON.stringify(value))
-          }, { scale: false, conversations: true }), { timeoutMs: 285_000 });
+          }, { scale: false, conversations: true }), { timeoutMs: 285_000, cleanupTimeoutMs: 14_000 });
           console.log('life-catalog-retained-result=' + JSON.stringify({ fixtureCounts: result.fixtureCounts,
             migrationReady: result.migrationReady, retainedRestartVerified: result.retainedRestartVerified }));
           NODE
+
 
 
 
