@@ -69,8 +69,11 @@ export async function exerciseDecisionWalkthroughs({ world, topic, page, plugin,
   const row = id => plugin.locator(`article[data-open-loop-id=${JSON.stringify(id)}][data-open-loop-projection="Needs attention"]`);
   const review = async id => {
     const card = row(id);
-    await press(card.getByRole('button', { name: 'Review evidence', exact: true }));
-    await card.locator('details[data-open-loop-evidence][open]').waitFor({ timeout: 30_000 });
+    const openEvidence = card.locator('details[data-open-loop-evidence][open]');
+    if (!await openEvidence.isVisible()) {
+      await press(card.getByRole('button', { name: 'Review evidence', exact: true }));
+      await openEvidence.waitFor({ timeout: 30_000 });
+    }
     return card;
   };
   const read = async (id, source, expected, stage) => {
@@ -79,7 +82,13 @@ export async function exerciseDecisionWalkthroughs({ world, topic, page, plugin,
     const open = evidence.getByRole('button', { name: 'Open supporting Note', exact: true });
     await press(open);
     const reader = plugin.getByRole('region', { name: 'Note content', exact: true });
-    await reader.getByRole('heading', { name: source.name, exact: true }).waitFor({ timeout: 30_000 });
+    try {
+      await page.waitForURL(url => url.searchParams.get('p.sourceReferenceId') === source.id, { timeout: 30_000 });
+      await reader.getByRole('heading', { name: source.name, exact: true }).waitFor({ timeout: 30_000 });
+    } catch (error) {
+      await capture('14-exact-source-failure', plugin).catch(() => {});
+      throw error;
+    }
     assert.equal(new URL(page.url()).searchParams.get('p.sourcePath'), source.sourcePath);
     assert.match(await reader.innerText(), expected);
     await capture(stage, reader);
