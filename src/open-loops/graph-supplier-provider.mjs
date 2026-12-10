@@ -63,8 +63,14 @@ export function createGraphSupplierProvider({ getBindings, transport = createGra
   }
   function bindingFor(draft, principalId, action) {
     const matches = grants(principalId, draft.topicId).filter(grant => grant.id === draft.mailboxBinding);
-    if (matches.length !== 1 || action !== 'reconcile' && matches[0].allowSend !== true) return null;
-    return matches[0];
+    if (matches.length !== 1) return null;
+    const [binding] = matches;
+    if (action === 'reconcile') return binding;
+    if (binding.allowSend !== true) return null;
+    const quoteScope = draft.quoteEmail?.scope;
+    if (quoteScope && (binding.id !== quoteScope.accountBinding ||
+        !quoteScope.folders.every(id => binding.folders.some(folder => folder.id === id)))) return null;
+    return binding;
   }
   function authorize(intent, action) {
     if (!eligible(intent.draft)) return false;

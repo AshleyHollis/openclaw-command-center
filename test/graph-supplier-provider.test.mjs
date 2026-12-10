@@ -31,6 +31,7 @@ function fixture(readAttachment, expected = initial) {
   let dispatches = 0;
   let grants = [grant];
   let checkAccount = () => {};
+  let checkInbox = () => {};
   let sentBytes;
   const inbox = { id: 'FictionalReply', changeKey: 'ReplyV1', parentFolderId: 'InboxFixture',
     receivedDateTime: '2026-10-06T05:00:00Z', lastModifiedDateTime: '2026-10-06T05:10:00Z', subject: 'Update on the pump quote',
@@ -57,7 +58,10 @@ function fixture(readAttachment, expected = initial) {
       throw new Error('Fictional provider accepted the send before the response was lost.');
     }
     assert.equal(request.method, 'GET');
-    if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalReply') return Response.json(inbox);
+    if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalReply') {
+      await checkInbox();
+      return Response.json(inbox);
+    }
     if (url.pathname === '/v1.0/me/mailFolders/InboxFixture/messages/FictionalConfirmation') return Response.json(confirmation);
     if (url.pathname === '/v1.0/me/mailFolders/sentitems/messages/FictionalSent') return Response.json(visible[0]);
     if (url.pathname.endsWith('/FictionalSent/attachments')) return Response.json({ value: (visible[0]?.attachments ?? []).map((item, index) =>
@@ -77,7 +81,8 @@ function fixture(readAttachment, expected = initial) {
     updateConfirmation: fields => Object.assign(confirmation, fields),
     dispatches: () => dispatches, chooseSent: choose => { visible = choose(sentItem); },
     setSentBytes: value => { sentBytes = value; },
-    setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; } };
+    setGrants: value => { grants = value; }, checkAccount: handler => { checkAccount = handler; },
+    checkInbox: handler => { checkInbox = handler; } };
 }
 
 test('sends an acceptance email only for the reviewed Outlook quote and waits for the supplier', () => database(async (store, reopen) => {
@@ -99,12 +104,21 @@ test('sends an acceptance email only for the reviewed Outlook quote and waits fo
   graph.updateInbox({ changeKey: 'QuoteV1', subject: 'Fictional quote EX-421' });
   await assert.rejects(graph.provider.verifyQuoteEmail(approved, () => {}), { code: 'not-applied' });
   graph.updateInbox({ subject: 'Fictional quote EX-42' });
+  const replacement = [{ ...grant, folders: [{ id: 'OtherFixture', name: 'Example other folder' }] }];
+  graph.checkInbox(() => graph.setGrants(replacement));
+  await assert.rejects(workflow().send(input, authority('send')), { code: 'outbound-authority-revoked' });
+  assert.equal(graph.dispatches(), 0);
+  assert.equal(store().getOperation(approved.operationId), null);
+  graph.checkInbox(() => {});
+  graph.setGrants([grant]);
   assert.equal((await workflow().send(input, authority('send'))).status, 'unknown');
   reopen();
   const duplicate = operation(graph, { ...draft, subject: 'Revised email for the same exact quote' });
   await assert.rejects(workflow().send(duplicate.input, authority('send')), { code: 'outbound-quote-claimed' });
   graph.chooseSent(item => [item]);
+  graph.setGrants(replacement);
   const result = await workflow().reconcile(input, authority('reconcile'));
+  graph.setGrants([grant]);
   assert.equal(result.receipt.outcome, 'sent');
   assert.equal(store().getOpenLoop(result.loopId).state, 'waiting');
   assert.deepEqual(store().listConfirmedSupplierPurchases(topicId, () => {}), []);
