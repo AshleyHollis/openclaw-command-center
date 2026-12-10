@@ -137,6 +137,7 @@ export function installSubscriptionReviews(service, { mutate, inspect, fail, ope
       return command(db, request, subscriptionChargeReceipt, input).replay;
     });
     if (replay) return replay;
+    if (!input.scope) fail('invalid-request', 'Select the statement in its current Knowledge store before recording the charge.');
     if (typeof verifyEvidence !== 'function') fail('capability-unavailable', 'Current Knowledge statement evidence is unavailable.');
     const verifiedScope = await verifyEvidence(input);
     return write(request, assertCurrent, subscriptionChargeReceipt, input, prior => {

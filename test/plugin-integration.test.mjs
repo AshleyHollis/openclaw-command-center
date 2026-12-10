@@ -804,6 +804,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       'fictional-music-later');
     await page.getByText('Later charge recorded for review.', { exact: true }).waitFor();
     assert.equal(chargeObservations.length, 1);
+    const observation = chargeObservations[0];
+    const observe = input => host.authenticatedGatewayRequest('command-center.v1.finance-plan.subscription-observe', input);
+    await assert.rejects(observe({ ...observation, logicalOperationId: randomUUID() }), { code: 'conflict' });
+    await assert.rejects(observe({ ...observation, expectedRevision: observation.expectedRevision + 1 }), { code: 'conflict' });
+    const originalLater = statements.get('fictional-music-later');
+    statements.delete('fictional-music-later');
+    try { assert.equal((await observe(observation)).result.revision, observation.expectedRevision + 1); }
+    finally { statements.set('fictional-music-later', originalLater); }
     await page.reload();
     await page.getByText('Saved subscription reviews (1 needs review)', { exact: true }).waitFor();
     await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music · needs review' });

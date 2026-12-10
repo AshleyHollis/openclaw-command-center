@@ -193,7 +193,8 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
         say('Later charge recorded for review.');
       } catch (error) {
         if (epoch !== connectionEpoch || !readable()) return;
-        say(host.redact(error.message || 'The later charge is visible here. Reload saved reviews to retry recording it.'));
+        const message = host.redact(error.message || 'The later charge is visible here. Reload saved reviews to retry recording it.');
+        say(error.code === 'not-applied' ? message + ' This temporary pause applies while this statement is open. Review the charge and update the saved decision if it belongs to this subscription.' : message);
         if (['conflict', 'not-applied', 'invalid-request', 'not-found', 'unauthenticated', 'capability-unavailable'].includes(error.code)) {
           // A rejection has no receipt. Suppress retries until a fresh read
           // has established the current review version.

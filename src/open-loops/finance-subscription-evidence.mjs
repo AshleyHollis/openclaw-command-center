@@ -19,7 +19,9 @@ export async function verifySubscriptionChargeEvidence(input, { request, assertC
     const [locator] = candidates;
     const records = await readFinanceKnowledgeSource({ locator, signal, readAttachment: reader.attachment });
     posting = records[evidence.row - 1];
-    if (!sameKnowledgeScope(scope, await reader.scope())) throw unavailable();
+    const currentFiles = await reader.attachments(evidence.recordId, '.csv');
+    if (!currentFiles.some(file => file.path === locator.path && file.sha256 === locator.sha256) ||
+        !sameKnowledgeScope(scope, await reader.scope())) throw unavailable();
   } catch (error) {
     assertCurrent();
     if (error instanceof SourceServiceError) throw error;
