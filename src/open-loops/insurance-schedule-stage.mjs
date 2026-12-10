@@ -105,7 +105,7 @@ export function registerInsuranceScheduleGate(api, readApproval, recordReceipt) 
     if (!approval) return;
     const expected = insuranceScheduleDeclaration(approval);
     if (isDeepStrictEqual(event.params, add(expected)) && matches(observed.job, expected)) {
-      recordReceipt(approval.runId, { jobId: observed.job.id, configRevision: observed.job.configRevision });
+      recordReceipt(context, { jobId: observed.job.id, configRevision: observed.job.configRevision });
     }
   }, { matcher });
 }

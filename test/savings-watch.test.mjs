@@ -44,7 +44,10 @@ test('durably stages one disabled insurance job and reconciles only an exact nat
     const context = { ...approval.parent, runId: approval.runId };
     registerInsuranceScheduleGate({ on: (name, callback) => { hook[name] = callback; } },
       input => input?.runId === approval.runId && input.sessionId === context.sessionId ? store.getCurrentInsuranceSchedule(input.runId) : null,
-      (id, receipt) => store.recordInsuranceScheduleReceipt(id, receipt));
+      (origin, receipt) => {
+        assert.deepEqual(origin, context);
+        store.recordInsuranceScheduleReceipt(origin.runId, receipt);
+      });
     const input = { action: 'add', position: 1, job };
     assert.equal(hook.before_tool_call({ params: input }, { ...context, sessionId: 'fictional-other-parent' }).block, true);
     assert.equal(hook.before_tool_call({ params: { ...input, job: { ...job, enabled: true } } }, context).block, true);
