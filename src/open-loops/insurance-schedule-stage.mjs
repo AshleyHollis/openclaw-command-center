@@ -10,6 +10,9 @@ export function insuranceCollectionStatusTool() {
     name: insuranceCollectionToolName,
     description: 'Report the status of a staged Life insurance check. Collection requires separate activation.',
     parameters: { type: 'object', additionalProperties: false, properties: {} },
+    outputSchema: {
+      type: 'object', additionalProperties: false, properties: { outcome: { type: 'string' } }, required: ['outcome']
+    },
     async execute() {
       const details = { outcome: 'collection-inactive' };
       return { details, content: [{ type: 'text', text: JSON.stringify(details) }] };
@@ -17,8 +20,8 @@ export function insuranceCollectionStatusTool() {
   };
 }
 
-export function insuranceScheduleDeclaration({ runId, parent, preview }) {
-  return {
+export function insuranceScheduleDeclaration({ runId, parent, preview, scheduleVersion }) {
+  const job = {
     name: prefix + runId,
     declarationKey: keyPrefix + runId,
     enabled: false,
@@ -30,6 +33,18 @@ export function insuranceScheduleDeclaration({ runId, parent, preview }) {
       toolsAllow: [insuranceCollectionToolName] },
     delivery: { mode: 'none' }
   };
+  // Persisted approvals without a version retain their original native declaration.
+  if (scheduleVersion === undefined) return job;
+  if (scheduleVersion !== 2) throw sourceError('conflict', 'The approved insurance schedule format is unavailable.');
+  const [, month, day] = preview.checkOn.split('-');
+  return {
+    ...job,
+    schedule: { kind: 'cron', expr: `0 9 ${Number(day)} ${Number(month)} *`, tz: preview.timeZone, staggerMs: 0 },
+    trigger: {
+      once: true,
+      script: `const status = await ${insuranceCollectionToolName}({}); return {fire: status.outcome === "collection-approved"};`
+    }
+  };
 }
 
 const plan = job => ({ action: 'plan', names: [job.name] });
@@ -40,6 +55,7 @@ function matches(job, expected) {
     job.owner?.sessionKey === expected.sessionKey &&
     ['name', 'declarationKey', 'enabled', 'sessionKey', 'sessionTarget', 'wakeMode', 'schedule']
       .every(key => isDeepStrictEqual(job[key], expected[key])) &&
+    isDeepStrictEqual(job.trigger, expected.trigger) &&
     job.delivery?.mode === 'none' &&
     ['kind', 'message', 'toolsAllow'].every(key => isDeepStrictEqual(job.payload?.[key], expected.payload[key]));
 }

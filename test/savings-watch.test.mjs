@@ -20,23 +20,29 @@ test('durably stages one disabled insurance job and reconciles only an exact nat
     const watch = { topicId: topic.topicId, principalId: 'fictional-owner', expectedTopicRevision: topic.revision,
       expectedRevision: 0, logicalOperationId: randomUUID(), input: { action: 'watch', source } };
     store.saveSavingsWatch(watch, assertCurrent);
-    const approval = { topicId: topic.topicId, principalId: watch.principalId, expectedTopicRevision: topic.revision,
-      expectedRevision: 1, source, policyIndex: 0, runId: randomUUID(), preview: { checkAt: '2027-01-06T23:00:00.000Z' },
+    const request = { topicId: topic.topicId, principalId: watch.principalId, expectedTopicRevision: topic.revision,
+      expectedRevision: 1, source, policyIndex: 0, runId: randomUUID(),
+      preview: { checkAt: '2027-01-06T23:00:00.000Z', checkOn: '2027-01-07', timeZone: 'Australia/Brisbane' },
       parent: { referenceId: 'fictional-reference', sessionKey: 'agent:main:dashboard:fictional', sessionId: 'fictional-parent' } };
-    const replay = () => store.prepareInsuranceSchedule(approval, assertCurrent);
     let checks = 0;
-    assert.throws(() => store.prepareInsuranceSchedule(approval, () => { if (++checks === 2) throw new Error('revoked'); }), /revoked/);
-    assert.equal(store.getCurrentInsuranceSchedule(approval.runId), null);
-    assert.deepEqual(replay(), approval);
+    assert.throws(() => store.prepareInsuranceSchedule(request, () => { if (++checks === 2) throw new Error('revoked'); }), /revoked/);
+    assert.equal(store.getCurrentInsuranceSchedule(request.runId), null);
+    const approval = store.prepareInsuranceSchedule(request, assertCurrent);
+    assert.deepEqual(approval, { ...request, scheduleVersion: 2 });
     store.close();
     store = open();
-    assert.deepEqual(store.prepareInsuranceSchedule({ ...approval, runId: randomUUID() }, assertCurrent), approval);
-    assert.throws(() => store.prepareInsuranceSchedule({ ...approval, preview: { checkAt: '2027-01-07T23:00:00.000Z' } }, assertCurrent), { code: 'conflict' });
+    assert.deepEqual(store.prepareInsuranceSchedule({ ...request, runId: randomUUID() }, assertCurrent), approval);
+    assert.throws(() => store.prepareInsuranceSchedule({ ...request, preview: { ...request.preview, checkOn: '2027-01-08' } }, assertCurrent), { code: 'conflict' });
     assert.equal(store.getOperation(approval.runId), null);
     assert.doesNotMatch(JSON.stringify(store.listOperations()), /fictional-parent/);
 
     const job = insuranceScheduleDeclaration(approval);
     assert.equal(job.enabled, false);
+    assert.deepEqual(job.schedule, { kind: 'cron', expr: '0 9 7 1 *', tz: 'Australia/Brisbane', staggerMs: 0 });
+    assert.equal(job.trigger.once, true);
+    const legacy = insuranceScheduleDeclaration(request);
+    assert.deepEqual(legacy.schedule, { kind: 'at', at: request.preview.checkAt });
+    assert.equal(legacy.trigger, undefined);
     const collection = insuranceCollectionStatusTool();
     assert.deepEqual(job.payload.toolsAllow, [collection.name]);
     assert.deepEqual((await collection.execute()).details, { outcome: 'collection-inactive' });
@@ -51,6 +57,7 @@ test('durably stages one disabled insurance job and reconciles only an exact nat
     const input = { action: 'add', position: 1, job };
     assert.equal(hook.before_tool_call({ params: input }, { ...context, sessionId: 'fictional-other-parent' }).block, true);
     assert.equal(hook.before_tool_call({ params: { ...input, job: { ...job, enabled: true } } }, context).block, true);
+    assert.equal(hook.before_tool_call({ params: { ...input, job: legacy } }, context).block, true);
     assert.equal(hook.before_tool_call({ params: input }, context), undefined);
     const sends = [];
     const dispatch = async (_method, request) => {
@@ -71,6 +78,9 @@ test('durably stages one disabled insurance job and reconciles only an exact nat
     hook.after_tool_call(after, context);
     hook.after_tool_call(after, context);
     assert.deepEqual(await status(), { status: 'staged' });
+    actual.trigger = { ...job.trigger, once: false };
+    await assert.rejects(status(), { code: 'conflict' });
+    actual.trigger = job.trigger;
     actual.configRevision = 'fictional-edited-revision';
     await assert.rejects(status(), { code: 'conflict' });
     store.saveSavingsWatch({ ...watch, expectedRevision: 1, logicalOperationId: randomUUID(), input: { action: 'unwatch', source } }, assertCurrent);

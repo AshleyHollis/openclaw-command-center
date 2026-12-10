@@ -114,12 +114,13 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
       }
       return previous;
     }
+    const staged = { ...approval, scheduleVersion: 2 };
     const now = new Date().toISOString();
-    for (const [id, result] of [[runId, JSON.stringify(approval)], [slot, runId]]) {
+    for (const [id, result] of [[runId, JSON.stringify(staged)], [slot, runId]]) {
       insert(db, { id, kind: insuranceStage, intent, result, revision: expectedRevision, now });
     }
     assertCurrent();
-    return approval;
+    return staged;
   });
   service.getCurrentInsuranceSchedule = runId => inspect(db => currentInsuranceApproval(db, runId));
   service.getInsuranceScheduleReceipt = runId => inspect(db => {
