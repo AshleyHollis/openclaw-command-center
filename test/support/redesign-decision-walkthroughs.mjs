@@ -24,15 +24,15 @@ async function seedDecisions(world, topic) {
       intent: { id }, observation, expectedRevision: 0, loop: null });
     return { id, name, sourcePath, observation };
   };
-  const decision = ({ id, title, choice, nextChoice, sources, summary }) => {
+  const decision = ({ id, kind, title, choice, nextChoice, sources, summary }) => {
     metadata.recordDecisionMemory({ schemaVersion: 1, logicalOperationId: randomUUID(), expectedRevision: 0,
       decision: { schemaVersion: 1, decisionId: id, status: 'confirmed', decidedAt: at, actorId: 'fictional-operator', topicId: topic.topicId,
-        subject: { kind: 'product-choice', id, label: title }, chosenOption: choice, alternatives: [nextChoice],
+        subject: { kind, id, label: title }, chosenOption: choice, alternatives: [nextChoice],
         assumptions: [], sourceObservationIds: sources.map(item => item.id) } });
-    return metadata.recordRenovationDecisionConflict({ schemaVersion: 1, logicalOperationId: randomUUID(), expectedRevision: 1, actorId: 'fictional-operator',
-      conflict: { schemaVersion: 1, decisionId: id, source: { system: 'fictional-review', kind: 'revised-evidence', externalId: id, version: 'v2' },
-        conflictKind: 'revised-quote', occurredAt: at, observedAt: at, historicalBaseline: false, summary,
-        recordedChoice: choice, observedChoice: nextChoice, scopeComparison: 'like-for-like', evidenceSelectors: sources.map(item => item.id) } }).decision.loop.loopId;
+    return metadata.challengeDecisionMemory({ schemaVersion: 1, logicalOperationId: randomUUID(), expectedRevision: 1,
+      challenge: { schemaVersion: 1, decisionId: id, source: { system: 'fictional-review', kind: 'revised-evidence', externalId: id, version: 'v2' },
+        occurredAt: at, observedAt: at, historicalBaseline: false, summary, assumption: choice,
+        assessment: 'contradicted', material: true, evidenceSelectors: sources.map(item => item.id) } }).decision.loop.loopId;
   };
   try {
     const plan = await note('fictional-release-plan', 'Fictional release plan',
@@ -40,9 +40,9 @@ async function seedDecisions(world, topic) {
     const original = await note('fictional-quote-original', 'Fictional original bathroom quote', 'Waterproofing includes the shower only. Total: AUD 4,800.');
     const revised = await note('fictional-quote-revised', 'Fictional revised bathroom quote', 'Waterproofing includes the entire floor. Total: AUD 5,450. Impact: AUD 650 increase.');
     const costChange = 'Waterproofing now includes the entire floor. Impact: AUD 650 increase.';
-    const renovation = decision({ id: 'fictional-waterproofing', title: 'Choose bathroom waterproofing scope',
+    const renovation = decision({ id: 'fictional-waterproofing', kind: 'renovation', title: 'Choose bathroom waterproofing scope',
       choice: 'Shower only', nextChoice: 'Entire floor', sources: [original, revised], summary: costChange });
-    const release = decision({ id: 'fictional-release-scope', title: 'Choose redesign release scope',
+    const release = decision({ id: 'fictional-release-scope', kind: 'release-scope', title: 'Choose redesign release scope',
       choice: 'Four required journeys', nextChoice: 'Five required journeys', sources: [plan],
       summary: 'Assign and resume adds a fifth required journey. Note editing still has a pending acceptance check.' });
     const verification = 'Installed verification';
@@ -99,10 +99,11 @@ export async function exerciseDecisionWalkthroughs({ world, topic, page, plugin,
     await headings('Needs you').waitFor({ timeout: 60_000 });
   };
   const record = async (card, id, choice, rationale) => {
-    await press(card.getByText('Revise recorded decision', { exact: true }));
-    await card.getByLabel('Chosen option').fill(choice);
-    await card.getByLabel('Rationale').fill(rationale);
-    await press(card.getByRole('button', { name: 'Record revised decision', exact: true }));
+    const decision = card.locator('details').filter({ has: page.getByText('Revise recorded decision', { exact: true }) });
+    await press(decision.locator('summary'));
+    await decision.getByLabel('Chosen option', { exact: true }).fill(choice);
+    await decision.getByLabel('Rationale', { exact: true }).fill(rationale);
+    await press(decision.getByRole('button', { name: 'Record revised decision', exact: true }));
     await plugin.getByRole('status').filter({ hasText: 'The revised decision was recorded; earlier evidence remains available.' }).waitFor({ timeout: 30_000 });
     const detail = await rpc('command-center.v1.open-loops.get', { schemaVersion: 1, loopId: id });
     assert.equal(detail.loop.state, 'resolved');
