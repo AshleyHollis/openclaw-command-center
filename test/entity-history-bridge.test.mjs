@@ -128,6 +128,7 @@ test('reviewed merges and separations preserve separate claims and their protect
   let sourceCurrent = true;
   let topicCurrent = true;
   let emailNoteCurrent = true;
+  let emailNoteRevision = 'note-v1';
   let onKnowledgeCurrent;
   const runtime = {
     principalId: 'fixture-operator', assertCurrent() {}, async assertKnowledgeCurrent() { onKnowledgeCurrent?.(); },
@@ -145,11 +146,14 @@ test('reviewed merges and separations preserve separate claims and their protect
       if (!topicCurrent) throw Object.assign(new Error('Fictional revoked Topic'), { code: 'source-recovery' });
     },
     async prepareOriginal(item) {
-      return { note: { text: original, revision: item.observedRevision }, close() {}, assertCurrent() {
-        if (!sourceCurrent || item.referenceId === 'fictional-retained-email' && !emailNoteCurrent) {
+      const lease = { note: { text: original, revision: item.observedRevision }, close() {}, assertCurrent() {
+        if (!sourceCurrent || item.referenceId === 'fictional-retained-email' &&
+          (!emailNoteCurrent || item.observedRevision !== emailNoteRevision)) {
           throw Object.assign(new Error('Fictional revoked proof'), { code: 'source-recovery' });
         }
       } };
+      lease.assertCurrent();
+      return lease;
     }
   });
   let owner = makeOwner(false);
@@ -208,6 +212,25 @@ test('reviewed merges and separations preserve separate claims and their protect
       targetEntity: subject, action: 'replace', replacementEntity: { kind: 'person', id: second.entityId },
       actorId: 'fixture-operator', rationale: 'The other fictional person made the decision.', correctedAt: at } };
   const correction = metadata.recordEntityCorrection(correctionInput);
+  function observeEmailNote(revision) {
+    metadata.observeSourceReference({ referenceId: note.sourceReferenceId, observedRevision: revision, updatedAt: at });
+    emailNoteRevision = revision;
+  }
+  function annotateEmailNote(logicalOperationId, dueAt) {
+    const result = metadata.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId, loopId: loop.loopId,
+      expectedRevision: metadata.getOpenLoop(loop.loopId).revision, decision: 'correct-date', dueAt,
+      actorId: 'fixture-operator', rationale: 'The accepted fictional reply needs this date.', updatedAt: at });
+    const text = 'Fictional retained email\nReply due ' + dueAt;
+    const prepared = metadata.prepareOpenLoopSupportingNoteIntent({ schemaVersion: 1, decisionOperationId: logicalOperationId,
+      expectedLoopRevision: result.loop.revision, target: result.supportingNoteTarget.target, text });
+    observeEmailNote(prepared.textDigest);
+    metadata.recordOperation({ logicalOperationId: prepared.logicalOperationId, transportRequestId: prepared.logicalOperationId,
+      intentDigest: 'fictional-annotation', operationKind: 'notes.edit', state: 'applied', resultStatus: 'applied',
+      resultIdentity: '/fictional/Fictional.md', observedRevision: prepared.textDigest, createdAt: at, updatedAt: at });
+    metadata.recordOpenLoopSupportingNoteOutcome({ schemaVersion: 1, decisionOperationId: logicalOperationId,
+      expectedLoopRevision: result.loop.revision, status: 'completed', observedRevision: prepared.textDigest });
+    return result.loop;
+  }
   topicCurrent = false;
   await assert.rejects(preview(merge), { code: 'source-recovery' });
   topicCurrent = true;
@@ -222,8 +245,10 @@ test('reviewed merges and separations preserve separate claims and their protect
   onKnowledgeCurrent = undefined;
   assert.equal(review.reconcile(approveMerge, runtime), null);
   emailNoteCurrent = true;
+  annotateEmailNote('fictional-first-managed-note', '2026-01-10T00:00:00Z');
+  assert.deepEqual(await preview(merge), mergePlan, 'a managed Note annotation preserves the protected decision proof');
   const merged = await review.answer(approveMerge, runtime);
-  const email = { schemaVersion: 1, sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion, outcomeId: 'retained', noteRevision: note.sourceReferenceVersion };
+  const email = { schemaVersion: 1, sourceExternalId: source.sourceExternalId, sourceVersion: source.sourceVersion, outcomeId: 'retained', noteRevision: emailNoteRevision };
   const sender = await owner.confirmIdentity({ ...email, action: 'email-sender', logicalOperationId: 'fixture-late-email',
     entityId: first.entityId, entityRevision: 1, expectedRevision: null }, runtime);
   assert.equal(sender.associationRevision, 1);
@@ -241,6 +266,12 @@ test('reviewed merges and separations preserve separate claims and their protect
   const separation = { ...merge, action: 'preview-separation', survivor: member(second, 1), absorbed: member(first, 1),
     mergeId: merged.mergeId, mergeRevision: merged.mergeRevision };
   const previousSeparation = await preview(separation);
+  const updatedWork = annotateEmailNote('fictional-second-managed-note', '2026-01-11T00:00:00Z');
+  assert.deepEqual(await preview(separation), previousSeparation, 'an annotation does not change attribution of the same email');
+  const verifiedRevision = emailNoteRevision;
+  observeEmailNote('fictional-unrelated-note');
+  await assert.rejects(preview(separation), { code: 'source-recovery' });
+  observeEmailNote(verifiedRevision);
   const laterCorrection = metadata.recordEntityCorrection({ ...correctionInput, logicalOperationId: 'fictional-later-rejection',
     correction: { ...correctionInput.correction, correctionId: 'fictional-later-rejection', action: 'reject',
       replacementEntity: undefined, correctedAt: '2026-01-02T00:00:00Z' } });
@@ -263,15 +294,16 @@ test('reviewed merges and separations preserve separate claims and their protect
   emailNoteCurrent = false;
   await assert.rejects(review.readAllocation(separated.allocationIds[0], runtime), { code: 'source-recovery' });
   emailNoteCurrent = true;
-  assert.deepEqual(metadata.getOpenLoop(loop.loopId), loop);
+  assert.deepEqual(metadata.getOpenLoop(loop.loopId), updatedWork);
   const allocations = await Promise.all(separated.allocationIds.map(id => review.readAllocation(id, runtime)));
   const laterClaim = allocations.find(item => item.effect.target.role === 'assertion');
   const preference = allocations.find(item => item.effect.target.role === 'preference');
   const senderPlacement = allocations.find(item => item.effect.target.role === 'sender');
   const currentCard = await review.readAllocation(senderPlacement.allocationId, runtime, true);
-  assert.deepEqual(currentCard.context.commitments, [{ loopId: loop.loopId, title: loop.title, state: loop.state }]);
-  const resolvedEvidence = { ...loop, revision: 2, state: 'resolved' };
-  metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'resolve-fixture-reply', expectedRevision: 1, loop: resolvedEvidence });
+  assert.deepEqual(currentCard.context.commitments, [{ loopId: loop.loopId, title: loop.title, state: loop.state, dueAt: updatedWork.dueAt }]);
+  const { loop: resolvedEvidence } = metadata.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: 'resolve-fixture-reply',
+    loopId: loop.loopId, expectedRevision: updatedWork.revision, decision: 'resolve', actorId: 'fixture-operator',
+    rationale: 'The fictional reply is complete.', updatedAt: at });
   assert.equal((await review.readAllocation(senderPlacement.allocationId, runtime, true)).context.commitments, undefined);
   const allocate = (item, destination, logicalOperationId) => ({ schemaVersion: 1, action: 'answer-allocation', logicalOperationId,
     requestId: item.requestId, expectedRequestRevision: item.requestRevision, target: item.effect.target,
@@ -306,7 +338,7 @@ test('reviewed merges and separations preserve separate claims and their protect
   }, runtime)));
   const companyMerge = { ...merge, survivor: member(companyA, 0), absorbed: member(companyB, 0) };
   const mergedCompany = await review.answer(approval(await request(await preview(companyMerge), 'company-merge'), 'approve-company-merge'), runtime);
-  await owner.confirmIdentity({ ...email, action: 'email-company', logicalOperationId: 'later-company-link',
+  await owner.confirmIdentity({ ...email, noteRevision: emailNoteRevision, action: 'email-company', logicalOperationId: 'later-company-link',
     entityId: companyA.entityId, entityRevision: 1, expectedRevision: null }, runtime);
   const companySeparation = { ...separation, survivor: member(companyA, 1), absorbed: member(companyB, 1),
     mergeId: mergedCompany.mergeId, mergeRevision: mergedCompany.mergeRevision };

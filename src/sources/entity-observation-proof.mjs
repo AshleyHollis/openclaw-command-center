@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { findAcceptedEmailForNote, listAcceptedEmailCommitmentOutcomes } from '../open-loops/intake-accounting.mjs';
+import { findAcceptedEmailForNote, listAcceptedEmailCommitmentOutcomes, readEntityEmailNote } from '../open-loops/intake-accounting.mjs';
 import { sourceError } from './errors.mjs';
 
 const unavailable = () => sourceError('capability-unavailable', 'The complete Entity review inventory is unavailable.');
@@ -37,17 +37,18 @@ export async function prepareEntityObservation(original, { metadata, prepareOrig
       const accepted = () => {
         const binding = findAcceptedEmailForNote(metadata, note);
         if (binding?.sourceExternalId !== source.sourceExternalId || binding?.sourceVersion !== sourceVersion) return null;
+        const current = readEntityEmailNote(metadata, binding)?.current;
         const outcome = listAcceptedEmailCommitmentOutcomes(metadata, source).find(({ outcomeId }) => outcomeId === obligationId);
         const loop = outcome && metadata.getOpenLoop(outcome.loopId);
-        return loop?.topicId === note.topicId && loop.evidenceObservationIds.includes(id)
-          && metadata.hasExactEmailCommitmentEvidence(loop.loopId, { ...source, outcomeId: obligationId }, note) ? { binding, outcome } : null;
+        return current && loop?.topicId === note.topicId && loop.evidenceObservationIds.includes(id)
+          && metadata.hasExactEmailCommitmentEvidence(loop.loopId, { ...source, outcomeId: obligationId }, note) ? { binding, outcome, current } : null;
       };
       const evidence = accepted();
       if (!evidence) throw unavailable();
-      const lease = await prepareOriginal(note, runtime.assertCurrent, { retainContent: false });
+      const lease = await prepareOriginal(evidence.current, runtime.assertCurrent, { retainContent: false });
       leased.push({ close: lease.close, assertCurrent() {
         lease.assertCurrent();
-        if (lease.note?.revision !== note.observedRevision || !isDeepStrictEqual(accepted(), evidence)
+        if (lease.note?.revision !== evidence.current.observedRevision || !isDeepStrictEqual(accepted(), evidence)
           || metadata.getOpenLoopObservation(id)?.digest !== item.digest) throw unavailable();
       } });
     }

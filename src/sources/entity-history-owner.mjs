@@ -158,7 +158,6 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     const note = noteEvidence?.accepted;
     if (!note || item.companyEmail && note.observedRevision !== item.noteRevision) throw emailUnavailable();
     const current = noteEvidence.current;
-    const currentWitness = current.observedRevision === note.observedRevision ? {} : { reviewedNoteRevision: current.observedRevision };
     const lease = await prepareOriginal(current, runtime.assertCurrent, { retainContent: false });
     const assertNote = () => {
       runtime.assertCurrent();
@@ -168,7 +167,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
     try {
       assertNote();
       if (!item.quoteId) return {
-        witness: { item, note, ...currentWitness }, assertCurrent: assertNote, close: () => lease.close(),
+        witness: { item, note }, reviewedNoteRevision: current.observedRevision, assertCurrent: assertNote, close: () => lease.close(),
         readCommitments() { assertNote(); return readAllocationEmailCommitments(metadata, item, note); }
       };
       const binding = metadata.getEntityQuote({ entityId, quoteId: item.quoteId });
@@ -186,7 +185,7 @@ export function createEntityHistoryOwner({ config, smsConfig, prepareOriginal, a
       const original = await outlook?.readAttachment(locator, binding.attachmentId, { signal: runtime.signal, assertCurrent });
       assertCurrent();
       if (original?.revision !== binding.attachmentRevision) throw emailUnavailable();
-      return { witness: { note, binding, ...currentWitness }, assertCurrent, close: () => lease.close() };
+      return { witness: { note, binding }, assertCurrent, close: () => lease.close() };
     } catch (error) { lease.close(); throw error; }
   }
 

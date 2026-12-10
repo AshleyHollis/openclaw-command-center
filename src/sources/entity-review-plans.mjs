@@ -264,7 +264,7 @@ export function createEntityReviewPlanOwner({ metadata, verifyKnowledgeLink, pre
     if (!record) throw unavailable();
     const original = await sources.email(email, entityId, runtime);
     try {
-      if ((original.witness.reviewedNoteRevision ?? original.witness.note.observedRevision) !== email.noteRevision) throw conflict();
+      if ((original.reviewedNoteRevision ?? original.witness.note.observedRevision) !== email.noteRevision) throw conflict();
       const getWork = () => sources.emailIdentityWork(email, original.witness.note, workId)[0];
       const work = getWork();
       const assertCurrent = () => {
