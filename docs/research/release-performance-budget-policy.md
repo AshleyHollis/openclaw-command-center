@@ -25,6 +25,18 @@ receipt. The version 1 path remains available for the historical host. The
 launcher supplies the selection independently of the slices. Workflow
 provenance still comes from the runner and its artifact records.
 
+Dispatch the qualification workflow on the candidate's exact Git commit.
+Supply the approved host provenance JSON, the repository retaining its exact
+OpenClaw source commit, and the successful Package rehearsal candidate run for
+the Command Center commit. A private source repository requires a read
+credential in `OPENCLAW_QUALIFICATION_SOURCE_TOKEN`. The workflow's package
+reader needs access to the approved image. The launcher binds the provenance
+and candidate before the workers start. Each worker verifies and installs the
+same published plugin archive and checks the selected host's source, wrapper
+and runtime. The performance worker uses the selected measurement identity
+with the frozen thresholds, and the sealer verifies both workers' receipts
+against the launcher's selection.
+
 ## Native workspace update measurement (2026-09-10)
 
 The native workspace update uses a separately named

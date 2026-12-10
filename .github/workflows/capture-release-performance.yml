@@ -3,6 +3,18 @@ name: Qualify Command Center release
 on:
   workflow_dispatch:
     inputs:
+      host_provenance:
+        description: JSON provenance from the approved OpenClaw host preparation
+        required: true
+        type: string
+      host_source_repository:
+        description: GitHub repository retaining the approved OpenClaw source commit
+        required: true
+        type: string
+      candidate_run_id:
+        description: Package rehearsal candidate workflow run for this exact source
+        required: true
+        type: string
       scenario:
         description: Optional focused acceptance scenario; blank runs the complete release qualification
         required: false
@@ -12,13 +24,46 @@ on:
 permissions:
   contents: read
   packages: read
+  actions: read
 
 concurrency:
   group: qualify-command-center-release-${{ github.ref }}-${{ inputs.scenario || 'release' }}
   cancel-in-progress: false
 
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      selection: ${{ steps.bind.outputs.selection }}
+      measurement: ${{ steps.bind.outputs.measurement }}
+      archive_sha256: ${{ steps.bind.outputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.20.0
+      - name: Download the packaged candidate archive
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          HOST_SOURCE_REPOSITORY: ${{ inputs.host_source_repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$HOST_SOURCE_REPOSITORY" =~ ^AshleyHollis/[A-Za-z0-9_.-]+$ ]]
+          test "$(gh run view "$CANDIDATE_RUN_ID" --json workflowName,conclusion --jq '[.workflowName,.conclusion] | join("/")')" = 'Package rehearsal candidate/success'
+          gh run download "$CANDIDATE_RUN_ID" --name "command-center-candidate-$GITHUB_SHA" --dir "$RUNNER_TEMP/candidate-artifact"
+      - name: Bind the independent release inputs
+        id: bind
+        env:
+          HOST_PROVENANCE: ${{ inputs.host_provenance }}
+        run: node scripts/select-release-qualification.mjs "$RUNNER_TEMP/candidate-artifact"
+
   qualify:
+    needs: select
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -27,10 +72,12 @@ jobs:
       matrix:
         scenario: ${{ fromJSON(inputs.scenario == '' && '["native-release-prerequisites","scale-performance"]' || format('[{0}]', toJSON(inputs.scenario))) }}
     env:
-      IMAGE: ghcr.io/ashleyhollis/openclaw@sha256:714d71199e498398a75e519b4ef3e19154eb48950a9185391b89aa34896d5980
-      OPENCLAW_COMMIT: 21f1ca697532a9bd9e9cc46322a598a31435de15
-      OPENCLAW_VERSION: 2026.9.5
-      COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
+      IMAGE: ${{ fromJSON(needs.select.outputs.selection).hostImage }}
+      OPENCLAW_COMMIT: ${{ fromJSON(needs.select.outputs.selection).hostReceipt.commit }}
+      OPENCLAW_VERSION: ${{ fromJSON(needs.select.outputs.selection).hostVersion }}
+      QUALIFICATION_SELECTION: ${{ needs.select.outputs.selection }}
+      SCALE_MEASUREMENT: ${{ needs.select.outputs.measurement }}
+      CANDIDATE_ARCHIVE_SHA256: ${{ needs.select.outputs.archive_sha256 }}
       COMMAND_CENTER_ACCEPTANCE_SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -47,20 +94,31 @@ jobs:
         run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/ms-playwright\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Checkout exact OpenClaw source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: AshleyHollis/openclaw
-          ref: 21f1ca697532a9bd9e9cc46322a598a31435de15
-          fetch-depth: 1
-          persist-credentials: false
-          path: _openclaw-source
-
-      - name: Install sealed candidate and browser dependencies
+        env:
+          HOST_SOURCE_REPOSITORY: ${{ inputs.host_source_repository }}
+          GH_TOKEN: ${{ secrets.OPENCLAW_QUALIFICATION_SOURCE_TOKEN || github.token }}
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund
-          npx playwright install --with-deps chromium
-          npm run build
+          checkout="$RUNNER_TEMP/command-center-host/checkout"
+          git init --quiet "$checkout"
+          git -C "$checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --depth 1 \
+            "https://github.com/$HOST_SOURCE_REPOSITORY.git" "$OPENCLAW_COMMIT"
+          git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+
+      - name: Download the selected candidate archive
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$CANDIDATE_RUN_ID" --name "command-center-candidate-$GITHUB_SHA" --dir "$RUNNER_TEMP/candidate-artifact"
+
+      - name: Install candidate test and browser dependencies
+        run: |
+          set -euo pipefail
+          dependencies="$RUNNER_TEMP/candidate-dependencies"
+          node scripts/prepare-ci-build-dependencies.mjs "$dependencies"
+          npm ci --prefix "$dependencies" --include=dev --ignore-scripts --no-audit --no-fund
+          ln -s "$dependencies/node_modules" node_modules
+          npx --no-install playwright install --with-deps chromium
 
       - name: Prepare disposable Btrfs acceptance storage
         run: |
@@ -79,19 +137,23 @@ jobs:
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$mountpoint" "$mountpoint" "$mountpoint" >> "$GITHUB_ENV"
 
       - name: Materialize authenticated host descriptor
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           docker pull "$IMAGE"
+          docker logout ghcr.io >/dev/null
+          trap - EXIT
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$OPENCLAW_COMMIT"
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$OPENCLAW_VERSION"
 
           host="$RUNNER_TEMP/command-center-host"
-          mkdir -p "$host/checkout" "$host/runtime"
-          tar --exclude=.git -C _openclaw-source -cf - . | tar --no-same-owner -C "$host/checkout" -xf -
-          cp -a _openclaw-source/.git "$host/checkout/.git"
+          mkdir -p "$host/runtime"
           git -C "$host/checkout" rev-parse HEAD | grep -Fx "$OPENCLAW_COMMIT"
           test -z "$(git -C "$host/checkout" status --porcelain --untracked-files=no)"
-          git -C _openclaw-source archive --format=tar "$OPENCLAW_COMMIT" > "$RUNNER_TEMP/openclaw-source.tar"
+          git -C "$host/checkout" -c core.autocrlf=false -c core.eol=lf archive --format=tar "$OPENCLAW_COMMIT" > "$RUNNER_TEMP/openclaw-source.tar"
           printf 'sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/openclaw-source.tar" | cut -d ' ' -f 1)" > "$RUNNER_TEMP/source-digest.txt"
 
           container="$(docker create "$IMAGE")"
@@ -101,39 +163,57 @@ jobs:
           trap - EXIT
           sudo chown -R "$(id -u):$(id -g)" "$host"
 
+          ln -s "$host/runtime/node_modules/openclaw" node_modules/openclaw
+          export COMMAND_CENTER_NATIVE_PACKAGE_SHA256="$(
+            node -p 'JSON.parse(process.env.QUALIFICATION_SELECTION).hostReceipt.packageDigest.slice(7)'
+          )"
           node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
           import { createHash } from 'node:crypto';
-          import { readFile, writeFile, appendFile } from 'node:fs/promises';
+          import { readFile, writeFile, appendFile, cp, mkdtemp } from 'node:fs/promises';
           import path from 'node:path';
           import { parseHostDescriptor, pinnedHost, verifyHost } from './src/host-harness.mjs';
-          import { packagedHostDigest } from './src/packaged-host-integrity.mjs';
-          import { releasePerformanceIdentity } from './src/performance-baseline.mjs';
+          import { verifyPluginArtifact } from './src/plugin-artifact.mjs';
 
-          const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-          const host = path.join(process.env.RUNNER_TEMP, 'command-center-host');
-          const checkout = path.join(host, 'checkout');
-          const runtimeRoot = path.join(host, 'runtime');
-          const receipt = {
-            schemaVersion: 2,
-            sourceDigest: (await readFile(path.join(process.env.RUNNER_TEMP, 'source-digest.txt'), 'utf8')).trim(),
-            commit: pinnedHost.commit,
-            executableDigest: digest(await readFile(path.join(runtimeRoot, 'node_modules/openclaw/openclaw.mjs'))),
-            contractDigest: digest(Buffer.from(JSON.stringify(JSON.parse(await readFile('src/runtime-capability.json', 'utf8'))))),
-            packageDigest: pinnedHost.packageDigest,
-            runtimeDigest: await packagedHostDigest(runtimeRoot)
-          };
-          if (JSON.stringify(receipt) !== JSON.stringify(releasePerformanceIdentity.hostReceipt)) throw new Error('Prepared host receipt differs from the frozen performance identity');
-          await writeFile(path.join(host, 'receipt.json'), `${JSON.stringify(receipt)}\n`, { mode: 0o400 });
+          const temporary = process.env.RUNNER_TEMP;
+          const selection = JSON.parse(process.env.QUALIFICATION_SELECTION);
+          const host = path.join(temporary, 'command-center-host');
+          const receipt = selection.hostReceipt;
+          assert.equal(receipt.commit, pinnedHost.commit);
+          assert.equal(receipt.sourceDigest, (await readFile(path.join(temporary, 'source-digest.txt'), 'utf8')).trim());
+          const contract = JSON.parse(await readFile('src/runtime-capability.json', 'utf8'));
+          const contractDigest = createHash('sha256').update(JSON.stringify(contract)).digest('hex');
+          assert.equal(receipt.contractDigest, 'sha256:' + contractDigest);
+          await writeFile(path.join(host, 'receipt.json'), JSON.stringify(receipt), { mode: 0o400, flag: 'wx' });
           const descriptor = {
             schemaVersion: 2,
-            checkout,
-            runtimeRoot,
-            commit: pinnedHost.commit,
+            checkout: path.join(host, 'checkout'),
+            runtimeRoot: path.join(host, 'runtime'),
+            commit: receipt.commit,
             command: { executable: 'node_modules/openclaw/openclaw.mjs', args: pinnedHost.args },
             integrity: receipt
           };
           await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
-          await appendFile(process.env.GITHUB_ENV, `COMMAND_CENTER_ISOLATED_HOST=${JSON.stringify(descriptor)}\n`);
+          const artifact = path.join(temporary, 'candidate-artifact');
+          const plugin = JSON.parse(await readFile(path.join(artifact, 'receipt.json'), 'utf8'));
+          assert.equal(plugin.sourceCommit, selection.sourceCommit);
+          assert.equal(plugin.buildDigest, selection.buildDigest);
+          assert.equal(plugin.archive.sha256, process.env.CANDIDATE_ARCHIVE_SHA256);
+          const fixture = await mkdtemp(path.join(temporary, 'qualification-candidate-'));
+          const installed = await verifyPluginArtifact({
+            archivePath: path.join(artifact, 'command-center.tgz'), expectedReceipt: plugin,
+            destinationDirectory: path.join(fixture, 'plugin')
+          });
+          await cp(path.join(installed, 'dist'), path.resolve('dist'), { recursive: true, force: false, errorOnExist: true });
+          const expected = path.join(temporary, 'scale-measurement.json');
+          await writeFile(expected, process.env.SCALE_MEASUREMENT, { mode: 0o400, flag: 'wx' });
+          await appendFile(process.env.GITHUB_ENV, [
+            'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor),
+            'COMMAND_CENTER_NATIVE_PACKAGE_SHA256=' + process.env.COMMAND_CENTER_NATIVE_PACKAGE_SHA256,
+            'COMMAND_CENTER_CONTROLLER_SOURCE_ROOT=' + descriptor.checkout,
+            'SCALE_MEASUREMENT_PATH=' + expected,
+            ''
+          ].join('\n'));
           NODE
 
       - name: Run coherent native release qualification
@@ -149,7 +229,7 @@ jobs:
           set -e
           if [ "$first_status" -eq 0 ]; then
             if [ "$COMMAND_CENTER_ACCEPTANCE_SCENARIO" != "scale-performance" ] ||
-              node scripts/validate-scale-qualification-log.mjs "$first"; then
+              node scripts/validate-scale-qualification-log.mjs "$first" "$SCALE_MEASUREMENT_PATH"; then
               cp "$first" "$RUNNER_TEMP/qualification.log"
               exit 0
             fi
@@ -172,7 +252,7 @@ jobs:
           fi
           printf 'The first scale attempt hit %s after complete cleanup; running the one permitted audited retry.\n' "$retry_reason" >> "$GITHUB_STEP_SUMMARY"
           node --test --test-isolation=none test/real-host.acceptance.test.mjs 2>&1 | tee "$RUNNER_TEMP/qualification.log"
-          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/qualification.log"
+          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/qualification.log" "$SCALE_MEASUREMENT_PATH"
 
       - name: Remove disposable Btrfs acceptance storage
         if: always()
@@ -240,13 +320,16 @@ jobs:
 
   seal:
     if: inputs.scenario == ''
-    needs: qualify
+    needs: [select, qualify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.20.0
 
       - uses: actions/download-artifact@c850b930e6ba138125429b7e5c93fc707a7f8427
         with:
@@ -256,10 +339,15 @@ jobs:
 
       - name: Seal coherent qualification receipt
         env:
-          IMAGE: ghcr.io/ashleyhollis/openclaw@sha256:714d71199e498398a75e519b4ef3e19154eb48950a9185391b89aa34896d5980
+          IMAGE: ${{ fromJSON(needs.select.outputs.selection).hostImage }}
+          QUALIFICATION_SELECTION: ${{ needs.select.outputs.selection }}
           QUALIFICATION_SLICE_DIRECTORY: ${{ runner.temp }}/qualification-slices
           QUALIFICATION_OUTPUT_DIRECTORY: ${{ runner.temp }}/qualification
-        run: node scripts/seal-release-qualification.mjs
+        run: |
+          set -euo pipefail
+          selection="$RUNNER_TEMP/qualification-selection.json"
+          printf '%s\n' "$QUALIFICATION_SELECTION" > "$selection"
+          QUALIFICATION_SELECTION_PATH="$selection" node scripts/seal-release-qualification.mjs
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
