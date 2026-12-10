@@ -461,7 +461,7 @@ test('healthy native Notes remain usable when Sessions require recovery', { time
   assert.equal(await page.getByRole('region', { name: 'Note content', exact: true }).innerText(), 'Authoritative brief');
   await openTopicDetails(page);
   assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
-  assert.equal(await page.getByRole('button', { name: 'Create Conversation' }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
 }));
 

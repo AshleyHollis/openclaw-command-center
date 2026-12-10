@@ -488,7 +488,8 @@ for (const mismatch of ['Id', 'Reference']) test(`an acknowledgement with the wr
 
 test('default native activation exposes existing Topics and quiet Attention without Topic provisioning', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View Notes for Fictional project' }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.registeredPages), ['topics', 'topic', 'finances', 'histories', 'attention', 'planner']);
+  assert.deepEqual(await page.evaluate(() => window.registeredPages),
+    ['topics', 'topic', 'finances', 'cooking', 'research', 'supplier-requests', 'histories', 'entity-history', 'attention', 'planner']);
   assert.equal(await page.locator('form').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Create Topic', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Refresh Topics' }).focus(); await page.keyboard.press('Enter');
@@ -636,7 +637,7 @@ test('wrong or read-only Topic cannot expose a writable Conversation or native C
   await page.evaluate(() => { window.wrongTopic = false; window.setPolicy({ lifecycle: 'archived', usable: false }); });
   await openTopicDetails(page);
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Continue Chat', exact: true }).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.posts), []);
 }));

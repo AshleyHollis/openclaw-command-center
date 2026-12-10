@@ -46,8 +46,9 @@ async function mountDelayedTopics(page, { shadow = false } = {}) {
     if (shadow) { window.fixtureShadow = mount.attachShadow({ mode: 'open' }); mount = document.createElement('section'); window.fixtureShadow.append(mount); }
     window.fixtureMount = mount;
     let lists = 0; window.openedPages = []; window.inputEvents = [];
-    document.addEventListener('keydown', event => window.inputEvents.push({ type: event.type, key: event.key, targetIsNotes: event.composedPath()[0].textContent === 'View Notes for Fictional boundary Topic', targetIsBody: event.target === document.body }), true);
-    document.addEventListener('click', event => window.inputEvents.push({ type: event.type, targetIsNotes: event.composedPath()[0].textContent === 'View Notes for Fictional boundary Topic', targetIsBody: event.target === document.body }), true);
+    const isNotesAction = event => event.composedPath()[0]?.getAttribute?.('aria-label') === 'View Notes for Fictional boundary Topic';
+    document.addEventListener('keydown', event => window.inputEvents.push({ type: event.type, key: event.key, targetIsNotes: isNotesAction(event), targetIsBody: event.target === document.body }), true);
+    document.addEventListener('click', event => window.inputEvents.push({ type: event.type, targetIsNotes: isNotesAction(event), targetIsBody: event.target === document.body }), true);
     const host = { signal, connection: { connected: true, canRead: true, canWrite: false }, subscribe: () => () => {}, redact: value => value,
       sessions: { open: async () => {} }, navigation: { openPage: target => window.openedPages.push({ id: target.id, topicMatches: target.params.topicId === 'fictional-topic' }) },
       request: async method => {
