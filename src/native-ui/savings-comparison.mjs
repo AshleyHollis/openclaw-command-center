@@ -116,13 +116,14 @@ function samePack(item, offer) {
 }
 
 function sameMarket(left, right) {
-  if (!left || !right) return left == null && right == null;
+  if (!left || !right) return false;
   return left.channel === right.channel && left.area.toLowerCase() === right.area.toLowerCase();
 }
 
 export function compareWatchedProduct(item, on, quantity = item.quantity) {
   const expectedMarket = item.market ?? item.usual.market ?? null;
-  const baseline = samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) && timing(item.usual, on) === 'current';
+  const baseline = samePack(item, item.usual) && sameMarket(expectedMarket, item.usual.market) &&
+    timing(item.usual, on) === 'current' && item.usual.available === true;
   return item.offers.map((offer, offerIndex) => {
     const match = samePack(item, offer);
     const marketMatch = sameMarket(expectedMarket, offer.market);

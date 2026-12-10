@@ -135,6 +135,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
         listingUrl: 'https://grocer.example.test/products/fictional-soda' },
       { ...offer, provider: 'Fictional South offer', cents: 200, market: { ...market, area: 'Fictional South', store: 'Fictional South shop' } },
+      { ...offer, provider: 'Fictional unscoped listing', cents: 100 },
       ...otherOffers] }] }));
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
@@ -594,7 +595,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();
     await savings.getByRole('button', { name: 'Load savings options' }).click();
     await savings.getByText('$9.00 estimated saving', { exact: true }).waitFor();
-    await savings.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).waitFor();
+    await savings.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).first().waitFor();
+    const unscoped = savings.getByRole('listitem').filter({ hasText: 'Fictional unscoped listing' });
+    await unscoped.getByText('Shopping area or fulfilment channel differs or is unverified', { exact: true }).waitFor();
+    assert.equal(await unscoped.getByText(/estimated saving/).count(), 0);
     const listing = savings.getByRole('link', { name: 'Open retailer listing', exact: true });
     assert.equal(await listing.getAttribute('href'), 'https://grocer.example.test/products/fictional-soda');
     await savings.getByText('2 of 3 planned packs qualify · $21.50 total', { exact: true }).waitFor();
@@ -611,6 +615,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByText('Fixture lost the Savings Review settings receipt.').waitFor();
     await savings.getByRole('button', { name: 'Retry saving review settings' }).click();
     await savings.getByRole('link', { name: `Fictional Soda · Fictional Grocer · ${localDay(2)}` }).waitFor();
+    assert.equal(await savings.getByRole('button', { name: /Open comparison for .*unscoped listing/ }).count(), 0);
     assert.deepEqual(watchSaves[0], watchSaves[1]);
     const reviewDay = new Date().toISOString().slice(0, 10);
     const nextReviewDay = new Date(Date.parse(`${reviewDay}T00:00:00Z`) + 14 * 86_400_000).toISOString().slice(0, 10);
