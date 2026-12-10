@@ -5,6 +5,7 @@ import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
+import { mountPayPalEvidence } from './finance-paypal-panel.mjs';
 import { mountFinancePlanControls } from './finance-plan-controls.mjs';
 import { mountFinanceBillControls } from './finance-bill-controls.mjs';
 import { mountSubscriptionReview } from './subscription-review-controls.mjs';
@@ -210,6 +211,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       }
     });
   }
+  const paypal = mountPayPalEvidence(doc, { host, signal });
   const savings = mountSavingsComparisonPanel(doc, { host, signal, topicId: context.props.topicId, topicRevision });
 
   function clearReport() {
@@ -282,6 +284,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   function render() {
     if (!through.input.value || !sources.length) {
       currentSpending = undefined;
+      paypal.setBankSources(sources, knowledgeScope);
       if (subscriptionControls) subscriptionControls.setStatement();
       else renderSpending([]);
       return;
@@ -292,6 +295,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       return classification ? { ...row, ...classification } : row;
     }) }));
     currentSpending = projectFinanceSpending({ month: cut.slice(0, 7), through: cut, sources: reviewed });
+    paypal.setBankSources(sources, knowledgeScope, currentSpending.status === 'conflict');
     if (subscriptionControls) subscriptionControls.setStatement(currentSpending);
     else renderSpending(currentSpending.recurring);
   }
@@ -505,7 +509,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported,
-    review, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
+    review, paypal.root, element('h2', 'Planning assumptions'), through.label, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
     ...(subscriptionControls ? [subscriptionControls.area] : []), sourceLink, savings);
   container.replaceChildren(page);
   if (context.props.section === 'savings') {

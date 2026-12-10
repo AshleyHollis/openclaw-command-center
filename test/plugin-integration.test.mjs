@@ -118,14 +118,29 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
   };
   const statements = new Map([
-    ['fictional-music-first', statement(['07', '08', '09', '10'].map(month =>
-      `music-${month},2026-${month}-08,fictional-subscriptions,-75.00,Example Music,debit,Entertainment,expense`))],
+    ['fictional-music-first', statement([
+      ...['07', '08', '09', '10'].map(month =>
+        `music-${month},2026-${month}-08,fictional-subscriptions,-75.00,Example Music,debit,Entertainment,expense`),
+      'paypal-debit,2026-10-08,fictional-subscriptions,-15.50,PAYPAL *EXAMPLE,debit,Other,unclassified'
+    ])],
     ['fictional-music-disputed', statement(['music-later,2026-10-12,fictional-subscriptions,-95.00,Example Music,debit,Entertainment,expense'])],
     ['fictional-music-later', statement(['music-later,2026-11-10,fictional-subscriptions,-82.00,Example Music,debit,Entertainment,expense'])]
   ]);
   const anzBytes = Buffer.from('3/7/2026,-15.50,"Fictional merchant, West",Example account,Example payee,12.34,Example note,10.10');
   statements.set('fictional-anz-extended', { bytes: anzBytes, sha256: createHash('sha256').update(anzBytes).digest('hex'),
     filename: 'fictional-anz-extended.csv' });
+  const paypalBytes = Buffer.from([
+    'Date,Name,Type,Status,Currency,Amount,Fees,Total,Transaction ID',
+    '8/10/2026,Example purchase,Payment,Completed,AUD,-15.50,0,-15.50,fictional-payment-01',
+    '8/10/2026,Example USD payment,Payment,Completed,USD,-15.50,0,-15.50,fictional-payment-02',
+    '8/10/2026,Example pending payment,Payment,Pending,AUD,-15.50,0,-15.50,fictional-payment-03',
+    '8/10/2026,Example update one,Payment,Completed,AUD,-15.50,0,-15.50,fictional-repeated',
+    '8/10/2026,Example update two,Payment,Reversed,AUD,-15.50,0,-15.50,fictional-repeated',
+    ...Array.from({ length: 24 }, (_, index) =>
+      '8/10/2026,Example extra entry ' + index + ',Funding,Pending,AUD,5,0,5,fictional-extra-' + index)
+  ].join('\n'));
+  statements.set('fictional-paypal-source', { bytes: paypalBytes, sha256: createHash('sha256').update(paypalBytes).digest('hex'),
+    filename: 'fictional-paypal.csv' });
   const localDay = offset => {
     const day = new Date();
     day.setDate(day.getDate() + offset);
@@ -186,7 +201,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const alternateKitchen = Buffer.from(JSON.stringify({ schemaVersion: 1, pantry: [{ ingredient: 'Beans', unit: 'g', quantity: 250 }] }));
   statements.set('fictional-kitchen-other', { bytes: alternateKitchen, sha256: createHash('sha256').update(alternateKitchen).digest('hex'),
     filename: 'fictional-kitchen.json' });
-  const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-knowledge-source.mjs',
+  const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-knowledge-source.mjs',
     'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
     'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
@@ -553,6 +568,28 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText('2026-10-20', { exact: true }).waitFor();
     await statementResult.press('Enter');
     await addStatement(null, '2026-07-01', '2026-10-20');
+    const paypal = page.locator('details.cc-paypal-evidence');
+    await paypal.locator('summary').press('Enter');
+    await paypal.getByLabel('PayPal export date order').selectOption('dmy');
+    await paypal.getByLabel('Knowledge record for PayPal activity').fill('fictional-paypal-source');
+    await paypal.getByRole('button', { name: 'Find PayPal attachments', exact: true }).press('Enter');
+    await paypal.getByText('Select a verified PayPal attachment.', { exact: true }).waitFor();
+    await paypal.getByRole('button', { name: 'Load PayPal activity', exact: true }).and(page.locator('button:enabled')).press('Enter');
+    await paypal.getByText('Showing 1 to 25 of 29 entries', { exact: true }).waitFor({ timeout: 5000 }).catch(async error => {
+      throw new Error('Expected verified PayPal evidence. Status: ' + (await paypal.getByRole('status').allTextContents()).join(' / '), { cause: error });
+    });
+    const bankLink = paypal.getByRole('link', { name: 'Open bank CSV row 5', exact: true });
+    const paymentLink = paypal.getByRole('link', { name: 'Open PayPal CSV row 2', exact: true });
+    assert.equal(new URL(await bankLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-music-first');
+    assert.equal(new URL(await paymentLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-paypal-source');
+    assert.equal(await paypal.getByRole('link', { name: /Open bank CSV row/ }).count(), 1);
+    await paypal.getByText('This transaction ID appears on multiple rows in the export.', { exact: true }).first().waitFor();
+    await paypal.getByRole('button', { name: 'Next PayPal entries' }).press('Enter');
+    await paypal.getByText('Showing 26 to 29 of 29 entries', { exact: true }).waitFor();
+    await paypal.getByLabel('Filter PayPal activity').fill('USD');
+    await paypal.getByText('2026-10-08 · USD', { exact: true }).waitFor();
+    assert.equal(await paypal.getByRole('link', { name: /Open bank CSV row/ }).count(), 0);
+    await paypal.locator('summary').press('Enter');
     await page.getByRole('checkbox', { name: /Example Music/ }).waitFor();
     await page.getByRole('button', { name: 'Compare all subscription impacts', exact: true }).press('Enter');
     await page.locator('.cc-finance-subscription-impact').getByText('Enter your savings goal and Cash Plan assumptions to compare funding dates.', { exact: true }).waitFor();
