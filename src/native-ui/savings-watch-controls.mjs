@@ -41,6 +41,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const list = node('ul');
   const timely = node('ul');
   const upcoming = node('div');
+  upcoming.className = 'cc-savings-upcoming';
   upcoming.append(node('h3', 'Coming up across watched sources'), timely);
   let revision;
   let today = localDay;
@@ -76,7 +77,7 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     host, signal, topicId, topicRevision, node, button, readable, writable,
     settings: () => ({ revision, cadence, available: !busy && !pending })
   });
-  root.append(settings, status, form, nativeReminder.root, reload, retry, list, upcoming);
+  root.append(settings, status, upcoming, form, nativeReminder.root, reload, retry, list);
 
   function sync() {
     const dueOn = savedSavingsReviewDue(cadence);
@@ -117,11 +118,16 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
       }
       return item;
     }));
-    timely.replaceChildren(...events.map(({ entry, date, name }) => {
+    timely.replaceChildren(...events.map(({ entry, date, name, target }) => {
       const item = node('li');
       const link = node('a', `${name} · ${date}`);
       link.href = knowledgeRecordUrl(pageUrl, entry.value.scope, entry.source.recordId);
-      item.append(link);
+      const compare = button('Open comparison', () => {
+        if (readable() && !busy && !pending) onPreview(entry.value, { target, reviewOn: today });
+      });
+      compare.setAttribute('aria-label', `Open comparison for ${name}`);
+      compare.disabled = busy || Boolean(pending);
+      item.append(link, ' ', compare);
       return item;
     }));
     upcoming.hidden = !events.length;
