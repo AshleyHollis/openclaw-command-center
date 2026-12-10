@@ -506,7 +506,7 @@ for (const automaticRead of ['remembered selection', 'evidence link']) {
       window.navigate('topic', props);
     }, automaticRead);
     await page.waitForFunction(() => window.finishBrowse);
-    await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue Chat', exact: true }).click();
     await page.waitForFunction(() => window.finishNativeResolve);
 
     // Let the catalog's synthetic response and promise continuations settle
@@ -535,7 +535,7 @@ test('ordinary Note restoration and later explicit Note selection still work', {
   assert.equal(await page.evaluate(() => window.requests.filter(request => request.method.endsWith('notes.read') && request.params.path === 'brief.md').length), 2);
 
   await page.evaluate(() => { window.delayNativeResolve = true; });
-  await page.getByRole('button', { name: 'Open Topic in Chat', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue Chat', exact: true }).click();
   await page.waitForFunction(() => window.finishNativeResolve);
   await page.getByRole('button', { name: 'Read other.md', exact: true }).click();
   await reader.getByText('Other Note', { exact: true }).waitFor();
