@@ -244,9 +244,15 @@ async function fixture(run, options = {}) {
               nextOffset: options.historyRace.bytes.length, complete: true, contentBase64: btoa(options.historyRace.bytes) } };
           }
           if (method.endsWith('histories.list')) return { result: { histories: [] } };
+          if (options.sourceEntitySearch && method.endsWith('entity-history.list') && params.query) {
+            return { result: { configured: true, entities: [
+              { entityId: 'fictional-found-person', entityRevision: 5, kind: 'person', label: 'Cedar Surveyor', reviewTopology: { revision: 0 } },
+              { entityId: 'fictional-found-company', entityRevision: 7, kind: 'company', label: 'Cedar Builders' }
+            ] } };
+          }
           if (options.messengerLink && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
             { entityId: 'fictional-person', entityRevision: 3, kind: 'person', label: 'Fictional sender' }
-          ] } };
+          ], entityListTruncated: options.sourceEntitySearch } };
           if (options.messengerLink && method.endsWith('entity-identity.confirm')) {
             if (params.action !== 'messenger-senders') return { result: { associationRevision: 1 } };
             if (window.mode === 'success') { window.mode = 'retried'; throw new Error('Fictional lost receipt'); }
@@ -255,7 +261,7 @@ async function fixture(run, options = {}) {
           }
           if (options.filedReview && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
             { entityId: 'fictional-company', entityRevision: 2, kind: 'company', label: 'Fictional issuer' }
-          ] } };
+          ], entityListTruncated: options.sourceEntitySearch } };
           if (options.filedReview && method.endsWith('entity-history.document.review')) return {
             result: { document: { ...params, sourceKind: 'document' }, association: null }
           };
@@ -270,7 +276,7 @@ async function fixture(run, options = {}) {
           if (options.emailReview && method.endsWith('entity-history.list')) return { result: { configured: true, entities: [
             { entityId: 'fictional-person', entityRevision: 1, kind: 'person', label: 'Fictional sender', reviewTopology: { revision: 0, merged: false } },
             { entityId: 'fictional-company', entityRevision: 2, kind: 'company', label: 'Fictional issuer' }
-          ] } };
+          ], entityListTruncated: options.sourceEntitySearch } };
           if (options.emailReview && method.endsWith('entity-history.email.review')) {
             if (params.topicId !== topicId || params.referenceId !== 'note:0' || params.path !== 'note-0.md' || params.observedRevision !== 'r1') {
               return { result: { evidence: null } };
@@ -433,7 +439,11 @@ test('Imported History confirms only the checked Messenger originals and retries
   await page.evaluate(id => window.openHistory(id), historyId);
   const message = page.locator('article').filter({ has: page.getByText('Preserved message 3', { exact: true }) });
   await message.getByRole('button', { name: 'Link Messenger sender', exact: true }).press('Enter');
-  await message.getByRole('combobox', { name: 'Sender Entity', exact: true }).selectOption('fictional-person');
+  const search = message.getByRole('searchbox', { name: 'Find confirmed Messenger sender', exact: true });
+  await search.fill('Cedar');
+  await search.press('Enter');
+  await message.getByRole('button', { name: 'Use Cedar Surveyor', exact: true }).press('Enter');
+  assert.equal(await message.getByRole('combobox', { name: 'Sender Entity', exact: true }).inputValue(), 'fictional-found-person');
   assert.equal(await message.getByRole('checkbox', { name: /Preserved message 2$/u }).count(), 0);
   const extra = message.getByRole('checkbox', { name: /Preserved message 4$/u });
   assert.equal(await extra.isChecked(), false);
@@ -445,9 +455,10 @@ test('Imported History confirms only the checked Messenger originals and retries
   const requests = await page.evaluate(() => window.requests.filter(item => item.method.endsWith('entity-identity.confirm')).map(row => row.params));
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1], requests[0]);
+  assert.equal(requests[0].entityRevision, 5);
   assert.deepEqual(requests[0].messages.map(item => item.messageId), ['event-2', 'event-3']);
   assert.equal(requests[0].historyId, historyId);
-}, { messengerLink: true, messengerBatch: true }));
+}, { messengerLink: true, messengerBatch: true, sourceEntitySearch: true }));
 const historyRace = { bytes: historyRaceBytes, revision: createHash('sha256').update(historyRaceBytes).digest('hex') };
 
 test('equivalent retained History context preserves a held attachment and its byte-limited page', { timeout: 30000 }, () => fixture(async page => {
@@ -823,48 +834,58 @@ test('a selected retained email Note can confirm its sender and independently ve
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
   await page.getByText('From sender@example.test', { exact: true }).waitFor();
-  await page.getByRole('combobox', { name: 'Email sender', exact: true }).selectOption('fictional-person');
+  const sender = page.getByRole('searchbox', { name: 'Find confirmed email sender', exact: true });
+  await sender.fill('Cedar');
+  await sender.press('Enter');
+  await page.getByRole('button', { name: 'Use Cedar Surveyor', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Review sender link', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Confirm sender', exact: true }).press('Enter');
   await page.getByText('Email sender confirmed.', { exact: true }).waitFor();
   await page.getByRole('combobox', { name: 'Original attachment', exact: true }).selectOption('fixture-attachment');
   await page.getByRole('button', { name: 'Verify attachment', exact: true }).press('Enter');
   await page.getByRole('link', { name: 'Save verified Quote.pdf', exact: true }).waitFor();
-  await page.getByRole('combobox', { name: 'Quote issuer', exact: true }).selectOption('fictional-company');
+  const issuer = page.getByRole('searchbox', { name: 'Find confirmed quote issuer', exact: true });
+  await issuer.fill('Cedar');
+  await issuer.press('Enter');
+  await page.getByRole('button', { name: 'Use Cedar Builders', exact: true }).press('Enter');
+  assert.equal(await page.getByRole('button', { name: 'Use Cedar Surveyor', exact: true }).count(), 0);
   await page.getByLabel('Quote date (if known)').fill('2026-12-02');
   await page.getByRole('button', { name: 'Review quote issuer', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Confirm quote issuer', exact: true }).press('Enter');
   await page.getByText('Quote issuer confirmed.', { exact: true }).waitFor();
   const actions = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
   assert.deepEqual(actions.map(({ params }) => [params.action, params.entityId, params.entityRevision, params.noteRevision, params.outcomeId]), [
-    ['email-sender', 'fictional-person', 1, 'r1', 'fixture-retained'],
-    ['quote-issuer', 'fictional-company', 2, 'r1', 'fixture-retained']
+    ['email-sender', 'fictional-found-person', 5, 'r1', 'fixture-retained'],
+    ['quote-issuer', 'fictional-found-company', 7, 'r1', 'fixture-retained']
   ]);
   assert.equal(actions[1].params.attachmentRevision, 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   assert.equal(actions[1].params.quoteDate, '2026-12-02');
   await page.evaluate(() => window.navigate('topics'));
   assert.equal(await page.getByRole('region', { name: 'Review retained email' }).count(), 0);
-}, { start: 'topic', emailReview: true }));
+}, { start: 'topic', emailReview: true, sourceEntitySearch: true }));
 
 test('a retained email without a quote confirms its company and retries the same intent', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Link email to an Entity', exact: true }).press('Enter');
-  const choice = page.getByRole('combobox', { name: 'Company for this email', exact: true });
-  await choice.selectOption('fictional-company');
+  const company = page.getByRole('searchbox', { name: 'Find confirmed email company', exact: true });
+  await company.fill('Cedar');
+  await company.press('Enter');
+  await page.getByRole('button', { name: 'Use Cedar Builders', exact: true }).press('Enter');
   assert.equal(await page.getByRole('combobox', { name: 'Original attachment', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Review company link', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Confirm company link', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Retry the same confirmation', exact: true }).press('Enter');
   await page.getByText('Company link confirmed.', { exact: true }).waitFor();
-  assert.equal(await choice.inputValue(), 'fictional-company');
+  await page.getByText('A company is linked. Search to review that Entity.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('combobox', { name: 'Email sender', exact: true }).inputValue(), '');
   const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')).map(row => row.params));
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[0], writes[1]);
   assert.equal(writes[0].action, 'email-company');
   assert.equal(writes[0].expectedRevision, null);
-  assert.equal(writes[0].entityRevision, 2);
-}, { start: 'topic', emailReview: true, emailWithoutQuote: true }));
+  assert.equal(writes[0].entityId, 'fictional-found-company');
+  assert.equal(writes[0].entityRevision, 7);
+}, { start: 'topic', emailReview: true, emailWithoutQuote: true, sourceEntitySearch: true }));
 
 test('a retained email can send one exact commitment and sender candidate to Attention', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).press('Enter');
@@ -887,7 +908,10 @@ test('a retained email can send one exact commitment and sender candidate to Att
 test('a selected filed document can confirm its exact issuer, type and date', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View attachment information for Invoice.pdf', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Link filed document', exact: true }).press('Enter');
-  await page.getByRole('combobox', { name: 'Issuer company', exact: true }).selectOption('fictional-company');
+  const issuer = page.getByRole('searchbox', { name: 'Find confirmed issuer', exact: true });
+  await issuer.fill('Cedar');
+  await issuer.press('Enter');
+  await page.getByRole('button', { name: 'Use Cedar Builders', exact: true }).press('Enter');
   await page.getByRole('combobox', { name: 'Document type', exact: true }).selectOption('invoice');
   await page.getByLabel('Document date (if known)').fill('2026-12-02');
   await page.getByRole('button', { name: 'Review document link', exact: true }).press('Enter');
@@ -895,13 +919,13 @@ test('a selected filed document can confirm its exact issuer, type and date', { 
   await page.getByText('Filed document issuer confirmed.', { exact: true }).waitFor();
   const [action] = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
   assert.equal(action.params.action, 'filed-document-issuer');
-  assert.equal(action.params.entityId, 'fictional-company');
-  assert.equal(action.params.entityRevision, 2);
+  assert.equal(action.params.entityId, 'fictional-found-company');
+  assert.equal(action.params.entityRevision, 7);
   assert.equal(action.params.referenceId, 'note:0');
   assert.equal(action.params.documentKind, 'invoice');
   assert.equal(action.params.documentDate, '2026-12-02');
   assert.match(action.params.observedRevision, /^sha256:[a-f0-9]{64}$/u);
-}, { start: 'topic', filedReview: true }));
+}, { start: 'topic', filedReview: true, sourceEntitySearch: true }));
 
 test('a filed invoice can establish and link a reviewed Knowledge company in one confirmation', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View attachment information for Invoice.pdf', exact: true }).press('Enter');

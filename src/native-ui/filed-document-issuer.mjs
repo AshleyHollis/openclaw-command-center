@@ -1,3 +1,5 @@
+import { createEntitySourceSearch } from './entity-source-search.mjs';
+
 export function createFiledDocumentIssuer({ document, host, signal }) {
   const node = (tag, text) => {
     const element = document.createElement(tag);
@@ -90,8 +92,19 @@ export function createFiledDocumentIssuer({ document, host, signal }) {
         const search = node('input');
         search.type = 'search';
         const findCompany = button('Find company');
+        const confirmedSearch = createEntitySourceSearch({ document, signal: lifetime, select: company,
+          entities: companies, truncated: catalogue.entityListTruncated, request, kind: 'company',
+          current: () => available() && !controls.disabled && !company.disabled, label: 'Find confirmed issuer' });
         controls.append(node('legend', 'Filed document issuer'));
-        if (!previous) controls.append(field('Company name in Knowledge', search), findCompany);
+        if (confirmedSearch.panel) controls.append(confirmedSearch.panel);
+        if (!previous) {
+          const knowledge = [field('Company name in Knowledge', search), findCompany];
+          if (confirmedSearch.panel) {
+            const addCompany = node('details');
+            addCompany.append(node('summary', 'Create an issuer from Knowledge'), ...knowledge);
+            controls.append(addCompany);
+          } else controls.append(...knowledge);
+        }
         controls.append(field('Issuer company', company),
           field('Document type', kind), field('Document date (if known)', date), reviewButton, review);
         panel.prepend(controls);
@@ -124,7 +137,7 @@ export function createFiledDocumentIssuer({ document, host, signal }) {
         for (const item of [company, kind, date]) item.addEventListener('change', () => review.replaceChildren(), { signal: lifetime });
         reviewButton.addEventListener('click', () => {
           if (!available() || findCompany.disabled) return;
-          const issuer = companies.find(item => item.entityId === company.value);
+          const issuer = confirmedSearch.find();
           const selected = knowledgeOptions.find(item => item.option.value === company.value);
           if (!(issuer || selected) || !kind.value) { status.textContent = 'Choose the issuer company and document type.'; return; }
           const intent = Object.freeze({ ...exact, action: 'filed-document-issuer', logicalOperationId: crypto.randomUUID(),

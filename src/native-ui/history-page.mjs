@@ -1,3 +1,5 @@
+import { createEntitySourceSearch } from './entity-source-search.mjs';
+
 const unwrap = response => response?.result ?? response;
 const boundedInteger = (value, maximum) => Number.isSafeInteger(value) && value >= 0 && value <= maximum;
 const messengerRevision = value => /^[a-f0-9]{64}$/u.test(value);
@@ -73,7 +75,7 @@ export function mountHistoryPage(container, context) {
         const list = unwrap(await host.request('command-center.v1.entity-history.list', { schemaVersion: 1 }));
         if (!available()) return;
         const entities = list.entities.filter(item => item.entityId && item.entityRevision);
-        if (!entities.length) { feedback.textContent = 'Confirm a sender Entity in Entity history first.'; return; }
+        if (!entities.length && !list.entityListTruncated) { feedback.textContent = 'Confirm a sender Entity in Entity history first.'; return; }
         const field = element('select');
         const prompt = element('option', 'Choose an Entity');
         prompt.value = '';
@@ -118,9 +120,12 @@ export function mountHistoryPage(container, context) {
         }
         let intent;
         let saving = false;
+        const senderSearch = createEntitySourceSearch({ document, signal, select: field, entities,
+          truncated: list.entityListTruncated, current: () => available() && !intent, label: 'Find confirmed Messenger sender',
+          request: async (method, params) => unwrap(await host.request(method, { schemaVersion: 1, ...params })) });
         field.addEventListener('change', () => { if (!intent) confirm.disabled = !field.value; }, { signal });
         confirm.addEventListener('click', async () => {
-          const entity = entities.find(item => item.entityId === field.value);
+          const entity = senderSearch.find();
           if (!available() || !entity || saving) return;
           if (!intent) {
             const messages = [entry, ...selections.filter(({ input }) => input.checked).map(({ item }) => item)]
@@ -158,7 +163,7 @@ export function mountHistoryPage(container, context) {
             }
           } finally { saving = false; }
         }, { signal });
-        content.prepend(label, ...(selections.length ? [additional] : []), confirm);
+        content.prepend(...(senderSearch.panel ? [senderSearch.panel] : []), label, ...(selections.length ? [additional] : []), confirm);
         field.focus();
       } catch {
         if (available()) { feedback.textContent = 'Confirmed Entities are unavailable.'; action.disabled = false; }

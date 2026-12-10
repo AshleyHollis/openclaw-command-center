@@ -1,5 +1,6 @@
 import { readVerifiedOutlookAttachment } from './outlook-attachment.mjs';
 import { createEntityContactReview } from './entity-contact-review.mjs';
+import { createEntitySourceSearch } from './entity-source-search.mjs';
 
 const reviewMethod = 'command-center.v1.entity-history.email.review';
 const confirmMethod = 'command-center.v1.entity-identity.confirm';
@@ -148,15 +149,18 @@ export function createEmailEntityReview(document, signal) {
           readReview({ includeOriginal: true }),
           request('command-center.v1.entity-history.list', {})
         ]);
-        if (!available()) return;
+        if (!available() || reviewGeneration !== generation) return;
         if (!review.evidence) throw new Error('Exact retained email unavailable.');
         const entities = (catalogue.entities ?? []).filter(item => item.entityId && item.entityRevision);
-        if (!entities.length) {
+        const truncated = catalogue.entityListTruncated;
+        if (!entities.length && !truncated) {
           status.textContent = 'Confirm a person or company in Entity history before linking this email.';
           return;
         }
-        const describe = item => entities.some(other => other !== item && other.label === item.label)
+        const describe = item => entities.includes(item) && entities.some(other => other !== item && other.label === item.label)
           ? item.label + ' · ' + item.kind + ' · ' + item.entityId.slice(-8) : item.label;
+        const currentReview = () => available() && !pending && !running && reviewGeneration === generation;
+        const searchOptions = { document, signal: active, request, truncated, current: currentReview };
         const original = review.original;
         if (original?.status === 'available') {
           const body = element('pre', original.text);
@@ -167,14 +171,16 @@ export function createEmailEntityReview(document, signal) {
           if (original.sender) controls.append(element('p', 'From ' + [original.sender.label, original.sender.address].filter(Boolean).join(' · ')));
         } else controls.append(element('p', 'The original Outlook email is unavailable. You can review the retained Note.'));
         const sender = choices('Choose a sender', entities.map(item => [item.entityId, describe(item)]));
+        const senderSearch = createEntitySourceSearch({ ...searchOptions, select: sender, entities, label: 'Find confirmed email sender' });
         const suggested = !review.sender && review.senderSuggestion
           && entities.find(item => item.entityId === review.senderSuggestion.entityId && item.entityRevision === review.senderSuggestion.entityRevision);
         sender.value = review.sender?.entityId ?? (suggested ? suggested.entityId : '');
         if (suggested) controls.append(element('p', 'Suggested sender from a confirmed email address. Review before linking.'));
+        if (review.sender?.entityId && !sender.value) controls.append(element('p', 'A sender is linked. Search to review that Entity.'));
         const senderReview = button('Review sender link');
         const senderConfirmation = element('div');
         senderReview.addEventListener('click', () => {
-          const chosen = entities.find(item => item.entityId === sender.value);
+          const chosen = senderSearch.find();
           if (!chosen) { status.textContent = 'Choose the sender before confirming.'; return; }
           reviewSelection({ ...review.evidence, action: 'email-sender', entityId: chosen.entityId, entityRevision: chosen.entityRevision,
             expectedRevision: review.sender?.revision ?? null }, 'Confirm ' + describe(chosen) + ' as the sender of this email.', senderConfirmation);
@@ -185,13 +191,14 @@ export function createEmailEntityReview(document, signal) {
           const contactView = ++contactGeneration;
           senderConfirmation.replaceChildren();
           contactSlot.replaceChildren();
-          const entity = entities.find(item => item.entityId === sender.value);
+          const entity = senderSearch.find();
           if (!entity || !original?.sender?.address) return;
           contactSlot.append(createEntityContactReview({ document, signal: active, request, entity: { ...entity, label: describe(entity) },
             isCurrent: () => available() && !pending && contactGeneration === contactView && reviewGeneration === generation,
             evidence: { sourceKind: 'email', ...review.evidence } }));
         }
         sender.addEventListener('change', showContact, { signal: active });
+        if (senderSearch.panel) controls.append(senderSearch.panel);
         controls.append(field('Email sender', sender), senderReview, senderConfirmation, contactSlot);
         if (review.identityWork?.length && !review.sender) {
           const work = choices('Choose the affected commitment', review.identityWork.map(item => [item.loopId, item.title]));
@@ -199,7 +206,7 @@ export function createEmailEntityReview(document, signal) {
           controls.append(field('Commitment that needs the sender', work), requestReview);
           requestReview.addEventListener('click', async () => {
             if (!available() || running || pending) return;
-            const selected = entities.find(item => item.entityId === sender.value);
+            const selected = senderSearch.find();
             const commitment = review.identityWork.find(item => item.loopId === work.value);
             if (!selected || !commitment || !Number.isSafeInteger(selected.reviewTopology?.revision) || selected.reviewTopology.merged) {
               status.textContent = 'Choose an independent Entity and the commitment that needs the sender.';
@@ -226,23 +233,27 @@ export function createEmailEntityReview(document, signal) {
         showContact();
 
         const companies = entities.filter(item => item.kind === 'company');
-        if (companies.length) {
+        if (companies.length || truncated) {
           const company = choices('Choose a company', companies.map(item => [item.entityId, describe(item)]));
+          const companySearch = createEntitySourceSearch({ ...searchOptions, select: company, entities: companies,
+            label: 'Find confirmed email company', kind: 'company' });
           company.value = review.company?.entityId ?? '';
+          if (review.company?.entityId && !company.value) controls.append(element('p', 'A company is linked. Search to review that Entity.'));
           const reviewCompany = button('Review company link');
           const companyConfirmation = element('div');
           company.addEventListener('change', () => companyConfirmation.replaceChildren(), { signal: active });
           reviewCompany.addEventListener('click', () => {
-            const chosen = companies.find(item => item.entityId === company.value);
+            const chosen = companySearch.find();
             if (!chosen) { status.textContent = 'Choose the company before confirming.'; return; }
             reviewSelection({ ...review.evidence, action: 'email-company', entityId: chosen.entityId,
               entityRevision: chosen.entityRevision, expectedRevision: review.company?.revision ?? null },
             'Include this email in company history for ' + describe(chosen) + '.', companyConfirmation);
           }, { signal: active });
+          if (companySearch.panel) controls.append(companySearch.panel);
           controls.append(field('Company for this email', company), reviewCompany, companyConfirmation);
         }
         const files = review.attachments?.files ?? [];
-        if (files.length && companies.length) {
+        if (files.length && (companies.length || truncated)) {
           const attachment = choices('Choose an attachment', files.map(item => [
             item.attachmentId, item.name + ' · ' + item.totalBytes + ' bytes' +
               (files.some(other => other !== item && other.name === item.name && other.totalBytes === item.totalBytes)
@@ -259,8 +270,9 @@ export function createEmailEntityReview(document, signal) {
           preview.addEventListener('click', async () => {
             const selected = files.find(item => item.attachmentId === attachment.value);
             if (!available() || !selected || pending) return;
-            const generation = ++previewGeneration;
-            const readable = () => available() && previewGeneration === generation && attachment.value === selected.attachmentId;
+            const attachmentView = ++previewGeneration;
+            const readable = () => available() && reviewGeneration === generation && previewGeneration === attachmentView
+              && attachment.value === selected.attachmentId;
             discardFile();
             quoteControls.replaceChildren();
             status.textContent = 'Verifying the original attachment…';
@@ -279,6 +291,8 @@ export function createEmailEntityReview(document, signal) {
               download.href = fileUrl;
               download.download = file.name;
               const company = choices('Choose the issuer', companies.map(item => [item.entityId, describe(item)]));
+              const issuerSearch = createEntitySourceSearch({ ...searchOptions, select: company, entities: companies,
+                current: () => currentReview() && readable(), label: 'Find confirmed quote issuer', kind: 'company' });
               company.value = prior?.entityId ?? '';
               const date = element('input');
               date.type = 'date';
@@ -289,14 +303,16 @@ export function createEmailEntityReview(document, signal) {
               company.addEventListener('change', clear, { signal: active });
               date.addEventListener('change', clear, { signal: active });
               start.addEventListener('click', () => {
-                const issuer = companies.find(item => item.entityId === company.value);
+                const issuer = issuerSearch.find();
                 if (!issuer || !readable()) { status.textContent = 'Choose the quote issuer before confirming.'; return; }
                 reviewSelection({ ...review.evidence, action: 'quote-issuer', quoteId: prior?.quoteId ?? null, expectedRevision: prior?.revision ?? null,
                   entityId: issuer.entityId, entityRevision: issuer.entityRevision, attachmentId: selected.attachmentId,
                   attachmentRevision: file.revision, quoteDate: date.value || null },
                 'Confirm ' + describe(issuer) + ' as the issuer of ' + file.name + (date.value ? ' dated ' + date.value : ' with date unknown') + '.', quoteConfirmation);
               }, { signal: active });
-              quoteControls.append(download, field('Quote issuer', company), field('Quote date (if known)', date), start, quoteConfirmation);
+              quoteControls.append(download, ...(prior?.entityId && !company.value ? [element('p', 'An issuer is linked. Search to review that Entity.')] : []),
+                ...(issuerSearch.panel ? [issuerSearch.panel] : []),
+                field('Quote issuer', company), field('Quote date (if known)', date), start, quoteConfirmation);
               status.textContent = 'Attachment verified. Review the file and confirm its issuer.';
             } catch { if (readable()) status.textContent = 'The exact quote attachment is unavailable.'; }
           }, { signal: active });
