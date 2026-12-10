@@ -1,6 +1,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { findIntakeContinuation } from '../../src/open-loops/intake-receipt.mjs';
 import { loadIntakeSourceAccount } from '../../src/open-loops/intake-accounting.mjs';
@@ -10,6 +11,25 @@ import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 
 const applyMethod = 'command-center.v1.intake-resume.apply';
 const reconcileMethod = 'command-center.v1.intake-resume.reconcile';
+
+async function captureWalkthrough(page, directory, stage) {
+  if (!directory) return;
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const originalViewport = page.viewportSize();
+  try {
+    for (const [name, width, height, colorScheme] of [
+      ['desktop', 1440, 900, 'light'],
+      ['phone', 390, 844, 'dark']
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({ path: path.join(directory, `${stage}-${name}.png`), timeout: 8_000 });
+    }
+  } finally {
+    await page.setViewportSize(originalViewport);
+    await page.emulateMedia({ colorScheme: null });
+  }
+}
 
 export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cli, rpc, openBrowserPage, attentionUrl, earlyExit, restart, signal }) {
   const selectedId = 'fictional-reply';
@@ -105,11 +125,22 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
 
   await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   const plugin = page.locator('openclaw-plugin-page');
+  const visuals = process.env.COMMAND_CENTER_ATTENTION_EVIDENCE_DIR;
+  if (visuals) {
+    const planner = plugin.getByRole('button', { name: 'Open Planner', exact: true });
+    await planner.waitFor({ timeout: 30_000 });
+    await captureWalkthrough(page, visuals, '01-home');
+    await planner.press('Enter');
+    await plugin.getByRole('heading', { name: 'Planner', exact: true }).waitFor({ timeout: 30_000 });
+    await captureWalkthrough(page, visuals, '02-planner');
+    await plugin.getByRole('button', { name: 'Open Dashboard', exact: true }).press('Enter', { timeout: 30_000 });
+  }
   const review = plugin.locator('details[data-intake-review]');
   await review.getByText('Needs review', { exact: true }).click({ timeout: 60_000 });
   await review.getByRole('combobox').selectOption('unresolved-topic', { timeout: 15_000 });
   const entry = review.getByRole('listitem').filter({ hasText: before.selected.summary });
   await entry.getByRole('button', { name: 'Inspect receipt for ' + before.selected.summary, exact: true }).click({ timeout: 30_000 });
+  await captureWalkthrough(page, visuals, '03-intake-exact-receipt');
   await entry.getByRole('button', { name: 'Choose Topic', exact: true }).click({ timeout: 30_000 });
   await entry.getByRole('combobox').selectOption(topic.topicId, { timeout: 15_000 });
   await entry.getByRole('button', { name: 'Assign and resume', exact: true }).click({ timeout: 30_000 });
@@ -141,6 +172,17 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(recoveryIntent, browserIntent);
   await review.getByRole('button', { name: 'Open assigned Topic', exact: true }).click({ timeout: 15_000 });
   await page.waitForURL(url => url.searchParams.get('p.topicId') === topic.topicId, { timeout: 30_000 });
+  if (visuals) {
+    await plugin.getByRole('heading', { name: topic.name, exact: true }).first().waitFor({ timeout: 30_000 });
+    await captureWalkthrough(page, visuals, '04-assigned-topic');
+    const continueChat = plugin.getByRole('button', { name: 'Continue Chat', exact: true });
+    await continueChat.press('Enter', { timeout: 30_000 });
+    const chat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+    await chat.waitFor({ timeout: 30_000 });
+    await page.waitForFunction(sessionKey => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === sessionKey,
+      topic.sessionKey, { timeout: 30_000 });
+    await captureWalkthrough(page, visuals, '05-native-conversation');
+  }
   await cli(fixture, { status: 'nothing-to-retry', retryAttempt: 'fictional-installed-retry' });
   assert.deepEqual(snapshot(), committed);
   return ['exact-admitted-outcome-via-installed-Intake', 'lost-assignment-response-and-restart',
