@@ -119,7 +119,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   };
   const statements = new Map([
     ['fictional-music-first', statement([
-      ...['07', '08', '09', '10'].map(month =>
+      ...['10', '07', '09', '08'].map(month =>
         `music-${month},2026-${month}-08,fictional-subscriptions,-75.00,Example Music,debit,Entertainment,expense`),
       'paypal-debit,2026-10-08,fictional-subscriptions,-15.50,PAYPAL *EXAMPLE,debit,Other,unclassified'
     ])],
@@ -666,6 +666,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     for (const [file, account] of [['fictional-first.csv', 'fixture-account-a'], ['fictional-second.csv', 'fixture-account-b']]) {
       await page.getByLabel('Verified CSV attachment', { exact: true }).selectOption({ label: file });
       await page.getByRole('button', { name: 'Read selected CSV', exact: true }).press('Enter');
+      await page.getByRole('group', { name: account, exact: true }).getByText('CSV postings 2026-10-05 · 1 row', { exact: true }).waitFor();
       await page.getByLabel(account + ' statement from', { exact: true }).fill('2026-07-01');
       await page.getByLabel(account + ' statement through', { exact: true }).fill('2026-10-20');
       await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
@@ -694,6 +695,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
     await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Read selected CSV', exact: true }).press('Enter');
+    await page.getByRole('group', { name: 'ANZ export', exact: true }).getByText('CSV postings 2026-07-03 · 1 row', { exact: true }).waitFor();
     await page.getByLabel('ANZ account label', { exact: true }).fill('Fictional spending account');
     await page.getByLabel('Statement from', { exact: true }).fill('2026-07-01');
     await page.getByLabel('Statement through', { exact: true }).fill('2026-10-20');
@@ -710,6 +712,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       }
       await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Read selected CSV', exact: true }).click();
+      const postingRange = id === 'fictional-music-later' ? 'CSV postings 2026-11-10 · 1 row'
+        : id === 'fictional-music-disputed' ? 'CSV postings 2026-10-12 · 1 row'
+          : 'CSV postings 2026-07-08 to 2026-10-08 · 5 rows';
+      await page.getByRole('group', { name: 'fictional-subscriptions', exact: true }).getByText(postingRange, { exact: true }).waitFor();
       await page.getByLabel('fictional-subscriptions statement from', { exact: true }).fill(from);
       await page.getByLabel('fictional-subscriptions statement through', { exact: true }).fill(through);
       await page.getByRole('button', { name: 'Add statement', exact: true }).click();
@@ -800,8 +806,15 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
     await page.reload();
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    const compareThrough = page.getByLabel('Compare spending through', { exact: true });
+    await compareThrough.fill('2026-10-20');
     await addStatement('fictional-music-disputed', '2026-10-01', '2026-11-30');
     await addStatement('fictional-music-later', '2026-11-01', '2026-11-30');
+    await page.getByRole('button', { name: /Remove statement.*2026-11-01 to 2026-11-30.*Latest CSV posting 2026-11-10/ }).waitFor();
+    assert.equal(await compareThrough.inputValue(), '2026-10-20');
+    await page.getByRole('button', { name: 'Use newest statement end · 2026-11-30', exact: true }).press('Enter');
+    assert.equal(await compareThrough.inputValue(), '2026-11-30');
+    await compareThrough.fill('2026-10-20');
     await page.getByText('The exports disagree about a transaction. Review the sources before comparing spending.', { exact: true }).waitFor();
     assert.equal(chargeObservations.length, 0);
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
