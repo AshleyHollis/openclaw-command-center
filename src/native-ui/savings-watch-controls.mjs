@@ -56,12 +56,16 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   const canChange = () => writable() && Number.isSafeInteger(revision) && !pending && !busy;
   const owned = run => readable() && run === generation;
   const reload = button('Refresh watched sources', () => void perform());
-  const selectedReplacement = () => selected && entries.find(entry =>
-    entry.replacements?.some(candidate => identity(watchedVersion(candidate)) === identity(selected)));
+  const selectedReplacement = source => source && entries.find(entry =>
+    entry.replacements?.some(candidate => identity(watchedVersion(candidate)) === identity(source)));
+  const watchNote = node('p');
+  watchNote.setAttribute('role', 'status');
   const watch = button('Watch this attachment', () => {
-    const replacement = selectedReplacement();
-    change(replacement ? { action: 'replace', source: selected, previousSource: replacement.source }
-      : { action: 'watch', source: selected });
+    if (!selected) return;
+    const source = watchedVersion(selected);
+    const replacement = selectedReplacement(source);
+    if (replacement) change({ action: 'replace', source, previousSource: replacement.source });
+    else if (!selected.data.refresh) change({ action: 'watch', source });
   });
   const retry = button('Retry saving review settings', () => void perform(pending));
   const save = button('Save review cadence', () => {
@@ -88,9 +92,15 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
     settings.textContent = revision === undefined ? '' : dueOn
       ? `${dueOn <= today ? 'Review due' : 'Next review'} ${dueOn} · Every ${cadence.everyDays} days`
       : 'No periodic review scheduled.';
-    watch.hidden = !selected;
-    watch.textContent = selectedReplacement() ? 'Watch this reviewed version instead' : 'Watch this attachment';
-    watch.disabled = !canChange() || !selected || entries.some(entry => identity(entry.source) === identity(selected));
+    const source = selected && watchedVersion(selected);
+    const replacement = selectedReplacement(source);
+    const alreadyWatched = source && entries.some(entry => identity(entry.source) === identity(source));
+    const unmatchedUpdate = Boolean(selected?.data.refresh && !replacement && !alreadyWatched);
+    watch.hidden = !selected || unmatchedUpdate;
+    watch.textContent = replacement ? 'Watch this reviewed version instead' : 'Watch this attachment';
+    watch.disabled = !canChange() || !source || alreadyWatched || unmatchedUpdate;
+    watchNote.hidden = !unmatchedUpdate;
+    watchNote.textContent = unmatchedUpdate ? 'This update is unavailable for the current watch. Refresh watched sources to check for matching updates.' : '';
     form.disabled = !canChange();
     pause.disabled = !cadence;
     done.disabled = !dueOn || dueOn > today;
@@ -235,8 +245,8 @@ export function mountSavingsWatch(doc, { host, signal, topicId, topicRevision, t
   signal.addEventListener('abort', unsubscribe, { once: true });
   sync();
   void perform();
-  return { root, watch, select(value) {
-    selected = value ? watchedVersion(value) : undefined;
+  return { root, watch, watchNote, select(value) {
+    selected = value;
     sync();
   } };
 }

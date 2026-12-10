@@ -1135,6 +1135,22 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByRole('button', { name: 'Refresh watched sources' }).click();
     await summary.getByText(/2 source updates to review/).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Fictional future comparison|Fictional unrelated comparison/ }).count(), 0);
+    const attachment = savings.getByLabel('Verified savings attachment', { exact: true });
+    async function openUpdateFromKnowledge(name) {
+      await savings.getByLabel('Knowledge record for savings comparisons', { exact: true }).fill('fictional-savings-record');
+      await savings.getByRole('button', { name: 'Find savings attachments', exact: true }).click();
+      await attachment.selectOption({ label: `${name}.${savedDigest}.savings-refresh.json` });
+      await savings.getByRole('button', { name: 'Load savings options', exact: true }).click();
+    }
+    const refusedUpdate = savings.getByText('This update is unavailable for the current watch. Refresh watched sources to check for matching updates.', { exact: true });
+    const savesBeforeReview = watchSaves.length;
+    for (const name of ['Fictional future comparison', 'Fictional unrelated comparison']) {
+      await openUpdateFromKnowledge(name);
+      await refusedUpdate.waitFor();
+      assert.equal(await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).count(), 0);
+      assert.equal(await savings.getByRole('button', { name: 'Watch this reviewed version instead', exact: true }).count(), 0);
+    }
+    assert.equal(watchSaves.length, savesBeforeReview);
     await savings.getByRole('button', { name: 'Review fictional-savings.json', exact: true }).click();
     await savings.getByText('$12.00 estimated saving', { exact: true }).waitFor();
     await savings.getByRole('button', { name: /Review update from .*Fictional latest comparison/ }).press('Enter');
@@ -1144,6 +1160,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.reload();
     await savings.getByRole('button', { name: 'Review Fictional latest comparison', exact: true }).waitFor();
     assert.equal(await savings.getByRole('button', { name: /Review update from/ }).count(), 0);
+    await openUpdateFromKnowledge('Fictional alternate comparison');
+    await refusedUpdate.waitFor();
+    assert.equal(await savings.getByRole('button', { name: 'Watch this attachment', exact: true }).count(), 0);
     await savings.getByRole('button', { name: 'Stop watching Fictional latest comparison' }).click();
     await savings.getByText('Savings Review settings saved.', { exact: true }).waitFor();
     assert.equal(await savings.getByText('fictional-savings-record · Saved version unavailable').count(), 0);

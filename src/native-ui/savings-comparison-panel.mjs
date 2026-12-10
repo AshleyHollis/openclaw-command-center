@@ -216,6 +216,6 @@ export function mountSavingsComparisonPanel(doc, context) {
   });
   date.addEventListener('change', render, { signal });
   output.append(reviews, products, policies);
-  container.append(summary, ...(watch ? [watch.root] : []), picker, ...(watch ? [watch.watch] : []), dateLabel, output);
+  container.append(summary, ...(watch ? [watch.root] : []), picker, ...(watch ? [watch.watch, watch.watchNote] : []), dateLabel, output);
   return container;
 }
