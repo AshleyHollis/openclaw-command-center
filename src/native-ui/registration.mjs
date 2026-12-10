@@ -306,14 +306,15 @@ export function createNativePlugin({
     const supplier = host.ui.registerPage({ id: 'supplier-requests', label: 'Supplier Requests', mount: mountLinkedSupplierOutbound });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistory });
     const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountNativeEntityHistory });
-    const group = { id: 'workspace', label: 'Command Center' };
-    const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, group, order: 11 });
-    const entityNavigation = host.ui.registerNavigation({ id: 'entity-history', label: 'Entity history', page: { id: 'entity-history' }, group, order: 12 });
-    const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, group, order: 10 });
     const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: (container, context) => mountDashboard(container, context, state.intakeResumes) }) : () => {};
     const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlanner }) : () => {};
-    const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, group, order: 8 }) : () => {};
-    const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, group, order: 9 }) : () => {};
+    const section = 'command-center';
+    const sectionNavigation = host.ui.registerNavigation({ id: section, label: 'Command Center', page: { id: FIRST_LIVE_FEATURES.dashboard ? 'attention' : 'topics' }, order: 7 });
+    const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, parent: section, order: 11 });
+    const entityNavigation = host.ui.registerNavigation({ id: 'entity-history', label: 'Entity history', page: { id: 'entity-history' }, parent: section, order: 12 });
+    const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, parent: section, order: 10 });
+    const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, parent: section, order: 8 }) : () => {};
+    const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, parent: section, order: 9 }) : () => {};
     return () => {
       stopTrackingTopicAuthority(); state.retire(); sidebarState.retire(); purchases.dispose(); financePlans.dispose();
       if (replacements) {
@@ -321,7 +322,7 @@ export function createNativePlugin({
         host.ui.selectReplacement('session-list', null);
       }
       plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles();
-      entityNavigation(); entityHistory(); historyNavigation(); histories(); navigation();
+      entityNavigation(); entityHistory(); historyNavigation(); histories(); navigation(); sectionNavigation();
       supplier(); research(); cooking(); finances(); topic(); page();
     };
   }

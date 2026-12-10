@@ -663,7 +663,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     assert.deepEqual(await page.evaluate(() => window.opened), [{ sessionKey: 'agent:fictional:chat', agentId: 'fictional' }]);
     assert.equal(await page.locator('textarea,[contenteditable=true],iframe').count(), 0);
     assert.deepEqual(await page.evaluate(() => window.registrationKeys()), [
-      'navigation:attention', 'navigation:entity-history', 'navigation:histories', 'navigation:planner', 'navigation:topics',
+      'navigation:attention', 'navigation:command-center', 'navigation:entity-history', 'navigation:histories', 'navigation:planner', 'navigation:topics',
       'page:attention', 'page:cooking', 'page:entity-history', 'page:finances', 'page:histories', 'page:planner',
       'page:research', 'page:supplier-requests', 'page:topic', 'page:topics', 'replacement:topic-files', 'replacement:topic-sidebar'
     ]);
