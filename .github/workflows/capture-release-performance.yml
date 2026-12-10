@@ -152,6 +152,24 @@ jobs:
           replace_once('host.earlyExit, { required: 1, deadlineMs: 30_000, delayMs: 250, signal });',
                        'host.earlyExit, { required: 1, deadlineMs: 110_000, delayMs: 250, signal });')
           test_file.write_text(source, encoding='utf-8')
+          harness_file = Path('src/host-harness.mjs')
+          harness = harness_file.read_text(encoding='utf-8')
+          anchor = 'COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: \'1\', NODE_OPTIONS:'
+          assert harness.count(anchor) == 1
+          harness = harness.replace(anchor, "COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1', OPENCLAW_GATEWAY_STARTUP_TRACE: '1', NODE_OPTIONS:")
+          anchor = "  for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) stream.on('data', (chunk) => {"
+          assert harness.count(anchor) == 1
+          harness = harness.replace(anchor, """  const traceTails = { stdout: '', stderr: '' };
+          """ + anchor + r"""
+            const lines = (traceTails[key] + String(chunk)).split(/\r?\n/u);
+            traceTails[key] = lines.pop().slice(-4096);
+            for (const line of lines) {
+              const phase = /startup phase: ([a-z\d._:-]+) (?:(starting)|([\d.]+)ms) total=([\d.]+)ms/u.exec(line);
+              if (!phase) continue;
+              console.log('life-host-startup-phase=' + JSON.stringify({ generation: preceding.length + 1,
+                phase: phase[1], state: phase[2] ?? 'finished', durationMs: phase[3] ? Number(phase[3]) : null, totalMs: Number(phase[4]) }));
+            }""")
+          harness_file.write_text(harness, encoding='utf-8')
           PY
       - name: Observe plugin admission past the release cutoff on disposable Btrfs
         env:
