@@ -115,8 +115,18 @@ export function createFinanceCashChart(doc, signal) {
           context.lineTo(x(value), y(value[series][field]));
         }
         context.stroke();
+        const markerX = x(point);
+        const markerY = y(point[series][field]);
         context.beginPath();
-        context.arc(x(point), y(point[series][field]), 5, 0, Math.PI * 2);
+        if (field === 'goalCents') {
+          context.moveTo(markerX, markerY - 7);
+          context.lineTo(markerX + 7, markerY);
+          context.lineTo(markerX, markerY + 7);
+          context.lineTo(markerX - 7, markerY);
+          context.closePath();
+        } else {
+          context.arc(markerX, markerY, 6, 0, Math.PI * 2);
+        }
         context.fill();
       }
     }

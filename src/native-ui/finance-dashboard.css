@@ -182,13 +182,18 @@
 .cc-finance-chart-legend span::before {
   content: '';
   display: inline-block;
-  inline-size: 1rem;
-  block-size: .24rem;
+  inline-size: .68rem;
+  block-size: .68rem;
   margin-inline-end: .35rem;
   vertical-align: middle;
+  border-radius: 50%;
   background: #387cbd;
 }
-.cc-finance-chart-legend span + span::before { background: #9652a6; }
+.cc-finance-chart-legend span + span::before {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  background: #9652a6;
+}
 .cc-finance-chart-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem; margin-block: .5rem; }
 .cc-finance-chart-scale { display: grid; align-content: space-between; text-align: end; font-size: .85em; }
 .cc-finance-chart-plot canvas { inline-size: 100%; block-size: clamp(7rem, 22vw, 12rem); cursor: crosshair; }
