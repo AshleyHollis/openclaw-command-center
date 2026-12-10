@@ -1,3 +1,4 @@
+import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { extractSelectedDocumentText } from './open-loops/selected-document-text.mjs';
 import { createAttentionService } from './attention/service.mjs';
@@ -755,7 +756,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     financeSubscriptionObserve({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.observeSubscriptionCharge({
         topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
-      }, assertCurrent));
+      }, assertCurrent, observed => verifySubscriptionChargeEvidence(observed, {
+        request: runtime.requestStatementKnowledge, assertCurrent, signal: runtime.signal
+      })));
     },
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);

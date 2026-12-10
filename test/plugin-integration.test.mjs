@@ -53,7 +53,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const outlookGrant = { id: 'fictional-outlook', name: 'Example Outlook', principalId: 'fictional-operator', topicIds: [topicId],
     mailboxId: 'fictional-outlook-mailbox', accessTokenFile: 'fixture-secret-source', folders: [{ id: 'ExampleFolder', name: 'Example inbox' }] };
   const scheduler = fictionalSchedulerGateway();
-  const host = fakePublishedApi(stateDir, { gateway: scheduler, pluginConfig: { outlookMailboxes: [outlookGrant] } });
+  const host = fakePublishedApi(stateDir, { gateway: scheduler, knowledgeAction: readKnowledgeFixture, pluginConfig: { outlookMailboxes: [outlookGrant] } });
   const outlookMessage = { id: 'ExampleMessage', changeKey: 'ExampleVersion', parentFolderId: 'ExampleFolder',
     receivedDateTime: '2026-10-05T01:00:00Z', lastModifiedDateTime: '2026-10-05T01:00:00Z', subject: 'Fictional support update',
     body: { contentType: 'text', content: 'Case EX-1 is awaiting a replacement part.' },
@@ -246,6 +246,29 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
     'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs']);
+  function readKnowledgeFixture({ actionId, payload }) {
+    const primary = statements.get(payload.id);
+    const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
+      : primary ? [primary, ...(payload.id === 'fictional-savings-record' ? appendedSavingsSources : [])] : [];
+    const filenameOf = file => file.filename ?? 'fictional-statement.csv';
+    const file = files.find(entry => payload.sha256 === entry.sha256 && payload.path === filenameOf(entry));
+    let result;
+    if (actionId === 'status') result = { store: 'ready', agent: 'fictional-agent', vault: 'fictional-vault' };
+    if (actionId === 'grep') {
+      assert.equal(payload.kind, 'page');
+      assert.equal(payload.limit, 12);
+      result = { index: { state: payload.query === 'unavailable' ? 'unavailable' : 'ready' }, hits: payload.query === 'music statements'
+        ? [{ record: { id: 'fictional-music-first', title: 'Fictional music statements', updatedAt: '2026-10-20T12:00:00Z' } }] : [] };
+    }
+    if (actionId === 'record_detail' && files.length) result = { record: { id: payload.id },
+      sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
+    if (actionId === 'attachment' && file) {
+      const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
+      result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
+        nextOffset: payload.offset + data.length === file.bytes.length ? null : payload.offset + data.length };
+    }
+    return result ? { ok: true, result } : { ok: false, error: 'No fictional Knowledge evidence.' };
+  }
   const server = createServer(async (request, response) => {
     try {
       if (new URL(request.url, 'http://127.0.0.1').pathname === '/') {
@@ -287,29 +310,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
         for await (const part of request) raw += part;
         const { method, params } = JSON.parse(raw);
         if (method === 'plugins.sessionAction' && params.pluginId === 'knowledge') {
-          const { actionId, payload } = params;
-          const primary = statements.get(payload.id);
-          const files = payload.id === 'fictional-shared-bank-record' ? sameRecordFiles
-            : primary ? [primary, ...(payload.id === 'fictional-savings-record' ? appendedSavingsSources : [])] : [];
-          const filenameOf = file => file.filename ?? 'fictional-statement.csv';
-          const file = files.find(entry => payload.sha256 === entry.sha256 && payload.path === filenameOf(entry));
-          let result;
-          if (actionId === 'status') result = { store: 'ready', agent: 'fictional-agent', vault: 'fictional-vault' };
-          if (actionId === 'grep') {
-            assert.equal(payload.kind, 'page');
-            assert.equal(payload.limit, 12);
-            result = { index: { state: payload.query === 'unavailable' ? 'unavailable' : 'ready' }, hits: payload.query === 'music statements'
-              ? [{ record: { id: 'fictional-music-first', title: 'Fictional music statements', updatedAt: '2026-10-20T12:00:00Z' } }] : [] };
-          }
-          if (actionId === 'record_detail' && files.length) result = { record: { id: payload.id },
-            sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
-          if (actionId === 'attachment' && file) {
-            const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
-            result = { sha256: file.sha256, offset: payload.offset, size: file.bytes.length, data: data.toString('base64'),
-              nextOffset: payload.offset + data.length === file.bytes.length ? null : payload.offset + data.length };
-          }
           response.setHeader('content-type', 'application/json');
-          response.end(JSON.stringify(result ? { ok: true, result } : { ok: false, error: 'Fictional attachment is unavailable.' }));
+          response.end(JSON.stringify(readKnowledgeFixture(params)));
           return;
         }
         if (method === 'command-center.v1.notes.browse' && params.topicId === topicId) {
@@ -1241,7 +1243,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   }
 });
 
-function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess } = {}) {
+function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {}, gateway, fileAccess, knowledgeAction } = {}) {
   const declarations = [];
   const descriptors = [];
   const routes = [];
@@ -1290,7 +1292,9 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
         ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
       const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
-        ...(gateway ? { getGatewayMethodRegistry: () => ({ getHandler: method => method.startsWith('cron.') ? async ({ params, respond, sessionMutationCommitGuard }) => {
+        ...(gateway || knowledgeAction ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
+          method === 'plugins.sessionAction' && knowledgeAction ? ({ params, respond }) => respond(true, knowledgeAction(params))
+            : gateway && method.startsWith('cron.') ? async ({ params, respond, sessionMutationCommitGuard }) => {
           try { respond(true, await gateway.request(method, params, sessionMutationCommitGuard)); }
           catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }
         } : undefined }) } : {}) };

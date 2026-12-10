@@ -72,8 +72,8 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal }) {
 
   return {
     panel, clear, open,
-    openSaved(evidence, stillSelected) {
-      return open({ export: { id: evidence.recordId, sha256: evidence.sha256 }, record: evidence.row }, null, { saved: true, stillSelected });
+    openSaved(evidence, stillSelected, scope) {
+      return open({ export: { id: evidence.recordId, sha256: evidence.sha256 }, record: evidence.row }, scope, { saved: true, stillSelected });
     }
   };
 }
