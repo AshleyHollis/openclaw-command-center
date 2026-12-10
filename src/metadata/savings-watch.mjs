@@ -101,10 +101,12 @@ export function installSavingsWatch(service, { mutate, inspect, fail, operation,
     const { topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, parent } = request;
     if (typeof logicalOperationId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(logicalOperationId) ||
         typeof parent?.referenceId !== 'string' || !parent.referenceId || typeof parent.sessionId !== 'string' || !parent.sessionId ||
-        typeof parent.sessionKey !== 'string' || !/^agent:[^:]+:(?!cron:).+$/u.test(parent.sessionKey)) {
+        typeof parent.sessionKey !== 'string' || !/^agent:[^:]+:(?!cron:).+$/u.test(parent.sessionKey) ||
+        (parent.lifecycleRevision !== null && (typeof parent.lifecycleRevision !== 'string' || !parent.lifecycleRevision))) {
       fail('invalid-request', 'Retailer activation requires the exact Primary Conversation and an operation ID.');
     }
-    const binding = { referenceId: parent.referenceId, sessionId: parent.sessionId, sessionKey: parent.sessionKey };
+    const binding = { referenceId: parent.referenceId, sessionId: parent.sessionId, sessionKey: parent.sessionKey,
+      lifecycleRevision: parent.lifecycleRevision };
     const reviewed = { topicId, principalId, expectedRevision, expectedTopicRevision, parent: binding };
     const ticket = digest([retailerActivationIntent, reviewed]);
     const slot = activationSlot(topicId, principalId, expectedRevision);

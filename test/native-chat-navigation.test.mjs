@@ -25,6 +25,25 @@ test('native Chat resolves the exact linked identity without sending or creating
   assert.deepEqual(result.sourceReference, f.reference);
 });
 
+test('Schedule owners can read the exact native lifecycle revision without changing the navigation response', async () => {
+  const f = fixture();
+  const nativeStore = f.service.forTopic().sessions.sessionStore;
+  const options = { includeLifecycleRevision: true };
+  await assert.rejects(f.service.sessionsNavigate(f.input, options), { code: 'capability-unavailable' });
+  nativeStore.resolveStorePath = () => 'fictional-store';
+  nativeStore.withSessionEntriesAsync = async ({ stores }, read) => {
+    assert.deepEqual(stores, [{ agentId: 'main', storePath: 'fictional-store', sessionKeys: [f.entry.sessionKey] }]);
+    return read([f.entry]);
+  };
+  const original = await f.service.sessionsNavigate(f.input, options);
+  assert.equal(original.lifecycleRevision, null);
+  f.entry.entry.lifecycleRevision = 'fictional-reset';
+  const current = await f.service.sessionsNavigate(f.input, options);
+  assert.equal(current.sessionId, original.sessionId);
+  assert.equal(current.lifecycleRevision, 'fictional-reset');
+  assert.equal(Object.hasOwn(await f.service.sessionsNavigate(f.input), 'lifecycleRevision'), false);
+});
+
 test('native Chat refuses closed Conversations but preserves read-only source resolution', async () => {
   const f = fixture(); f.state.status = 'closed';
   await assert.rejects(f.service.sessionsNavigate(f.input), { code: 'read-only' });
