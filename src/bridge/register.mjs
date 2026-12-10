@@ -290,6 +290,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.finance-plan.shopping-plan-save': (service, params, runtime) => service.financeShoppingPlanSave(params, runtime),
   'command-center.v1.finance-plan.savings-watch': (service, params, runtime) => service.financeSavingsWatch(params, runtime),
   'command-center.v1.finance-plan.retailer-schedule-preview': (service, params, runtime) => service.financeRetailerSchedulePreview(params, runtime),
+  'command-center.v1.finance-plan.insurance-schedule-preview': (service, params, runtime) => service.financeInsuranceSchedulePreview(params, runtime),
   'command-center.v1.finance-plan.savings-watch-save': (service, params, runtime) => service.financeSavingsWatchSave(params, runtime),
   'command-center.v1.finance-plan.savings-reminder': (service, params, runtime) => service.financeSavingsReminder(params, runtime),
   'command-center.v1.finance-plan.savings-reminder-save': (service, params, runtime) => service.financeSavingsReminderSave(params, runtime),
@@ -411,7 +412,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           }
           runtime = { financePlanAuthority: authority };
           const previewsCollection = method === 'command-center.v1.finance-plan.retailer-schedule-preview';
-          const readsKnowledge = previewsCollection || method === 'command-center.v1.finance-plan.subscription-observe' ||
+          const readsKnowledge = previewsCollection || method === 'command-center.v1.finance-plan.insurance-schedule-preview' ||
+            method === 'command-center.v1.finance-plan.subscription-observe' ||
             (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
           if (readsKnowledge &&
               scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {

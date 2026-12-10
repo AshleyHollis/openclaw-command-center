@@ -306,7 +306,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       sourceFiles: files.map(file => ({ evidence: { verified: true, filename: filenameOf(file), path: filenameOf(file), sha256: file.sha256 } })) };
     if (actionId === 'record_detail' && payload.id === 'fictional-excess-quote' && insuranceRecordAvailable) {
       assert.equal(payload.includeEvidence, false);
-      result = { record: { id: payload.id } };
+      result = { record: { id: payload.id, revision: 3, hash: '9'.repeat(64) } };
     }
     if (actionId === 'attachment' && file) {
       const data = file.bytes.subarray(payload.offset, payload.offset + 32768);
@@ -1295,6 +1295,31 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await checkQuoteRecord.press('Enter');
     await insuranceOption.getByRole('status').getByText('Linked Knowledge record is available.', { exact: true }).waitFor();
     assert.equal(await checkQuoteRecord.evaluate(button => button === document.activeElement), true);
+    const preRenewal = savings.locator('details').filter({ has: page.getByText('Pre-renewal evidence check', { exact: true }) });
+    await preRenewal.locator('summary').press('Enter');
+    const checkDate = preRenewal.getByLabel('Pre-renewal check date');
+    const reviewCheck = preRenewal.getByRole('button', { name: 'Review insurance check', exact: true });
+    const jobsBeforeReview = structuredClone([...scheduler.jobs]);
+    await checkDate.fill(localDay(8));
+    await reviewCheck.press('Enter');
+    await preRenewal.getByText('Choose a future check at 9 am before the policy renews.', { exact: true }).waitFor()
+      .catch(async error => { throw new Error(await preRenewal.innerText(), { cause: error }); });
+    await checkDate.fill(localDay(3));
+    await reviewCheck.press('Enter');
+    await preRenewal.getByText('Schedule preview ready.', { exact: true }).waitFor();
+    await preRenewal.getByText(`Proposed check ${localDay(3)} at 9 am (UTC).`, { exact: true }).waitFor();
+    const reviewedQuote = preRenewal.getByRole('link', { name: 'Quote · Fictional Quote', exact: true });
+    assert.equal(new URL(await reviewedQuote.getAttribute('href')).searchParams.get('p.record'), 'fictional-excess-quote');
+    assert.match(await preRenewal.getByRole('listitem').filter({ hasText: 'Fictional Quote' }).textContent(), /Version 3/);
+    const watchedInsurance = (await host.authenticatedGatewayRequest('command-center.v1.finance-plan.savings-watch', watchQuery)).result;
+    const insuranceReview = { ...watchQuery, expectedTopicRevision: replacementAttempts[0].expectedTopicRevision,
+      expectedRevision: watchedInsurance.revision, recordId: 'fictional-savings-preview', sha256: watchedInsurance.sources[0].sha256,
+      policyIndex: 0, checkOn: localDay(3) };
+    const reviewRoute = 'command-center.v1.finance-plan.insurance-schedule-preview';
+    await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, checkOn: '2026-02-30' }), { code: 'invalid-request' });
+    await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, expectedRevision: watchedInsurance.revision - 1 }), { code: 'conflict' });
+    await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, recordId: 'fictional-wrong-comparison' }), { code: 'not-applied' });
+    assert.deepEqual([...scheduler.jobs], jobsBeforeReview);
     insuranceRecordAvailable = false;
     await checkQuoteRecord.press('Enter');
     await insuranceOption.getByRole('status').getByText('Linked Knowledge record could not be verified.', { exact: true }).waitFor();

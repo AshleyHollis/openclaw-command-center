@@ -66,6 +66,66 @@ export function mountSavingsComparisonPanel(doc, context) {
     group.append(source(evidence, linkLabel), ' ', check, status);
     return group;
   }
+  function insuranceSchedule(policyIndex) {
+    const panel = node('details');
+    const checkOn = node('input');
+    checkOn.type = 'date';
+    checkOn.required = true;
+    const label = node('label', 'Pre-renewal check date');
+    label.append(checkOn);
+    const review = node('button', 'Review insurance check');
+    review.type = 'button';
+    const status = node('p');
+    status.setAttribute('role', 'status');
+    const result = node('div');
+    const original = selected;
+    let generation = 0;
+    checkOn.addEventListener('input', () => {
+      generation += 1;
+      review.removeAttribute('aria-disabled');
+      status.textContent = '';
+      result.replaceChildren();
+    }, { signal });
+    review.addEventListener('click', async () => {
+      if (review.getAttribute('aria-disabled') === 'true' || !checkOn.reportValidity()) return;
+      const expectedRevision = watch?.insuranceReviewRevision(original);
+      if (expectedRevision === undefined) {
+        status.textContent = 'Watch this comparison before reviewing its pre-renewal check.';
+        return;
+      }
+      const currentGeneration = ++generation;
+      const isCurrent = () => !signal.aborted && panel.isConnected && generation === currentGeneration;
+      review.setAttribute('aria-disabled', 'true');
+      result.replaceChildren();
+      status.textContent = 'Verifying the watched comparison and linked records…';
+      try {
+        const response = await host.request('command-center.v1.finance-plan.insurance-schedule-preview', {
+          schemaVersion: 1, topicId, expectedTopicRevision: topicRevision, expectedRevision,
+          recordId: original.locator.id, sha256: original.locator.sha256, policyIndex, checkOn: checkOn.value
+        });
+        if (!isCurrent()) return;
+        const preview = response.result ?? response;
+        const list = node('ul');
+        for (const item of preview.sources) {
+          const label = `${item.kind === 'policy' ? 'Current policy' : 'Quote'} · ${item.provider}`;
+          const record = item.recordId ? source(item.recordId, label) : label;
+          const version = item.version ? `Version ${item.version.revision}` : item.recordId ? 'Version unavailable' : 'No linked record';
+          const row = node('li');
+          row.append(record, ` · ${version}`);
+          list.append(row);
+        }
+        result.replaceChildren(node('p', `${preview.name} · Renewal ${preview.renewalOn}`),
+          node('p', `Proposed check ${preview.checkOn} at 9 am (${preview.timeZone}).`), list);
+        status.textContent = 'Schedule preview ready.';
+      } catch (error) {
+        if (isCurrent()) status.textContent = host.redact(error.message || 'The insurance check could not be verified.');
+      } finally {
+        if (isCurrent()) review.removeAttribute('aria-disabled');
+      }
+    }, { signal });
+    panel.append(node('summary', 'Pre-renewal evidence check'), label, review, status, result);
+    return panel;
+  }
   const checkDate = item => `Checked ${item.checkedOn} · ${item.expiresOn ? `Expires ${item.expiresOn}` : 'Expiry unverified'}`;
   const availability = item => item.available === true ? 'Available at check' : item.available === false ? 'Unavailable at check' : 'Availability unverified';
   const pack = item => `${item.count} × ${item.size} ${item.unit}`;
@@ -198,6 +258,7 @@ export function mountSavingsComparisonPanel(doc, context) {
       section.append(policyCostTable(costs), node('p', 'With one excess adds one recorded excess to the annual premium. Review cover, exclusions and dates for each quote.'));
     }
     section.append(current, quotes);
+    if (Number.isSafeInteger(topicRevision)) section.append(insuranceSchedule(index));
     return section;
   }
 

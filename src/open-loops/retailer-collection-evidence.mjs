@@ -1,7 +1,8 @@
-import { maxSavingsComparisonBytes, parseSavingsComparisons, retailerCollectionTargets } from '../native-ui/savings-comparison.mjs';
-import { createTopicKnowledgeReader, readVerifiedKnowledgeText, sameKnowledgeScope } from '../native-ui/topic-knowledge.mjs';
+import { retailerCollectionTargets } from '../native-ui/savings-comparison.mjs';
+import { createTopicKnowledgeReader } from '../native-ui/topic-knowledge.mjs';
 import { SourceServiceError } from '../sources/errors.mjs';
 import { eligibleRetailerNodes } from '../native-ui/retailer-nodes.mjs';
+import { readWatchedSavingsComparison } from './savings-collection-evidence.mjs';
 
 export async function verifyRetailerCollection({ action, source, collection }, { request, listNodes, assertCurrent, signal = new AbortController().signal }) {
   if (typeof request !== 'function') throw new SourceServiceError('capability-unavailable', 'The authenticated Knowledge reader is unavailable.');
@@ -10,14 +11,7 @@ export async function verifyRetailerCollection({ action, source, collection }, {
   let data;
   try {
     assertCurrent();
-    const scope = await reader.scope();
-    if (!sameKnowledgeScope(scope, source)) throw changed();
-    const files = await reader.attachments(source.recordId, '.json');
-    const locator = files.find(file => file.sha256 === source.sha256);
-    if (!locator) throw changed();
-    const text = await readVerifiedKnowledgeText({ locator, readAttachment: reader.attachment, signal, maxBytes: maxSavingsComparisonBytes });
-    if (!sameKnowledgeScope(scope, await reader.scope())) throw changed();
-    data = parseSavingsComparisons(text);
+    data = await readWatchedSavingsComparison({ source, reader, signal });
   } catch (error) {
     assertCurrent();
     if (error instanceof SourceServiceError) throw error;
