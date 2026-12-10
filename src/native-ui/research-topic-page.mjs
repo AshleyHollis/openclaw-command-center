@@ -1,7 +1,7 @@
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
-import { parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from './research-options.mjs';
+import { compareCurrentResearchQuotes, parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from './research-options.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 
 export function mountLinkedResearchTopicPage(container, context, purchases) {
@@ -42,6 +42,7 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
   date.type = 'date';
   const now = new Date();
   date.value = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  const quoteComparison = node('div');
   const comparison = node('div');
   comparison.className = 'cc-research-comparison';
   const equipment = node('div');
@@ -189,14 +190,42 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
   }
 
   function renderComparison(focusOptionId) {
+    const options = (selected?.data.options ?? []).filter(option => comparing.has(option.id));
+    const quotes = compareCurrentResearchQuotes(options, date.value);
+    const headings = new Map();
+    quoteComparison.replaceChildren();
     comparison.replaceChildren();
-    for (const option of selected?.data.options ?? []) {
-      if (!comparing.has(option.id)) continue;
+    if (quotes.length > 1) {
+      const table = node('table');
+      table.className = 'cc-research-quote-table';
+      const columns = table.createTHead().insertRow();
+      for (const label of ['Option', 'Quote', 'Above lowest', 'Quoted delivery']) {
+        const column = node('th', label);
+        column.scope = 'col';
+        columns.append(column);
+      }
+      table.createCaption().textContent = 'Current compatible quotes';
+      const rows = table.createTBody();
+      for (const { id, name, quote } of quotes) {
+        const row = rows.insertRow();
+        const option = node('th');
+        option.scope = 'row';
+        const details = button(name, () => headings.get(id).focus());
+        details.setAttribute('aria-label', 'View ' + name + ' details');
+        option.append(details);
+        row.append(option, node('td', money(quote.cents)), node('td', money(quote.cents - quotes[0].quote.cents)),
+          node('td', quote.deliveryOn ?? 'Unverified'));
+      }
+      quoteComparison.append(table);
+    }
+    for (const option of options) {
       const card = node('section');
       card.setAttribute('aria-label', option.name);
       const quote = option.quote;
       const quoteStatus = researchQuoteStatus(quote, date.value);
       const heading = node('h3', option.name);
+      heading.tabIndex = -1;
+      headings.set(option.id, heading);
       card.append(heading, node('p', compatibilityLabel[option.compatibility]), node('p', option.finding),
         source(option.evidence ?? selected.locator.id, 'Open option evidence'));
       if (quote) {
@@ -216,11 +245,8 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
         card.append(actions);
       }
       comparison.append(card);
-      if (option.id === focusOptionId) {
-        heading.tabIndex = -1;
-        heading.focus();
-      }
     }
+    headings.get(focusOptionId)?.focus();
   }
 
   function render(focusOptionId) {
@@ -277,7 +303,7 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
     },
     onClear() { selected = undefined; comparing.clear(); render(); }
   });
-  date.addEventListener('change', renderComparison, { signal });
+  date.addEventListener('change', () => renderComparison(), { signal });
 
   const page = node('section');
   page.className = 'cc-cooking cc-research';
@@ -285,7 +311,7 @@ function mountResearchTopicPage(container, context, { topicName, topicRevision, 
   styles.rel = 'stylesheet';
   styles.href = new URL('./cooking.css', import.meta.url).href;
   page.append(styles, button('Back to Topic', returnToTopic), node('h1', `Research and Purchases · ${topicName}`),
-    picker, sourceHeading, field('Review date', date), shortlist, comparison, equipment);
+    picker, sourceHeading, field('Review date', date), shortlist, quoteComparison, comparison, equipment);
   container.replaceChildren(page);
   return { dispose() { lifetime.abort(); page.remove(); } };
 }

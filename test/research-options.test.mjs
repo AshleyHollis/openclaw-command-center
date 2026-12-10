@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from '../src/native-ui/research-options.mjs';
+import { compareCurrentResearchQuotes, parseResearchOptions, researchQuoteStatus, verifyEquipmentEvidence } from '../src/native-ui/research-options.mjs';
 import { createTopicPurchasePreview, verifyTopicPurchasePreview } from '../src/native-ui/topic-purchase-preview.mjs';
 
 const scope = { agent: 'fictional-agent', vault: 'fictional-vault' };
@@ -21,6 +21,21 @@ test('keeps quote revisions, expiry and distinct equipment events tied to eviden
     ['purchased', '2025-04-12', 'fictional-purchase'], ['installed', '2025-04-19', 'fictional-install']
   ]);
   assert.throws(() => parseResearchOptions(JSON.stringify({ ...input, options: [option, option] })), /unique ID/);
+});
+
+test('orders verified quotes current on the review date without changing the shortlist', () => {
+  const option = (id, cents, changes = {}, compatibility = 'verified') => ({
+    id, compatibility, quote: { cents, checkedOn: '2026-10-18', expiresOn: '2026-10-20', ...changes }
+  });
+  const options = [
+    option('higher', 20000), option('lower', 10000), option('tied', 10000),
+    option('expired', 5000, { expiresOn: '2026-10-19' }),
+    option('future', 5000, { checkedOn: '2026-10-21', expiresOn: '2026-10-21' }),
+    option('unknown-expiry', 1000, { expiresOn: null }), option('wrong-fit', 1000, {}, 'incompatible'),
+    option('uncertain', 1000, {}, 'uncertain'), { id: 'no-quote', compatibility: 'verified', quote: null }
+  ];
+  assert.deepEqual(compareCurrentResearchQuotes(options, '2026-10-20').map(({ id }) => id), ['lower', 'tied', 'higher']);
+  assert.equal(options[0].id, 'higher');
 });
 
 test('carries a preview once for the same Topic and clears it when read access is lost', () => {

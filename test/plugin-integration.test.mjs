@@ -191,6 +191,18 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     { name: 'Wrong quote revision', acceptedQuote: { purchaseId: acceptanceId, quoteRevision: 'QuoteVersion2' } },
     { name: 'Equipment to link' }]
   }));
+  const quoteOption = (id, name, cents, extra = {}, compatibility = 'verified') => ({
+    id, name, compatibility, finding: 'Fictional equipment specification.',
+    quote: { version: id, cents, checkedOn: '2026-10-01', expiresOn: '2026-10-31', ...extra }
+  });
+  equipmentEvidence('fictional-quote-comparison', 'fictional-quote-comparison.json', JSON.stringify({
+    schemaVersion: 1, options: [
+      quoteOption('delivery', 'Fictional Express', 72500, { deliveryOn: '2026-11-04' }),
+      quoteOption('value', 'Fictional Value', 60000, { expiresOn: '2026-11-15' }),
+      quoteOption('expired', 'Fictional Expired', 45000, { expiresOn: '2026-10-02' }),
+      quoteOption('wrong', 'Fictional Wrong Fit', 50000, {}, 'incompatible')
+    ]
+  }));
   const kitchenBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, recipes: [
     { name: 'Fictional rice dinner', ingredients: [{ ingredient: 'Rice', unit: 'g', quantity: 500 }] },
     { name: 'Fictional pantry dinner', ingredients: ['Rice', 'Beans', 'Lentils', 'Oil'].map(ingredient => ({ ingredient, unit: 'g', quantity: 500 })) },
@@ -1022,6 +1034,29 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByRole('heading', { name: 'Equipment history' }).waitFor();
     }
     await page.goto(`http://127.0.0.1:${server.address().port}/?research`);
+    await page.getByLabel('Knowledge record ID or link').fill('fictional-quote-comparison');
+    await page.getByRole('button', { name: 'Find research attachments' }).click();
+    await page.getByRole('button', { name: 'Load research options' }).click();
+    const quoteReviewDate = page.getByLabel('Review date', { exact: true });
+    await quoteReviewDate.fill('2026-10-31');
+    await page.getByRole('checkbox', { name: 'Fictional Expired', exact: true }).check();
+    await page.getByRole('checkbox', { name: 'Fictional Wrong Fit', exact: true }).check();
+    const quoteTable = page.getByRole('table', { name: 'Current compatible quotes', exact: true });
+    await quoteTable.waitFor();
+    assert.deepEqual(await quoteTable.getByRole('row').allTextContents(), [
+      'OptionQuoteAbove lowestQuoted delivery', 'Fictional Value$600.00$0.00Unverified', 'Fictional Express$725.00$125.002026-11-04'
+    ]);
+    await quoteTable.getByRole('button', { name: 'View Fictional Express details', exact: true }).press('Enter');
+    assert.equal(await page.locator(':focus').textContent(), 'Fictional Express');
+    await quoteReviewDate.fill('2026-11-01');
+    assert.equal(await quoteTable.count(), 0);
+    await page.getByRole('region', { name: 'Fictional Express', exact: true }).getByText(/Expired quote/).waitFor();
+    await quoteReviewDate.fill('2026-10-31');
+    await page.getByRole('checkbox', { name: 'Fictional Value', exact: true }).uncheck();
+    assert.equal(await quoteTable.count(), 0);
+    await page.getByRole('checkbox', { name: 'Fictional Value', exact: true }).check();
+    await quoteTable.waitFor();
+    await page.reload();
     await loadEquipment();
     await page.getByText(/Quote confirmed 2026-10-05 · \$360\.00 planned/).waitFor();
     await page.getByText('The linked quote confirmation is unavailable.', { exact: true }).waitFor();
