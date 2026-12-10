@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, savingsRefreshLabel, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
+import { comparePolicyOptions, compareWatchedProduct, parseSavingsComparisons, policyCostWithOneExcess, savingsRefreshLabel, savingsReviewTiming } from '../src/native-ui/savings-comparison.mjs';
 
 const product = { productId: 'example-soda', unit: 'ml', size: 250, count: 4 };
 const defaultMarket = { area: 'Fictional North', channel: 'pickup', store: 'Fictional store' };
@@ -42,6 +42,14 @@ test('compares coverage gaps and exclusions and surfaces upcoming renewals and e
     { name: 'Example soda · Exact pack', date: '2026-10-22', target: { kind: 'product', index: 0, offerIndex: 0 } },
     { name: 'Fictional policy renewal', date: '2026-11-06', target: { kind: 'policy', index: 0 } }
   ] });
+});
+
+test('adds one recorded excess to the premium and preserves missing or unsafe totals', () => {
+  assert.equal(policyCostWithOneExcess(current), 170_000);
+  assert.equal(policyCostWithOneExcess(quote), 178_000);
+  assert.equal(policyCostWithOneExcess({ ...quote, excessCents: 0 }), 98_000);
+  assert.equal(policyCostWithOneExcess({ ...quote, excessCents: null }), null);
+  assert.equal(policyCostWithOneExcess({ ...quote, excessCents: Number.MAX_SAFE_INTEGER }), null);
 });
 
 test('prices only whole qualifying multi-buy groups and respects the verified cap', () => {

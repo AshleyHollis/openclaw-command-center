@@ -1,7 +1,7 @@
 import { mountTopicAttachmentPicker } from './topic-attachment-picker.mjs';
 import { knowledgeRecordUrl } from './topic-knowledge.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
-import { comparePolicyOptions, compareWatchedProduct, maxSavingsComparisonBytes, parseSavingsComparisons, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
+import { comparePolicyOptions, compareWatchedProduct, maxSavingsComparisonBytes, parseSavingsComparisons, policyCostWithOneExcess, savingsRefreshLabel, savingsReviewTiming } from './savings-comparison.mjs';
 import { mountSavingsWatch } from './savings-watch-controls.mjs';
 
 const timingLabel = { current: 'Current at review date', expired: 'Expired', future: 'Checked after review date', unverified: 'Current availability or expiry unverified' };
@@ -98,27 +98,65 @@ export function mountSavingsComparisonPanel(doc, context) {
     return section;
   }
 
+  function policyCostTable(entries) {
+    const table = node('table');
+    table.className = 'cc-policy-cost-table';
+    table.createCaption().textContent = 'Annual premium and excess';
+    const headers = table.createTHead().insertRow();
+    for (const label of ['Policy', 'Premium', 'Excess', 'With one excess']) {
+      const header = node('th', label);
+      header.scope = 'col';
+      headers.append(header);
+    }
+    const body = table.createTBody();
+    const price = cents => cents === null ? 'Unknown' : money(cents);
+    for (const { policy, detail, current } of entries) {
+      const row = body.insertRow();
+      const provider = node('th');
+      provider.scope = 'row';
+      const link = node('button', policy.provider);
+      link.type = 'button';
+      link.setAttribute('aria-label', current ? 'View current policy details' : 'View ' + policy.provider + ' quote details');
+      link.addEventListener('click', () => detail.focus(), { signal });
+      provider.append(link);
+      if (current) provider.append(node('small', 'Current'));
+      row.append(provider, node('td', price(policy.premiumCents)), node('td', price(policy.excessCents)),
+        node('td', price(policyCostWithOneExcess(policy))));
+    }
+    return table;
+  }
+
   function policyPanel(item, index) {
     const section = node('section');
     section.setAttribute('aria-label', item.name);
     section.dataset.savingsPolicy = String(index);
     const excess = offer => offer.excessCents === null ? 'excess unverified' : `${money(offer.excessCents)} excess`;
     const current = node('div');
-    current.append(node('p', `Current policy · ${item.current.provider} · ${money(item.current.premiumCents)} per year · ${excess(item.current)}`),
+    const currentDetail = node('p', `Current policy · ${item.current.provider} · ${money(item.current.premiumCents)} per year · ${excess(item.current)}`);
+    currentDetail.tabIndex = -1;
+    const costs = [{ policy: item.current, detail: currentDetail, current: true }];
+    current.append(currentDetail,
       node('p', `Cover · ${listText(item.current.cover)}`), node('p', `Exclusions · ${listText(item.current.exclusions)}`), source(item.current.evidence, 'Open current policy evidence'));
     const quotes = node('ul');
     for (const quote of comparePolicyOptions(item, date.value)) {
       const row = node('li');
       const difference = quote.premiumDifference >= 0 ? `${money(quote.premiumDifference)} lower annual premium` : `${money(-quote.premiumDifference)} higher annual premium`;
       const gap = quote.gapDays === null ? 'Coverage gap unverified' : quote.gapDays > 0 ? `Potential ${quote.gapDays}-day coverage gap` : 'No date gap in the recorded periods';
-      row.append(node('strong', quote.provider), node('p', `${money(quote.premiumCents)} per year · ${excess(quote)} · ${difference}`),
+      const detail = node('strong', quote.provider);
+      detail.tabIndex = -1;
+      if (quote.status === 'current') costs.push({ policy: quote, detail });
+      row.append(detail, node('p', `${money(quote.premiumCents)} per year · ${excess(quote)} · ${difference}`),
         node('p', `${checkDate(quote)} · ${timingLabel[quote.status]}`), node('p', `Cover · ${listText(quote.cover)}`),
         node('p', `Exclusions · ${listText(quote.exclusions)}`), node('p', `Current cover missing from quote · ${listText(quote.missingCover)}`),
         node('p', `New exclusions · ${listText(quote.newExclusions)}`),
         node('p', `Proposed start ${quote.startsOn ?? 'unverified'} · ${gap}`), source(quote.evidence, 'Open insurance quote evidence'));
       quotes.append(row);
     }
-    section.append(node('h4', item.name), node('p', `Renewal ${item.renewalOn}`), current, quotes);
+    section.append(node('h4', item.name), node('p', `Renewal ${item.renewalOn}`));
+    if (costs.length > 1) {
+      section.append(policyCostTable(costs), node('p', 'With one excess adds one recorded excess to the annual premium. Review cover, exclusions and dates for each quote.'));
+    }
+    section.append(current, quotes);
     return section;
   }
 

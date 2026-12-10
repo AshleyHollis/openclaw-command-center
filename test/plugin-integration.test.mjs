@@ -157,8 +157,8 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const pack = { productId: 'fictional-soda', unit: 'ml', size: 250, count: 4 };
   const market = { area: 'Fictional North', channel: 'pickup' };
   const offer = { ...pack, provider: 'Fictional Grocer', cents: 650, available: true, checkedOn: localDay(-1), expiresOn: localDay(2) };
-  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [] } = {}) => {
-    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
+  const savingsSource = (saving, { filename = 'fictional-savings.json', refresh, otherOffers = [], policies } = {}) => {
+    const bytes = Buffer.from(JSON.stringify({ schemaVersion: 1, refresh, policies, products: [{ ...pack, name: 'Fictional Soda', quantity: 3, market,
       usual: { ...offer, provider: 'Usual shop', cents: 800, market: { ...market, store: 'Fictional usual store' } },
       offers: [{ ...offer, cents: saving, market: { ...market, store: 'Fictional North shop' },
         listingUrl: 'https://grocer.example.test/products/fictional-soda' },
@@ -168,7 +168,16 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex'), filename };
   };
   statements.set('fictional-savings-record', savingsSource(650));
-  statements.set('fictional-savings-preview', savingsSource(500, { otherOffers: [
+  statements.set('fictional-savings-preview', savingsSource(500, { policies: [{
+    name: 'Fictional home policy', renewalOn: localDay(8),
+    current: { provider: 'Fictional Mutual', premiumCents: 120000, excessCents: 50000, cover: ['Storm', 'Flood'], endsOn: localDay(7) },
+    quotes: [
+      { provider: 'Fictional Quote', premiumCents: 98000, excessCents: 80000, cover: ['Storm'], exclusions: ['Flood'],
+        startsOn: localDay(10), checkedOn: localDay(-1), expiresOn: localDay(2), evidence: 'fictional-excess-quote' },
+      { provider: 'Fictional Missing', premiumCents: 96000, checkedOn: localDay(-1), expiresOn: localDay(2) },
+      { provider: 'Fictional Expired', premiumCents: 80000, excessCents: 0, checkedOn: localDay(-3), expiresOn: localDay(-2) }
+    ]
+  }], otherOffers: [
     { ...offer, provider: 'Fictional bundle', cents: 850, market: { ...market, store: 'Fictional North bundle shop' },
       multibuy: { packCount: 2, totalCents: 1300, maxBundles: 1 } }
   ] }));
@@ -744,6 +753,23 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await savings.getByText('0 of 1 planned packs qualify · $8.50 total', { exact: true }).waitFor();
     await plannedPacks.fill('5');
     await savings.getByText('2 of 5 planned packs qualify · $38.50 total', { exact: true }).waitFor();
+    const insuranceTable = savings.getByRole('table', { name: 'Annual premium and excess', exact: true });
+    assert.deepEqual(await insuranceTable.getByRole('row').allTextContents(), [
+      'PolicyPremiumExcessWith one excess', 'Fictional MutualCurrent$1,200.00$500.00$1,700.00',
+      'Fictional Quote$980.00$800.00$1,780.00', 'Fictional Missing$960.00UnknownUnknown'
+    ]);
+    await insuranceTable.getByRole('button', { name: 'View Fictional Quote quote details', exact: true }).press('Enter');
+    assert.equal(await page.locator(':focus').textContent(), 'Fictional Quote');
+    const insuranceOption = savings.getByRole('listitem').filter({ hasText: 'Fictional Quote' });
+    await insuranceOption.getByText('Current cover missing from quote · Flood', { exact: true }).waitFor();
+    await insuranceOption.getByText(/Potential 2-day coverage gap/).waitFor();
+    const quoteLink = insuranceOption.getByRole('link', { name: 'Open insurance quote evidence', exact: true });
+    assert.equal(new URL(await quoteLink.getAttribute('href')).searchParams.get('p.record'), 'fictional-excess-quote');
+    await savings.getByLabel('Savings review date', { exact: true }).fill(localDay(3));
+    assert.equal(await insuranceTable.count(), 0);
+    await insuranceOption.getByText(/Expired/).waitFor();
+    await savings.getByLabel('Savings review date', { exact: true }).fill(localDay(0));
+    await insuranceTable.waitFor();
     await savings.getByLabel('Knowledge record for savings comparisons').fill('fictional-savings-record');
     assert.equal(await savings.getByRole('button', { name: 'Watch this attachment' }).count(), 0);
     await savings.getByRole('button', { name: 'Find savings attachments' }).click();

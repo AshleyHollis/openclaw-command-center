@@ -207,3 +207,15 @@
 .cc-savings-comparison li p { margin-block: .35rem; }
 .cc-savings-comparison .cc-savings-upcoming ul { list-style: none; padding-inline-start: 0; }
 .cc-savings-upcoming li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
+
+.cc-policy-cost-table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.cc-policy-cost-table caption, .cc-policy-cost-table th, .cc-policy-cost-table td { text-align: start; }
+.cc-policy-cost-table caption { font-weight: 600; margin-block-end: .5rem; }
+.cc-policy-cost-table th, .cc-policy-cost-table td { padding: .375rem; border-block-end: 1px solid GrayText; }
+.cc-policy-cost-table th:first-child { inline-size: 27%; }
+.cc-policy-cost-table button { max-inline-size: 100%; overflow-wrap: anywhere; white-space: normal; }
+.cc-policy-cost-table small { display: block; }
+@media (max-width: 420px) {
+  .cc-policy-cost-table { font-size: .875rem; }
+  .cc-policy-cost-table th, .cc-policy-cost-table td, .cc-policy-cost-table button { padding-inline: .125rem; }
+}

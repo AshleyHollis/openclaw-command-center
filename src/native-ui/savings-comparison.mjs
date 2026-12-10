@@ -144,6 +144,11 @@ export function compareWatchedProduct(item, on, quantity = item.quantity) {
   }).sort((left, right) => (right.savingCents ?? -Infinity) - (left.savingCents ?? -Infinity));
 }
 
+export function policyCostWithOneExcess({ premiumCents, excessCents }) {
+  const total = excessCents === null ? null : premiumCents + excessCents;
+  return Number.isSafeInteger(total) ? total : null;
+}
+
 export function comparePolicyOptions(item, on) {
   return item.quotes.map(quote => {
     const end = item.current.endsOn;
