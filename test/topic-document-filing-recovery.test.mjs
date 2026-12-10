@@ -97,7 +97,8 @@ test('Entity issuer history follows the original filing fence through replay and
   await rename(original, path.join(f.directory, 'original-inode.pdf'));
   await writeFile(original, bytes);
   const history = await f.service.entityHistoryRead({ entityId: confirmed.entityId }, request);
-  assert.equal(history.coverage[1].visibleCount, 0);
+  assert.deepEqual(history.coverage.find(item => item.source === 'filed-documents'),
+    { source: 'filed-documents', scope: 'unknown', reason: 'source-unavailable' });
   assert.deepEqual(history.rows, []);
   await assert.rejects(() => f.service.entityHistoryFiledDocument(confirmed, request, false), { code: 'conflict' });
 });
