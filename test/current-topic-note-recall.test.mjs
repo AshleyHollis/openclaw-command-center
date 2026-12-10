@@ -55,6 +55,11 @@ async function fixture(run, { count = 2, crlf = false, beforePathIo, withProject
   } finally { search?.close(); sources?.close(); metadata.close(); await rm(root, { recursive: true, force: true }); }
 }
 
+test('the recall tool description preserves the apostrophe', () => {
+  const tool = currentTopicNoteRecallToolFactory({})({});
+  assert.match(tool.description, /this Conversation\u2019s current Topic/u);
+});
+
 test('public recall tool returns fresh root/shared and nested Notes from only the trusted Topic', async () => {
   await fixture(async ({ tool, notes, search }) => {
     const response = await tool.execute('recall', { query: 'alpha' });
