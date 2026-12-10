@@ -107,6 +107,7 @@ async function writeNativeUiBundle() {
   const { code } = transform(source, { filename: 'solid-entry.tsx', requireImportSource: '@solidjs/web' });
   await bundle({
     stdin: { contents: code, loader: 'ts', resolveDir: path.join(distRoot, 'native-ui') },
+    nodePaths: [path.join(process.cwd(), 'node_modules')],
     outfile: path.join(distRoot, 'native-ui', 'entry.mjs'),
     bundle: true,
     platform: 'browser',
