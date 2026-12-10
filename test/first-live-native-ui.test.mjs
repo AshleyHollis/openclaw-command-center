@@ -72,6 +72,15 @@ async function fixture(run, options = {}) {
               nextOffset: options.historyRace.bytes.length, complete: true, contentBase64: btoa(options.historyRace.bytes) } };
           }
           if (method.endsWith('histories.list')) return { result: { histories: [] } };
+          if (options.nativeConversationReceipt && method.endsWith('sessions.creation.inspect')) {
+            return { schemaVersion: 1, status: 'clear', result: { status: 'clear', topicId } };
+          }
+          if (options.nativeConversationReceipt && method.endsWith('sessions.create')) {
+            const { logicalOperationId } = params;
+            return { schemaVersion: 1, status: 'applied', logicalOperationId, result: {
+              logicalOperationId, value: { sessionId: 'created-id', sourceReference: { topicId, referenceId: 'session:created' } }
+            } };
+          }
           if (method.endsWith('sessions.create')) return { result: { key: 'agent:fictional:new', sessionId: 'new-id', revision: 'fictional-revision' } };
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [topic], area: [], resource: [] } } };
@@ -90,7 +99,13 @@ async function fixture(run, options = {}) {
             return { result: value };
           }
           if (method.endsWith('sessions.browse')) return { result: { topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-id', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-id', status: 'open', isPrimary: false }] } };
-          if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: params.referenceId === 'session:primary' ? 'agent:fictional:primary' : 'agent:fictional:new' } };
+          if (method.endsWith('sessions.resolve-native')) {
+            if (params.referenceId === 'session:created') {
+              if (params.expectedSessionId !== 'created-id') throw new Error('The exact expected Session generation changed.');
+              return { sessionKey: 'agent:fictional:created' };
+            }
+            return { result: { sessionKey: params.referenceId === 'session:primary' ? 'agent:fictional:primary' : 'agent:fictional:new' } };
+          }
           throw new Error(`Unsupported native host call: ${method}`);
         },
         async httpRequest(request, { signal }) {
@@ -122,6 +137,7 @@ async function fixture(run, options = {}) {
         },
         ui: { registerPanel() { return () => {}; }, registerPage(page) { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation() { return () => {}; } }
       };
+      if (options.nativeConversationReceipt) delete host.httpRequest;
       window.stop = plugin.activate(host); window.registeredPages = [...pages.keys()];
       window.mountDeferredForms = async () => {
         const { createNativeCreationForm, createNativeNoteCreationForm } = await import('/native-ui/creation-form.mjs');
@@ -326,6 +342,24 @@ test('document reload recovers a server-owned applied receipt without any browse
   assert.deepEqual(await page.evaluate(() => window.posts.map(row => row.body.action)), ['conversations.creation.inspect']);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
 }, { start: 'topic', recovery: recoveredCreation('applied') }));
+
+test('a native creation receipt opens the exact Conversation without reloading the catalog', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
+  await page.getByRole('textbox', { name: 'Conversation label' }).fill('Original new Conversation');
+  await page.getByRole('button', { name: 'Create Conversation', exact: true }).click();
+  await page.waitForFunction(() => window.opened.length === 1);
+  const observed = await page.evaluate(() => {
+    const start = window.requests.findIndex(({ method }) => method.endsWith('sessions.create'));
+    return { requests: window.requests.slice(start).filter(({ method }) => method.includes('.sessions.')), opened: window.opened };
+  });
+  assert.deepEqual(observed.requests.map(({ method }) => method), [
+    'command-center.v1.sessions.create', 'command-center.v1.sessions.resolve-native'
+  ]);
+  assert.deepEqual(observed.requests[1].params, {
+    schemaVersion: 1, topicId: observed.requests[0].params.topicId, referenceId: 'session:created', expectedSessionId: 'created-id'
+  });
+  assert.deepEqual(observed.opened, [{ sessionKey: 'agent:fictional:created', agentId: 'fictional' }]);
+}, { start: 'topic', nativeConversationReceipt: true }));
 
 test('normal creation keeps an applied receipt across reactivation until explicit acknowledgement', { timeout: 30000 }, () => fixture(async page => {
   await openTopicDetails(page);

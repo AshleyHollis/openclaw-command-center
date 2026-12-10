@@ -743,6 +743,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
             captureNavigation: () => { const selection = generation; return () => current(selection); },
             onCreated: async (result, input) => {
               reading.abort(); navigation.cancel(); const selection = ++generation;
+              // The verified receipt carries the expected generation. Native
+              // resolution still checks the current persisted link before opening Chat.
+              if (typeof result.sessionId === 'string' && result.sessionId.trim()) {
+                await navigation.open({ topicId: input.topicId, referenceId: result.referenceId, expectedSessionId: result.sessionId });
+                return;
+              }
+              // Older receipt projections may omit the Session ID.
               const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId: input.topicId, includeClosed: false });
               if (!current(selection)) return;
               const catalog = response?.result ?? response;
