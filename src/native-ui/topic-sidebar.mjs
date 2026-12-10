@@ -1,6 +1,5 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicConversationDialog } from './topic-creation-dialog.mjs';
-import { mountTopicPage } from './topic-page.mjs';
 import { createNativeState } from './mutations.mjs';
 import { topicSourceAvailable } from './topic-source-availability.mjs';
 
@@ -278,13 +277,17 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     navigation.cancel();
     host.navigation.openPage({ id: 'topic', params: { topicId: entry.topic.topicId } });
   }
-  function openTopicFiles(entry, returnFocusTarget) {
+  async function openTopicFiles(entry, returnFocusTarget) {
     creationDialog?.cancel();
     navigation.cancel();
     closeFiles?.();
     const content = document.createElement('div');
     const reader = document.createElement('div');
     reader.style.cssText = 'block-size:65dvh;min-inline-size:0';
+    const loading = document.createElement('p');
+    loading.setAttribute('role', 'status');
+    loading.textContent = 'Loading Topic files…';
+    reader.append(loading);
     const lifetime = new AbortController();
     const readerSignal = AbortSignal.any([signal, lifetime.signal]);
     let dialog;
@@ -303,8 +306,11 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         label: `Files for ${entry.topic.name}`, content, returnFocusTarget, style: '--openclaw-modal-width:52rem',
         onCancel: () => { close(); return false; }
       });
+      const { mountTopicPage } = await import('./topic-page.mjs');
+      if (readerSignal.aborted) return;
       page = mountTopicPage(reader, { ...activeContext, signal: readerSignal, props: { topicId: entry.topic.topicId } }, creationState, { panel: true, docked: true, useNativeExplorer: false });
     } catch (error) {
+      if (readerSignal.aborted) return;
       close();
       publishNavigationError(error);
     }

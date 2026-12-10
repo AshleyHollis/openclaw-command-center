@@ -1,6 +1,4 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
-import { mountTopicPage } from './topic-page.mjs';
-import { mountTopicNotesPanel } from './topic-notes-panel.mjs';
 import { createTopicGroupSetup } from './topic-group-setup.mjs';
 import { createNativeCreationForm } from './creation-form.mjs';
 import { createNativeState } from './mutations.mjs';
@@ -199,7 +197,7 @@ export function mountTopics(container, context, state = createNativeState()) {
   };
 }
 
-function deferredPage(label, loadMount) {
+function deferredPage(label, loadMount, ...mountArgs) {
   return (container, initialContext) => {
     const lifetime = new AbortController();
     const signal = AbortSignal.any([initialContext.signal, initialContext.host.signal, lifetime.signal]);
@@ -213,7 +211,7 @@ function deferredPage(label, loadMount) {
     void loadMount().then(mount => {
       if (signal.aborted) return;
       const restoreFocus = status.getRootNode().activeElement === status;
-      view = mount(container, context);
+      view = mount(container, context, ...mountArgs);
       if (restoreFocus) view.focus?.();
     }).catch(error => {
       if (signal.aborted) return;
@@ -244,10 +242,12 @@ export default {
     // Files/session-list replacement surface.
     const replacements = typeof host.ui.registerReplacement === 'function' && typeof host.ui.selectReplacement === 'function';
     const dockedTopicFiles = typeof host.sessions.openFiles !== 'function' && typeof host.ui.registerPanel === 'function' && typeof host.ui.openPanel === 'function';
+    const mountTopicFiles = deferredPage('Topic files', () => import('./topic-notes-panel.mjs').then(module => module.mountTopicNotesPanel),
+      state, { docked: dockedTopicFiles });
     const topicFiles = dockedTopicFiles
-      ? host.ui.registerPanel({ id: 'topic-files', label: 'Topic Files', icon: 'bookOpenText', mount: (container, context) => mountTopicNotesPanel(container, context, state, { docked: true }) })
+      ? host.ui.registerPanel({ id: 'topic-files', label: 'Topic Files', icon: 'bookOpenText', mount: mountTopicFiles })
       : replacements
-      ? host.ui.registerReplacement({ id: 'topic-files', label: 'Topic Files', surface: 'session-files', mount: (container, context) => mountTopicNotesPanel(container, context, state) })
+      ? host.ui.registerReplacement({ id: 'topic-files', label: 'Topic Files', surface: 'session-files', mount: mountTopicFiles })
       : () => {};
     const topicSidebar = replacements
       ? host.ui.registerReplacement({ id: 'topic-sidebar', label: 'Topics', surface: 'session-list', mount: (container, context) => mountTopicSidebar(container, context, sidebarState, state) })
@@ -260,7 +260,8 @@ export default {
     // explicit administrative/recovery destination rather than presenting a
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopics(container, context, state) });
-    const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicPage(container, context, state) });
+    const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes',
+      mount: deferredPage('Topic Notes', () => import('./topic-page.mjs').then(module => module.mountTopicPage), state) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountImportedHistory });
     const group = { id: 'workspace', label: 'Command Center' };
     const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountEntityHistoryPage });

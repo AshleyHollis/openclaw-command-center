@@ -554,12 +554,14 @@ test('Topics loads secondary page modules only when their registered pages open'
   const fetched = path => page.evaluate(modulePath => performance.getEntriesByType('resource')
     .some(entry => new URL(entry.name).pathname === '/native-ui/' + modulePath), path);
   const pages = [
+    ['topic', 'topic-page.mjs', 'Fictional project'],
     ['entity-history', 'entity-history-page.mjs', 'Entity history'],
     ['histories', 'history-page.mjs', 'Imported History'],
     ['attention', 'attention-page.mjs', 'Command Center'],
     ['planner', 'attention-page.mjs', 'Planner']
   ];
   await page.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
+  assert.equal(await fetched('topic-notes-panel.mjs'), false);
   for (const [, module] of pages) assert.equal(await fetched(module), false, module);
   for (const [id, module, heading] of pages) {
     await page.evaluate(destination => window.navigate(destination), id);
