@@ -726,6 +726,24 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         noteCreation = createNativeNoteCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic });
         creationActions.append(noteCreation.form);
       }
+      // The Files surface needs the first catalogue page immediately. Queue it
+      // before the independent Conversations and History reads for this Topic.
+      const notesCatalog = loadCatalog(pending, firstPage => {
+        if (!currentCatalog(pending)) return;
+        catalogAllNotes = firstPage.notes;
+        catalogTotal = firstPage.total;
+        filter.disabled = false;
+        presentCatalogPage(0);
+        status.textContent = firstPage.complete ? '' : 'Loading remaining Topic files…';
+      }, page => {
+        if (!currentCatalog(pending) || page.offset === 0) return;
+        catalogAllNotes = page.notes;
+        if (pendingCatalogOffset !== null && pendingCatalogOffset < catalogAllNotes.length) {
+          const requestedOffset = pendingCatalogOffset;
+          pendingCatalogOffset = null;
+          presentCatalogPage(requestedOffset);
+        } else if (!canUseNativeExplorer || filter.value.trim()) renderNoteTree();
+      });
       // Topic membership owns Session controls; an unavailable Note source must
       // not disable healthy native Chat or Conversation creation.
       // Conversations and Notes have independent authoritative owners. A slow
@@ -776,22 +794,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }).catch((error) => {
         if (currentCatalog(pending)) historyStatus.textContent = host.redact(error?.message || 'Preserved history is unavailable.');
       });
-      const catalog = await loadCatalog(pending, firstPage => {
-        if (!currentCatalog(pending)) return;
-        catalogAllNotes = firstPage.notes;
-        catalogTotal = firstPage.total;
-        filter.disabled = false;
-        presentCatalogPage(0);
-        status.textContent = firstPage.complete ? '' : 'Loading remaining Topic files…';
-      }, page => {
-        if (!currentCatalog(pending) || page.offset === 0) return;
-        catalogAllNotes = page.notes;
-        if (pendingCatalogOffset !== null && pendingCatalogOffset < catalogAllNotes.length) {
-          const requestedOffset = pendingCatalogOffset;
-          pendingCatalogOffset = null;
-          presentCatalogPage(requestedOffset);
-        } else if (!canUseNativeExplorer || filter.value.trim()) renderNoteTree();
-      });
+      const catalog = await notesCatalog;
       if (!currentCatalog(pending)) return;
       if (!catalog) return;
       catalogAllNotes = catalog.notes;
