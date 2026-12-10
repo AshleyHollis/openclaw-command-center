@@ -337,6 +337,8 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
     if (!kind || kind === 'message') rows.push(...(messenger?.rows ?? []));
     rows.push(...(sms?.rows ?? []));
     rows.sort(compareRows);
+    // A filtered gap could reveal the date or kind of an unreadable original.
+    const showOriginalGaps = !kind && !since && !until;
     const coverage = emailHistory || prepareMessengerHistory || filedDocuments || prepareSmsHistory ? [
       messenger ? confirmedCoverage('messenger', messenger.rows, messenger.limited, messenger.partial)
         : { source: 'messenger', scope: 'unknown', ...(messengerCoverageReason ? { reason: messengerCoverageReason } : {}) },
@@ -345,11 +347,11 @@ async function readHistoryWindow(options, sourceOffset, assertPreviousWindow) {
         ...visible.filter(({ binding }) => !sourceWindow && binding.sourceKind === 'document' && !duplicateBindings.has(binding.id)
           && (!kind || kind === binding.kind) && (!since || binding.date >= since) && (!until || binding.date && binding.date <= until))
           .map(({ binding }) => binding)
-      ], filedDocuments?.limited, filedDocuments?.partial),
+      ], filedDocuments?.limited, showOriginalGaps && filedDocuments?.partial),
       sms ? { ...confirmedCoverage('sms', sms.rows, sms.limited), retainedSearch: sms.retainedSearch,
         ...(sms.partialProviderWindow ? { partialProviderWindow: true } : {}) }
         : { source: 'sms', scope: 'unknown', reason: prepareSmsHistory ? 'source-unavailable' : 'not-configured' },
-      email ? confirmedCoverage('email', emailRows, email.limited, email.partial) : { source: 'email', scope: 'unknown' }
+      email ? confirmedCoverage('email', emailRows, email.limited, showOriginalGaps && email.partial) : { source: 'email', scope: 'unknown' }
     ].filter(entry => includesSource(entry.source)) : undefined;
     const snapshot = digest([entity, kind, since, until, rows, claims, related, identityDetails, email?.limited, coverage,
       currentCommitments, ...(sourceWindow ? [source, sourceOffset] : [])]);

@@ -433,6 +433,10 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.deepEqual(hiddenQuoteHistory.coverage.find(entry => entry.source === 'email'), {
     source: 'email', scope: 'unknown', reason: 'source-unavailable'
   });
+  const filteredHiddenQuote = await call({ ...historyInput, filter: { source: 'email', kind: 'quote', since: quote.quoteDate } }, readHistory);
+  assert.deepEqual(filteredHiddenQuote.coverage, [
+    { source: 'email', scope: 'confirmed-links', visibleCount: 0, from: null, through: null }
+  ]);
   noteLeaseCurrent = true;
   noteLeaseError = 'unavailable';
   serveGraph = () => Response.json({ ...message, id: 'fictional-wrong-message' });
@@ -577,7 +581,9 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
   assert.equal((await call(mergeSelection, previewReview)).code, 'unavailable');
   const hiddenInvoice = await call({ ...historyInput, filter: { source: 'filed-documents', kind: 'invoice' } }, readHistory);
   assert.deepEqual(hiddenInvoice.rows, []);
-  assert.deepEqual(hiddenInvoice.coverage, [{ source: 'filed-documents', scope: 'unknown', reason: 'source-unavailable' }]);
+  assert.deepEqual(hiddenInvoice.coverage, [
+    { source: 'filed-documents', scope: 'confirmed-links', visibleCount: 0, from: null, through: null }
+  ]);
   const remainingFilings = await call({ ...historyInput, filter: { source: 'filed-documents' } }, readHistory);
   assert.deepEqual(remainingFilings.rows.map(row => row.kind), ['receipt', 'quote']);
   assert.deepEqual(remainingFilings.coverage, [{
@@ -1147,7 +1153,7 @@ test('the authenticated identity owner commits an exact Knowledge revision and r
     const shortened = await call(query, readHistory);
     assert.deepEqual(shortened.coverage.find(entry => entry.source === source), {
       source, scope: 'confirmed-links', visibleCount: 47, from: '2026-12-05', through: '2026-12-05', limited: true,
-      partialOriginals: true
+      ...(source === 'messenger' ? { partialOriginals: true } : {})
     });
     const older = await call({ ...query, filter: { ...query.filter, until: '2026-12-04' } }, readHistory);
     assert.deepEqual(older.coverage.find(entry => entry.source === source), {
