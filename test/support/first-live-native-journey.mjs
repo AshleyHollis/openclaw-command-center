@@ -882,6 +882,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
   if (scaleDiagnostic) assert.equal(process.env.COMMAND_CENTER_CAPTURE_PERFORMANCE_BASELINE, undefined);
   const scaleNow = scaleDiagnostic ? () => 0 : () => performance.now();
   const progressStarted = performance.now();
+  const startupObservations = [];
   const progress = stage => { onScaleProgress?.({ stage, elapsedMs: Math.round(performance.now() - progressStarted) }); };
   assert.equal(keyboard && scale, false, 'Performance qualification cannot share a keyboard diagnostic');
   let fictionalModel;
@@ -935,7 +936,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let pluginCatalog;
       progress('initial-readiness');
       // Startup-only diagnosis and measured scale use this exact owner.
-      await waitForNativeControlUiReadiness({ world, host, signal, scale, bootstrapPath });
+      await waitForNativeControlUiReadiness({ world, host, signal, scale, bootstrapPath, observations: scale ? startupObservations : undefined });
       await waitForConsecutiveReadiness(async () => {
         try {
           pluginCatalog = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'plugins.controlUi.list', signal });
@@ -2048,8 +2049,11 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       // A readiness timeout otherwise loses the launched host's bounded,
       // redacted diagnostic output after fixture cleanup. Keep it on the
       // focused failure only; this is diagnostic evidence, never a pass.
-      const hostEvidence = host.generations.map((generation) => boundedHostEvidence(generation.diagnostics));
-      throw new AggregateError([failure], `Native activation failed; host=${JSON.stringify(hostEvidence)}`);
+      const hostEvidence = host.generations.map(({ diagnostics }) => scale
+        ? { ...boundedHostEvidence(diagnostics), stdout: diagnostics.stdoutTail, stderr: diagnostics.stderrTail }
+        : boundedHostEvidence(diagnostics));
+      const migration = startupObservations.filter(observation => observation.stage === 'migration');
+      throw new AggregateError([failure], `Native activation failed; migration=${JSON.stringify(migration)}; host=${JSON.stringify(hostEvidence)}`);
     }
     return result;
     }, { candidateRoot: process.cwd() });

@@ -331,6 +331,8 @@ async function launchGeneration(owner, { descriptor, world, buildReceipt, onOutp
   for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) stream.on('data', (chunk) => {
     classifiers[key](chunk);
     diagnostics[key] = redact(`${diagnostics[key]}${chunk}`);
+    const tailKey = key + 'Tail';
+    diagnostics[tailKey] = redact(`${diagnostics[tailKey] ?? ''}${chunk}`.slice(-3000), 3000);
     if (diagnostics.category) reportFatal(new HarnessFailure(diagnostics.category, `Host reported ${diagnostics.category}`));
     onOutput(key, diagnostics[key]);
   });
