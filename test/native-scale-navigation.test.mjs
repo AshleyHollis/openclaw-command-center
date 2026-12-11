@@ -4,48 +4,43 @@ import { spawnSync } from 'node:child_process';
 import { openNativeSessionRoster, rememberNativeScaleNotePage } from './support/first-live-native-scale.mjs';
 import { nativeScaleHistorySampleOffsets, nativeScaleHistorySourceStart } from './support/first-live-native-bootstrap.mjs';
 
-// Locator orchestration only; the real-host roster-only diagnostic exercises
-// the same helper against the actual native sidebar and authenticated host.
-function navigation({ pinned = false, failure } = {}) {
+// Route orchestration only. The installed scale journey independently exercises
+// the native roster and its real pagination controls.
+function navigation({ failure } = {}) {
   const events = [];
-  let visible = pinned;
-  const sessions = {
-    isVisible: async () => visible,
-    click: async () => { assert.equal(visible, true); events.push('sessions'); }
-  };
+  const origin = 'http://127.0.0.1:18789';
   const roster = { waitFor: async () => events.push('roster-ready') };
-  const sidebar = { getByRole(role, options) {
-    assert.equal(options.exact, true);
-    if (role === 'link' && options.name === 'Sessions') return sessions;
-    assert.equal(role, 'button');
-    assert.equal(options.name, 'Edit pinned items');
-    return { click: async () => { events.push('menu'); if (failure) throw failure; visible = true; } };
-  } };
-  const page = { locator(selector) {
-    if (selector === 'openclaw-app-sidebar') return sidebar;
-    assert.equal(selector, 'openclaw-sessions-page');
-    return roster;
-  } };
+  const page = {
+    url: () => origin + '/plugin?plugin=command-center&id=topic',
+    async goto(destination) {
+      assert.equal(destination, origin + '/sessions');
+      events.push('sessions-route');
+      if (failure) throw failure;
+    },
+    async waitForURL(matches) {
+      assert.equal(matches(new URL(origin + '/sessions')), true);
+      assert.equal(matches(new URL(origin + '/chat')), false);
+      events.push('route-ready');
+    },
+    locator(selector) {
+      assert.equal(selector, 'openclaw-sessions-page');
+      return roster;
+    }
+  };
   return { page, roster, events };
 }
 
-test('unpinned Sessions uses the native menu before opening the roster', async () => {
+test('opens the same-origin native Sessions route and waits for the roster', async () => {
   const state = navigation();
   assert.equal(await openNativeSessionRoster(state.page), state.roster);
-  assert.deepEqual(state.events, ['menu', 'sessions', 'roster-ready']);
+  assert.deepEqual(state.events, ['sessions-route', 'route-ready', 'roster-ready']);
 });
 
-test('pinned Sessions opens directly without editing sidebar preferences', async () => {
-  const state = navigation({ pinned: true });
-  await openNativeSessionRoster(state.page);
-  assert.deepEqual(state.events, ['sessions', 'roster-ready']);
-});
-
-test('unavailable native menu fails without a route or permission bypass', async () => {
-  const failure = new Error('Fictional native menu unavailable');
+test('a failed native Sessions navigation stops before waiting for roster evidence', async () => {
+  const failure = new Error('Fictional native Sessions route unavailable');
   const state = navigation({ failure });
   await assert.rejects(openNativeSessionRoster(state.page), error => error === failure);
-  assert.deepEqual(state.events, ['menu']);
+  assert.deepEqual(state.events, ['sessions-route']);
 });
 
 test('retains every observed scale Note page when responses race ahead of UI assertions', () => {

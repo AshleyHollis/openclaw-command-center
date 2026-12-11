@@ -278,6 +278,34 @@ const handlerMap = Object.freeze({
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
   'command-center.v1.activity.get': (service, params) => service.activityGet(params),
   'command-center.v1.dashboard.get': (service, params, runtime) => service.dashboardGet(params, runtime),
+  'command-center.v1.mailbox.bindings': (service, params, runtime) => service.mailboxBindings(params, runtime),
+  'command-center.v1.mailbox.list': (service, params, runtime) => service.mailboxList(params, runtime),
+  'command-center.v1.mailbox.review': (service, params, runtime) => service.mailboxReview(params, runtime),
+  'command-center.v1.mailbox.record': (service, params, runtime) => service.mailboxRecord(params, runtime),
+  'command-center.v1.supplier-outbound.inspect': (service, params, runtime) => service.supplierOutboundInspect(params, runtime),
+  'command-center.v1.finance-plan.get': (service, params, runtime) => service.financePlanGet(params, runtime),
+  'command-center.v1.finance-plan.statement-selections': (service, params, runtime) => service.financeStatementSelections(params, runtime),
+  'command-center.v1.finance-plan.statement-selections-save': (service, params, runtime) => service.financeStatementSelectionsSave(params, runtime),
+  'command-center.v1.finance-plan.bills': (service, params, runtime) => service.financePlanBills(params, runtime),
+  'command-center.v1.finance-plan.save': (service, params, runtime) => service.financePlanSave(params, runtime),
+  'command-center.v1.finance-plan.shopping-plans': (service, params, runtime) => service.financeShoppingPlans(params, runtime),
+  'command-center.v1.finance-plan.shopping-plan-save': (service, params, runtime) => service.financeShoppingPlanSave(params, runtime),
+  'command-center.v1.finance-plan.savings-watch': (service, params, runtime) => service.financeSavingsWatch(params, runtime),
+  'command-center.v1.finance-plan.retailer-schedule-preview': (service, params, runtime) => service.financeRetailerSchedulePreview(params, runtime),
+  'command-center.v1.finance-plan.insurance-schedule-preview': (service, params, runtime) => service.financeInsuranceSchedulePreview(params, runtime),
+  'command-center.v1.finance-plan.insurance-schedule-stage': (service, params, runtime) => service.financeInsuranceScheduleStage(params, runtime),
+  'command-center.v1.finance-plan.insurance-schedule-status': (service, params, runtime) => service.financeInsuranceScheduleStatus(params, runtime),
+  'command-center.v1.finance-plan.savings-watch-save': (service, params, runtime) => service.financeSavingsWatchSave(params, runtime),
+  'command-center.v1.finance-plan.savings-reminder': (service, params, runtime) => service.financeSavingsReminder(params, runtime),
+  'command-center.v1.finance-plan.savings-reminder-save': (service, params, runtime) => service.financeSavingsReminderSave(params, runtime),
+  'command-center.v1.finance-plan.subscription-reviews': (service, params, runtime) => service.financeSubscriptionReviews(params, runtime),
+  'command-center.v1.finance-plan.subscription-save': (service, params, runtime) => service.financeSubscriptionSave(params, runtime),
+  'command-center.v1.finance-plan.subscription-observe': (service, params, runtime) => service.financeSubscriptionObserve(params, runtime),
+  'command-center.v1.supplier-outbound.purchases': (service, params, runtime) => service.supplierOutboundPurchases(params, runtime),
+  'command-center.v1.research.equipment-links': (service, params, runtime) => service.researchEquipmentLinks(params, runtime),
+  'command-center.v1.research.equipment-link-save': (service, params, runtime) => service.researchEquipmentLinkSave(params, runtime),
+  'command-center.v1.supplier-outbound.review': (service, params, runtime) => service.supplierOutboundReview(params, runtime),
+  'command-center.v1.supplier-outbound.act': (service, params, runtime) => service.supplierOutboundAct(params, runtime),
   'command-center.v1.intake-review.list': (service, params, runtime) => service.intakeReviewList(params, runtime),
   'command-center.v1.intake-review.get': (service, params, runtime) => service.intakeReviewGet(params, runtime),
   'command-center.v1.briefings.set-read': (service, params) => service.briefingSetRead(params),
@@ -359,6 +387,92 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
         const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') || intakeResumeMethods.has(method) ? authenticatedOperatorId : null;
         let runtime = {};
+        function captureLifeAuthority() {
+          const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
+          const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
+          const assertCurrent = () => {
+            authority.assertCurrent();
+            if (!client.connect.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Life workflow.');
+            }
+            sessionMutationCommitGuard?.();
+            if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated Life request is no longer current.');
+          };
+          assertCurrent();
+          return { ...authority, assertCurrent };
+        }
+        function readLifeKnowledge(gateway, authority) {
+          const assertKnowledgeCurrent = () => {
+            authority.assertCurrent();
+            if (!client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'The authenticated Knowledge reader is no longer current.');
+            }
+          };
+          return async (nativeMethod, nativeParams) => {
+            assertKnowledgeCurrent();
+            if (nativeMethod !== 'plugins.sessionAction' || nativeParams?.pluginId !== 'knowledge' ||
+                !['status', 'record_detail', 'attachment'].includes(nativeParams.actionId)) {
+              throw new SourceServiceError('invalid-request', 'Use the exact Knowledge attachment reader.');
+            }
+            const result = await gateway.request(nativeMethod, nativeParams);
+            assertKnowledgeCurrent();
+            return result;
+          };
+        }
+        if (method === 'command-center.v1.dashboard.get' && authenticatedOperatorId &&
+            client?.connect?.role === 'operator' &&
+            client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin') &&
+            client?.connId && typeof context.getClientConnIds === 'function') {
+          const authority = captureLifeAuthority();
+          if (authority.principalId === authenticatedOperatorId) runtime = { financePlanAuthority: authority };
+        }
+        if (method.startsWith('command-center.v1.finance-plan.')) {
+          const scopes = client?.connect?.scopes ?? [];
+          const authority = captureLifeAuthority();
+          if (authority.principalId !== authenticatedOperatorId) {
+            throw new SourceServiceError('unauthenticated', 'The authenticated Cash Plan owner is unavailable.');
+          }
+          runtime = { financePlanAuthority: authority };
+          const previewsCollection = method === 'command-center.v1.finance-plan.retailer-schedule-preview';
+          const stagesInsurance = method === 'command-center.v1.finance-plan.insurance-schedule-stage';
+          if (stagesInsurance || method === 'command-center.v1.finance-plan.insurance-schedule-status') {
+            runtime.insuranceScheduler = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+          }
+          const readsKnowledge = previewsCollection || stagesInsurance || method === 'command-center.v1.finance-plan.insurance-schedule-preview' ||
+            method === 'command-center.v1.finance-plan.statement-selections-save' ||
+            method === 'command-center.v1.finance-plan.subscription-observe' ||
+            (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
+          if (readsKnowledge &&
+              scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+            const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+            if (previewsCollection || (method === 'command-center.v1.finance-plan.savings-watch-save' && params.input?.action === 'collect-daily' &&
+                params.input.collection?.nodeId !== undefined)) {
+              runtime.listRetailerNodes = async () => {
+                authority.assertCurrent();
+                const nodes = await gateway.request('node.list', {});
+                authority.assertCurrent();
+                return nodes;
+              };
+            }
+            runtime = { ...runtime, signal, requestFinanceKnowledge: readLifeKnowledge(gateway, authority) };
+          }
+        }
+        if (method.startsWith('command-center.v1.mailbox.')) {
+          const authority = captureLifeAuthority();
+          if (authority.principalId !== authenticatedOperatorId) {
+            throw new SourceServiceError('unauthenticated', 'The authenticated mailbox operator is unavailable.');
+          }
+          runtime = { mailboxAuthority: authority, signal };
+        }
+        if (method.startsWith('command-center.v1.supplier-outbound.') || method.startsWith('command-center.v1.research.')) {
+          const authority = captureLifeAuthority();
+          runtime = { supplierAuthority: authority, signal };
+          if (method === 'command-center.v1.research.equipment-link-save' &&
+              client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+            const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
+            runtime.requestResearchKnowledge = readLifeKnowledge(gateway, authority);
+          }
+        }
         if (CHAT_CAPTURE_METHODS.includes(method)) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {
@@ -394,7 +508,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated bill-action request is no longer current.');
           };
           const nativeMethods = new Set(['workboard.cards.list', ...guardedWorkboardWrites, ...(method.startsWith('command-center.v1.conversation-plans.') ? ['question.list', 'question.get', 'exec.approval.list', 'workboard.resultReviews.list', 'workboard.resultReviews.get'] : [])]);
-          runtime = { assertCurrent, principalId: authority.principalId, sourceBoundGateway: method.startsWith('command-center.v1.conversation-plans.') ? api.runtime?.gateway : undefined, canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
+          runtime = { ...runtime, assertCurrent, principalId: authority.principalId, sourceBoundGateway: method.startsWith('command-center.v1.conversation-plans.') ? api.runtime?.gateway : undefined, canWrite: client.connect.scopes.some(scope => ['operator.write', 'operator.admin'].includes(scope)),
             ...(FIRST_LIVE_FEATURES.notifications && method === 'command-center.v1.bill-actions.admit' && typeof api.runtime?.gateway?.sendPrivateWebPush === 'function' ? {
               sendPrivateWebPush: (target, publication) => {
                 assertCurrent();
@@ -467,6 +581,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
+        if (method === 'command-center.v1.finance-plan.savings-reminder' || method === 'command-center.v1.finance-plan.savings-reminder-save') {
+          runtime = { ...runtime, savingsReminderGateway: assertCurrent => createAuthenticatedCoreGateway({
+            req, client, context, isWebchatConnect, signal, sessionMutationAuthorization, sessionMutationCommitGuard: assertCurrent
+          }) };
+        }
         if (method === 'command-center.v1.open-loops.interpret-clarification') {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal });
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'Interpretation operator identity changed.');
@@ -514,6 +633,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
+        (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();
         respond(true, { schemaVersion: 1, status: result?.status ?? 'applied', requestId, logicalOperationId, result });
       } catch (error) {
         respond(false, null, errorResult(error, { requestId, logicalOperationId: params?.logicalOperationId ?? null }));

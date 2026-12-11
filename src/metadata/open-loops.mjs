@@ -7,6 +7,11 @@ import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopR
 import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target.mjs';
 import { supportingNoteOperationId } from '../open-loops/supporting-note-annotation.mjs';
 import { projectQuietInbox } from '../open-loops/quiet-attention.mjs';
+import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
+import { installSupplierOutbound } from './supplier-outbound.mjs';
+import { installResearchEquipment } from './research-equipment.mjs';
+import { emailReaderLocatorOperationId, scopedMailboxReaderIdentity } from '../open-loops/email-reader-locator.mjs';
+import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
 
 const OBSERVE_OPERATION = 'open-loop.observe.v1';
 const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
@@ -48,7 +53,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     try {
       // Prepared Note bytes are private effect intent, never part of a replayed
       // user-decision response or a public bridge result.
-      const { supportingNoteIntent: _privateIntent, ...result } = JSON.parse(row.result_json);
+      const { supportingNoteIntent: _privateIntent, appointmentLinkReceipt: _appointmentLinkReceipt, ...result } = JSON.parse(row.result_json);
       return freeze(result);
     } catch { fail('open-loop-receipt-invalid'); }
   }
@@ -106,6 +111,14 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     if (existing && existing.observation_digest !== observation.digest) fail('open-loop-observation-conflict', 'An immutable source observation changed without a new source version.');
     if (existingById && existingBySource && existingById.observation_id !== existingBySource.observation_id) fail('open-loop-observation-conflict');
     if (observation.topicId && !db.prepare('SELECT 1 FROM topics WHERE topic_id = ?').get(observation.topicId)) fail('open-loop-topic-missing');
+    if (observation.facts.supplierEvent && !db.prepare("SELECT 1 FROM topics WHERE topic_id = ? AND lifecycle = 'active'").get(observation.topicId)) {
+      fail('open-loop-topic-inactive', 'The exact supplier Topic is no longer active.');
+    }
+    if (observation.facts.supplierEvent && observation.facts.sourceReferenceId && !db.prepare(`SELECT 1 FROM source_references
+      WHERE reference_id = ? AND topic_id = ? AND source_system = 'obsidian' AND source_kind = 'note' AND last_observed_revision = ?`)
+      .get(observation.facts.sourceReferenceId, observation.topicId, observation.facts.sourceReferenceVersion)) {
+      fail('open-loop-supplier-evidence-stale', 'The supporting Note does not match the selected supplier evidence.');
+    }
     if (!existing) db.prepare(`INSERT INTO source_observations (observation_id, source_system, source_kind, external_source_id, source_version, observation_type, occurred_at, observed_at, historical_baseline, topic_id, entity_refs_json, facts_json, observation_digest, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(observation.observationId, observation.source.system, observation.source.kind, observation.source.externalId, observation.source.version, observation.type, observation.occurredAt, observation.observedAt, observation.historicalBaseline ? 1 : 0, observation.topicId ?? null, JSON.stringify(observation.entityRefs), JSON.stringify(observation.facts), observation.digest, observation.observedAt);
     return { existing: Boolean(existing), observation: mapObservation(existing ?? db.prepare('SELECT * FROM source_observations WHERE observation_id = ?').get(observation.observationId)) };
@@ -191,6 +204,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     if (!loop || !(operationKind.startsWith('decision-') || operationKind === 'payment-status')) return undefined;
     const referenceId = openLoopReminderReferenceId(loop.loopId);
     const row = db.prepare('SELECT * FROM source_references WHERE reference_id = ?').get(referenceId);
+    if (!row && loop.expectedEvent === confirmedAppointmentEvent && operationKind === 'decision-correct-date') return undefined;
     const sourceReference = row ? { referenceId: row.reference_id, topicId: row.topic_id, sourceSystem: row.source_system,
       sourceKind: row.source_kind, externalSourceId: row.external_source_id } : null;
     const base = { schemaVersion: 1, logicalOperationId: openLoopReminderOperationId(logicalOperationId),
@@ -250,7 +264,22 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     return selected.status === 'none' ? undefined : selected;
   }
 
-  service.applyOpenLoopChange = input => {
+  function storeOutlookReader(db, observation, logicalOperationId, { mailboxId, folderId, webLink }) {
+    const locator = { schemaVersion: 1, sourceExternalId: scopedMailboxReaderIdentity(mailboxId, folderId, observation.source),
+      sourceVersion: observation.source.version, messageId: observation.source.externalId, observedAt: observation.observedAt,
+      status: webLink ? 'available' : 'unavailable', ...(webLink ? { webLink: validatedOutlookWebLink(webLink) } : {}) };
+    db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind,
+      state, result_status, result_identity, observed_revision, created_at, updated_at)
+      VALUES (?, ?, ?, 'email-reader.locator.v1', 'applied', ?, ?, ?, ?, ?)
+      ON CONFLICT(logical_operation_id) DO NOTHING`)
+      .run(emailReaderLocatorOperationId(locator), logicalOperationId, `sha256:${digest(locator)}`, webLink ? 'unverified' : 'unavailable',
+        JSON.stringify(locator), locator.messageId, locator.observedAt, locator.observedAt);
+  }
+
+  installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
+  installResearchEquipment(service, { mutate, inspect, fail });
+
+  service.applyOpenLoopChange = (input, intakeFence) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);
     if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0) fail('open-loop-intent-invalid');
     const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId');
@@ -264,6 +293,13 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const intentDigest = digest(intent);
     const updatedAt = now(value.updatedAt ?? observation.observedAt);
     return mutate(null, db => {
+      if (intakeFence) {
+        intakeFence.assertCurrent();
+        const topic = db.prepare("SELECT revision FROM topics WHERE topic_id = ? AND lifecycle = 'active' AND para_category <> 'archive'")
+          .get(intakeFence.topicId);
+        if (operationKind !== 'message-intake' || topic?.revision !== intakeFence.revision ||
+            observation.topicId && observation.topicId !== intakeFence.topicId) fail('conflict', 'The mailbox Topic changed before recording.');
+      }
       const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
       if (value.intent?.sourceKind === 'chat' || observation.source.system === 'command-center-capture' && observation.source.kind === 'chat') {
         if (operationKind !== 'commitment.capture.v1') fail('open-loop-intent-invalid');
@@ -298,10 +334,29 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       }
       const pendingFollowUp = followUpIntent(db, logicalOperationId, operationKind, changed?.loop);
       const noteTarget = supportingNoteTarget(db, operationKind, changed?.loop);
-      return receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
-        ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}) }, updatedAt);
+      const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, disposition: stored.existing && !changed ? 'duplicate' : changed?.disposition ?? 'inserted', observation: stored.observation, loop: changed?.loop ?? null,
+        ...(pendingFollowUp ? { followUpIntent: pendingFollowUp } : {}), ...(noteTarget ? { supportingNoteTarget: noteTarget } : {}),
+        ...(intakeFence?.appointmentLinkReceipt ? { appointmentLinkReceipt: intakeFence.appointmentLinkReceipt } : {}) }, updatedAt);
+      if (intakeFence?.reader && observation.topicId && observation.source.kind === 'email') {
+        storeOutlookReader(db, observation, logicalOperationId, intakeFence.reader);
+      }
+      intakeFence?.assertCurrent();
+      return result;
     });
   };
+  service.replayLinkedAppointmentMail = (logicalOperationId, expected, assertCurrent) => inspect(db => {
+    assertCurrent();
+    const row = db.prepare("SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ? AND state = 'applied'")
+      .get(logicalOperationId, CHANGE_OPERATION);
+    if (!row) return null;
+    const { appointmentLinkReceipt, ...result } = JSON.parse(row.result_json);
+    if (appointmentLinkReceipt?.owner !== expected.owner) return null;
+    if (appointmentLinkReceipt.intent !== expected.intent) {
+      fail('open-loop-intent-mismatch', 'This Outlook message has a different recorded appointment association.');
+    }
+    assertCurrent();
+    return freeze(result);
+  });
   function emailResumeIdentity(value) {
     if (value.schemaVersion !== 1) fail('invalid-request', 'Email Intake resume schema is unsupported.');
     const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId', 100);

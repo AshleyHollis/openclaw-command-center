@@ -166,6 +166,22 @@ async function fixture(run, options = {}) {
   }
 }
 
+test('Topic dashboards open and return to the exact Topic under current read access', { timeout: 30000 }, () => fixture(async page => {
+  for (const name of ['Finances', 'Cooking and Pantry', 'Research and Purchases', 'Supplier Requests']) {
+    await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
+    await page.getByRole('heading', { name: `${name} · Fictional project`, exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Back to Topic', exact: true }).click();
+    await page.getByRole('heading', { name: 'Fictional project', exact: true }).waitFor();
+  }
+  assert.ok((await page.evaluate(() => window.requests.filter(item => item.method.endsWith('topics.get')))).every(item => item.params.topicId === '11111111-1111-4111-8111-111111111111'));
+  await page.evaluate(() => { window.setConnection({ canRead: false }); window.navigate('finances'); });
+  await page.getByText('Open Finances from an accessible Topic.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Find CSV attachments' }).count(), 0);
+  await page.evaluate(() => window.navigate('cooking'));
+  await page.getByText('Open Cooking and Pantry from an accessible Topic.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Find kitchen attachments' }).count(), 0);
+}, { start: 'topic' }));
+
 test('Imported History Previous returns to the actual prior byte-limited page', { timeout: 30000 }, () => fixture(async page => {
   await page.evaluate(() => window.openHistory('a'.repeat(64)));
   await page.getByText('Messages 1–10 of 30.', { exact: true }).waitFor();
@@ -472,7 +488,8 @@ for (const mismatch of ['Id', 'Reference']) test(`an acknowledgement with the wr
 
 test('default native activation exposes existing Topics and quiet Attention without Topic provisioning', { timeout: 30000 }, () => fixture(async page => {
   await page.getByRole('button', { name: 'View Notes for Fictional project' }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.registeredPages), ['topics', 'topic', 'histories', 'attention', 'planner']);
+  assert.deepEqual(await page.evaluate(() => window.registeredPages),
+    ['topics', 'topic', 'finances', 'cooking', 'research', 'supplier-requests', 'histories', 'entity-history', 'attention', 'planner']);
   assert.equal(await page.locator('form').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Create Topic', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Refresh Topics' }).focus(); await page.keyboard.press('Enter');
@@ -620,7 +637,7 @@ test('wrong or read-only Topic cannot expose a writable Conversation or native C
   await page.evaluate(() => { window.wrongTopic = false; window.setPolicy({ lifecycle: 'archived', usable: false }); });
   await openTopicDetails(page);
   await page.getByRole('button', { name: 'Read note-0.md', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Create Conversation', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Continue Chat', exact: true }).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.posts), []);
 }));

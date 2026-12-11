@@ -16,6 +16,32 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookMailboxes": {
+        "type": "array",
+        "description": "Operator-enabled delegated Outlook read grants for exact Topics and folders.",
+        "maxItems": 12,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name", "principalId", "topicIds", "mailboxId", "accessTokenFile", "folders"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,100}$" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "principalId": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "topicIds": { "type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 300 } },
+            "mailboxId": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "accessTokenFile": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "allowSend": { "type": "boolean", "description": "Enable individually reviewed supplier email from this exact mailbox and Topic grant." },
+            "folders": { "type": "array", "minItems": 1, "maxItems": 10, "items": {
+              "type": "object", "additionalProperties": false, "required": ["id", "name"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^[a-zA-Z0-9_+=/-]{1,200}$" },
+                "name": { "type": "string", "minLength": 1, "maxLength": 120 }
+              }
+            } }
+          }
+        }
+      },
       "entityHistorySource": {
         "type": "object",
         "description": "Read-only administrator-approved Entity history bindings. The exact catalog is digest-pinned and cannot be supplied by UI callers.",
@@ -197,7 +223,7 @@
     "additionalProperties": false
   },
   "contracts": {
-    "tools": ["command_center_recall_topic_notes", "command_center_capture_commitment", "command_center_open_capacity_review", "command_center_resolve_source_topic", "command_center_save_source_note", "command_center_capture_source_commitment", "command_center_plan_intake_source", "command_center_get_intake_source_account", "command_center_get_pending_clarification", "command_center_interpret_clarification", "command_center_record_intake_outcome", "command_center_record_intake_receipt", "command_center_publish_briefing"],
+    "tools": ["command_center_recall_topic_notes", "command_center_capture_commitment", "command_center_open_capacity_review", "command_center_resolve_source_topic", "command_center_save_source_note", "command_center_capture_source_commitment", "command_center_plan_intake_source", "command_center_get_intake_source_account", "command_center_get_pending_clarification", "command_center_interpret_clarification", "command_center_record_intake_outcome", "command_center_record_intake_receipt", "command_center_publish_briefing", "command_center_prepare_retailer_refresh", "command_center_check_insurance_evidence"],
     "gatewayMethodDispatch": ["authenticated-request"],
     "workspaceSessionTurnScheduling": []
   },

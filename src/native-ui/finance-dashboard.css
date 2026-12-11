@@ -1,0 +1,258 @@
+.cc-finance {
+  box-sizing: border-box;
+  max-inline-size: 78rem;
+  padding: clamp(1rem, 3vw, 2rem);
+  color: CanvasText;
+  background: Canvas;
+  font: 1rem/1.5 system-ui;
+}
+
+.cc-finance h1, .cc-finance h2, .cc-finance h3 { line-height: 1.2; }
+.cc-finance h1, .cc-finance h2 { margin-block: 0 .4rem; }
+:is(.cc-finance, .cc-finance-topic) button:enabled {
+  background: Canvas;
+  color: CanvasText;
+}
+.cc-finance-grid { display: grid; gap: 1.25rem; }
+.cc-finance-grid > section {
+  min-inline-size: 0;
+  border: 1px solid GrayText;
+  border-radius: .65rem;
+  padding: 1rem;
+}
+
+.cc-finance-categories, .cc-finance-charges {
+  list-style: none;
+  padding: 0;
+}
+
+.cc-finance-categories button, .cc-finance-charges button, .cc-finance-statement-evidence > button {
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  min-block-size: 2.75rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.cc-finance-categories button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .25rem 1rem;
+  inline-size: 100%;
+  text-align: start;
+  padding: .5rem .65rem;
+  border: 1px solid transparent;
+  border-radius: .35rem;
+}
+
+.cc-finance-categories button[aria-pressed="true"] { border-color: Highlight; }
+.cc-finance :focus-visible, .cc-finance-statement-evidence > button:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: 2px;
+}
+.cc-finance-bar {
+  grid-column: 1 / -1;
+  inline-size: var(--cc-finance-width);
+  block-size: .35rem;
+  border-radius: .2rem;
+  background: Highlight;
+}
+
+.cc-finance-charges li { margin-block: .55rem; }
+.cc-finance-charges li div { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.cc-finance-charges button { padding-inline: .55rem; text-align: start; }
+.cc-finance-payee-periods {
+  inline-size: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.cc-finance-payee-periods caption { text-align: start; }
+.cc-finance-payee-periods th,
+.cc-finance-payee-periods td {
+  padding: .3rem .2rem;
+  border-block-end: 1px solid GrayText;
+  text-align: end;
+}
+.cc-finance-payee-periods th:first-child { text-align: start; }
+.cc-finance fieldset { min-inline-size: 0; }
+.cc-finance fieldset label {
+  display: flex;
+  gap: .55rem;
+  align-items: center;
+  flex-wrap: wrap;
+  min-block-size: 2.75rem;
+}
+
+.cc-finance fieldset strong { margin-inline-start: auto; }
+
+@media (min-width: 48rem) {
+  .cc-finance-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); }
+}
+
+.cc-finance-topic { padding: clamp(.75rem, 2vw, 1.5rem); }
+.cc-finance-topic > label,
+.cc-finance-topic > fieldset label {
+  display: inline-grid;
+  gap: .25rem;
+  margin: .25rem .75rem .25rem 0;
+}
+.cc-finance-topic > button, .cc-finance-topic > fieldset button, .cc-finance-topic > ul button { min-block-size: 2.75rem; }
+.cc-finance-topic > fieldset { min-inline-size: 0; }
+.cc-finance-topic > fieldset label:has(select) {
+  grid-template-columns: minmax(0, 1fr);
+  max-inline-size: calc(100% - .75rem);
+}
+.cc-finance-topic input, .cc-finance-topic select { max-inline-size: 100%; }
+.cc-finance-topic input[type="text"] { inline-size: min(20rem, 100%); }
+.cc-finance-topic :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+
+@media (max-width: 36rem) {
+  .cc-finance-topic > label {
+    display: grid;
+    margin-inline-end: 0;
+  }
+
+  .cc-finance-topic > label > :is(input, select) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+  }
+}
+
+.cc-finance-statement-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .5rem;
+  margin-block: .5rem;
+}
+.cc-finance-statement-search > label {
+  display: grid;
+  gap: .25rem;
+  flex: 0 1 20rem;
+  min-inline-size: 0;
+}
+.cc-finance-statement-search input, .cc-finance-statement-search button {
+  min-block-size: 2.75rem;
+  max-inline-size: 100%;
+}
+.cc-finance-statement-search button { overflow-wrap: anywhere; }
+.cc-finance-statement-search > p, .cc-finance-statement-search > ul { flex: 1 0 100%; margin-block: 0; }
+.cc-finance-statement-search > :is(p, ul):empty { display: none; }
+.cc-finance-statement-search li { margin-block: .25rem; }
+
+.cc-finance-cash { margin-block: 1rem; }
+.cc-finance-goal-summary {
+  border-inline-start: .25rem solid #9652a6;
+  margin-block: .75rem 1rem;
+  padding: .25rem .875rem;
+  overflow-wrap: anywhere;
+}
+.cc-finance-goal-summary h3, .cc-finance-goal-summary p { margin: .35rem 0; }
+.cc-finance-goal-summary progress { inline-size: min(100%, 26rem); accent-color: #9652a6; }
+.cc-finance-cash label { display: inline-grid; gap: .25rem; margin: .25rem .75rem .25rem 0; }
+.cc-finance-cash fieldset { min-inline-size: 0; margin-block: .75rem; }
+.cc-finance-cash button { min-block-size: 2.75rem; }
+.cc-finance-plan-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.cc-finance-plan-actions > p { inline-size: 100%; margin-block: .5rem 0; }
+.cc-finance-bills { margin-block: .75rem; }
+.cc-finance-bills button { margin: .25rem .5rem .25rem 0; }
+.cc-finance-bills select { inline-size: min(22rem, 100%); }
+.cc-finance-bills [hidden] { display: none; }
+.cc-subscription-review { margin-block: 1rem; }
+.cc-subscription-review label { display: inline-grid; gap: .25rem; margin: .25rem .75rem .25rem 0; }
+.cc-subscription-review select { inline-size: min(22rem, 100%); }
+.cc-subscription-review button { min-block-size: 2.75rem; margin: .25rem .5rem .25rem 0; }
+.cc-subscription-review [hidden] { display: none; }
+.cc-finance-cash [role="status"] { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+.cc-finance-cash [role="status"] > section { flex: 1 1 14rem; }
+.cc-finance-cash-chart {
+  margin-block: 1rem;
+  max-inline-size: 48rem;
+}
+.cc-finance-cash-chart h3 { margin-block: 0 .5rem; }
+.cc-finance-chart-controls { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.cc-finance-chart-controls label { min-inline-size: 0; max-inline-size: 100%; }
+.cc-finance-chart-controls select { min-block-size: 2.75rem; max-inline-size: 100%; }
+.cc-finance-chart-scenario-legend { margin-block: .25rem; }
+.cc-finance-chart-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
+.cc-finance-chart-legend span::before {
+  content: '';
+  display: inline-block;
+  inline-size: .68rem;
+  block-size: .68rem;
+  margin-inline-end: .35rem;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: #387cbd;
+}
+.cc-finance-chart-legend span + span::before {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  background: #9652a6;
+}
+.cc-finance-chart-plot { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .5rem; margin-block: .5rem; }
+.cc-finance-chart-scale { display: grid; align-content: space-between; text-align: end; font-size: .85em; }
+.cc-finance-chart-plot canvas { inline-size: 100%; block-size: clamp(7rem, 22vw, 12rem); cursor: crosshair; }
+.cc-finance-cash .cc-finance-cash-chart label { display: grid; margin-inline: 0; }
+.cc-finance-cash .cc-finance-cash-chart [hidden] { display: none; }
+.cc-finance-cash-chart output { display: block; margin-block-end: .6rem; }
+.cc-finance-chart-activity { overflow-wrap: anywhere; }
+.cc-finance-chart-activity :is(h4, p, ul) { margin-block: .25rem .5rem; }
+.cc-finance-cash table { border-collapse: collapse; inline-size: 100%; }
+.cc-finance-cash th, .cc-finance-cash td { text-align: start; padding: .35rem; border-block-end: 1px solid GrayText; }
+.cc-finance-subscription-impact { margin-block: .75rem; }
+.cc-finance-subscription-impact summary { cursor: pointer; }
+.cc-finance-subscription-impact table { table-layout: fixed; overflow-wrap: anywhere; }
+.cc-finance-subscription-impact caption { font-weight: 600; text-align: start; }
+@media (max-width: 36rem) {
+  .cc-finance-subscription-impact :is(th, td) { box-sizing: border-box; padding-inline: .2rem; }
+  .cc-finance-subscription-impact thead th:nth-child(1) { inline-size: 30%; }
+  .cc-finance-subscription-impact thead th:nth-child(2) { inline-size: 23%; }
+  .cc-finance-subscription-impact thead th:nth-child(3) { inline-size: 19%; }
+}
+
+.cc-paypal-evidence { margin-block: .75rem; overflow-wrap: anywhere; }
+.cc-paypal-evidence label { display: inline-grid; gap: .25rem; max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }
+.cc-paypal-evidence :is(input, select) { max-inline-size: 100%; min-inline-size: 0; min-block-size: 2.75rem; }
+.cc-paypal-evidence :is(p, ul) { margin-block: .4rem; }
+.cc-paypal-evidence li { margin-block: .6rem; }
+
+.cc-savings-comparison { margin-block-start: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }
+.cc-savings-comparison label { display: inline-grid; gap: .25rem; grid-template-columns: minmax(0, 1fr); max-inline-size: 100%; margin: .25rem .65rem .25rem 0; }
+.cc-savings-comparison button, .cc-savings-comparison summary { min-block-size: 2.75rem; }
+.cc-savings-comparison section { margin-block: 1rem; }
+.cc-savings-comparison ul { padding-inline-start: 1.4rem; }
+.cc-savings-comparison li p { margin-block: .35rem; }
+.cc-savings-comparison .cc-savings-upcoming ul { list-style: none; padding-inline-start: 0; }
+.cc-savings-upcoming li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
+
+.cc-policy-cost-table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.cc-policy-cost-table caption, .cc-policy-cost-table th, .cc-policy-cost-table td { text-align: start; }
+.cc-policy-cost-table caption { font-weight: 600; margin-block-end: .5rem; }
+.cc-policy-cost-table th, .cc-policy-cost-table td { padding: .375rem; border-block-end: 1px solid GrayText; }
+.cc-policy-cost-table th:first-child { inline-size: 27%; }
+.cc-policy-cost-table button { max-inline-size: 100%; overflow-wrap: anywhere; white-space: normal; }
+.cc-policy-cost-table small { display: block; }
+@media (max-width: 420px) {
+  .cc-policy-cost-table { font-size: .8125rem; inline-size: calc(100% + .75rem); margin-inline: -.375rem; }
+  .cc-policy-cost-table th:first-child { inline-size: 25%; }
+  .cc-policy-cost-table th, .cc-policy-cost-table td { font-size: inherit; }
+  .cc-policy-cost-table th, .cc-policy-cost-table td, .cc-policy-cost-table button { padding-inline: .125rem; }
+}
+
+.cc-finance-statement-evidence {
+  margin-block: 1rem;
+  padding: .75rem;
+  border: 1px solid GrayText;
+  overflow-wrap: anywhere;
+}
+.cc-finance-statement-evidence h3 { margin-block-start: 0; }
+.cc-finance-statement-evidence > button {
+  margin-block-start: .75rem;
+  min-block-size: 44px;
+  padding-inline: .65rem;
+}

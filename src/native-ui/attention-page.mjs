@@ -30,6 +30,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     (typeof recordId === 'string' && privateAlertRecord.test(recordId));
   let topicAttentionEpisode = context.props.topicAttentionEpisode;
   let topicFilter = context.props.topicId;
+  let appointmentLoopId = context.props.appointment;
+  let supplierRequestLoopId = context.props.supplierRequest;
   let generation = 0;
   let selected;
   let planWorkspace;
@@ -325,6 +327,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       disclosure.append(element('p', 'No readable source facts are currently available. The source may be unavailable or require a separately authorized reader.'));
       return;
     }
+    let hasExactReader = false;
     for (const item of evidence) {
       const article = element('article');
       const interpretedPayment = item.sourceKind === 'processor-interpretation' && item.provenance === 'interpreted-user-assertion';
@@ -339,6 +342,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       if (timing.length) article.append(element('p', timing.join(' · ')));
       const facts = [
         ['Payee', item.payee], ['Purpose', item.purpose], ['Invoice', item.invoiceId], ['Account', item.accountId],
+        ['Booking confirmation', item.appointmentConfirmationId], ['Appointment ends', item.appointmentEndsAt ? formatInstant(item.appointmentEndsAt)
+          : item.appointmentConfirmationId ? 'Unverified in this confirmation' : null],
+        ['Email sender', item.appointmentProviderVerifiedByOperator ? 'Provider verified by the operator' : null],
         ['Amount', Number.isSafeInteger(item.amount) && nonBlank(item.currency) ? `${item.currency} ${(item.amount / 100).toFixed(2)}` : null],
         ['Due', formatDue(item)], ['Extraction', item.extractionStatus], ['Pages', Array.isArray(item.pageEvidence) && item.pageEvidence.length ? item.pageEvidence.join(', ') : null], ['Event', item.eventKind],
         ['Requirement', nonBlank(item.requirementKind) && nonBlank(item.requirementId) ? `${item.requirementKind}: ${item.requirementId}` : null],
@@ -358,6 +364,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const sourcePage = ((item.sourceKind === 'document' && item.sourceAvailable !== false) || exactNote) && item.topicId === loop?.topicId
         ? exactTopicSourcePage({ ...item, evidenceSourceVersion: evidenceRevision }) : null;
       if (sourcePage) {
+        hasExactReader = true;
         const open = element('button', exactNote ? 'Open supporting Note' : 'Open original'); open.type = 'button';
         open.addEventListener('click', async () => {
           if (!readable() || open.disabled) return;
@@ -377,6 +384,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         try { outlookUrl = validatedOutlookWebLink(item.originalEmailUrl); } catch { /* absent or unsafe reader destination */ }
         if (item.originalEmailStatus === 'unavailable') article.append(element('p', 'Original Outlook email was unavailable at the last exact lookup. The supporting Note can still be checked independently.'));
         else if (outlookUrl && item.originalEmailStatus === 'available') {
+          hasExactReader = true;
           const openEmail = element('a', 'Open original email in Outlook');
           openEmail.href = outlookUrl; openEmail.target = '_blank'; openEmail.rel = 'noopener noreferrer';
           article.append(openEmail, element('p', 'Outlook will verify your access. This link has not been checked for current availability.'));
@@ -384,7 +392,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       }
       disclosure.append(article);
     }
-    if (!evidence.some(item => ((item.sourceKind === 'document' && item.sourceAvailable !== false) || item.sourceKind === 'email') && item.topicId === loop?.topicId && nonBlank(item.sourceReferenceId) && nonBlank(item.sourcePath) && nonBlank(item.sourceKind === 'email' ? item.sourceReferenceVersion : item.sourceVersion))) {
+    if (!hasExactReader) {
       disclosure.append(element('p', 'This evidence has no currently authorized exact reader destination. Use the displayed source system, kind, and version to verify it in its source.'));
     }
   }
@@ -543,13 +551,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   }
   configureSelectedDocumentIntake();
 
-  function appendDecisionControls(row, card, pending) {
+  function appendDecisionControls(row, card, pending, appointment = false) {
     if (!writable() || ['resolved', 'cancelled'].includes(card.state)) return;
     const disclosure = element('details'); disclosure.dataset.openLoopDecisions = 'true';
-    disclosure.append(element('summary', card.state === 'suggested' ? 'Review suggestion' : 'Defer or resolve'));
+    disclosure.append(element('summary', appointment ? 'Correct appointment time' : card.state === 'suggested' ? 'Review suggestion' : 'Defer or resolve'));
     const form = element('form'); form.dataset.focusProjection = row.dataset.openLoopProjection ?? 'inventory';
     const decisionLabel = element('label', 'Action '); const decision = element('select');
-    const choices = card.state === 'suggested'
+    const choices = appointment ? [['correct-date', 'Record confirmed appointment start']] : card.state === 'suggested'
       ? [['confirm', 'Confirm this obligation'], ['dismiss', 'Dismiss this suggestion']]
       : [['defer', 'Defer until a review time'], ['correct-date', 'Correct the accepted due date'], ...(card.kind === 'payment' || card.kind === 'response' ? [] : [['resolve', 'Mark resolved']])];
     for (const [value, label] of choices) { const option = element('option', label); option.value = value; decision.append(option); }
@@ -561,7 +569,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     const currencyLabel = element('label', ' Corrected ISO code '); const currency = element('input'); currency.maxLength = 3; currency.value = nonBlank(card.currency) ? card.currency : 'AUD'; currencyLabel.append(currency);
     const correctDueLabel = element('label', ' Correct due date '); const correctDue = element('input'); correctDue.type = 'checkbox'; correctDueLabel.prepend(correctDue);
     const dateOnlyLabel = element('label', ' Calendar date only '); const dateOnly = element('input'); dateOnly.type = 'checkbox'; dateOnlyLabel.prepend(dateOnly);
-    const dueLabel = element('label', ' Corrected due date and time '); const dueAt = element('input'); dueAt.type = 'datetime-local'; dueLabel.append(dueAt);
+    const dueLabel = element('label', appointment ? ' Corrected appointment start (local time) ' : ' Corrected due date and time ');
+    const dueAt = element('input'); dueAt.type = 'datetime-local'; dueLabel.append(dueAt);
     const dueDateLabel = element('label', ' Corrected calendar date '); const dueDate = element('input'); dueDate.type = 'date'; dueDateLabel.append(dueDate);
     const rationaleLabel = element('label', ' Rationale '); const rationale = element('textarea'); rationale.required = true; rationale.maxLength = 1000; rationaleLabel.append(rationale);
     const update = () => {
@@ -571,7 +580,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       amountLabel.hidden = !suggestionCorrection; currencyLabel.hidden = !suggestionCorrection;
       correctDueLabel.hidden = !suggestionCorrection;
       amount.required = suggestionCorrection; currency.required = suggestionCorrection;
-      dateOnlyLabel.hidden = !correcting;
+      if (appointment) dateOnly.checked = false;
+      dateOnlyLabel.hidden = !correcting || appointment;
       dueLabel.hidden = !correcting || dateOnly.checked; dueAt.required = correcting && !dateOnly.checked;
       dueDateLabel.hidden = !correcting || !dateOnly.checked; dueDate.required = correcting && dateOnly.checked;
     };
@@ -599,7 +609,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           method: 'command-center.v1.open-loops.decide',
           params: { decision: decision.value, ...(review === undefined ? {} : { reviewAt: review }), ...(due === undefined ? {} : { dueAt: due }), ...(calendarDue === undefined ? {} : { dueDate: calendarDue, dueTimeZone }), ...(correctedAmount === undefined ? {} : { amount: correctedAmount, currency: correctedCurrency }), rationale: rationale.value.trim() },
           card, pending,
-          success: decision.value === 'defer' ? 'The item was deferred to the selected review time.' : decision.value === 'correct-date' ? 'The accepted due date was corrected.' : decision.value === 'confirm' ? 'The suggestion was confirmed.' : decision.value === 'dismiss' ? 'The suggestion was dismissed.' : 'The outcome was recorded.'
+          success: appointment ? 'The confirmed start was updated in Planner.' : decision.value === 'defer' ? 'The item was deferred to the selected review time.' : decision.value === 'correct-date' ? 'The accepted due date was corrected.' : decision.value === 'confirm' ? 'The suggestion was confirmed.' : decision.value === 'dismiss' ? 'The suggestion was dismissed.' : 'The outcome was recorded.'
         });
       } catch (error) { if (current(pending)) report(error?.message || 'Action outcome is unknown. Retry to reconcile the same operation.'); }
       finally { if (current(pending)) save.removeAttribute('aria-disabled'); }
@@ -777,6 +787,26 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       }
       card.append(actions); parent.append(card);
     }
+  }
+
+  function renderSavingsReviews(parent, dashboard, pending) {
+    const topics = new Map((dashboard.topics ?? []).map(topic => [topic.topicId, topic.name]));
+    const reviews = (dashboard.savingsReviews ?? []).filter(review => topics.has(review.topicId) &&
+      (pageMode === 'planner' ? !topicFilter || review.topicId === topicFilter : review.due));
+    if (!reviews.length) return;
+    const section = element('section'); section.className = 'cc-module'; section.dataset.savingsReviews = '';
+    const list = element('ul');
+    for (const review of reviews) {
+      const row = element('li');
+      const open = element('button', `Review savings for ${topics.get(review.topicId)}`); open.type = 'button';
+      open.addEventListener('click', () => {
+        if (current(pending)) host.navigation.openPage({ id: 'finances', params: { topicId: review.topicId, section: 'savings' } });
+      }, { signal });
+      row.append(open, element('p', `${review.due ? 'Review due' : 'Next review'} ${review.dueOn}`));
+      list.append(row);
+    }
+    section.append(element('h2', 'Savings reviews'), list);
+    parent.append(section);
   }
 
   function applyDashboardPreferences(parent) {
@@ -1080,7 +1110,33 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         for (const card of uniqueCards) renderPlanningCard(list, card, 'Planner list', true);
         primary.append(list);
         const agenda = element('details'); agenda.className = 'cc-planner-agenda'; agenda.hidden = true; agenda.open = true; agenda.dataset.agenda = 'true'; agenda.append(element('summary', `Agenda (${workspace.agenda?.length ?? 0})`));
-        for (const entry of workspace.agenda ?? []) agenda.append(element('p', `${formatInstant(entry.at)} · ${entry.kind} · ${entry.item?.title ?? 'Item'}`));
+        for (const entry of workspace.agenda ?? []) {
+          const text = element('p', `${formatInstant(entry.at)} · ${entry.kind} · ${entry.item?.title ?? 'Item'}`);
+          agenda.append(text);
+          if (entry.kind !== 'appointment' || !nonBlank(entry.item?.loopId)) continue;
+          const evidence = element('button', 'Review appointment evidence');
+          evidence.type = 'button';
+          evidence.setAttribute('aria-label', `Review appointment evidence for ${entry.item.title}`);
+          const disclosure = element('details');
+          disclosure.hidden = true;
+          disclosure.dataset.openLoopProjection = 'Agenda';
+          disclosure.append(element('summary', 'Appointment source evidence'));
+          evidence.addEventListener('click', async () => {
+            if (!current(pending) || evidence.disabled) return;
+            evidence.disabled = true;
+            try {
+              const detail = unwrap(await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId: entry.item.loopId }));
+              if (!current(pending) || detail?.loop?.loopId !== entry.item.loopId) return;
+              renderEvidence(disclosure, detail);
+              appendDecisionControls(disclosure, detail.loop, pending, true);
+              disclosure.hidden = false;
+              disclosure.open = true;
+            } catch (error) {
+              if (current(pending)) report(error?.message || 'Appointment evidence is unavailable.');
+            } finally { if (current(pending)) evidence.disabled = false; }
+          }, { signal });
+          agenda.append(evidence, disclosure);
+        }
         primary.append(agenda);
         const applyFilters = () => {
           transientUiState.planner = { ...transientUiState.planner, search: search.value, topic: topic.value, state: state.value, importance: importance.value };
@@ -1359,6 +1415,51 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
   }
 
+  async function renderPlannerDetail(pending, supplier) {
+    const loopId = supplier ? supplierRequestLoopId : appointmentLoopId;
+    const topicId = topicFilter;
+    const section = element('section');
+    section.className = 'cc-module';
+    const heading = element('h2', supplier ? 'Supplier request' : 'Confirmed appointment');
+    heading.tabIndex = -1;
+    const back = element('button', 'Back to Planner'); back.type = 'button';
+    back.addEventListener('click', () => {
+      if (current(pending)) host.navigation.openPage({ id: 'planner', ...(nonBlank(topicId) ? { params: { topicId } } : {}) });
+    }, { signal });
+    section.append(heading, back);
+    content.append(section);
+    const unavailable = supplier ? 'This supplier request is unavailable in the selected Topic.'
+      : 'This confirmed appointment is unavailable in the selected Topic.';
+    let detail;
+    if (nonBlank(topicId) && nonBlank(loopId) && loopId.length <= 300) {
+      try { detail = unwrap(await host.request('command-center.v1.open-loops.get', { schemaVersion: 1, loopId })); }
+      catch { /* The exact Planner item could not be verified. */ }
+    }
+    if (!current(pending)) return;
+    const loop = detail?.loop;
+    const expected = supplier
+      ? loop?.kind === 'response' && detail.evidence?.some(item => item.sourceKind === 'supplier-dispatch')
+      : loop?.state === 'confirmed' && loop.expectedEvent === 'Confirmed appointment';
+    if (loop?.loopId !== loopId || loop?.topicId !== topicId || !expected) {
+      section.append(element('p', unavailable));
+      heading.focus();
+      report(unavailable);
+      return;
+    }
+    heading.textContent = loop.title;
+    const requestStatus = { waiting: 'Waiting for a supplier reply', 'decision-needed': 'Supplier response needs a decision',
+      resolved: 'Supplier request resolved' };
+    const summary = supplier ? requestStatus[loop.state] ?? 'Supplier request is tracked'
+      : `Confirmed appointment · ${formatDue(loop)}`;
+    section.insertBefore(element('p', summary), back);
+    const evidence = element('details');
+    renderEvidence(evidence, { loop, evidence: detail.evidence });
+    evidence.open = true;
+    section.insertBefore(evidence, back);
+    heading.focus();
+    report(supplier ? 'Supplier request ready.' : 'Confirmed appointment ready.');
+  }
+
   async function load(message = '', removedLoopId, capture = true) {
     planWorkspace?.dispose(); planWorkspace = undefined;
     if (capture && content.childElementCount) captureTransientUiState();
@@ -1369,11 +1470,14 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     disposeAttentionReviews?.(); disposeAttentionReviews = undefined;
     const pending = ++generation; retireResponseWaiters(); selected = undefined; content.replaceChildren(); setBusy(false); container.inert = !presented || signal.aborted;
     const focusedBill = billTarget();
+    const focusedAppointment = pageMode === 'planner' && appointmentLoopId !== undefined;
+    const focusedRequest = pageMode === 'planner' && !focusedAppointment && supplierRequestLoopId !== undefined;
     const scopedAttention = pageMode === 'dashboard' && nonBlank(topicAttentionEpisode) && nonBlank(topicFilter) && !recordId && !attentionRecordId && !focusedBill;
     backToTopic.hidden = !scopedAttention;
     intake.hidden = Boolean(recordId || attentionRecordId || scopedAttention || focusedBill) || pageMode === 'planner';
     switchView.textContent = pageMode === 'planner' || focusedBill ? 'Open Dashboard' : 'Open Planner';
-    refresh.textContent = focusedBill ? 'Refresh bill action' : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
+    refresh.textContent = focusedRequest ? 'Refresh supplier request' : focusedAppointment ? 'Refresh appointment'
+      : focusedBill ? 'Refresh bill action' : pageMode === 'planner' ? 'Refresh Planner' : 'Refresh Dashboard';
     for (const detail of titleGroup.querySelectorAll('.cc-eyebrow, .cc-subtitle')) detail.hidden = focusedBill;
     topics.hidden = focusedBill;
     if (signal.aborted || !presented) return;
@@ -1385,6 +1489,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }
     setBusy(true); report('Loading Attention…');
     try {
+      if (focusedAppointment || focusedRequest) {
+        await renderPlannerDetail(pending, focusedRequest);
+        return;
+      }
       if (focusedBill) {
         const loopId = billActionLoopId;
         const unavailable = 'This bill action is unavailable. Open Dashboard to see current items.';
@@ -1491,6 +1599,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           const clear = element('button', 'Show all Topics'); clear.type = 'button'; clear.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner' }); }, { signal }); filter.append(clear); focus.append(filter);
         }
         workspace.append(focus); if (pageMode === 'dashboard') workspace.append(dashboards); content.append(workspace);
+        renderSavingsReviews(focus, dashboard, pending);
         if (pageMode === 'dashboard') renderRoutineOccurrences(focus, dashboard, pending);
         if (pageMode === 'dashboard' && FIRST_LIVE_FEATURES.conversationPlans) planWorkspace = mountConversationPlanWorkspace(dashboards, { host, signal, attentionContainer: focus, current: () => current(pending) });
         const boundBillLoops = pageMode === 'dashboard' ? renderBillActionCards(focus, dashboard.billActions, { host, signal, operations, current: () => current(pending), writable, reload: load, report, bindDraft: (form, row, fields, update) => bindDraft(form, { ...row, revision: row.native.updatedAt }, 'bill-later', fields, pending, update) }) : undefined;
@@ -1516,7 +1625,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
         if (pageMode === 'dashboard') { renderActivity(Array.isArray(dashboard?.activity?.records) ? dashboard.activity.records : [], pending, dashboards); applyDashboardPreferences(dashboards); }
         const coverageKnown = Array.isArray(dashboard.intakeCoverage) && dashboard.intakeCoverage.length > 0;
-        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id]') && dashboard.billActions === undefined) { const empty = element('h2', 'No actionable items remain'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
+        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id],[data-savings-reviews]') && dashboard.billActions === undefined) { const empty = element('h2', 'No actionable items remain'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
         restoreTransientUiState(removedLoopId);
         report([message || (cards.length || dashboard.openLoops?.attentionTotal ? 'Review the current Attention items and open loops.' : coverageKnown ? 'No current Attention items. Intake coverage is shown in Dashboards.' : 'No items are shown, but intake coverage is unknown. Do not treat this as a complete inbox.'), inventoryWarning].filter(Boolean).join(' ')); return;
       }
@@ -1561,10 +1670,12 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   return {
     update(next) {
       if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
-          topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented) return;
+          topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId &&
+          appointmentLoopId === next.props.appointment && supplierRequestLoopId === next.props.supplierRequest && presented === next.presented) return;
       recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
       topicAttentionEpisode = next.props.topicAttentionEpisode;
       billActionLoopId = next.props.billAction; topicFilter = next.props.topicId; presented = next.presented;
+      appointmentLoopId = next.props.appointment; supplierRequestLoopId = next.props.supplierRequest;
       void load();
     },
     focus() { refresh.focus(); },

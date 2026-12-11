@@ -1,16 +1,24 @@
+import { verifyResearchEquipmentSource } from './open-loops/research-equipment-evidence.mjs';
+import { findSelectedFinanceStatement, readSelectedFinanceStatement } from './native-ui/finance-knowledge-source.mjs';
+import { createTopicKnowledgeReader } from './native-ui/topic-knowledge.mjs';
+import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
+import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
+import { previewInsuranceSchedule } from './open-loops/insurance-schedule-preview.mjs';
+import { readStagedInsuranceSchedule, submitInsuranceSchedule } from './open-loops/insurance-schedule-stage.mjs';
+import { assertLogicalOperationId } from './sources/operation-journal.mjs';
 import { createHash } from 'node:crypto';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
 import { extractSelectedDocumentText } from './open-loops/selected-document-text.mjs';
 import { createAttentionService } from './attention/service.mjs';
 import { createDashboardService } from './dashboard/service.mjs';
-import { openCommandCenterMetadataService } from './metadata/service.mjs';
+import { CommandCenterMetadataError, openCommandCenterMetadataService } from './metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from './migration/service.mjs';
 import { createPreservedHistoryReader } from './migration/preserved-history-read.mjs';
 import { createAuthoritativeSourceService } from './sources/service.mjs';
 import { createTopicService } from './topics/service.mjs';
 import { inspectTopicDiscoverability } from './topics/discoverability.mjs';
-import { SourceServiceError } from './sources/errors.mjs';
+import { assertNoUnexpectedKeys, SourceServiceError } from './sources/errors.mjs';
 import { withNoteFilesystemOwner } from './sources/note-filesystem-owner.mjs';
 import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-annotation.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
@@ -27,6 +35,12 @@ import { createClarificationWorker } from './open-loops/clarification-worker.mjs
 import { clarificationInterpretationStatus } from './open-loops/clarification-status.mjs';
 import { createCapacityReviewService } from './open-loops/capacity-review.mjs';
 import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
+import { createSupplierOutbound, reviewSupplierOutbound } from './open-loops/supplier-outbound.mjs';
+import { createGraphMailboxReader } from './open-loops/graph-mailbox-reader.mjs';
+import { createGraphSupplierProvider, outlookMailboxGrantRevision } from './open-loops/graph-supplier-provider.mjs';
+import { createTopicMailbox } from './open-loops/topic-mailbox.mjs';
+import { scopedMailboxReaderIdentity } from './open-loops/email-reader-locator.mjs';
+import { savingsReviewReminder } from './open-loops/savings-review-reminder.mjs';
 import { createBillActionAdapter } from './open-loops/bill-actions.mjs';
 import { createConversationPlanOwner } from './conversation-plans/owner.mjs';
 import { createConversationPlanSource } from './conversation-plans/source.mjs';
@@ -54,15 +68,23 @@ function unavailable(feature) {
   throw new SourceServiceError('capability-unavailable', `Command Center ${feature} ${reason}.`);
 }
 
-const publicEvidenceFields = Object.freeze(['summary', 'payee', 'purpose', 'amount', 'currency', 'dueAt', 'dueDate', 'dueTimeZone', 'authorityId', 'invoiceId', 'accountId', 'eventKind', 'subjectKind', 'subjectNamespace', 'subjectId', 'requirementKind', 'requirementNamespace', 'requirementId', 'purchaseNamespace', 'purchaseId', 'stageNamespace', 'stageId', 'installationRequired', 'fulfilmentKind', 'fulfilledItemIds', 'outstandingItemIds', 'expectedAt', 'note', 'replacementPurchaseId', 'replacedItemId', 'dispositionKind', 'obligationId', 'chosenOption', 'recordedChoice', 'observedChoice', 'conflictKind', 'rationale', 'assumption', 'assessment', 'material', 'decisionId', 'status', 'paymentState', 'resolvesClarificationId', 'interpretationOf', 'provenance', 'processorVersion', 'supersedesDecisionId', 'supersededByDecisionId', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'extractionStatus', 'pageCount', 'pageEvidence']);
+const publicEvidenceFields = Object.freeze(['summary', 'payee', 'purpose', 'amount', 'currency', 'dueAt', 'dueDate', 'dueTimeZone', 'authorityId', 'invoiceId', 'accountId', 'eventKind', 'subjectKind', 'appointmentConfirmationId', 'appointmentEndsAt', 'subjectNamespace', 'subjectId', 'requirementKind', 'requirementNamespace', 'requirementId', 'purchaseNamespace', 'purchaseId', 'stageNamespace', 'stageId', 'installationRequired', 'fulfilmentKind', 'fulfilledItemIds', 'outstandingItemIds', 'expectedAt', 'note', 'replacementPurchaseId', 'replacedItemId', 'dispositionKind', 'obligationId', 'chosenOption', 'recordedChoice', 'observedChoice', 'conflictKind', 'rationale', 'assumption', 'assessment', 'material', 'decisionId', 'status', 'paymentState', 'resolvesClarificationId', 'interpretationOf', 'provenance', 'processorVersion', 'supersedesDecisionId', 'supersededByDecisionId', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'extractionStatus', 'pageCount', 'pageEvidence']);
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, canonical(item)]))
   : value;
 const operationDigest = value => `sha256:${createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')}`;
-function publicOpenLoopEvidence(observation, metadata) {
-  const emailReader = observation.source.kind === 'email' && observation.source.system === 'command-center-capture'
+function publicOpenLoopEvidence(observation, metadata, mailboxGrants = []) {
+  let emailReader = observation.source.kind === 'email' && observation.source.system === 'command-center-capture'
     ? metadata.getEmailReaderLocator?.(observation.source.externalId, observation.facts.sourceVersion)
     : null;
+  if (observation.source.kind === 'email' && observation.facts.mailboxSystem === 'microsoft-graph') {
+    const quoteConfirmation = observation.source.system.startsWith('outlook-quote:');
+    const matching = mailboxGrants.filter(grant => grant.topicIds.includes(observation.topicId) &&
+      (quoteConfirmation ? observation.source.system === `outlook-quote:${outlookMailboxGrantRevision(grant)}` : grant.id === observation.facts.mailboxBinding));
+    emailReader = matching.flatMap(grant => grant.folders.map(folder => metadata.getEmailReaderLocator(
+      scopedMailboxReaderIdentity(grant.mailboxId, folder.id, observation.source), observation.source.version
+    ))).filter(Boolean).sort((left, right) => right.observedAt.localeCompare(left.observedAt))[0];
+  }
   return Object.freeze({
     observationId: observation.observationId,
     type: observation.type,
@@ -74,6 +96,7 @@ function publicOpenLoopEvidence(observation, metadata) {
     historicalBaseline: observation.historicalBaseline,
     ...(observation.topicId ? { topicId: observation.topicId } : {}),
     ...Object.fromEntries(publicEvidenceFields.filter(key => observation.facts[key] !== undefined).map(key => [key, observation.facts[key]])),
+    ...(observation.facts.appointmentProviderVerifiedBy ? { appointmentProviderVerifiedByOperator: true } : {}),
     ...(emailReader ? { originalEmailStatus: emailReader.status, ...(emailReader.webLink ? { originalEmailUrl: emailReader.webLink } : {}) } : {}),
     ...(typeof observation.facts.sourceAvailable === 'boolean'
       ? { sourceAvailable: observation.facts.sourceAvailable }
@@ -100,7 +123,7 @@ async function readVisibleTranscript(input) {
   return readVisibleSessionTranscriptMessageEntries(input);
 }
 
-export function createMetadataService(api) {
+export function createMetadataService(api, { supplierProvider, mailboxReader = createGraphMailboxReader(), graphOutboundTransport } = {}) {
   let metadataService;
   let sourceService;
   let attentionService;
@@ -245,6 +268,164 @@ export function createMetadataService(api) {
     if (!operatorId) throw new SourceServiceError('unauthenticated', `Authenticated operator identity is required for ${action}.`);
     return operatorId;
   };
+  const outbound = supplierProvider ?? createGraphSupplierProvider({
+    getBindings: () => api.pluginConfig?.outlookMailboxes, transport: graphOutboundTransport, mailboxReader,
+    readAttachment: (topicId, attachment, maxBytes) => sourceService.readOutboundAttachment({
+      topicId, referenceId: attachment.referenceId, revision: attachment.revision, maxBytes
+    })
+  });
+  const providerReady = typeof outbound?.authorize === 'function' && typeof outbound?.dispatch === 'function' && typeof outbound?.reconcile === 'function';
+  const canUseSupplierProvider = (approval, action = 'send') => providerReady &&
+    (supplierProvider !== undefined || FIRST_LIVE_FEATURES.liveSupplierOutbound) &&
+    (!approval?.draft.quote || typeof outbound.readQuote === 'function') &&
+    (!approval?.draft.appointment || typeof outbound.callAppointment === 'function') &&
+    (supplierProvider !== undefined || Boolean(approval && outbound.authorize(approval, action)));
+  function withFinancePlan(runtime, operation) {
+    requireOperational();
+    const metadata = metadataService;
+    const authority = runtime?.financePlanAuthority;
+    if (!metadata) throw new SourceServiceError('unavailable', 'Cash Plan storage is unavailable.');
+    if (!authority?.principalId || typeof authority.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'An authenticated Cash Plan request is required.');
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      if (metadata !== metadataService) throw new SourceServiceError('unavailable', 'The Cash Plan activation changed.');
+    };
+    const report = error => {
+      if (error instanceof CommandCenterMetadataError &&
+          ['invalid-request', 'not-found', 'not-applied', 'conflict', 'capability-unavailable'].includes(error.code)) {
+        throw new SourceServiceError(error.code, error.message);
+      }
+      throw error;
+    };
+    try {
+      const result = operation(metadata, authority.principalId, assertCurrent);
+      return typeof result?.then === 'function' ? Promise.resolve(result).catch(report) : result;
+    } catch (error) { return report(error); }
+  }
+  function savingsToday(instant = new Date()) {
+    const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
+    try {
+      const formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+      const { year, month, day } = Object.fromEntries(formatter.formatToParts(instant).map(part => [part.type, part.value]));
+      return `${year}-${month}-${day}`;
+    } catch { return instant.toISOString().slice(0, 10); }
+  }
+  function withInsuranceReview(request, runtime, useReview) {
+    const { topicId, expectedRevision, expectedTopicRevision, recordId, sha256, policyIndex, checkOn } = request;
+    return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {
+      const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
+      const currentSource = () => {
+        const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+        if (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision ||
+            (api.config?.agents?.defaults?.userTimezone ?? 'UTC') !== timeZone) {
+          throw new SourceServiceError('conflict', 'The Topic or watched sources changed. Refresh them before reviewing.');
+        }
+        const matches = state.sources.filter(item => item.recordId === recordId && item.sha256 === sha256);
+        if (matches.length !== 1) throw new SourceServiceError('not-applied', 'Watch the exact insurance comparison before reviewing its check.');
+        return matches[0];
+      };
+      const source = currentSource();
+      const preview = await previewInsuranceSchedule({ source, policyIndex, checkOn, timeZone, now: () => new Date() }, {
+        request: runtime.requestFinanceKnowledge, assertCurrent: currentSource, signal: runtime.signal
+      });
+      const review = { topicId, principalId, expectedRevision, expectedTopicRevision, source, policyIndex, preview };
+      const reviewDigest = createHash('sha256').update(JSON.stringify(review)).digest('hex');
+      return useReview(metadata, currentSource, review, reviewDigest);
+    });
+  }
+  async function resolveInsuranceParent(sources, { topicId, referenceId }, assertCurrent) {
+    const { sessionKey, sessionId, lifecycleRevision } = await sources.sessionsNavigate(
+      { topicId, referenceId, nativeChat: true }, { includeLifecycleRevision: true });
+    assertCurrent();
+    const state = metadataService?.getSessionState(referenceId);
+    if (sourceService !== sources || !sessionId || !/^agent:[^:]+:(?!cron:).+$/u.test(sessionKey ?? '') ||
+        !state?.isPrimary || state.status !== 'open') {
+      throw new SourceServiceError('not-applied', 'The Primary Conversation could not be verified.');
+    }
+    return { referenceId, sessionKey, sessionId, lifecycleRevision };
+  }
+  async function verifyInsuranceParent(sources, approval, assertCurrent) {
+    const current = await resolveInsuranceParent(sources, {
+      topicId: approval.topicId, referenceId: approval.parent.referenceId
+    }, assertCurrent);
+    if (current.sessionKey !== approval.parent.sessionKey || current.sessionId !== approval.parent.sessionId ||
+        current.lifecycleRevision !== approval.parent.lifecycleRevision) {
+      throw new SourceServiceError('conflict', 'The Primary Conversation changed. Review the insurance check again.');
+    }
+  }
+  function withSavingsReminder(request, runtime, operation) {
+    return withFinancePlan(runtime, (metadata, principalId, assertFinanceCurrent) => {
+      const { topicId, expectedTopicRevision, expectedRevision } = request;
+      const source = sourceService;
+      const timeZone = api.config?.agents?.defaults?.userTimezone ?? 'UTC';
+      const settings = () => {
+        assertFinanceCurrent();
+        if (sourceService !== source) throw new SourceServiceError('unavailable', 'The Reminder activation changed.');
+        const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+        if (expectedRevision !== undefined && (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision)) {
+          throw new SourceServiceError('conflict', 'The Topic or saved review cadence changed. Reload before scheduling.');
+        }
+        if (request.input && request.input.timeZone !== (api.config?.agents?.defaults?.userTimezone ?? 'UTC')) {
+          throw new SourceServiceError('conflict', 'The native Reminder timezone changed. Reload before scheduling.');
+        }
+        return state;
+      };
+      const saved = settings();
+      if (!runtime.savingsReminderGateway) throw new SourceServiceError('capability-unavailable', 'The authenticated native Scheduler is unavailable.');
+      const gateway = runtime.savingsReminderGateway(settings);
+      const schedulerGateway = { async request(...args) {
+        settings();
+        const result = await gateway.request(...args);
+        settings();
+        return result;
+      } };
+      const { reminders } = source.requireTopicService({ topicId }, { write: expectedRevision !== undefined, schedulerGateway });
+      if (!reminders) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
+      const owner = savingsReviewReminder({ metadata, reminder: reminders, topicId, principalId,
+        timeZone, assertCurrent: settings });
+      return operation(owner, saved.cadence);
+    });
+  }
+  function topicMailbox(topicId, runtime) {
+    requireOperational();
+    const metadata = metadataService;
+    const authority = runtime?.mailboxAuthority;
+    if (!metadata) throw new SourceServiceError('unavailable', 'Mailbox storage is unavailable.');
+    if (!authority?.principalId || typeof authority.assertCurrent !== 'function') {
+      throw new SourceServiceError('unauthenticated', 'An authenticated mailbox request is required.');
+    }
+    return createTopicMailbox({ reader: mailboxReader, getBindings: () => api.pluginConfig?.outlookMailboxes,
+      metadata, topicId, principalId: authority.principalId, signal: runtime.signal, current() {
+        authority.assertCurrent();
+        if (metadata !== metadataService) throw new SourceServiceError('unavailable', 'The mailbox activation changed.');
+      } });
+  }
+  function supplierContext(runtime, topicId) {
+    requireOperational();
+    if (!metadataService) throw new SourceServiceError('unavailable', 'Supplier request storage is unavailable.');
+    const authority = runtime?.supplierAuthority;
+    if (!authority?.principalId || typeof authority.assertCurrent !== 'function') throw new SourceServiceError('unauthenticated', 'An authenticated supplier request is required.');
+    const metadata = metadataService;
+    const current = () => {
+      authority.assertCurrent();
+      if (metadataService !== metadata) throw new SourceServiceError('unavailable', 'The supplier request activation changed.');
+    };
+    current();
+    const topic = metadata.getTopic(topicId);
+    if (topic?.lifecycle !== 'active') throw new SourceServiceError('not-found', 'The exact supplier Topic is unavailable.');
+    return { metadata, topic, principalId: authority.principalId, current };
+  }
+  async function withResearchEquipment(input, runtime, operation) {
+    const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
+    try { return await operation(metadata, { ...input, principalId }, current); }
+    catch (error) {
+      if (error instanceof CommandCenterMetadataError && ['invalid-request', 'not-found', 'not-applied', 'conflict', 'capability-unavailable'].includes(error.code)) {
+        throw new SourceServiceError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+  const publicApproval = approval => approval && ({ operationId: approval.operationId, intentDigest: approval.intentDigest, draft: approval.draft });
   async function runIntakeResume(action, input, runtime) {
     requireOperational();
     const currentAuthority = runtime?.intakeResumeAuthority;
@@ -701,11 +882,254 @@ export function createMetadataService(api) {
       try { await sourceService?.refreshReminderAttention?.(); } catch { /* unavailable scheduler rows are omitted */ }
       const request = { ...input };
       delete request.requestId;
-      const dashboard = await dashboardService.get(request);
-      if (!FIRST_LIVE_FEATURES.billActions) return dashboard;
-      const billActions = await service.billActionsList({ schemaVersion: 1 }, runtime);
-      runtime.assertCurrent();
-      return Object.freeze({ ...dashboard, billActions });
+      const base = await dashboardService.get(request);
+      const billActions = FIRST_LIVE_FEATURES.billActions ? await service.billActionsList({ schemaVersion: 1 }, runtime) : undefined;
+      if (FIRST_LIVE_FEATURES.billActions) runtime.assertCurrent();
+      const dashboard = FIRST_LIVE_FEATURES.billActions ? Object.freeze({ ...base, billActions }) : base;
+      if (!runtime.financePlanAuthority) return dashboard;
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => {
+        const today = savingsToday(new Date(dashboard.serverTime));
+        const dates = metadata.listSavingsReviewDates({ topicIds: dashboard.topics.map(topic => topic.topicId), principalId }, assertCurrent);
+        return { ...dashboard, savingsReviews: dates.map(date => ({ ...date, due: date.dueOn <= today })) };
+      });
+    },
+    mailboxBindings({ topicId }, runtime) { return topicMailbox(topicId, runtime).bindings(); },
+    mailboxList({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).list(input); },
+    mailboxReview({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).review(input); },
+    mailboxRecord({ topicId, input }, runtime) { return topicMailbox(topicId, runtime).record(input); },
+    financePlanGet({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => ({
+        saved: metadata.getFinancePlan({ topicId, principalId }, assertCurrent)
+      }));
+    },
+    financeStatementSelections({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
+        metadata.getFinanceStatementSelections({ topicId, principalId }, assertCurrent));
+    },
+    financeStatementSelectionsSave(params, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveFinanceStatementSelections(
+        { ...params, principalId }, assertCurrent, async selections => {
+          if (typeof runtime.requestFinanceKnowledge !== 'function') {
+            throw new SourceServiceError('capability-unavailable', 'The authenticated Knowledge reader is unavailable.');
+          }
+          const signal = runtime.signal ?? new AbortController().signal;
+          const reader = createTopicKnowledgeReader({
+            connection: { connected: true, canRead: true }, request: runtime.requestFinanceKnowledge
+          }, signal);
+          try {
+            for (const selection of selections) await readSelectedFinanceStatement(reader, selection, signal);
+            if (selections.length > 1) {
+              for (const selection of selections) await findSelectedFinanceStatement(reader, selection);
+            }
+          } catch {
+            assertCurrent();
+            throw new SourceServiceError('not-applied', 'A selected original or its account coverage could not be verified in Knowledge.');
+          }
+          assertCurrent();
+        }));
+    },
+    financePlanBills({ topicId, linkedIds }, runtime) {
+      return withFinancePlan(runtime, (metadata, _principalId, assertCurrent) => metadata.listFinancePlanBills({
+        topicId, linkedIds, timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
+      }, assertCurrent));
+    },
+    financePlanSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveFinancePlan({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input,
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
+      }, assertCurrent));
+    },
+    financeShoppingPlans({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
+        metadata.listShoppingPlans({ topicId, principalId }, assertCurrent));
+    },
+    financeShoppingPlanSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveShoppingPlan({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input,
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
+      }, assertCurrent));
+    },
+    financeSavingsWatch({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => ({
+        ...metadata.getSavingsWatch({ topicId, principalId }, assertCurrent), today: savingsToday(),
+        timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
+      }));
+    },
+    financeInsuranceSchedulePreview(request, runtime) {
+      return withInsuranceReview(request, runtime, (_metadata, _assertCurrent, { preview }, reviewDigest) =>
+        ({ ...preview, reviewDigest, canStage: FIRST_LIVE_FEATURES.insuranceCollectionStaging }));
+    },
+    financeInsuranceScheduleStage(request, runtime) {
+      return withInsuranceReview(request, runtime, async (metadata, assertCurrent, review, reviewDigest) => {
+        const sources = sourceService;
+        if (request.reviewDigest !== reviewDigest) throw new SourceServiceError('conflict', 'The insurance evidence changed. Review the current schedule before staging.');
+        if (!review.preview.sources.some(item => item.version)) throw new SourceServiceError('not-applied', 'Verify at least one linked record before staging an insurance check.');
+        if (!sources || !runtime.insuranceScheduler) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
+        const reference = metadata.listSourceReferences(review.topicId).filter(item =>
+          item.sourceSystem === 'openclaw' && item.sourceKind === 'session' && metadata.getSessionState(item.referenceId)?.isPrimary);
+        if (reference.length !== 1) throw new SourceServiceError('not-applied', 'An open Primary Conversation is required to stage this check.');
+        const referenceId = reference[0].referenceId;
+        const parent = await resolveInsuranceParent(sources, { topicId: review.topicId, referenceId }, assertCurrent);
+        const runId = assertLogicalOperationId(request.logicalOperationId);
+        const approval = metadata.prepareInsuranceSchedule({ ...review, parent, runId }, assertCurrent);
+        const assertReviewed = () => {
+          assertCurrent();
+          if (sourceService !== sources || !metadata.getCurrentInsuranceSchedule(approval.runId)) {
+            throw new SourceServiceError('conflict', 'The insurance schedule approval is stale.');
+          }
+        };
+        const observed = await readStagedInsuranceSchedule(approval, runtime.insuranceScheduler, assertReviewed,
+          () => metadata.getInsuranceScheduleReceipt(approval.runId));
+        await verifyInsuranceParent(sources, approval, assertReviewed);
+        if (observed.status === 'staged') return { ...observed, runId: approval.runId };
+        await submitInsuranceSchedule(approval, assertReviewed, runtime.dispatchInsuranceTurn);
+        return { ...observed, runId: approval.runId };
+      });
+    },
+    financeInsuranceScheduleStatus({ topicId, runId }, runtime) {
+      return withFinancePlan(runtime, async (metadata, principalId, assertCurrent) => {
+        const sources = sourceService;
+        if (!sources || !runtime.insuranceScheduler) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
+        const reviewed = () => {
+          assertCurrent();
+          if (sourceService !== sources) throw new SourceServiceError('capability-unavailable', 'The insurance schedule owner changed.');
+          const approval = metadata.getCurrentInsuranceSchedule(runId);
+          if (!approval || approval.topicId !== topicId || approval.principalId !== principalId) {
+            throw new SourceServiceError('not-applied', 'The current insurance approval is unavailable.');
+          }
+          return approval;
+        };
+        const approval = reviewed();
+        await verifyInsuranceParent(sources, approval, reviewed);
+        const status = await readStagedInsuranceSchedule(approval, runtime.insuranceScheduler, reviewed,
+          () => metadata.getInsuranceScheduleReceipt(runId));
+        await verifyInsuranceParent(sources, approval, reviewed);
+        return status;
+      });
+    },
+    async currentInsuranceSchedule(context) {
+      const { runId, sessionKey, sessionId } = context ?? {};
+      const metadata = metadataService;
+      const sources = sourceService;
+      if (typeof runId !== 'string' || !sessionKey || !sessionId || !metadata || !sources || recoveryOnly) return null;
+      const approval = metadata.getCurrentInsuranceSchedule(runId);
+      if (approval?.parent.sessionKey !== sessionKey || approval.parent.sessionId !== sessionId) return null;
+      await verifyInsuranceParent(sources, approval, () => {
+        if (recoveryOnly || metadata !== metadataService || sources !== sourceService || !metadata.getCurrentInsuranceSchedule(runId)) {
+          throw new SourceServiceError('conflict', 'The insurance schedule approval is stale.');
+        }
+      });
+      return approval;
+    },
+    async recordInsuranceScheduleReceipt(context, receipt) {
+      const metadata = metadataService;
+      if (!await this.currentInsuranceSchedule(context) || metadata !== metadataService || recoveryOnly) return;
+      metadata.recordInsuranceScheduleReceipt(context.runId, receipt);
+    },
+    financeRetailerSchedulePreview({ topicId, expectedRevision, expectedTopicRevision }, runtime) {
+      return withFinancePlan(runtime, async (metadata, principalId, assertFinanceCurrent) => {
+        const currentSettings = () => {
+          const state = metadata.getSavingsWatch({ topicId, principalId }, assertFinanceCurrent);
+          if (state.revision !== expectedRevision || metadata.getTopic(topicId)?.revision !== expectedTopicRevision) {
+            throw new SourceServiceError('conflict', 'The Topic or saved collection settings changed. Refresh watched sources before reviewing.');
+          }
+          return state.retailerCollection;
+        };
+        const collection = currentSettings();
+        if (!collection?.nodeId) throw new SourceServiceError('not-applied', 'Save a listing, Computer Use node and time before reviewing the schedule.');
+        const { source, count, size, unit, store, area, channel, listingUrl, localTime, timeZone } = collection;
+        const { productName, nodeName } = await verifyRetailerCollection({ action: 'collect-daily', source, collection }, {
+          request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent: currentSettings, signal: runtime.signal
+        });
+        currentSettings();
+        const [hour, minute] = localTime.split(':').map(Number);
+        return { revision: expectedRevision, productName, count, size, unit, store, area, channel, listingUrl, nodeName,
+          localTime, timeZone, cron: `${minute} ${hour} * * *` };
+      });
+    },
+    financeSavingsWatchSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSavingsWatch({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+      }, assertCurrent, settings => verifyRetailerCollection(settings, {
+        request: runtime.requestFinanceKnowledge, listNodes: runtime.listRetailerNodes, assertCurrent, signal: runtime.signal
+      })));
+    },
+    financeSavingsReminder(input, runtime) {
+      return withSavingsReminder(input, runtime, owner => owner.inspect());
+    },
+    financeSavingsReminderSave(request, runtime) {
+      assertNoUnexpectedKeys(request.input, ['action', 'expectedConfigRevision', 'timeZone'], 'Savings Review Reminder');
+      const { action, expectedConfigRevision, timeZone } = request.input;
+      if (!['set', 'pause'].includes(action) || typeof timeZone !== 'string' || (expectedConfigRevision !== null &&
+          (typeof expectedConfigRevision !== 'string' || !expectedConfigRevision.trim() || expectedConfigRevision.length > 300)) ||
+          (action === 'pause' && expectedConfigRevision === null)) {
+        throw new SourceServiceError('invalid-request', 'Review the exact schedule and its current version.');
+      }
+      return withSavingsReminder(request, runtime, (owner, cadence) => owner.save({
+        action, expectedConfigRevision, logicalOperationId: request.logicalOperationId, cadence
+      }));
+    },
+    financeSubscriptionReviews({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
+        metadata.listSubscriptionReviews({ topicId, principalId }, assertCurrent));
+    },
+    financeSubscriptionSave({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveSubscriptionReview({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+      }, assertCurrent));
+    },
+    financeSubscriptionObserve({ topicId, expectedRevision, expectedTopicRevision, logicalOperationId, input }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.observeSubscriptionCharge({
+        topicId, principalId, expectedRevision, expectedTopicRevision, logicalOperationId, input
+      }, assertCurrent, observed => verifySubscriptionChargeEvidence(observed, {
+        request: runtime.requestFinanceKnowledge, assertCurrent, signal: runtime.signal
+      })));
+    },
+    supplierOutboundInspect(input, runtime) {
+      const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
+      const approval = metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current);
+      const emailAccounts = supplierProvider === undefined && FIRST_LIVE_FEATURES.liveSupplierOutbound
+        ? outbound.accounts(principalId, input.topicId) : [];
+      return { providerAvailable: approval ? canUseSupplierProvider(approval, 'reconcile') : canUseSupplierProvider(approval) || emailAccounts.length > 0,
+        approval: publicApproval(approval), ...(emailAccounts.length ? { emailAccounts } : {}) };
+    },
+    supplierOutboundPurchases(input, runtime) {
+      const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
+      return { purchases: metadata.listConfirmedSupplierPurchases(input.topicId, current, input.view === 'source' ? principalId : null) };
+    },
+    researchEquipmentLinks(input, runtime) {
+      return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.listResearchEquipmentLinks(request, current));
+    },
+    researchEquipmentLinkSave(input, runtime) {
+      return withResearchEquipment(input, runtime, (metadata, request, current) => metadata.saveResearchEquipmentLink(
+        request, current, () => verifyResearchEquipmentSource(request, {
+          request: runtime.requestResearchKnowledge, assertCurrent: current, signal: runtime.signal
+        })));
+    },
+    async supplierOutboundReview(input, runtime) {
+      const { metadata, principalId, topic, current } = supplierContext(runtime, input.input?.topicId);
+      if (input.input.expectedTopicRevision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Open it again before reviewing this request.');
+      const identity = { principalId, logicalOperationId: input.logicalOperationId };
+      const draft = reviewSupplierOutbound(input.input, identity).draft;
+      const approval = reviewSupplierOutbound(outbound.bindReview?.(draft, principalId) ?? draft, identity);
+      const providerAvailable = canUseSupplierProvider(approval);
+      if (draft.quoteEmail && providerAvailable) {
+        await outbound.verifyQuoteEmail?.(approval, () => {
+          current();
+          if (metadata.getTopic(topic.topicId)?.revision !== topic.revision) throw new SourceServiceError('conflict', 'The Topic changed. Review the quote again.');
+        });
+      }
+      return { providerAvailable, approval: publicApproval(approval) };
+    },
+    async supplierOutboundAct(input, runtime) {
+      const { metadata, principalId, current } = supplierContext(runtime, input.input?.topicId);
+      const approval = supplierProvider === undefined && input.input?.provider === 'microsoft-graph'
+        ? reviewSupplierOutbound(input.input, { principalId, logicalOperationId: input.logicalOperationId }) : null;
+      if (!canUseSupplierProvider(approval, input.action)) throw new SourceServiceError('capability-unavailable', 'This exact supplier request has no authorized provider.');
+      const workflow = createSupplierOutbound({ metadata, provider: outbound });
+      const operation = { operationId: input.logicalOperationId, approvedDigest: input.previewDigest, draft: input.input };
+      const authority = { principalId, isCurrent(intent) { current(); return outbound.authorize(intent, input.action) === true; } };
+      return input.action === 'reconcile' ? workflow.reconcile(operation, authority) : workflow.send(operation, authority);
     },
     async billActionsList(input = {}, runtime = {}) {
       const rows = await billAdapter(runtime).list(billInput(input));
@@ -782,7 +1206,9 @@ export function createMetadataService(api) {
         }
       }
       const interpretationStatus = clarificationInterpretationStatus(metadataService, loop);
-      return Object.freeze({ schemaVersion: 1, loop, evidence: Object.freeze(loop.evidenceObservationIds.map(id => publicOpenLoopEvidence(metadataService.getOpenLoopObservation(id), metadataService))),
+      const mailboxGrants = (api.pluginConfig?.outlookMailboxes ?? []).filter(grant => grant.principalId === input.authenticatedOperatorId);
+      return Object.freeze({ schemaVersion: 1, loop, evidence: Object.freeze(loop.evidenceObservationIds.map(id =>
+        publicOpenLoopEvidence(metadataService.getOpenLoopObservation(id), metadataService, mailboxGrants))),
         ...(interpretationStatus ? { interpretation: { status: interpretationStatus } } : {}),
         ...(followUp ? { followUp } : {}), ...(supportingNote ? { supportingNote } : {}) });
     },

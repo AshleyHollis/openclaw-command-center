@@ -2743,6 +2743,7 @@ test('mounts the built plugin through the isolated authenticated external tab', 
     const resolvedStateDir = path.join(world.root, '.openclaw');
     let notificationReceiver;
     let notificationDevice;
+    let reminderModel;
     let realizedScaleSeed;
     let migrationFixtureEvidence;
     await testContext.test('release preparation: deterministic source fixtures', async () => withDeadline('deterministic release fixture preparation', async () => {
@@ -2826,9 +2827,18 @@ test('mounts the built plugin through the isolated authenticated external tab', 
       reportProgress(testContext, 'host-launch:started');
       notificationReceiver = await createLoopbackNotificationReceiver(world.tempRoot);
       try {
+        if (acceptancePlan.scenarioIds?.includes('focused-reminder-create')) {
+          reminderModel = await startFictionalOpenAiModel();
+          const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+          const provider = config.models.providers.fixture;
+          provider.baseUrl = reminderModel.baseUrl;
+          provider.api = provider.models[0].api = 'openai-completions';
+          provider.request = { allowPrivateNetwork: true };
+          await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
+        }
         host = await withDeadline('pinned host launch', (signal) => launchPinnedHost({ descriptor, world, buildReceipt, signal, notificationCaPath: notificationReceiver.certificatePath }), 120_000);
       } catch (error) {
-        await notificationReceiver.close();
+        await Promise.all([notificationReceiver.close(), reminderModel?.close()]);
         throw error;
       }
       reportProgress(testContext, 'host-launch:passed');
@@ -3357,7 +3367,58 @@ test('mounts the built plugin through the isolated authenticated external tab', 
           },
           signal
         });
-        return { created: Boolean((response?.result ?? response)?.value?.job?.id) };
+        const created = Boolean((response?.result ?? response)?.value?.job?.id);
+        const deviceIdentity = createGatewayDeviceIdentity();
+        const controlUiBuildId = releaseState.parentBootstrapConfig.serverBuildId;
+        assert.ok(typeof controlUiBuildId === 'string' && controlUiBuildId.trim());
+        const request = async (method, params) => {
+          const reply = await requestAuthenticatedGateway({ gatewayUrl, credential: world.gatewayCredential,
+            scopes: ['operator.read', 'operator.write', 'operator.admin'], method: `command-center.v1.${method}`,
+            params: { schemaVersion: 1, topicId: RELEASE_ALPHA_TOPIC_ID, ...params }, signal, deviceIdentity, controlUiBuildId });
+          return reply?.result ?? reply;
+        };
+        const { topic } = await request('topics.get', {});
+        const watch = await request('finance-plan.savings-watch', {});
+        const anchorOn = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+        const saved = await request('finance-plan.savings-watch-save', {
+          expectedTopicRevision: topic.revision, expectedRevision: watch.revision, logicalOperationId: randomUUID(),
+          input: { action: 'cadence', anchorOn, everyDays: 14 }
+        });
+        const before = await request('finance-plan.savings-reminder', {});
+        assert.equal(before.reminder, null);
+        const scope = { expectedTopicRevision: topic.revision, expectedRevision: saved.revision };
+        const set = { ...scope, logicalOperationId: randomUUID(), input: { action: 'set', timeZone: before.timeZone, expectedConfigRevision: null } };
+        const active = await request('finance-plan.savings-reminder-save', set);
+        assert.equal(active.reminder.enabled, true);
+        assert.equal(active.reminder.everyDays, 14);
+        assert.ok(Date.parse(active.reminder.nextAt) > Date.now());
+        assert.deepEqual(await request('finance-plan.savings-reminder-save', set), active);
+        assert.deepEqual(await request('finance-plan.savings-reminder', {}), active);
+        const scheduler = (method, params) => requestAuthenticatedGateway({ gatewayUrl, credential: world.gatewayCredential,
+          scopes: ['operator.read', 'operator.write', 'operator.admin'], method, params, signal });
+        const native = await scheduler('cron.list', { includeDisabled: true });
+        const jobs = native.jobs.filter(job => job.name === 'Savings Review' && job.declarationKey?.startsWith('command-center:reminder_schedule:'));
+        assert.equal(jobs.length, 1);
+        const [job] = jobs;
+        assert.equal(job.payload.kind, 'systemEvent');
+        assert.equal(job.wakeMode, 'now');
+        await page.close();
+        assert.equal(page.isClosed(), true);
+        assert.equal(reminderModel.requests.some(entry => entry.savingsReviewWake), false);
+        const requestedAt = Date.now();
+        await scheduler('cron.run', { id: job.id, mode: 'force' });
+        await waitForConsecutiveReadiness(async () => {
+          const response = await scheduler('cron.get', { id: job.id });
+          const state = (response.job ?? response).state;
+          return state?.lastRunAtMs >= requestedAt && (state.lastRunStatus ?? state.lastStatus) === 'ok' && !state.runningAtMs
+            && reminderModel.requests.some(entry => entry.savingsReviewWake);
+        }, host.earlyExit, { required: 1, deadlineMs: 15_000, delayMs: 150, signal });
+        const paused = await request('finance-plan.savings-reminder-save', {
+          ...scope, logicalOperationId: randomUUID(), input: { action: 'pause', timeZone: before.timeZone, expectedConfigRevision: active.reminder.configRevision }
+        });
+        assert.equal(paused.reminder.enabled, false);
+        assert.deepEqual(await request('finance-plan.savings-reminder', {}), paused);
+        return { created, savingsReminderScheduled: true, savingsReminderReplayed: true, savingsReminderReachedHeartbeatWithTabClosed: true, savingsReminderPaused: true };
       } catch (error) {
         throw new Error(`${error.message}; host stdout: ${host.diagnostics.stdout}; host stderr: ${host.diagnostics.stderr}`);
       }
@@ -4094,7 +4155,7 @@ test('mounts the built plugin through the isolated authenticated external tab', 
       stopHost: async () => {
         await stopPinnedHost(host.child);
         await host.outputDrained;
-        await notificationReceiver?.close?.();
+        await Promise.all([notificationReceiver?.close?.(), reminderModel?.close()]);
       },
       // All traffic producers have stopped above. The final checks therefore
       // cover background work and fatal output completed during shutdown.

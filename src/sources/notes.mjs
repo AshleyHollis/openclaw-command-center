@@ -227,7 +227,7 @@ export class NoteAdapter {
     }
   }
 
-  async readState(root, relativePath, operation = 'read', sourceKind = sourceKindForTopicFilePath(relativePath), useVerifiedState) {
+  async readState(root, relativePath, operation = 'read', sourceKind = sourceKindForTopicFilePath(relativePath), useVerifiedState, maxBytes) {
     await assertSafeTopicFilePath(root, relativePath, { sourceKind });
     const parent = await this.openParent(root, relativePath, { operation, sourceKind });
     let file;
@@ -237,7 +237,18 @@ export class NoteAdapter {
       const before = await file.stat();
       if (!before.isFile()) throw sourceError('unsafe-path', 'A Note must be a regular file.');
       if (before.nlink !== 1 && !(await this.hasOnlyInternalAliases(parent, before))) throw sourceError('unsafe-path', 'Hard-linked Note aliases are not supported.');
-      const bytes = await file.readFile();
+      if (maxBytes !== undefined && before.size > maxBytes) throw sourceError('invalid-request', 'The selected Topic file exceeds the attachment size limit.');
+      let bytes;
+      if (maxBytes === undefined) bytes = await file.readFile();
+      else {
+        bytes = Buffer.alloc(before.size);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+          if (bytesRead === 0) throw sourceError('conflict', 'The Topic file changed while it was being read.');
+          offset += bytesRead;
+        }
+      }
       const after = await file.stat();
       const named = await lstat(parent.target);
       await this.assertChainStable(parent.chain);
@@ -292,12 +303,13 @@ export class NoteAdapter {
     this.recovery.assertReadAdmission();
     // `returnBytes` is internal to the authenticated document-download path;
     // it is intentionally absent from public bridge request validation.
-    const allowed = new Set(['schemaVersion', 'path', 'notePath', 'referenceId', 'observedRevision', 'observe', 'requestId', 'sourceKind', 'returnBytes']);
+    const allowed = new Set(['schemaVersion', 'path', 'notePath', 'referenceId', 'observedRevision', 'observe', 'requestId', 'sourceKind', 'returnBytes', 'maxBytes']);
     for (const key of Object.keys(input)) if (!allowed.has(key)) throw sourceError('invalid-request', `Note read contains unsupported field: ${key}`);
     const root = await this.resolveRoot();
     const requestedPath = input.path ?? input.notePath;
     const sourceKind = input.sourceKind ?? sourceKindForTopicFilePath(requestedPath);
-    const state = await this.readState(root, requestedPath, 'read', sourceKind);
+    if (input.maxBytes !== undefined && (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 0)) throw sourceError('invalid-request', 'A valid file size limit is required.');
+    const state = await this.readState(root, requestedPath, 'read', sourceKind, undefined, input.maxBytes);
     if (input.referenceId !== undefined && input.referenceId !== this.noteFolderReferenceId) {
       const reference = this.metadata?.getSourceReference?.(input.referenceId);
       const expectedExternalId = `${root}/${state.relativePath}`;

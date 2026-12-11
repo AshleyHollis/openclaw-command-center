@@ -130,7 +130,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
         textLength: node.textContent?.length,
         draftCount: root.querySelectorAll('textarea:not([readonly])').length,
         viewerCount: root.querySelectorAll('textarea[data-large-note-viewer][readonly]').length,
-        viewerLength: root.querySelector('textarea[data-large-note-viewer][readonly]')?.value.length ?? 0,
+        viewerLength: node.querySelector('textarea[data-large-note-viewer][readonly]')?.value.length ?? 0,
         footer: root.querySelector('.reader-footer')?.textContent ?? null,
       };
     });

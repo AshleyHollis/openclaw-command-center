@@ -109,6 +109,58 @@ test('handlers preserve authenticated request context and echo request and logic
   assert.deepEqual(response[1], { schemaVersion: 1, status: 'applied', requestId: 'gateway-frame-1', logicalOperationId: null, result: { mode: 'ready' } });
 });
 
+test('Cash Plan access binds the current authenticated operator and rejects invalid profiles and read-only writers', async () => {
+  const methods = new Map();
+  const calls = [];
+  registerBridgeMethods({ registerGatewayMethod: (name, handler) => methods.set(name, handler) }, {
+    financePlanGet: (_params, { financePlanAuthority }) => {
+      financePlanAuthority.assertCurrent();
+      calls.push(financePlanAuthority.principalId);
+      return { saved: null };
+    }
+  });
+  const base = { connId: 'fictional-connection', authenticatedOperatorId: 'fictional-legacy',
+    connect: { role: 'operator', scopes: ['operator.read'] } };
+  async function call(method, client, params, active = true) {
+    let reply;
+    await methods.get(`command-center.v1.finance-plan.${method}`)({ client, params,
+      context: { authenticated: true, getClientConnIds: predicate => new Set(active && predicate(client) ? [client.connId] : []) },
+      respond: (...args) => { reply = args; } });
+    return reply;
+  }
+  const params = { schemaVersion: 1, topicId: 'fictional-topic' };
+  const signed = { ...base, authenticatedUserProfile: { profileId: 'fictional-current' } };
+  assert.equal((await call('get', signed, params))[0], true);
+  assert.equal((await call('get', { ...base, authenticatedUserProfile: {} }, params))[2].code, 'unauthenticated');
+  assert.equal((await call('get', signed, params, false))[2].code, 'unauthenticated');
+  assert.equal((await call('save', signed, params))[2].code, 'unauthenticated');
+  assert.deepEqual(calls, ['fictional-current']);
+});
+
+test('Life routes refuse an expired host request even when the operator connection remains current', async () => {
+  const methods = new Map();
+  const client = { connId: 'fictional-connection', authenticatedUserProfile: { profileId: 'fictional-operator' },
+    connect: { role: 'operator', scopes: ['operator.read'] } };
+  let current = true;
+  registerBridgeMethods({ registerGatewayMethod: (name, handler) => methods.set(name, handler) }, {
+    async financePlanGet(_params, { financePlanAuthority }) {
+      financePlanAuthority.assertCurrent();
+      await Promise.resolve();
+      current = false;
+      return { saved: null };
+    }
+  });
+  let reply;
+  await methods.get('command-center.v1.finance-plan.get')({
+    client, params: { schemaVersion: 1, topicId: 'fictional-topic' },
+    context: { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []) },
+    hasCurrentClientAuthority: () => current,
+    respond: (...args) => { reply = args; }
+  });
+  assert.equal(reply[0], false);
+  assert.equal(reply[2].code, 'unauthenticated');
+});
+
 test('native Chat navigation intent is an optional boolean on the closed resolver contract', () => {
   const method = 'command-center.v1.sessions.navigate';
   const params = { schemaVersion: 1, topicId: 'fictional-topic', referenceId: 'fictional-session', nativeChat: true };

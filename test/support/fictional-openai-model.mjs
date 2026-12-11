@@ -198,6 +198,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // production tool selection remains entirely host/model owned.
     const noNoteFixtureTurn = JSON.stringify(latestUserMessage(messages)?.content ?? '').includes('[fixture:no-note]');
     const serializedMessages = JSON.stringify(messages);
+    const savingsReviewWake = serializedMessages.includes('Savings Review is due. Open Savings reviews in the Command Center dashboard or Planner.');
     const isolatedClarificationProposal = tools.size === 0 && serializedMessages.includes('acceptedObligation') && serializedMessages.includes('userWords');
     const captureFixtureTurn = serializedMessages.includes('[fixture:capture-laundry]');
     const vagueFixtureTurn = serializedMessages.includes('[fixture:capture-vague]');
@@ -227,7 +228,9 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     let recallCatalogOtherCommandCenterCount = null;
     const recallContinuation = completedCurrentTool && (completedToolAction === 'command_center_recall_topic_notes'
       || (noteRecallDiscovery && ['tool_search', 'tool_call'].includes(completedToolAction)));
-    if (recallFixtureTurn || (noteRecall && recallContinuation)) {
+    if (savingsReviewWake) {
+      frames = textCompletion({ id, model, text: 'Fictional Savings Review reminder received.' });
+    } else if (recallFixtureTurn || (noteRecall && recallContinuation)) {
       let result;
       if (completedCurrentTool && completedToolAction === 'command_center_recall_topic_notes') result = latestToolResult(messages, currentToolResultId);
       if (completedCurrentTool && completedToolAction === 'tool_call' && completedRecallTarget) {
@@ -377,7 +380,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, frames[0].choices[0].delta.tool_calls[0].function.name); }
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
-    requests.push(Object.freeze({ id, action, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
+    requests.push(Object.freeze({ id, action, savingsReviewWake, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
       isolatedClarificationProposal, workboardWorkerPrompt, workboardCatalogMatches, mediaRef, tools: [...tools].sort(), messageCount: messages.length, currentRole: currentMessage?.role ?? null, currentToolResultId, currentToolStatus: toolResultStatus(currentMessage), completedCurrentTool, issuedToolCallId, transcriptShape: transcriptShape(messages), loadedProcessorVersion: accounted.loaded?.processorVersion ?? null, loadedOutcomeStatuses: accounted.loaded?.outcomes?.map(outcome => [outcome.outcomeId, outcome.status]) ?? [] }));
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     for (const frame of frames) response.write(`data: ${JSON.stringify(frame)}\n\n`);

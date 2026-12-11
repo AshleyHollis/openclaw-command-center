@@ -67,8 +67,8 @@ function setup() {
     events.push(`stop:${id}`);
     return evidence[id];
   }]));
-  const { schemaVersion: _version, commit: _commit, ...integrity } = releasePerformanceIdentity.hostReceipt;
-  const options = { descriptor: { integrity }, buildReceipt: { digest }, capturePerformanceBaseline: true, runners,
+  const { schemaVersion, commit, ...integrity } = releasePerformanceIdentity.hostReceipt;
+  const options = { descriptor: { schemaVersion, commit, integrity }, buildReceipt: { digest }, capturePerformanceBaseline: true, runners,
     onProgress: event => events.push(event), scanArtifacts: async () => {
       assert.equal(active, 0);
       assert.equal(events.includes('stop:scale'), true);

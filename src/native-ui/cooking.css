@@ -1,0 +1,85 @@
+.cc-cooking {
+  padding: clamp(.75rem, 2vw, 1.5rem);
+  overflow-wrap: anywhere;
+}
+
+.cc-cooking label {
+  display: inline-grid;
+  gap: .3rem;
+  grid-template-columns: minmax(0, 1fr);
+  margin: .25rem .65rem .25rem 0;
+  max-inline-size: calc(100% - .65rem);
+}
+
+.cc-cooking button {
+  min-block-size: 2.75rem;
+  margin: .25rem .5rem .25rem 0;
+}
+
+.cc-cooking input, .cc-cooking select { min-inline-size: 0; max-inline-size: 100%; }
+.cc-cooking :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.cc-cooking ul { padding-inline-start: 1.5rem; }
+.cc-cooking li { margin-block: .45rem; }
+.cc-cooking .cc-cooking-recipes { list-style: none; padding: 0; }
+.cc-cooking-recipes li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .25rem .75rem;
+  flex-wrap: wrap;
+  border-block-end: 1px solid GrayText;
+}
+.cc-cooking-recipes li > span { min-inline-size: 0; }
+.cc-cooking button:enabled {
+  background: Canvas;
+  color: CanvasText;
+}
+.cc-cooking fieldset { min-inline-size: 0; }
+.cc-cooking [hidden] { display: none; }
+
+.cc-research-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+.cc-research-comparison > section { border: 1px solid GrayText; border-radius: .5rem; padding-inline: 1rem; }
+.cc-research fieldset { min-inline-size: 0; }
+.cc-research fieldset label { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
+
+.cc-outbound form { max-inline-size: 54rem; }
+.cc-outbound textarea { inline-size: min(35rem, 75vw); min-inline-size: 0; max-inline-size: 100%; }
+.cc-outbound pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cc-outbound dd { margin-inline-start: 1rem; margin-block-end: .5rem; }
+
+@media (max-width: 36rem) {
+  .cc-cooking > label,
+  .cc-research > div > label,
+  .cc-outbound form > label {
+    display: grid;
+    margin-inline-end: 0;
+    max-inline-size: 100%;
+  }
+
+  .cc-cooking > label > :is(input, select),
+  .cc-research > div > label > :is(input, select),
+  .cc-outbound form > label > :is(input, select, textarea) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+  }
+}
+
+.cc-research-quote-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 1rem; }
+.cc-research-quote-table caption { text-align: start; font-weight: 600; margin-block-end: .5rem; }
+.cc-research-quote-table th, .cc-research-quote-table td {
+  text-align: start;
+  padding: .375rem;
+  border-block-end: 1px solid GrayText;
+  overflow-wrap: anywhere;
+}
+.cc-research-quote-table th:first-child { width: 32%; }
+.cc-research-quote-table button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 420px) {
+  .cc-research-quote-table th, .cc-research-quote-table td { padding-inline: .1875rem; }
+  .cc-research-quote-table th:first-child { width: 30%; }
+  .cc-research-quote-table button { padding-inline: .1875rem; }
+}
+
+.cc-cooking-offer-comparison { margin-block: 1rem; padding: .75rem; border: 1px solid GrayText; overflow-wrap: anywhere; }

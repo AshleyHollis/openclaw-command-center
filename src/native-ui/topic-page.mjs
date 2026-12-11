@@ -98,7 +98,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const announce = (text) => { status.textContent = ''; announcement.textContent = text; };
   const back = element('button', 'All Topics'); back.type = 'button';
   const chat = element('button', 'Continue Chat'); chat.type = 'button'; chat.disabled = true; chat.classList.add('topic-continue');
-  const history = element('button', 'View Imported History'); history.type = 'button';
+  const finances = element('button', 'Open Finances'); finances.type = 'button'; finances.disabled = true;
+  const cooking = element('button', 'Open Cooking and Pantry'); cooking.type = 'button'; cooking.disabled = true;
+  const research = element('button', 'Open Research and Purchases'); research.type = 'button'; research.disabled = true;
+  const supplier = element('button', 'Open Supplier Requests'); supplier.type = 'button'; supplier.disabled = true;
   const refresh = element('button', 'Refresh Notes'); refresh.type = 'button';
   const creationActions = element('section'); creationActions.setAttribute('aria-label', 'Topic Conversation actions');
   const conversationsLabel = element('h2', 'Conversations'); conversationsLabel.id = `native-topic-conversations-${crypto.randomUUID()}`;
@@ -196,7 +199,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     toolbar.append(heading, refresh, toggleFiles, focusReader);
   } else {
     const header = element('header'); header.className = 'reader-topic-header';
-    toolbar.append(heading, refresh, toggleFiles, focusReader);
+    toolbar.append(heading, refresh, toggleFiles, focusReader, finances, cooking, research, supplier);
     header.append(back, toolbar, overview.root);
     const details = element('details'); details.className = 'reader-topic-details';
     const conversationSection = element('section');
@@ -749,6 +752,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         void readTopicAttention(host, topicId).then(showAttention, () => showAttention(null));
       }
       chat.hidden = topic.paraCategory === 'archive';
+      for (const action of [finances, cooking, research, supplier]) action.disabled = topic.lifecycle !== 'active';
       if (!panel && topicWritable() && FIRST_LIVE_FEATURES.noteWrite) {
         noteCreation = createNativeNoteCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic });
         creationActions.append(noteCreation.form);
@@ -1121,6 +1125,11 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   readingMode.addEventListener('click', () => { noteView = 'reading'; renderNoteView(); }, { signal });
   sourceMode.addEventListener('click', () => { noteView = 'source'; renderNoteView(); }, { signal });
   back.addEventListener('click', () => { cancel(); host.navigation.openPage({ id: activeContext.props?.routineSourceReferenceId === undefined ? 'topics' : 'attention' }); }, { signal });
+  for (const [button, id] of [[finances, 'finances'], [cooking, 'cooking'], [research, 'research'], [supplier, 'supplier-requests']]) button.addEventListener('click', () => {
+    if (!presented || !readable() || topic?.topicId !== topicId || topic.lifecycle !== 'active') return;
+    cancel();
+    host.navigation.openPage({ id, params: { topicId } });
+  }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
   chat.addEventListener('click', () => void openOverviewConversation(continueConversation()), { signal });
   let connected = readable();

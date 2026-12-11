@@ -54,6 +54,23 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.activity.list',
   'command-center.v1.activity.get',
   'command-center.v1.dashboard.get',
+  'command-center.v1.mailbox.bindings',
+  'command-center.v1.mailbox.list',
+  'command-center.v1.mailbox.review',
+  'command-center.v1.supplier-outbound.inspect',
+  'command-center.v1.finance-plan.get',
+  'command-center.v1.finance-plan.statement-selections',
+  'command-center.v1.finance-plan.bills',
+  'command-center.v1.finance-plan.shopping-plans',
+  'command-center.v1.finance-plan.savings-watch',
+  'command-center.v1.finance-plan.retailer-schedule-preview',
+  'command-center.v1.finance-plan.insurance-schedule-preview',
+  'command-center.v1.finance-plan.insurance-schedule-status',
+  'command-center.v1.finance-plan.savings-reminder',
+  'command-center.v1.finance-plan.subscription-reviews',
+  'command-center.v1.supplier-outbound.purchases',
+  'command-center.v1.research.equipment-links',
+  'command-center.v1.supplier-outbound.review',
   'command-center.v1.intake-resume.reconcile',
   'command-center.v1.intake-review.list',
   'command-center.v1.intake-review.get',
@@ -116,6 +133,17 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.act',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
+  'command-center.v1.mailbox.record',
+  'command-center.v1.supplier-outbound.act',
+  'command-center.v1.research.equipment-link-save',
+  'command-center.v1.finance-plan.save',
+  'command-center.v1.finance-plan.statement-selections-save',
+  'command-center.v1.finance-plan.shopping-plan-save',
+  'command-center.v1.finance-plan.savings-watch-save',
+  'command-center.v1.finance-plan.insurance-schedule-stage',
+  'command-center.v1.finance-plan.savings-reminder-save',
+  'command-center.v1.finance-plan.subscription-save',
+  'command-center.v1.finance-plan.subscription-observe',
   'command-center.v1.open-loops.intake-selected',
   'command-center.v1.intake-resume.apply',
   'command-center.v1.open-loops.capture',
@@ -168,9 +196,22 @@ const common = ['schemaVersion'];
 const intakeResumeFields = ['sourceExternalId', 'sourceVersion', 'outcomeId', 'expectedOutcomeRevision', 'topicId', 'expectedTopicRevision', 'logicalOperationId'];
 const stringFields = new Set(['topicId', 'referenceId', 'sourceReferenceId', 'sessionReferenceId', 'scheduleReferenceId', 'path', 'notePath', 'sourcePath', 'newPath', 'destinationPath', 'text', 'content', 'expectedConfigRevision', 'expectedSourceRevision', 'logicalOperationId', 'structuralChangeId', 'message', 'attentionId', 'episodeId', 'activityId', 'actionId', 'approvalId', 'query', 'operation', 'cursor', 'sourceCapabilityId', 'stableSubjectId', 'name', 'paraCategory', 'previewDigest', 'digest', 'kind', 'replacementLocator', 'sessionKey', 'sessionId', 'loopId', 'clarificationObservationId', 'processorVersion', 'reviewAt', 'plannedAt', 'dueAt', 'dueDate', 'dueTimeZone', 'decidedAt', 'baselineThrough', 'rationale', 'currency', 'chosenOption', 'captureId', 'capturedAt', 'title', 'editionId', 'routineId', 'occurrenceDate', 'until']);
 const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview', 'authoritativeSession', 'authorization', 'checkpoint', 'window', 'requirement', 'reconciliation', 'correction', 'replacement', 'fulfilment', 'activation', 'stage', 'conflict']);
-const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies']);
+const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (field === 'policyIndex') return Object.freeze({ type: 'integer', minimum: 0 });
+  if (field === 'checkOn') return Object.freeze({ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+  if (field === 'sha256' || field === 'reviewDigest') return Object.freeze({ type: 'string', pattern: '^[a-f0-9]{64}$' });
+  if (method.startsWith('command-center.v1.research.')) {
+    if (field === 'attachment') return Object.freeze({ type: 'object' });
+    if (field === 'assetIndex') return Object.freeze({ type: 'integer', minimum: 0, maximum: 499 });
+    if (field === 'expectedRevision') return Object.freeze({ type: 'integer', minimum: 0 });
+    if (field === 'purchaseId' || field === 'quoteRevision') return Object.freeze({ type: ['string', 'null'] });
+  }
+  if (method === 'command-center.v1.supplier-outbound.purchases' && field === 'view') {
+    return Object.freeze({ type: 'string', enum: ['source'] });
+  }
+  if (field === 'action' && method === 'command-center.v1.supplier-outbound.act') return { type: 'string', enum: ['send', 'reconcile'] };
   if (field === 'selection' && method === 'command-center.v1.documents.attachment.action') return Object.freeze({ type: 'object' });
   if (field === 'poolLogEntry') return Object.freeze({ type: 'object' });
   if (field === 'contentRevision') return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
@@ -193,6 +234,7 @@ function parameterSchema(field, method) {
   if (field === 'includeClosed' && method === 'command-center.v1.sessions.browse') return Object.freeze({ type: 'boolean' });
   if (field === 'includeDocuments' && method === 'command-center.v1.notes.browse') return Object.freeze({ type: 'boolean' });
   if (field === 'sourceKind' && method === 'command-center.v1.notes.read') return Object.freeze({ type: 'string', enum: ['note', 'document'] });
+  if (field === 'expectedRevision' && method.startsWith('command-center.v1.finance-plan.')) return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedRevision') return Object.freeze({ type: method.includes('.topics.') || method.includes('.open-loops.') || method.includes('.routines.') || method === 'command-center.v1.sessions.create' ? 'integer' : 'string' });
   if (field === 'decision') return Object.freeze({ type: 'string', enum: ['confirm', 'defer', 'dismiss', 'resolve', 'correct-date'] });
   if (field === 'captureKind') return Object.freeze({ type: 'string', enum: ['task', 'idea'] });
@@ -217,6 +259,183 @@ function parameterSchema(field, method) {
 }
 
 function actionResultSchema(method) {
+  if (method.startsWith('command-center.v1.research.')) {
+    const fields = { assetIndex: { type: 'integer' }, revision: { type: 'integer' },
+      purchaseId: { type: ['string', 'null'] }, quoteRevision: { type: ['string', 'null'] } };
+    const link = { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    return method.endsWith('.equipment-link-save') ? link : { type: 'object', additionalProperties: false,
+      properties: { links: { type: 'array', items: link } }, required: ['links'] };
+  }
+  if (method.startsWith('command-center.v1.mailbox.')) {
+    const string = { type: 'string' };
+    const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
+    const entry = { externalId: string, version: string, subject: string, receivedAt: string, sender: string };
+    const message = object({ ...entry, webLink: string }, Object.keys(entry));
+    if (method.endsWith('.bindings')) return object({ bindings: { type: 'array', items: object({
+      id: string, name: string, folders: { type: 'array', items: object({ id: string, name: string }) }
+    }) } });
+    if (method.endsWith('.list')) return object({ messages: { type: 'array', items: message }, hasMore: { type: 'boolean' } });
+    if (method.endsWith('.review')) return object({ ...entry, webLink: string, excerpt: string, reviewDigest: string,
+      topicRevision: { type: 'integer', minimum: 0 },
+      appointments: { type: 'array', maxItems: 25, items: object({ loopId: string, title: string, startsAt: string,
+        revision: { type: 'integer', minimum: 1 }, confirmationId: string, provider: string, recipient: string,
+        senderStatus: { type: 'string', enum: ['matches', 'differs', 'unverified'] } }) },
+      matchedRequest: object({ subject: string,
+        quote: object({ reference: string, cents: { type: 'integer' } }) }, ['subject']) },
+    [...Object.keys(entry), 'excerpt', 'reviewDigest', 'topicRevision']);
+    return object({ disposition: string, association: string, observationId: string, loopId: string, state: string,
+      appointment: object({ startsAt: string, hasConflict: { type: 'boolean' } }),
+      confirmedQuote: object({ cents: { type: 'integer' }, paymentOn: string, financeTopicId: string }, ['cents', 'paymentOn']) },
+      ['disposition', 'association', 'observationId']);
+  }
+  if (method.startsWith('command-center.v1.finance-plan.')) {
+    const revision = { type: 'integer', minimum: 1 };
+    const string = { type: 'string' };
+    const integer = { type: 'integer' };
+    const nullableString = { type: ['string', 'null'] };
+    if (method.endsWith('.savings-reminder') || method.endsWith('.savings-reminder-save')) {
+      return { type: 'object', additionalProperties: false, properties: { timeZone: string,
+        reminder: { type: ['object', 'null'], additionalProperties: false, properties: {
+          configRevision: string, enabled: { type: 'boolean' }, everyDays: { type: ['integer', 'null'] }, nextAt: nullableString
+        }, required: ['configRevision', 'enabled', 'everyDays', 'nextAt'] }
+      }, required: ['reminder', 'timeZone'] };
+    }
+    if (method.endsWith('.bills')) return { type: 'object', additionalProperties: false, properties: {
+      truncated: { type: 'boolean' }, bills: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        id: string, topicId: string, topicName: string, title: string, revision,
+        status: string, dueOn: nullableString, cents: { type: ['integer', 'null'] }, observationId: nullableString
+      }, required: ['id', 'topicId', 'topicName', 'title', 'revision', 'status', 'dueOn', 'cents', 'observationId'] } }
+    }, required: ['bills', 'truncated'] };
+    if (method.endsWith('.shopping-plan-save')) return { type: 'object', additionalProperties: false,
+      properties: { id: string, revision, updatedAt: string }, required: ['id', 'revision', 'updatedAt'] };
+    if (method.endsWith('.shopping-plans')) {
+      const nullableInteger = { type: ['integer', 'null'] };
+      const line = { type: 'object', additionalProperties: false, properties: { name: string, packs: nullableInteger, cents: nullableInteger },
+        required: ['name', 'packs', 'cents'] };
+      const actual = { type: ['object', 'null'], additionalProperties: false, properties: { paidOn: string, cents: integer, reason: string },
+        required: ['paidOn', 'cents', 'reason'] };
+      const fields = { id: string, revision, kitchenTopicId: string, financeTopicId: nullableString, name: string, shopOn: string,
+        lines: { type: 'array', items: line }, status: string, estimateCents: integer, allowanceCents: nullableInteger, actual };
+      return { type: 'object', additionalProperties: false, properties: { plans: { type: 'array', items: {
+        type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields)
+      } } }, required: ['plans'] };
+    }
+    if (method.endsWith('.insurance-schedule-stage') || method.endsWith('.insurance-schedule-status')) {
+      return { type: 'object', additionalProperties: false,
+        properties: { status: { enum: ['pending', 'staged'] }, runId: string }, required: ['status'] };
+    }
+    if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
+      properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
+    if (method.endsWith('.statement-selections')) {
+      const coverage = { type: 'object', additionalProperties: false,
+        properties: { accountId: string, from: string, through: string }, required: ['accountId', 'from', 'through'] };
+      const fields = { agent: string, vault: string, id: string, path: string, sha256: string,
+        coverage: { type: 'array', items: coverage } };
+      return { type: 'object', additionalProperties: false, properties: {
+        revision: { type: 'integer', minimum: 0 }, sources: { type: 'array', items: { type: 'object',
+          additionalProperties: false, properties: fields, required: Object.keys(fields) } }
+      }, required: ['revision', 'sources'] };
+    }
+    if (method.endsWith('.insurance-schedule-preview')) {
+      const recordFields = { kind: { enum: ['policy', 'quote'] }, provider: string, recordId: nullableString, version: {
+        type: ['object', 'null'], additionalProperties: false, properties: { revision, hash: string }, required: ['revision', 'hash']
+      } };
+      const fields = { name: string, renewalOn: string, checkOn: string, checkAt: string, timeZone: string, reviewDigest: string,
+        canStage: { type: 'boolean' }, sources: {
+        type: 'array', items: { type: 'object', additionalProperties: false, properties: recordFields, required: Object.keys(recordFields) }
+      } };
+      return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    }
+    if (method.endsWith('.retailer-schedule-preview')) {
+      const fields = { revision, productName: string, count: integer, size: integer, unit: string, store: string,
+        area: string, channel: string, listingUrl: string, nodeName: string, localTime: string, timeZone: string, cron: string };
+      return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    }
+    if (method.endsWith('.savings-watch')) {
+      const sourceFields = { recordId: string, sha256: string, agent: string, vault: string };
+      const source = { type: 'object', additionalProperties: false, properties: sourceFields, required: Object.keys(sourceFields) };
+      const collectionFields = { source, productId: string, unit: string, size: integer, count: integer,
+        listingUrl: string, area: string, store: string, channel: string, localTime: string, timeZone: string };
+      return { type: 'object', additionalProperties: false, properties: {
+        revision: { type: 'integer', minimum: 0 },
+        today: string, timeZone: string,
+        sources: { type: 'array', items: source },
+        retailerCollection: { type: 'object', additionalProperties: false, properties: { ...collectionFields, nodeId: string },
+          required: Object.keys(collectionFields) },
+        cadence: { type: ['object', 'null'], additionalProperties: false,
+          properties: { anchorOn: string, everyDays: integer, reviewedOn: nullableString }, required: ['anchorOn', 'everyDays', 'reviewedOn'] }
+      }, required: ['revision', 'sources', 'cadence'] };
+    }
+    if (method.endsWith('.subscription-reviews')) {
+      const boolean = { type: 'boolean' };
+      const evidence = { type: 'object', additionalProperties: false, properties: { recordId: string, sha256: string, row: integer },
+        required: ['recordId', 'sha256', 'row'] };
+      const fields = { id: string, name: string, cents: integer, annual: boolean, monthEnd: boolean, ambiguous: boolean, choice: string, lastSeen: string, evidence,
+        revisitOn: nullableString, effectiveOn: nullableString, includedInMonthlyCash: boolean, revision, updatedAt: string };
+      const laterCharge = { type: 'object', additionalProperties: false, properties: { date: string, cents: integer, evidence },
+        required: ['date', 'cents', 'evidence'] };
+      return { type: 'object', additionalProperties: false, properties: {
+        reviews: { type: 'array', items: { type: 'object', additionalProperties: false,
+          properties: { ...fields, laterCharge }, required: Object.keys(fields) } }
+      }, required: ['reviews'] };
+    }
+    const plan = { type: 'object', additionalProperties: false, properties: {
+      start: string, availableCents: integer, monthlyCents: integer,
+      goal: { type: ['object', 'null'], additionalProperties: false, properties: {
+        name: string, targetCents: integer, savedCents: integer, monthlyCents: integer
+      }, required: ['name', 'targetCents', 'savedCents', 'monthlyCents'] },
+      commitments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        name: string, cents: integer, upperCents: { type: ['integer', 'null'] }, dueOn: { type: ['string', 'null'] }, annual: { type: 'boolean' }
+      }, required: ['name', 'cents', 'upperCents', 'dueOn', 'annual'] } },
+      linkedBills: { type: 'array', items: { type: 'object', additionalProperties: false,
+        properties: { id: string, revision, dueOn: string }, required: ['id', 'revision', 'dueOn'] } }
+    }, required: ['start', 'availableCents', 'monthlyCents', 'goal', 'commitments'] };
+    return { type: 'object', additionalProperties: false, properties: {
+      saved: { type: ['object', 'null'], additionalProperties: false, properties: { revision, updatedAt: string, plan }, required: ['revision', 'updatedAt', 'plan'] }
+    }, required: ['saved'] };
+  }
+  const supplierPurchase = { type: 'object', additionalProperties: false, properties: {
+    id: { type: 'string' }, title: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' }, paymentOn: { type: 'string' },
+    quoteId: { type: 'string' }, quoteRevision: { type: 'string' }, receiptId: { type: 'string' },
+    sourceLoopId: { type: 'string' }, sourceTopicId: { type: 'string' },
+    financeTopicId: { type: 'string' }, confirmedAt: { type: 'string' }
+  } };
+  if (method === 'command-center.v1.supplier-outbound.purchases') return { type: 'object', additionalProperties: false,
+    properties: { purchases: { type: 'array', items: supplierPurchase } }, required: ['purchases'] };
+  if (method === 'command-center.v1.supplier-outbound.inspect' || method === 'command-center.v1.supplier-outbound.review') {
+    const string = { type: 'string' };
+    const draft = { type: 'object', additionalProperties: false, properties: {
+      topicId: string, expectedTopicRevision: { type: 'integer' }, kind: string, provider: string, mailboxBinding: string, mailboxGrant: string,
+      recipient: string, subject: string, body: string, sendAfter: string, sendBefore: string, reviewAt: string, allowedOutcome: string,
+      attachments: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { referenceId: string, revision: string, name: string } } },
+      quote: { type: 'object', additionalProperties: false, properties: { id: string, revision: string, scope: string, terms: string,
+        cents: { type: 'integer' }, currency: string, expiresAt: string, paymentOn: string, decisionId: string, decisionRevision: { type: 'integer' } } },
+      quoteEmail: { type: 'object', additionalProperties: false, properties: { externalId: string, version: string, reference: string, expiresAt: string,
+        cents: { type: 'integer' },
+        scope: { type: 'object', additionalProperties: false, properties: { accountBinding: string, folders: { type: 'array', items: string },
+          sinceUtc: string, beforeUtc: string, maxMessages: { type: 'integer' }, batchKind: string } } } },
+      appointment: { type: 'object', additionalProperties: false, properties: { requestId: string, type: string, slotFrom: string, slotTo: string,
+        maxFeeCents: { type: 'integer' }, disclosures: { type: 'array', items: string } } }
+    } };
+    const properties = { providerAvailable: { type: 'boolean' }, emailAccounts: { type: 'array', items: { type: 'object',
+      additionalProperties: false, properties: { id: string, name: string }, required: ['id', 'name'] } },
+    approval: { type: ['object', 'null'], additionalProperties: false,
+      properties: { operationId: string, intentDigest: string, draft },
+      required: ['operationId', 'intentDigest', 'draft'] } };
+    return { type: 'object', additionalProperties: false, properties, required: ['providerAvailable', 'approval'] };
+  }
+  if (method === 'command-center.v1.supplier-outbound.act') {
+    return { type: 'object', additionalProperties: false, properties: {
+      operationId: { type: 'string' }, status: { enum: ['unknown', 'applied', 'not-applied'] }, loopId: { type: 'string' }, purchase: supplierPurchase,
+      decisionStatus: { enum: ['recorded', 'changed', 'not-linked'] },
+      review: { type: 'object', additionalProperties: false, properties: { reason: { type: 'string' }, alternativeAt: { type: 'string' }, feeCents: { type: 'integer' } } },
+      receipt: { type: 'object', additionalProperties: false, properties: { outcome: { type: 'string' }, id: { type: 'string' },
+        version: { type: 'string' }, caseId: { type: 'string' }, acceptedAt: { type: 'string' }, quoteId: { type: 'string' },
+        quoteRevision: { type: 'string' }, cents: { type: 'integer' }, currency: { type: 'string' },
+        booking: { type: 'object', additionalProperties: false, properties: { id: { type: 'string' }, type: { type: 'string' }, startsAt: { type: 'string' },
+          endsAt: { type: 'string' }, feeCents: { type: 'integer' }, currency: { type: 'string' } } } } }
+    }, required: ['status', 'operationId'] };
+  }
   if (method.startsWith('command-center.v1.pool-log.edit')) return Object.freeze({
     type: 'object', additionalProperties: false,
     properties: { status: { enum: ['applied', 'not-applied'] }, action: { type: 'string' }, topicId: { type: 'string' },
@@ -273,7 +492,7 @@ function actionResultSchema(method) {
       const item = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ disposition: { type: 'string' }, observationId: { type: 'string' }, sourceVersion: { type: 'string' }, historicalBaseline: { type: 'boolean' }, loop }), required: ['disposition', 'observationId', 'sourceVersion', 'historicalBaseline'] });
       return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, disposition: { enum: ['applied', 'duplicate'] }, checkpoint, freshness, hasMore: { type: 'boolean' }, results: { type: 'array', items: item } }), required: ['schemaVersion', 'disposition', 'checkpoint', 'freshness', 'hasMore', 'results'] });
     }
-    const evidence = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ observationId: { type: 'string' }, type: { type: 'string' }, sourceSystem: { type: 'string' }, sourceKind: { type: 'string' }, sourceVersion: { type: 'string' }, sourceAvailable: { type: 'boolean' }, topicId: { type: 'string' }, sourceReferenceId: { type: 'string' }, sourcePath: { type: 'string' }, sourceReferenceVersion: { type: 'string' }, originalEmailStatus: { type: 'string', enum: ['available', 'unavailable'] }, originalEmailUrl: { type: 'string' }, occurredAt: { type: 'string' }, observedAt: { type: 'string' }, historicalBaseline: { type: 'boolean' }, summary: { type: 'string' }, payee: { type: 'string' }, purpose: { type: 'string' }, amount: { type: 'integer' }, currency: { type: 'string' }, dueAt: { type: 'string' }, dueDate: { type: 'string' }, dueTimeZone: { type: 'string' }, extractionStatus: { type: 'string' }, pageCount: { type: 'integer' }, pageEvidence: { type: 'array', items: { type: 'integer' } }, authorityId: { type: 'string' }, invoiceId: { type: 'string' }, accountId: { type: 'string' }, eventKind: { type: 'string' }, subjectKind: { type: 'string' }, subjectNamespace: { type: 'string' }, subjectId: { type: 'string' }, requirementKind: { type: 'string' }, requirementNamespace: { type: 'string' }, requirementId: { type: 'string' }, purchaseNamespace: { type: 'string' }, purchaseId: { type: 'string' }, stageNamespace: { type: 'string' }, stageId: { type: 'string' }, fulfilledItemIds: { type: 'array', items: { type: 'string' } }, outstandingItemIds: { type: 'array', items: { type: 'string' } }, expectedAt: { type: 'string' }, note: { type: 'string' }, chosenOption: { type: 'string' }, recordedChoice: { type: 'string' }, observedChoice: { type: 'string' }, conflictKind: { type: 'string' }, rationale: { type: 'string' }, assumption: { type: 'string' }, assessment: { type: 'string' }, material: { type: 'boolean' }, decisionId: { type: 'string' }, status: { type: 'string' }, paymentState: { type: 'string' }, provenance: { type: 'string' }, interpretationOf: { type: 'string' }, processorVersion: { type: 'string' }, resolvesClarificationId: { type: 'string' }, supersedesDecisionId: { type: 'string' }, supersededByDecisionId: { type: 'string' } }), required: ['observationId', 'type', 'sourceSystem', 'sourceKind', 'sourceVersion', 'occurredAt', 'observedAt', 'historicalBaseline'] });
+    const evidence = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ observationId: { type: 'string' }, type: { type: 'string' }, sourceSystem: { type: 'string' }, sourceKind: { type: 'string' }, sourceVersion: { type: 'string' }, sourceAvailable: { type: 'boolean' }, topicId: { type: 'string' }, sourceReferenceId: { type: 'string' }, sourcePath: { type: 'string' }, sourceReferenceVersion: { type: 'string' }, originalEmailStatus: { type: 'string', enum: ['available', 'unavailable'] }, originalEmailUrl: { type: 'string' }, occurredAt: { type: 'string' }, observedAt: { type: 'string' }, historicalBaseline: { type: 'boolean' }, summary: { type: 'string' }, payee: { type: 'string' }, purpose: { type: 'string' }, amount: { type: 'integer' }, currency: { type: 'string' }, dueAt: { type: 'string' }, dueDate: { type: 'string' }, dueTimeZone: { type: 'string' }, extractionStatus: { type: 'string' }, pageCount: { type: 'integer' }, pageEvidence: { type: 'array', items: { type: 'integer' } }, authorityId: { type: 'string' }, invoiceId: { type: 'string' }, accountId: { type: 'string' }, eventKind: { type: 'string' }, appointmentConfirmationId: { type: 'string' }, appointmentEndsAt: { type: 'string' }, appointmentProviderVerifiedByOperator: { type: 'boolean' }, subjectKind: { type: 'string' }, subjectNamespace: { type: 'string' }, subjectId: { type: 'string' }, requirementKind: { type: 'string' }, requirementNamespace: { type: 'string' }, requirementId: { type: 'string' }, purchaseNamespace: { type: 'string' }, purchaseId: { type: 'string' }, stageNamespace: { type: 'string' }, stageId: { type: 'string' }, fulfilledItemIds: { type: 'array', items: { type: 'string' } }, outstandingItemIds: { type: 'array', items: { type: 'string' } }, expectedAt: { type: 'string' }, note: { type: 'string' }, chosenOption: { type: 'string' }, recordedChoice: { type: 'string' }, observedChoice: { type: 'string' }, conflictKind: { type: 'string' }, rationale: { type: 'string' }, assumption: { type: 'string' }, assessment: { type: 'string' }, material: { type: 'boolean' }, decisionId: { type: 'string' }, status: { type: 'string' }, paymentState: { type: 'string' }, provenance: { type: 'string' }, interpretationOf: { type: 'string' }, processorVersion: { type: 'string' }, resolvesClarificationId: { type: 'string' }, supersedesDecisionId: { type: 'string' }, supersededByDecisionId: { type: 'string' } }), required: ['observationId', 'type', 'sourceSystem', 'sourceKind', 'sourceVersion', 'occurredAt', 'observedAt', 'historicalBaseline'] });
     if (method.endsWith('.list')) return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, loops: { type: 'array', items: loop }, total: { type: 'integer' }, offset: { type: 'integer' }, nextOffset: { type: ['integer', 'null'] }, nextCursor: { type: ['string', 'null'] }, hasMore: { type: 'boolean' } }), required: ['schemaVersion', 'loops', 'total', 'offset', 'nextOffset', 'nextCursor', 'hasMore'] });
     if (method.endsWith('.get')) {
       const followUp = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ status: { enum: ['pending', 'completed', 'unknown', 'conflict', 'blocked', 'unavailable'] }, logicalOperationId: { type: 'string' }, action: { enum: ['create', 'reschedule', 'cancel', 'none', 'blocked', 'conflict'] }, reason: { type: 'string' }, priorDecision: { type: 'boolean' } }), required: ['status', 'logicalOperationId'] });
@@ -418,6 +637,8 @@ function actionResultSchema(method) {
     briefings: Object.freeze({ type: 'array' }),
     briefingHistory: Object.freeze({ type: 'array' }),
     routineOccurrences: Object.freeze({ type: 'array' }),
+    savingsReviews: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false,
+      properties: { topicId: { type: 'string' }, dueOn: { type: 'string' }, due: { type: 'boolean' } }, required: ['topicId', 'dueOn', 'due'] }) }),
     topicIds: Object.freeze({ type: 'array' })
   };
   if (method === 'command-center.v1.sessions.assign-topic') return Object.freeze({
@@ -476,7 +697,7 @@ function actionResultSchema(method) {
     : method.endsWith('activity.get')
     ? ['schemaVersion', 'record']
     : method.endsWith('dashboard.get')
-    ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings', 'billActions']
+    ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings', 'billActions', 'savingsReviews']
     : method.endsWith('analysis.read')
     ? ['status', 'analysisId', 'observedRevision']
     : ['schemaVersion', 'status', 'requestId', 'logicalOperationId', 'value', 'note', 'sourceReference', 'job', 'results', 'activity', 'episode', 'attempt', 'navigation', 'approval'];
@@ -492,6 +713,34 @@ function actionResultSchema(method) {
   });
 }
 const required = Object.freeze({
+  'command-center.v1.research.equipment-links': ['topicId', 'attachment'],
+  'command-center.v1.research.equipment-link-save': ['topicId', 'attachment', 'assetIndex', 'expectedRevision', 'expectedTopicRevision', 'purchaseId', 'quoteRevision'],
+  'command-center.v1.supplier-outbound.purchases': ['topicId'],
+  'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
+  'command-center.v1.finance-plan.shopping-plans': ['topicId'],
+  'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.savings-watch': ['topicId'],
+  'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
+  'command-center.v1.finance-plan.insurance-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn'],
+  'command-center.v1.finance-plan.insurance-schedule-stage': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn', 'reviewDigest'],
+  'command-center.v1.finance-plan.insurance-schedule-status': ['topicId', 'runId'],
+  'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.savings-reminder': ['topicId'],
+  'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
+  'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.mailbox.bindings': ['topicId'],
+  'command-center.v1.mailbox.list': ['topicId', 'input'],
+  'command-center.v1.mailbox.review': ['topicId', 'input'],
+  'command-center.v1.mailbox.record': ['topicId', 'input'],
+  'command-center.v1.supplier-outbound.inspect': ['topicId'],
+  'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
+  'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
   'command-center.v1.chat-capture.accept': ['input'],
   'command-center.v1.chat-capture.load': ['planId'],
   'command-center.v1.chat-capture.replay': ['planId'],
@@ -608,6 +857,34 @@ const required = Object.freeze({
   'command-center.v1.open-loops.renovation-decision-revise': ['loopId', 'expectedRevision', 'chosenOption', 'rationale', 'decidedAt']
 });
 const fields = Object.freeze({
+  'command-center.v1.research.equipment-links': ['topicId', 'attachment'],
+  'command-center.v1.research.equipment-link-save': ['topicId', 'attachment', 'assetIndex', 'expectedRevision', 'expectedTopicRevision', 'purchaseId', 'quoteRevision'],
+  'command-center.v1.supplier-outbound.purchases': ['topicId', 'view'],
+  'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
+  'command-center.v1.finance-plan.shopping-plans': ['topicId'],
+  'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.savings-watch': ['topicId'],
+  'command-center.v1.finance-plan.retailer-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision'],
+  'command-center.v1.finance-plan.insurance-schedule-preview': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn'],
+  'command-center.v1.finance-plan.insurance-schedule-stage': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'recordId', 'sha256', 'policyIndex', 'checkOn', 'reviewDigest'],
+  'command-center.v1.finance-plan.insurance-schedule-status': ['topicId', 'runId'],
+  'command-center.v1.finance-plan.savings-watch-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.savings-reminder': ['topicId'],
+  'command-center.v1.finance-plan.savings-reminder-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.subscription-reviews': ['topicId'],
+  'command-center.v1.finance-plan.subscription-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.subscription-observe': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.finance-plan.save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
+  'command-center.v1.mailbox.bindings': ['topicId'],
+  'command-center.v1.mailbox.list': ['topicId', 'input'],
+  'command-center.v1.mailbox.review': ['topicId', 'input'],
+  'command-center.v1.mailbox.record': ['topicId', 'input'],
+  'command-center.v1.supplier-outbound.inspect': ['topicId'],
+  'command-center.v1.supplier-outbound.review': ['logicalOperationId', 'input'],
+  'command-center.v1.supplier-outbound.act': ['action', 'input', 'previewDigest'],
   'command-center.v1.chat-capture.accept': ['input'],
   'command-center.v1.chat-capture.load': ['planId'],
   'command-center.v1.chat-capture.replay': ['planId'],
@@ -868,7 +1145,7 @@ function sanitize(value, schema, field) {
   if (schema.const !== undefined && value !== schema.const) throw sourceError('source-recovery', `${field} returned an unsupported contract version.`);
   if (schema.type !== undefined && !matchesType(value, schema.type)) throw sourceError('source-recovery', `${field} returned an invalid result type.`);
   if (schema.type === 'array' && schema.items) return value.map((item, index) => sanitize(item, schema.items, `${field}[${index}]`));
-  if (schema.type === 'object' && schema.properties) {
+  if (value !== null && (schema.type === 'object' || schema.type?.includes('object')) && schema.properties) {
     const result = {};
     for (const [key, child] of Object.entries(schema.properties)) if (value[key] !== undefined) result[key] = sanitize(value[key], child, `${field}.${key}`);
     for (const key of schema.required ?? []) if (result[key] === undefined) throw sourceError('source-recovery', `${field} omitted required result field ${key}.`);

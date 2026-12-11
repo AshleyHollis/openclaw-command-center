@@ -11,6 +11,7 @@ import { canonicalImportedUserMessage, importedProvenance, provenanceMatches, tr
 
 const MIGRATION_ID = 'legacy-discord-v1';
 const ZERO_DIGEST = 'sha256:' + '0'.repeat(64);
+const IMPORT_CHECKPOINT_SIZE = 25;
 
 function digest(value) { return `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`; }
 function channelDigest(channel) { return digest(channel.occurrences.map((occurrence) => ({ identity: occurrenceIdentity(channel.channelId, occurrence), payload: occurrencePayloadDigest(occurrence) }))); }
@@ -497,6 +498,7 @@ export class LegacyDiscordMigrationService {
       let previousEventId = events.at(-1)?.eventId ?? null;
       const checkpoints = new Map(this.metadata.listMigrationOccurrences(channel.channelId).map((entry) => [entry.occurrenceId, entry]));
       const sequenceDigester = occurrenceSequenceDigester(channel.channelId);
+      const pendingAnchors = [];
       // The ledger is a checkpoint, never proof of a transcript write. Re-read
       // every deterministic occurrence so a checkpoint that survived before an
       // append is repaired rather than silently skipped.
@@ -521,13 +523,27 @@ export class LegacyDiscordMigrationService {
         if (result) {
           const target = { ...(await this.transcriptTarget(row)), sourceChannelId: channel.channelId };
           this.failureBoundary = 'metadata-anchor';
-          const [persisted] = this.metadata.setMigrationOccurrences(channel.channelId, [{ occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder, destinationMessageId: result.result.messageId, destinationAnchor: durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index) }]);
-          checkpoints.set(identity.occurrenceId, persisted);
+          const destinationMessageId = result.result.messageId;
+          const destinationAnchor = durableAnchor(result.result, target, occurrence, index === 0 ? null : events[index - 1]?.eventId ?? null, index);
+          if ((checkpoint?.destinationMessageId && checkpoint.destinationMessageId !== destinationMessageId)
+            || (checkpoint?.destinationAnchor && checkpoint.destinationAnchorDigest !== digest(destinationAnchor))) {
+            throw Object.assign(new Error('Migration occurrence identity cannot be rebound.'), { code: 'conflict', channelId: channel.channelId });
+          }
+          pendingAnchors.push({
+            occurrenceId: identity.occurrenceId, occurrenceDigest: identity.occurrenceDigest, displayOrder: occurrence.displayOrder,
+            destinationMessageId, destinationAnchor
+          });
         }
         phaseHook(this.hooks, 'afterAppend', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder, occurrenceId: identity.occurrenceId });
-        this.failureBoundary = 'metadata-checkpoint';
-        row = this.metadata.setMigrationChannel({ ...row, phase: 'importing', importedCount: index + 1, importedDigest, nextOrdinal: index + 1, updatedAt: this.now() });
-        phaseHook(this.hooks, 'afterCheckpoint', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder });
+        const importedCount = index + 1;
+        if (importedCount % IMPORT_CHECKPOINT_SIZE === 0 || importedCount === channel.occurrences.length) {
+          this.failureBoundary = 'metadata-checkpoint';
+          row = this.metadata.commitMigrationCheckpoint({
+            ...row, phase: 'importing', importedCount, importedDigest, nextOrdinal: importedCount, updatedAt: this.now()
+          }, pendingAnchors);
+          pendingAnchors.length = 0;
+          phaseHook(this.hooks, 'afterCheckpoint', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder });
+        }
       }
       this.metadata.setMigrationChannel({ ...row, phase: 'verifying', nextOrdinal: channel.occurrences.length, updatedAt: this.now() });
       // A channel is one bounded batch: publish only after all of its ordered

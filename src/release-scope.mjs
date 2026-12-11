@@ -6,7 +6,7 @@ export const FIRST_LIVE_FEATURES = Object.freeze({
   noteWrite: false, poolLogWrite: true, topicProvisioning: false, structuralChanges: false,
   search: false, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: false,
   notifications: false, noteMaintenance: false, acceptedChatCapture: true, noteProposals: true,
-  billActions: true, conversationPlans: true
+  billActions: true, conversationPlans: true, insuranceCollectionStaging: false, liveSupplierOutbound: false
 });
 
 // The ownership catalogue deliberately retains deferred tools so their domain
@@ -47,6 +47,19 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.intake-resume.apply', 'command-center.v1.intake-resume.reconcile',
     'command-center.v1.intake-review.list', 'command-center.v1.intake-review.get',
     'command-center.v1.open-loops.list', 'command-center.v1.open-loops.get', 'command-center.v1.open-loops.capture',
+    'command-center.v1.mailbox.bindings', 'command-center.v1.mailbox.list', 'command-center.v1.mailbox.review', 'command-center.v1.mailbox.record',
+    'command-center.v1.supplier-outbound.inspect', 'command-center.v1.supplier-outbound.review', 'command-center.v1.supplier-outbound.act', 'command-center.v1.supplier-outbound.purchases',
+    'command-center.v1.research.equipment-links', 'command-center.v1.research.equipment-link-save',
+    'command-center.v1.finance-plan.get', 'command-center.v1.finance-plan.bills', 'command-center.v1.finance-plan.save',
+    'command-center.v1.finance-plan.statement-selections', 'command-center.v1.finance-plan.statement-selections-save',
+    'command-center.v1.finance-plan.shopping-plans', 'command-center.v1.finance-plan.shopping-plan-save',
+    'command-center.v1.finance-plan.savings-watch', 'command-center.v1.finance-plan.savings-watch-save',
+    'command-center.v1.finance-plan.retailer-schedule-preview',
+    'command-center.v1.finance-plan.insurance-schedule-preview',
+    ...(FIRST_LIVE_FEATURES.insuranceCollectionStaging
+      ? ['command-center.v1.finance-plan.insurance-schedule-stage', 'command-center.v1.finance-plan.insurance-schedule-status'] : []),
+    'command-center.v1.finance-plan.savings-reminder', 'command-center.v1.finance-plan.savings-reminder-save',
+    'command-center.v1.finance-plan.subscription-reviews', 'command-center.v1.finance-plan.subscription-save', 'command-center.v1.finance-plan.subscription-observe',
     'command-center.v1.open-loops.intake-selected', 'command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.open-loops.interpret-clarification', 'command-center.v1.open-loops.resume-follow-up',
     'command-center.v1.open-loops.payment-status',
     'command-center.v1.open-loops.organize',

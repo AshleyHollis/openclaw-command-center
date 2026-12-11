@@ -118,7 +118,7 @@ test('real-host acceptance exposes one closed authenticated mount dependency pla
   });
   assert.deepEqual(resolveRealHostAcceptancePlan('authenticated-reminder-create'), {
     kind: 'focused',
-    scenarioIds: ['pinned-host-startup', 'focused-control-ui-migration-readiness', 'focused-control-ui-search-projection', 'authenticated-control-ui-mount', 'focused-reminder-create']
+    scenarioIds: ['pinned-host-startup', 'focused-control-ui-migration-readiness', 'authenticated-control-ui-mount', 'focused-reminder-create']
   });
   assert.deepEqual(resolveRealHostAcceptancePlan('closed-tab-notification'), {
     kind: 'focused',

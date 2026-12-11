@@ -59,6 +59,33 @@ The recorded predecessor-and-successor relationship created by a Topic merge or 
 The focused Command Center destination for one Topic, combining its overview, Notes, search, and linked Conversations. Its Chat action opens the exact linked native OpenClaw conversation; Command Center does not own an active Chat composer or transcript renderer. Closed Conversations and Archived Topics retain a history-only source view because native Chat does not provide a read-only navigation contract.
 _Avoid_: channel page
 
+**Topic Dashboard**:
+A dedicated view within a Topic Page for exploring information and planning decisions, using authorized records linked from other Topics when relevant. Home can link to it, and Attention surfaces decisions or actions when they need the user's attention.
+_Avoid_: portal, Global Dashboard
+
+## Personal planning
+
+**Spending Comparison**:
+A comparison of category spending through equivalent days in the current and recent months, with the charges behind each difference.
+
+**Statement Selection**:
+An operator's saved choice of exact Knowledge attachments and confirmed account coverage for a Finances Topic. Reopening Finances verifies those originals again. The selection records references and coverage, while Knowledge remains authoritative for postings.
+
+**Cash Projection**:
+An estimate of future cash available after expected income and commitments. A what-if scenario shows how a contemplated change would affect cash and Savings Goals.
+
+**Cash Plan**:
+An operator's saved assumptions for a Topic's Cash Projection, including available cash, monthly cash after regular costs, a Savings Goal, and additional planned commitments.
+
+**Savings Goal**:
+A future expense or project that the user is setting money aside for and tracking progress toward funding.
+
+**Planned Purchase**:
+A purchase the user has committed to include in their spending plan, with its expected amount and timing. A preferred option can be explored in a Cash Projection before it becomes a Planned Purchase.
+
+**Savings Review**:
+A periodic review of potential ways to reduce spending, with the evidence, estimated savings, and next step for each opportunity.
+
 ## Knowledge and conversation
 
 **Note**:

@@ -14,10 +14,12 @@ import { topicAnalysisToolFactory } from './topics/analysis-tool.mjs';
 import { topicNoteMaintenanceToolFactory } from './maintenance/tool.mjs';
 import { commitmentCaptureToolFactory } from './open-loops/commitment-tool.mjs';
 import { capacityReviewToolFactory } from './open-loops/capacity-review-tool.mjs';
+import { retailerObservationToolFactory } from './open-loops/retailer-observation-tool.mjs';
 import { sourceTopicResolverToolFactory, sourceNoteCaptureToolFactory, sourceCommitmentCaptureToolFactory, intakeReceiptToolFactory, intakeSourcePlanToolFactory, intakeSourceAccountToolFactory, intakeOutcomeToolFactory } from './open-loops/source-intake-tool.mjs';
 import { pendingClarificationToolFactory, interpretClarificationToolFactory } from './open-loops/clarification-tool.mjs';
 import { briefingPublishToolFactory } from './daily-workspace/briefing-tool.mjs';
 import { registerConversationCaptureHook } from './open-loops/conversation-capture-hook.mjs';
+import { insuranceCollectionStatusTool, insuranceCollectionToolName, registerInsuranceScheduleGate } from './open-loops/insurance-schedule-stage.mjs';
 import { createTopicMaintenanceCompletionSubscription } from './maintenance/completion.mjs';
 import { createTopicPageActionsHandler } from './topics/page-http.mjs';
 import { createSearchRebuildHttpHandler, searchRebuildRoute } from './search/http-route.mjs';
@@ -126,6 +128,32 @@ export default definePluginEntry({
         if (property === 'topics') return service.topicService;
         if (property === 'dashboard') return { get: (input, runtime) => service.dashboardGet(input, runtime) };
         if (property === 'dashboardGet') return (input, runtime) => service.dashboardGet(input, runtime);
+        if (property === 'supplierOutboundInspect') return (input, runtime) => service.supplierOutboundInspect(input, runtime);
+        if (property === 'mailboxBindings') return (input, runtime) => service.mailboxBindings(input, runtime);
+        if (property === 'mailboxList') return (input, runtime) => service.mailboxList(input, runtime);
+        if (property === 'mailboxReview') return (input, runtime) => service.mailboxReview(input, runtime);
+        if (property === 'mailboxRecord') return (input, runtime) => service.mailboxRecord(input, runtime);
+        if (property === 'financePlanGet') return (input, runtime) => service.financePlanGet(input, runtime);
+        if (property === 'financePlanBills') return (input, runtime) => service.financePlanBills(input, runtime);
+        if (property === 'financePlanSave') return (input, runtime) => service.financePlanSave(input, runtime);
+        if (property === 'financeShoppingPlans') return (input, runtime) => service.financeShoppingPlans(input, runtime);
+        if (property === 'financeShoppingPlanSave') return (input, runtime) => service.financeShoppingPlanSave(input, runtime);
+        if (property === 'financeSavingsWatch') return (input, runtime) => service.financeSavingsWatch(input, runtime);
+        if (property === 'financeRetailerSchedulePreview') return (input, runtime) => service.financeRetailerSchedulePreview(input, runtime);
+        if (property === 'financeInsuranceSchedulePreview') return (input, runtime) => service.financeInsuranceSchedulePreview(input, runtime);
+        if (property === 'financeInsuranceScheduleStage') return (input, runtime) => service.financeInsuranceScheduleStage(input, runtime);
+        if (property === 'financeInsuranceScheduleStatus') return (input, runtime) => service.financeInsuranceScheduleStatus(input, runtime);
+        if (property === 'financeSavingsWatchSave') return (input, runtime) => service.financeSavingsWatchSave(input, runtime);
+        if (property === 'financeSavingsReminder') return (input, runtime) => service.financeSavingsReminder(input, runtime);
+        if (property === 'financeSavingsReminderSave') return (input, runtime) => service.financeSavingsReminderSave(input, runtime);
+        if (property === 'financeSubscriptionReviews') return (input, runtime) => service.financeSubscriptionReviews(input, runtime);
+        if (property === 'financeSubscriptionSave') return (input, runtime) => service.financeSubscriptionSave(input, runtime);
+        if (property === 'financeSubscriptionObserve') return (input, runtime) => service.financeSubscriptionObserve(input, runtime);
+        if (property === 'supplierOutboundPurchases') return (input, runtime) => service.supplierOutboundPurchases(input, runtime);
+        if (property === 'researchEquipmentLinks') return (input, runtime) => service.researchEquipmentLinks(input, runtime);
+        if (property === 'researchEquipmentLinkSave') return (input, runtime) => service.researchEquipmentLinkSave(input, runtime);
+        if (property === 'supplierOutboundReview') return (input, runtime) => service.supplierOutboundReview(input, runtime);
+        if (property === 'supplierOutboundAct') return (input, runtime) => service.supplierOutboundAct(input, runtime);
         if (property === 'billActionsList') return (input, runtime) => service.billActionsList(input, runtime);
         if (property === 'conversationPlansMessages') return (input, runtime) => service.conversationPlansMessages(input, runtime);
         if (property === 'conversationPlansTrack') return (input, runtime) => service.conversationPlansTrack(input, runtime);
@@ -275,6 +303,10 @@ export default definePluginEntry({
         return matches.length === 1 ? matches[0].sessionKey : undefined;
       }
     }), { name: 'command_center_publish_briefing', optional: true });
+    api.registerTool(retailerObservationToolFactory(), { name: 'command_center_prepare_retailer_refresh', optional: true });
+    api.registerTool(insuranceCollectionStatusTool, { name: insuranceCollectionToolName, optional: true });
+    registerInsuranceScheduleGate(api, context => service.currentInsuranceSchedule(context),
+      (context, receipt) => service.recordInsuranceScheduleReceipt(context, receipt));
     registerConversationCaptureHook(api);
     // The host exposes the same subscription contract in both its current
     // flat SDK form and its nested facade form. Prefer the facade where it is
