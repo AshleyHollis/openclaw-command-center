@@ -178,7 +178,7 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     });
     const browserModules = await page.evaluate(() => performance.getEntriesByType('resource')
       .map(entry => new URL(entry.name).pathname).filter(pathname => pathname.startsWith('/native-ui/') && pathname.endsWith('.mjs')));
-    assert.deepEqual(browserModules, ['/native-ui/entry.mjs'], 'cold native activation must load one module and keep readers lazy');
+    assert.deepEqual(browserModules, ['/native-ui/entry.mjs'], 'cold native activation keeps readers and Topic apps lazy');
     assert.deepEqual(finish, {
       firstTitle: 'Planner',
       secondTitle: 'Planner',
@@ -208,6 +208,49 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       mountedChildren: 0,
       registeredPages: 0
     });
+    const requestedApp = Promise.withResolvers();
+    const releaseApp = Promise.withResolvers();
+    await page.route('**/native-ui/cooking-topic-page.mjs', async route => {
+      requestedApp.resolve();
+      await releaseApp.promise;
+      await route.continue();
+    });
+    try {
+      await page.evaluate(async () => {
+        const { default: plugin } = await import('/native-ui/entry.mjs');
+        const root = document.querySelector('main');
+        const signal = new AbortController().signal;
+        const pages = new Map();
+        window.launchedTopics = [];
+        const host = {
+          signal, connection: { connected: true, canRead: true, canWrite: false },
+          subscribe: () => () => {}, redact: message => message,
+          ui: { registerPage(page) { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation: () => () => {} },
+          async request(method, { topicId }) {
+            if (method !== 'command-center.v1.topics.get') return {};
+            window.launchedTopics.push(topicId);
+            return { result: { topic: { topicId, name: 'Fictional current Topic', lifecycle: 'active', revision: 0 } } };
+          }
+        };
+        const deactivate = plugin.activate(host);
+        const context = topicId => ({ host, signal, props: { topicId }, presented: true });
+        const mount = pages.get('cooking').mount;
+        const old = mount(root, context('retired-topic'));
+        window.switchCooking = () => {
+          old.dispose();
+          const view = mount(root, context('intermediate-topic'));
+          view.update(context('current-topic'));
+          window.disposeCooking = () => { view.dispose(); deactivate(); };
+        };
+      });
+      await requestedApp.promise;
+      await page.getByRole('status').getByText('Opening Cooking and Pantry…', { exact: true }).waitFor();
+      await page.evaluate(() => window.switchCooking());
+      releaseApp.resolve();
+      await page.getByRole('heading', { name: 'Cooking and Pantry · Fictional current Topic', exact: true }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.launchedTopics), ['current-topic']);
+      await page.evaluate(() => window.disposeCooking());
+    } finally { releaseApp.resolve(); }
     const historyRequests = await page.evaluate(async () => {
       const { default: plugin } = await import('/native-ui/entry.mjs');
       const root = document.querySelector('main');

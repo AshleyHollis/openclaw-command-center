@@ -114,9 +114,9 @@ async function writeNativeUiBundle() {
     format: 'esm',
     minify: true,
     legalComments: 'none',
-    // Keep heavy reader dependencies out of the native activation path. Their
-    // standalone modules and browser assets resolve from the sealed directory.
-    external: ['./note-render.mjs', './document-preview.mjs']
+    // Reader and Topic app modules load on first use from the sealed directory.
+    external: ['./note-render.mjs', './document-preview.mjs', './finance-topic-page.mjs',
+      './cooking-topic-page.mjs', './research-topic-page.mjs', './supplier-outbound-page.mjs']
   });
   const runtimeLicenses = [
     [installedPackageRoot('solid-js'), 'solid-js'],
