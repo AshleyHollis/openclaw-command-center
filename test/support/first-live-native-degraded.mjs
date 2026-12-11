@@ -127,6 +127,15 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).press('Enter');
       progress('notes-opened');
       await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor();
+      if (sessionsUnavailable) {
+        await nativePage.getByText('Chat is unavailable for this Topic.', { exact: true }).waitFor();
+        assert.equal(await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).isDisabled(), true);
+        await assert.rejects(gatewayRead('command-center.v1.sessions.resolve-native', {
+          schemaVersion: 1, topicId: fixture.topicId, referenceId: fixture.sessionReferenceId, expectedSessionId: fixture.sessionId
+        }), /failed: capability-unavailable \(The requested authoritative source capability is unavailable\.\)$/u);
+        progress('chat-refusal-requested');
+        assert.equal(await page.locator('openclaw-chat-pane[aria-hidden="false"]').count(), 0, 'Unavailable Sessions must not open an unverified native Chat');
+      }
       await nativePage.getByRole('button', { name: `Read ${fixture.notePath}`, exact: true }).press('Enter');
       progress('note-opened');
       const note = nativePage.getByRole('region', { name: 'Note content', exact: true });
@@ -140,16 +149,6 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       assert.equal(exactNote.path, fixture.notePath);
       assert.equal(exactNote.sourceReference.topicId, fixture.topicId);
       assert.equal(exactNote.revision, `sha256:${createHash('sha256').update(fixture.noteText).digest('hex')}`);
-      if (sessionsUnavailable) {
-        await nativePage.getByText('Chat is unavailable for this Topic.', { exact: true }).waitFor();
-        assert.equal(await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).isDisabled(), true);
-        await assert.rejects(gatewayRead('command-center.v1.sessions.resolve-native', {
-          schemaVersion: 1, topicId: fixture.topicId, referenceId: fixture.sessionReferenceId, expectedSessionId: fixture.sessionId
-        }), /failed: capability-unavailable \(The requested authoritative source capability is unavailable\.\)$/u);
-        progress('chat-refusal-requested');
-        assert.equal(await page.locator('openclaw-chat-pane[aria-hidden="false"]').count(), 0, 'Unavailable Sessions must not open an unverified native Chat');
-        await assertNativeFormattedNote(note, fixture);
-      }
       progress('safe-read-passed');
 
       // Admission may correctly disable the native form before any submission.

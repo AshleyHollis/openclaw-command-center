@@ -1705,10 +1705,6 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         const composer = chatPane.locator('.agent-chat__composer-combobox textarea');
         const chatCitation = await exerciseChatCitation(composer);
         await retainNativeJourneyStage('promote-and-swap-pane');
-        await chatPane.locator('.sidebar-region__panels-toggle').getByRole('button', { name: 'Panels', exact: true }).click({ timeout: 30_000 });
-        await page.locator('.side-panel-launcher:visible').getByRole('button').filter({
-          has: page.getByText('Topic Files', { exact: true }).and(page.locator('.side-panel-type-option__label'))
-        }).click({ timeout: 30_000 });
         await verifyNativeTopicNotesPane({ page, fixture, docked: true,
           onStage: stage => retainNativeJourneyStage(`pane:${stage}`),
           onPromoted: async () => await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440')
@@ -1844,7 +1840,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(browserNavigation?.input.expectedSessionId, fixture.sessionId);
       assert.equal(browserNavigation?.value.sessionKey, fixture.sessionKey);
       assert.deepEqual(Object.keys(browserNavigation?.value ?? {}), ['sessionKey']);
-      if (!keyboard) await verifyNativeTopicNotesPane({ page, fixture,
+      if (!keyboard) await verifyNativeTopicNotesPane({ page, fixture, docked: true,
         onPromoted: catalogJourney ? async () => {
           await page.setViewportSize({ width: 1440, height: 900 });
           await retainTopicNotesScreenshot(page, 'topic-notes-pane-promoted-1440');

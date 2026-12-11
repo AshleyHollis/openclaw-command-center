@@ -16,9 +16,9 @@ import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs
 import { expectedRollbackRelease } from '../../src/metadata/recovery.mjs';
 import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
-import { withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
+import { withDeadline, stopHostOnAbort, isGatewayStartupPending, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeTopicFiles } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeDockedTopicFiles } from './native-topic-workspace.mjs';
 
 // These capabilities qualify the metadata migration owner in isolation. They
 // do not enable deferred product services in the launched native application.
@@ -193,11 +193,17 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
     host = await withDeadline('native restoration host launch', launchSignal => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 180_000, signal);
     removeAbortCleanup = stopHostOnAbort(signal, host);
     let catalog;
-    await waitForConsecutiveReadiness(async () => {
-      const response = await fetchJsonWithDeadline(`${world.gateway.url}${runtimeCapability.bootstrap.path}`, { headers: { authorization: `Bearer ${world.gatewayCredential}` }, signal }, { label: 'native restoration bootstrap', timeoutMs: 10_000 });
-      return response.response.ok;
+    await waitForConsecutiveReadiness(async probeSignal => {
+      const response = await fetchJsonWithDeadline(`${world.gateway.url}${runtimeCapability.bootstrap.path}`, { headers: { authorization: `Bearer ${world.gatewayCredential}` }, signal: probeSignal }, { label: 'native restoration bootstrap', timeoutMs: 10_000 });
+      if (!response.response.ok) return false;
+      try {
+        catalog = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'plugins.controlUi.list', signal: probeSignal });
+      } catch (error) {
+        if (isGatewayStartupPending(error)) return false;
+        throw error;
+      }
+      return catalog?.plugins?.some(plugin => plugin.pluginId === 'command-center') === true;
     }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
-    catalog = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'plugins.controlUi.list', signal });
     const plugins = catalog?.plugins?.filter(plugin => plugin.pluginId === 'command-center') ?? [];
     assert.equal(plugins.length, 1, 'The actual host must expose one native Command Center contribution');
     const native = plugins[0];
@@ -264,11 +270,17 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
       assert.equal(matching[0].usable, true);
       await openNativeTopicConversation({ page, fixture, referenceId: fixture.sessionReferenceId });
       await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
-      const workspace = await openNativeTopicFiles({ page, fixture });
+      const workspace = await openNativeDockedTopicFiles({ page, fixture });
       const reader = workspace.locator('[data-topic-reader-page="panel"]');
-      const filter = reader.getByRole('searchbox', { name: 'Filter files by name or path', exact: true });
-      await filter.fill(fixture.notePath);
-      await reader.getByRole('button', { name: fixture.notePath.split('/').at(-1), exact: true }).click({ timeout: 30_000 });
+      const showFiles = reader.getByRole('button', { name: 'Show Files', exact: true });
+      if (await showFiles.isVisible()) await showFiles.click({ timeout: 10_000 });
+      const nativeFilter = reader.getByRole('searchbox', { name: 'Filter files by name or path', exact: true });
+      const filenameFilter = reader.getByRole('searchbox', { name: 'Filter filenames', exact: true });
+      await nativeFilter.or(filenameFilter).fill(fixture.notePath);
+      const usesSharedExplorer = await nativeFilter.isVisible();
+      if (!usesSharedExplorer) await reader.getByText('1 matching Topic file.', { exact: true }).waitFor({ timeout: 30_000 });
+      const noteName = usesSharedExplorer ? fixture.notePath.split('/').at(-1) : 'Read ' + fixture.notePath;
+      await reader.getByRole('button', { name: noteName, exact: true }).click({ timeout: 30_000 });
       const content = workspace.getByRole('region', { name: 'Note content', exact: true });
       await assertNativeFormattedNote(content, fixture);
       await assertNativeNoteSource(workspace, fixture);

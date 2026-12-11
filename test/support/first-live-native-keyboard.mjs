@@ -163,8 +163,22 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   };
   const openNotes = async () => {
     await press(button(`View Notes for ${fixture.name}`));
-    await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor();
-    await button(`Read ${fixture.notePath}`).waitFor();
+    const heading = nativePage.getByRole('heading', { name: fixture.name, exact: true });
+    try {
+      await heading.waitFor();
+      await button(`Read ${fixture.notePath}`).waitFor();
+    } catch (error) {
+      const observed = await Promise.all([
+        nativePage.getByRole('heading', { name: 'Topics', exact: true }).isVisible(),
+        heading.isVisible(),
+        button(`View Notes for ${fixture.name}`).isVisible(),
+        button(`View Notes for ${fixture.name}`).evaluate(node => node.getRootNode().activeElement === node, undefined, { timeout: 1_000 }).catch(() => false),
+      ]);
+      console.log('native-keyboard-notes-observation=' + JSON.stringify({
+        topicsVisible: observed[0], exactTopicVisible: observed[1], notesInvokerVisible: observed[2], notesInvokerFocused: observed[3]
+      }));
+      throw error;
+    }
   };
   const returnFromChat = async () => {
     const returnLink = await resolveNativeManageTopicsLink(page, press);

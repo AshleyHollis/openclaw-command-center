@@ -16,7 +16,7 @@ import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { prepareNativeRestoredRuntimeState } from './first-live-native-restoration.mjs';
-import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
+import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, isGatewayStartupPending, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
 const unwrap = response => response?.result ?? response;
@@ -224,13 +224,27 @@ async function observeNativePluginApiRefusal({ world, host, signal, topicId, exp
   const refusalMessage = `plugin requires plugin API ${requiredPluginApi}, but this host is ${hostVersion}; skipping `;
   // Rejection may end the Gateway or leave it alive without this plugin. The
   // exact loader diagnostic is mandatory before either outcome is accepted.
-  await withDeadline('native plugin API compatibility refusal', async probeSignal => {
-    while (!['discovery', 'load'].some(phase => `${host.diagnostics.stdout}\n${host.diagnostics.stderr}`.includes(`${refusalMessage}${phase}`))) {
-      probeSignal.throwIfAborted(); signal?.throwIfAborted();
-      if (host.child.exitCode !== null || host.child.signalCode !== null) throw new Error('Host exited without the expected plugin API refusal');
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-  }, 30_000, signal);
+  try {
+    await withDeadline('native plugin API compatibility refusal', async probeSignal => {
+      while (!['discovery', 'load'].some(phase => `${host.diagnostics.stdout}\n${host.diagnostics.stderr}`.includes(`${refusalMessage}${phase}`))) {
+        probeSignal.throwIfAborted(); signal?.throwIfAborted();
+        if (host.child.exitCode !== null || host.child.signalCode !== null) throw new Error('Host exited without the expected plugin API refusal');
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }, 30_000, signal);
+  } catch (error) {
+    const output = host.diagnostics.stdout + '\n' + host.diagnostics.stderr;
+    console.log('native-plugin-api-refusal-observation=' + JSON.stringify({
+      hostExited: host.child.exitCode !== null || host.child.signalCode !== null,
+      pluginNotFound: host.diagnostics.category === 'plugin-not-found',
+      apiRequirementLogged: output.includes('plugin requires plugin API'),
+      expectedRangeLogged: output.includes(requiredPluginApi),
+      expectedHostLogged: output.includes('but this host is ' + hostVersion),
+      discoverySkipped: output.includes('skipping discovery'),
+      loadSkipped: output.includes('skipping load'),
+    }));
+    throw error;
+  }
   const exited = new HarnessFailure('plugin-api-host-exit', 'The incompatible plugin prevented Gateway startup');
   const processExit = host.child.exitCode !== null || host.child.signalCode !== null
     ? Promise.resolve(exited) : new Promise(resolve => host.child.once('exit', () => resolve(exited)));
@@ -302,7 +316,7 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
   try {
     host = await withDeadline('native compatibility host launch', launchSignal => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 120_000, signal);
     removeAbortCleanup = stopHostOnAbort(signal, host);
-    const gatewayRead = async (method, params = { schemaVersion: 1 }) => unwrap(await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, signal }));
+    const gatewayRead = async (method, params = { schemaVersion: 1 }, requestSignal = signal) => unwrap(await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, signal: requestSignal }));
     if (kind === 'plugin-api') {
       result = await observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, gatewayRead, openPage });
       expectedAdmissionFailure = host.diagnostics.category === 'plugin-not-found';
@@ -314,11 +328,21 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
       return bootstrap.response.ok;
     }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
     let catalog;
-    await waitForConsecutiveReadiness(async () => {
+    let status;
+    await waitForConsecutiveReadiness(async probeSignal => {
       try {
-        catalog = await gatewayRead('plugins.controlUi.list', {});
-        return catalog?.plugins?.some(plugin => plugin.pluginId === 'command-center');
-      } catch (error) { signal?.throwIfAborted(); recordBounded(evidence.errors, redactBrowserEvidence(error.message)); return false; }
+        catalog = await gatewayRead('plugins.controlUi.list', {}, probeSignal);
+        if (!catalog?.plugins?.some(plugin => plugin.pluginId === 'command-center')) return false;
+        status = await gatewayRead('command-center.v1.sources.status', { schemaVersion: 1 }, probeSignal);
+        return true;
+      } catch (error) {
+        probeSignal.throwIfAborted();
+        if (isGatewayStartupPending(error) || [
+          'Authenticated command-center.v1.sources.status failed: source-not-ready (Command Center source service is not ready.)',
+          'Authenticated command-center.v1.sources.status failed: UNAVAILABLE (command-center.v1.sources.status unavailable during gateway startup)'
+        ].includes(error?.message)) return false;
+        throw error;
+      }
     }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
     const plugins = catalog.plugins.filter(plugin => plugin.pluginId === 'command-center');
     assert.equal(plugins.length, 1);
@@ -334,7 +358,6 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
     assert.equal(bootstrap.body?.pluginAssetsRequireAuth, true);
     assert.equal(bootstrap.body?.pluginFrameGrants?.some(grant => grant.pluginId === 'command-center' && grant.match === 'prefix' && grant.path === grantPrefix), true);
     assert.equal(JSON.stringify(bootstrap.body).includes(world.gatewayCredential), false);
-    const status = await gatewayRead('command-center.v1.sources.status');
     const topics = await gatewayRead('command-center.v1.topics.list');
     assert.ok(topics?.activeGroups && Array.isArray(topics.recovery));
     if (kind === 'binding') {

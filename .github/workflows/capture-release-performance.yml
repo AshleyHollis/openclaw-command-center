@@ -97,7 +97,7 @@ jobs:
           case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
           git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          for file in real-host.acceptance.test.mjs support/first-live-native-journey.mjs support/native-topic-workspace.mjs support/first-live-native-degraded.mjs support/first-live-native-release.mjs; do
+          for file in real-host.acceptance.test.mjs support/first-live-native-journey.mjs support/native-topic-workspace.mjs support/first-live-native-degraded.mjs support/first-live-native-release.mjs support/first-live-native-compatibility.mjs support/first-live-native-restoration.mjs support/first-live-native-keyboard.mjs; do
             git show "FETCH_HEAD:test/$file" > "test/$file"
             node --check "test/$file"
           done

@@ -11,7 +11,7 @@ const COMPATIBILITY_LANE = Object.freeze(['hostMismatch', 'buildMismatch', 'plug
 const PARTICIPANTS = Object.freeze([...NATIVE_LANE, ...COMPATIBILITY_LANE, 'scale']);
 const PREREQUISITE_PARTICIPANTS = Object.freeze([...NATIVE_LANE, ...COMPATIBILITY_LANE]);
 const failureKinds = new Set(['AssertionError', 'AggregateError', 'HarnessFailure', 'TimeoutError', 'Error', 'TypeError']);
-const failureFrames = /\/(test\/real-host\.acceptance\.test|test\/support\/(?:first-live-native-(?:journey|release|degraded|restoration|compatibility|keyboard)|native-topic-workspace)|src\/(?:host-harness|acceptance-scenario-coordinator))\.mjs:(\d+):(\d+)/gu;
+const failureFrames = /\/(test\/real-host\.acceptance\.test|test\/support\/(?:first-live-native-(?:journey|release|degraded|restoration|compatibility|keyboard)|native-topic-workspace|real-host-runtime)|src\/(?:host-harness|acceptance-scenario-coordinator))\.mjs:(\d+):(\d+)/gu;
 const failureCategories = [
   ['connection-refused', /ECONNREFUSED/u], ['catalog-readiness', /catalog.*(?:readiness|unavailable)|startup deadline/u],
   ['browser-timeout', /locator\.|page\..*Timeout|Timeout.*exceeded/u], ['refusal', /refus|rejected|unexpected.*grant/iu],

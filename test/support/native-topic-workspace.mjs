@@ -336,19 +336,29 @@ export async function swapNativeTopicFilesWithChat({ page, nativeChat, docked = 
   }
 }
 
+export async function openNativeDockedTopicFiles({ page, fixture }) {
+  const nativeChat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+  await nativeChat.locator('.sidebar-region__panels-toggle').getByRole('button', { name: 'Panels', exact: true }).click({ timeout: 30_000 });
+  await page.locator('.side-panel-launcher:visible').getByRole('button').filter({
+    has: page.getByText('Topic Files', { exact: true }).and(page.locator('.side-panel-type-option__label'))
+  }).click({ timeout: 30_000 });
+  const workspace = nativeChat.locator('[data-panel-slot="plugin:command-center/topic-files"][data-region="side"]:visible');
+  await workspace.waitFor({ state: 'visible', timeout: 30_000 });
+  const identity = await workspace.locator('openclaw-plugin-view').evaluate(view => ({
+    contributionKey: view.contributionKey, kind: view.kind, presented: view.presented, sessionKey: view.props?.sessionKey
+  }));
+  assert.deepEqual(identity, { contributionKey: 'command-center/topic-files', kind: 'panels', presented: true, sessionKey: fixture.sessionKey });
+  return workspace;
+}
+
 export async function verifyNativeTopicNotesPane({ page, fixture, docked = false, onPromoted, onSuggestionOpen, onStage } = {}) {
   const nativeChat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
   const panel = page.locator(docked
     ? '[data-panel-slot="plugin:command-center/topic-files"]'
     : '[data-panel-slot="workspace"]');
-  const workspace = docked ? panel.filter({ visible: true }) : await openNativeTopicFiles({ page, fixture, onStage });
-  if (docked) {
-    await workspace.and(nativeChat.locator('[data-region="side"]')).waitFor({ state: 'visible', timeout: 30_000 });
-    const identity = await workspace.locator('openclaw-plugin-view').evaluate(view => ({
-      contributionKey: view.contributionKey, kind: view.kind, presented: view.presented, sessionKey: view.props?.sessionKey
-    }));
-    assert.deepEqual(identity, { contributionKey: 'command-center/topic-files', kind: 'panels', presented: true, sessionKey: fixture.sessionKey });
-  }
+  const workspace = docked
+    ? await openNativeDockedTopicFiles({ page, fixture })
+    : await openNativeTopicFiles({ page, fixture, onStage });
   await onStage?.('select-overview-note');
   // The preceding reader journey deliberately leaves a filename filter and
   // selected nested Note in place.  Reusing that mounted native panel is the
