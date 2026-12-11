@@ -1974,6 +1974,18 @@ test('native registration exposes authenticated Topic methods without an iframe 
     };
     const resolved = await host.authenticatedGatewayRequest('command-center.v1.sessions.resolve-native', { schemaVersion: 1, topicId: 'fictional-topic', referenceId: 'fictional-reference', expectedSessionId: 'fictional-session' });
     assert.deepEqual(resolved, { sessionKey: 'agent:main:fictional' });
+    const topic = service.getTopicMaintenanceOwners().metadata.createTopic({
+      topicId: 'fictional-finance', name: 'Fictional Finances', paraCategory: 'area', lifecycle: 'active'
+    });
+    const scope = { schemaVersion: 1, topicId: topic.topicId };
+    const read = () => host.authenticatedGatewayRequest('command-center.v1.finance-plan.statement-selections', scope);
+    assert.deepEqual((await read()).result, { revision: 0, sources: [] });
+    const input = { ...scope, expectedRevision: 0, expectedTopicRevision: topic.revision, logicalOperationId: randomUUID(), input: { sources: [] } };
+    const save = () => host.authenticatedGatewayRequest('command-center.v1.finance-plan.statement-selections-save', input);
+    const receipt = (await save()).result;
+    assert.equal(receipt.revision, 1);
+    assert.deepEqual((await save()).result, receipt);
+    assert.deepEqual((await read()).result, { revision: 1, sources: [] });
   } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
