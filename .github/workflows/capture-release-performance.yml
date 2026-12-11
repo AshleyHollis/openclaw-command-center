@@ -107,6 +107,13 @@ jobs:
           file.write_text(prefix + journey, encoding='utf-8')
           PY
           node --check test/support/first-live-native-journey.mjs
+      - name: Read roster identities through the upstream session-route contract
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          git show FETCH_HEAD:test/support/first-live-native-scale.mjs > test/support/first-live-native-scale.mjs
+          node --check test/support/first-live-native-scale.mjs
       - name: Run full synthetic scale and check the immutable budget
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
