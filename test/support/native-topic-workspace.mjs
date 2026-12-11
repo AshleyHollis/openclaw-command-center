@@ -247,7 +247,7 @@ export async function openNativeTopicConversation({ page, fixture, referenceId, 
   }
 }
 
-export async function openNativeTopicFiles({ page, fixture, onStage } = {}) {
+async function openNativeTopicFilesFromSidebar({ page, fixture, onStage } = {}) {
   await onStage?.('verify-active-native-chat');
   const activeChat = page.locator('openclaw-chat-pane[aria-hidden="false"]');
   await activeChat.waitFor({ state: 'visible', timeout: 30_000 });
@@ -255,8 +255,8 @@ export async function openNativeTopicFiles({ page, fixture, onStage } = {}) {
 
   await onStage?.('open-topic-files');
   const { sidebar, topic } = await revealNativeTopic({ page, fixture, actionLabel: 'Files' });
+  const files = topic.locator(`[data-topic-control-key=${JSON.stringify(`files:${fixture.topicId}`)}]`);
   try {
-    const files = topic.locator(`[data-topic-control-key=${JSON.stringify(`files:${fixture.topicId}`)}]`);
     await files.waitFor({ state: 'visible', timeout: 10_000 });
     await files.click({ timeout: 10_000 });
   } catch (error) {
@@ -268,7 +268,26 @@ export async function openNativeTopicFiles({ page, fixture, onStage } = {}) {
     }), fixture.topicId).catch(() => null);
     throw new Error(`Native Topic Files control is unavailable: ${JSON.stringify(diagnostics)}`, { cause: error });
   }
+  return { activeChat, files };
+}
 
+export async function verifyNativeTopicFilesDialog({ page, fixture, onStage }) {
+  const { activeChat, files } = await openNativeTopicFilesFromSidebar({ page, fixture, onStage });
+  const dialog = page.getByRole('dialog', { name: 'Files for ' + fixture.name, exact: true });
+  await dialog.getByRole('button', { name: 'Read ' + fixture.notePath, exact: true }).press('Enter', { timeout: 30_000 });
+  await assertNativeFormattedNote(dialog.getByRole('region', { name: 'Note content', exact: true }), fixture);
+  await assertNativeNoteSource(dialog, fixture);
+  assert.equal(await dialog.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
+  assert.equal(await dialog.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden', timeout: 30_000 });
+  await files.and(page.locator(':focus')).waitFor({ state: 'visible', timeout: 10_000 });
+  assert.equal(await files.evaluate(node => node.getRootNode().activeElement === node), true);
+  assert.equal(await activeChat.evaluate(pane => pane.sessionKey), fixture.sessionKey);
+}
+
+export async function openNativeTopicFiles({ page, fixture, onStage } = {}) {
+  await openNativeTopicFilesFromSidebar({ page, fixture, onStage });
   await onStage?.('resolve-topic-files-slot');
   const workspace = page.locator('[data-panel-slot="workspace"]:visible').filter({ has: page.locator('openclaw-plugin-view') });
   const reader = workspace.locator('[data-topic-reader-page="panel"]');

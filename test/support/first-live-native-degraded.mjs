@@ -149,6 +149,9 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       assert.equal(exactNote.path, fixture.notePath);
       assert.equal(exactNote.sourceReference.topicId, fixture.topicId);
       assert.equal(exactNote.revision, `sha256:${createHash('sha256').update(fixture.noteText).digest('hex')}`);
+      if (sessionsUnavailable) {
+        assert.equal(await page.locator('openclaw-chat-pane[aria-hidden="false"]').count(), 0, 'Reading the Note must leave unavailable native Chat closed');
+      }
       progress('safe-read-passed');
 
       // Admission may correctly disable the native form before any submission.

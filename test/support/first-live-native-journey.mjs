@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { exerciseInstalledResultReview, fictionalReviewSummary, fictionalReviewProof } from './installed-result-review.mjs';
-import { resolveNativeManageTopicsLink, openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
+import { resolveNativeManageTopicsLink, openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, organizeNativeTopicConversations, selectNativeCategoryGrouping, verifyNativeTopicFilesDialog, verifyNativeTopicNotesPane } from './native-topic-workspace.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
@@ -1840,6 +1840,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(browserNavigation?.input.expectedSessionId, fixture.sessionId);
       assert.equal(browserNavigation?.value.sessionKey, fixture.sessionKey);
       assert.deepEqual(Object.keys(browserNavigation?.value ?? {}), ['sessionKey']);
+      if (!keyboard) await verifyNativeTopicFilesDialog({ page, fixture, onStage: progress });
       if (!keyboard) await verifyNativeTopicNotesPane({ page, fixture, docked: true,
         onPromoted: catalogJourney ? async () => {
           await page.setViewportSize({ width: 1440, height: 900 });

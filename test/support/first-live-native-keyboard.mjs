@@ -173,8 +173,8 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
         heading.isVisible(),
         button(`View Notes for ${fixture.name}`).isVisible(),
         button(`View Notes for ${fixture.name}`).evaluate(node => node.getRootNode().activeElement === node, undefined, { timeout: 1_000 }).catch(() => false),
-      ]);
-      console.log('native-keyboard-notes-observation=' + JSON.stringify({
+      ]).catch(() => null);
+      if (observed) console.log('native-keyboard-notes-observation=' + JSON.stringify({
         topicsVisible: observed[0], exactTopicVisible: observed[1], notesInvokerVisible: observed[2], notesInvokerFocused: observed[3]
       }));
       throw error;
