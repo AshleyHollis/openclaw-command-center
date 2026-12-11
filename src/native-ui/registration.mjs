@@ -1,9 +1,5 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicPage } from './topic-page.mjs';
-import { createFinancePlanDrafts, mountLinkedFinanceTopicPage } from './finance-topic-page.mjs';
-import { mountLinkedCookingTopicPage } from './cooking-topic-page.mjs';
-import { mountLinkedResearchTopicPage } from './research-topic-page.mjs';
-import { mountLinkedSupplierOutbound } from './supplier-outbound-page.mjs';
 import { createTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountTopicNotesPanel } from './topic-notes-panel.mjs';
 import { createTopicGroupSetup } from './topic-group-setup.mjs';
@@ -236,6 +232,48 @@ export function mountTopics(container, context, state = createNativeState(), mou
   };
 }
 
+function lazyTopicPage(label, load) {
+  return (container, context) => {
+    const status = container.ownerDocument.createElement('p');
+    status.setAttribute('role', 'status');
+    let view;
+    let loading = false;
+    let disposed = false;
+    const presented = () => !disposed && !context.signal.aborted && !context.host.signal.aborted && context.presented !== false;
+
+    async function open() {
+      if (loading || !presented()) return;
+      loading = true;
+      status.textContent = `Opening ${label}…`;
+      container.replaceChildren(status);
+      try {
+        const mount = await load();
+        if (!presented()) return;
+        status.remove();
+        view = mount(container, context);
+      } catch {
+        if (presented()) {
+          status.textContent = `Could not open ${label}. Reload OpenClaw Life and try again.`;
+          container.replaceChildren(status);
+        }
+      } finally {
+        loading = false;
+      }
+    }
+    void open();
+    return {
+      update(next) {
+        context = next;
+        if (view) view.update?.(next);
+        else if (presented()) void open();
+        else status.remove();
+      },
+      focus() { view?.focus?.(); },
+      dispose() { disposed = true; view?.dispose(); status.remove(); }
+    };
+  };
+}
+
 /** @returns {import('openclaw/plugin-sdk/control-ui').ControlUiPluginV2} */
 export function createNativePlugin({
   mountPlanner = mountPlannerPage,
@@ -250,7 +288,7 @@ export function createNativePlugin({
     const state = createNativeState(host.signal);
     const sidebarState = createTopicSidebarState(host.signal);
     const purchases = createTopicPurchasePreview(host);
-    const financePlans = createFinancePlanDrafts(host);
+    let financePlans;
     // The two routes can mount together from a cold URL. Share only their
     // overlapping first reads, under the owning activation's authority.
     let initialTopics;
@@ -300,10 +338,18 @@ export function createNativePlugin({
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state, () => readInitialTopics('page')) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicWorkspace(container, context, state, { lastConversations: sidebarState.lastConversations }) });
-    const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: (container, context) => mountLinkedFinanceTopicPage(container, context, purchases, financePlans) });
-    const cooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry', mount: mountLinkedCookingTopicPage });
-    const research = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: (container, context) => mountLinkedResearchTopicPage(container, context, purchases) });
-    const supplier = host.ui.registerPage({ id: 'supplier-requests', label: 'Supplier Requests', mount: mountLinkedSupplierOutbound });
+    const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: lazyTopicPage('Finances', async () => {
+      const { createFinancePlanDrafts, mountLinkedFinanceTopicPage } = await import('./finance-topic-page.mjs');
+      return (container, context) => mountLinkedFinanceTopicPage(container, context, purchases, financePlans ??= createFinancePlanDrafts(host));
+    }) });
+    const cooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry',
+      mount: lazyTopicPage('Cooking and Pantry', async () => (await import('./cooking-topic-page.mjs')).mountLinkedCookingTopicPage) });
+    const research = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: lazyTopicPage('Research and Purchases', async () => {
+      const { mountLinkedResearchTopicPage } = await import('./research-topic-page.mjs');
+      return (container, context) => mountLinkedResearchTopicPage(container, context, purchases);
+    }) });
+    const supplier = host.ui.registerPage({ id: 'supplier-requests', label: 'Supplier Requests',
+      mount: lazyTopicPage('Supplier Requests', async () => (await import('./supplier-outbound-page.mjs')).mountLinkedSupplierOutbound) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistory });
     const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountNativeEntityHistory });
     const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: (container, context) => mountDashboard(container, context, state.intakeResumes) }) : () => {};
@@ -316,7 +362,7 @@ export function createNativePlugin({
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, parent: section, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, parent: section, order: 9 }) : () => {};
     return () => {
-      stopTrackingTopicAuthority(); state.retire(); sidebarState.retire(); purchases.dispose(); financePlans.dispose();
+      stopTrackingTopicAuthority(); state.retire(); sidebarState.retire(); purchases.dispose(); financePlans?.dispose();
       if (replacements) {
         if (!dockedTopicFiles) host.ui.selectReplacement('session-files', null);
         host.ui.selectReplacement('session-list', null);

@@ -41,6 +41,8 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   const { expandedTopics, collapsedCategories } = viewState;
   let hasRendered = false;
   let restoringScroll = false;
+  let deferredRefresh;
+  let cancelDeferredRefresh;
   const paraId = `topic-para-${crypto.randomUUID()}`;
   const assignmentOperations = new Map();
   const assignmentPickers = [];
@@ -522,30 +524,53 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (assignmentFailures) status.textContent = `${assignmentFailures} native Conversation membership check${assignmentFailures === 1 ? '' : 's'} is unavailable; only verified unassigned Conversations appear in Inbox.`;
   }
 
-  async function load(initial = false) {
+  function waitForHostPaint() {
+    if (deferredRefresh) return deferredRefresh;
+    const window = document.defaultView;
+    deferredRefresh = new Promise(resolve => {
+      const resume = () => { deferredRefresh = undefined; cancelDeferredRefresh = undefined; resolve(); };
+      if (typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function') {
+        const callback = window.requestIdleCallback(resume, { timeout: 250 });
+        cancelDeferredRefresh = () => { window.cancelIdleCallback(callback); resume(); };
+      } else {
+        const timer = window.setTimeout(resume, 0);
+        cancelDeferredRefresh = () => { window.clearTimeout(timer); resume(); };
+      }
+    });
+    return deferredRefresh;
+  }
+
+  async function load(initial = false, defer = false) {
     const generationId = ++generation; navigation.cancel(); assignments = new Map(); assignmentFailures = 0;
+    if (!defer || !current(generationId)) cancelDeferredRefresh?.();
     if (!host.connection.connected || !host.connection.canRead || (viewState.topicProjection && viewState.topicProjection.authority !== authorityRevision())) {
       viewState.topicProjection = null; topicRows = []; selectedBinding = null; renderedSnapshot = '';
       for (const picker of assignmentPickers.splice(0)) picker.dispose();
       clearDirectory(); hasRendered = false;
     }
-    if (!current(generationId)) { for (const picker of assignmentPickers.splice(0)) picker.dispose(); clearDirectory(); hasRendered = false; status.textContent = 'Connect with read access to view Topics.'; return; }
+    if (!current(generationId)) { for (const picker of assignmentPickers.splice(0)) picker.dispose(); clearDirectory(); hasRendered = false; projection.removeAttribute('aria-busy'); status.textContent = 'Connect with read access to view Topics.'; return; }
     status.textContent = 'Loading Topic workspace…';
     projection.setAttribute('aria-busy', 'true');
     if (!hasRendered) render();
     for (const control of projection.querySelectorAll('[data-topic-catalog-action]')) control.setAttribute('aria-disabled', 'true');
     try {
+      // Keep cached rows visible while giving native Chat a chance to paint
+      // before the fresh catalog and Inbox checks start.
+      if (defer) await waitForHostPaint();
+      if (!current(generationId)) return;
       const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
       if (!current(generationId) || !listed?.activeGroups) return;
       destination = listed;
       const candidates = eligibleSessions();
+      let failures = 0;
       const [rows, memberships, binding] = await Promise.all([
         Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
-        Promise.all(candidates.map(async row => { try { return [row.key, unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey: row.key }))]; } catch { assignmentFailures += 1; return [row.key, { status: 'unavailable' }]; } })),
+        Promise.all(candidates.map(async row => { try { return [row.key, unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey: row.key }))]; } catch { failures += 1; return [row.key, { status: 'unavailable' }]; } })),
         resolveSelectedBinding(activeContext.props.sessionKey)
       ]);
       if (!current(generationId)) return;
       topicRows = rows.filter(Boolean); assignments = new Map(memberships); selectedBinding = binding; verifiedGeneration = generationId;
+      assignmentFailures = failures;
       if (viewState.active) viewState.topicProjection = { authority: authorityRevision(), rows: topicRows };
       render();
       status.textContent = assignmentFailures ? String(assignmentFailures) + ' native Conversation membership check' + (assignmentFailures === 1 ? '' : 's') + ' is unavailable; only verified unassigned Conversations appear in Inbox.' : '';
@@ -561,6 +586,24 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     catch (error) { if (!signal.aborted) { status.textContent = host.redact(error?.message || 'Additional native Conversations are unavailable.'); loadMore.disabled = false; } }
   })());
   native.append(loadMore); loadMore.hidden = !context.props.nativeSessionsHaveMore || typeof context.props.loadMoreNativeSessions !== 'function';
-  void load(true);
-  return { update(next) { const authorityChanged = observedAuthority !== authorityRevision(); observedAuthority = authorityRevision(); const changed = contextRevision(activeContext) !== contextRevision(next); if (next.props.sessionKey !== activeContext.props.sessionKey) { creationDialog?.cancel(); closeFiles?.(); } if (authorityChanged || !next.presented) closeFiles?.(); activeContext = next; presented = next.presented; creationDialog?.sync(); loadMore.hidden = !next.props.nativeSessionsHaveMore || typeof next.props.loadMoreNativeSessions !== 'function'; if (changed || authorityChanged) void load(); }, focus() { optionsToggle.focus(); }, dispose() { closeFiles?.(); creationDialog?.dispose(); for (const picker of assignmentPickers.splice(0)) picker.dispose(); lifetime.abort(); navigation.cancel(); defaultView?.(); clearDirectory(); disposeShell?.(); container.replaceChildren(); } };
+  signal.addEventListener('abort', () => cancelDeferredRefresh?.(), { once: true });
+  void load(true, topicRows.length > 0 && Boolean(context.props.sessionKey));
+  return {
+    update(next) {
+      const authorityChanged = observedAuthority !== authorityRevision();
+      observedAuthority = authorityRevision();
+      const changed = contextRevision(activeContext) !== contextRevision(next);
+      const sessionChanged = next.props.sessionKey !== activeContext.props.sessionKey;
+      if (sessionChanged) { creationDialog?.cancel(); closeFiles?.(); }
+      if (authorityChanged || !next.presented) closeFiles?.();
+      activeContext = next; presented = next.presented; creationDialog?.sync();
+      loadMore.hidden = !next.props.nativeSessionsHaveMore || typeof next.props.loadMoreNativeSessions !== 'function';
+      if (changed || authorityChanged) {
+        const defer = !authorityChanged && (cancelDeferredRefresh !== undefined || (sessionChanged && topicRows.length > 0));
+        void load(false, defer);
+      }
+    },
+    focus() { optionsToggle.focus(); },
+    dispose() { closeFiles?.(); creationDialog?.dispose(); for (const picker of assignmentPickers.splice(0)) picker.dispose(); lifetime.abort(); navigation.cancel(); defaultView?.(); clearDirectory(); disposeShell?.(); container.replaceChildren(); }
+  };
 }

@@ -130,6 +130,24 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
         ...context.props, sessions: context.props.sessions.map(row => ({ ...row }))
       } });
       window.updateWithCurrentInbox = () => { context = { ...context, props: { ...context.props, sessions: context.props.sessions.map(row => row.key === 'agent:main:inbox' ? { ...row, sessionId: 'inbox-id-current', updatedAt: 20, displayName: 'Inbox refreshed' } : row) } }; window.sidebar.update(context); };
+      window.updatePendingRoster = () => {
+        context = { ...context, props: { ...context.props, sessions: context.props.sessions.map(row =>
+          row.key === 'agent:main:inbox' ? { ...row, updatedAt: row.updatedAt + 1 } : row) } };
+        window.sidebar.update(context);
+      };
+      window.holdHostIdle = () => {
+        const { requestIdleCallback, cancelIdleCallback } = window;
+        const pending = new Map();
+        let next = 0;
+        window.pendingIdle = pending;
+        window.requestIdleCallback = (callback, { timeout }) => { pending.set(++next, { callback, timeout }); return next; };
+        window.cancelIdleCallback = key => pending.delete(key);
+        window.releaseHostIdle = () => {
+          Object.assign(window, { requestIdleCallback, cancelIdleCallback });
+          for (const { callback } of pending.values()) callback();
+          pending.clear();
+        };
+      };
       window.closeSidebar = () => { lifetime.abort(); window.sidebar.dispose(); window.deactivate(); };
     });
     const directory = page.locator('#manage-topics');
@@ -269,15 +287,29 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     await page.locator('#scroll').evaluate(el => { el.scrollTop = 150; });
     const beforeScroll = await page.locator('#scroll').evaluate(el => el.scrollTop);
     assert.ok(beforeScroll > 0);
-    await page.evaluate(() => { window.remountOnOpen = true; window.holdCatalogOnRemount = true; });
+    await page.evaluate(() => { window.remountOnOpen = true; window.holdCatalogOnRemount = true; window.holdHostIdle(); });
+    const readsBeforeHandoff = await countTopicReads();
     await secondChat.press('Enter');
     await page.waitForFunction(() => typeof window.releaseSidebarCatalog === 'function');
-    assert.equal(await project.isVisible(), true, 'an open Topic must stay visible while the replacement catalog is loading');
+    assert.equal(await countTopicReads(), readsBeforeHandoff, 'the new native Chat mount does not start sidebar requests before its idle turn');
+    const deferred = await page.evaluate(() => {
+      const first = [...window.pendingIdle.keys()];
+      window.updatePendingRoster();
+      window.updatePendingRoster();
+      return { first, pending: [...window.pendingIdle].map(([id, { timeout }]) => ({ id, timeout })) };
+    });
+    assert.equal(deferred.first.length, 1);
+    assert.equal(deferred.pending.length, 1, 'roster updates share the original idle deadline');
+    assert.equal(deferred.pending[0].id, deferred.first[0]);
+    assert.ok(deferred.pending[0].timeout > 0 && deferred.pending[0].timeout <= 250, 'sidebar hydration has a bounded idle wait');
+    assert.equal(await project.isVisible(), true, 'an open Topic stays visible before the deferred catalog starts');
     assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await second.isVisible(), true);
     assert.equal(await secondChat.getAttribute('aria-current'), 'page', 'the exact selected chat is highlighted during loading');
     assert.equal(await second.getAttribute('aria-expanded'), 'true');
     assert.equal(await primary.getAttribute('aria-disabled'), 'true', 'the retained row must wait for current authority');
+    await page.evaluate(() => window.releaseHostIdle());
+    assert.equal(await countTopicReads(), readsBeforeHandoff + 1, 'only the newest mount requests a fresh catalog');
     const openCallsWhilePending = await page.evaluate(() => window.opened.length);
     await secondChat.press('Enter');
     assert.equal(await page.evaluate(() => window.opened.length), openCallsWhilePending, 'a stale action cannot navigate');
