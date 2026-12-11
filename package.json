@@ -24,7 +24,7 @@
     "solid-js": "2.0.5"
   },
   "peerDependencies": {
-    "openclaw": "2026.12.3"
+    "openclaw": "2026.12.8"
   },
   "commandCenter": {
     "runtimeCapability": {
@@ -72,12 +72,12 @@
         }
       },
       "host": {
-        "range": "=2026.12.3",
-        "commit": "63ecb45d19ef5f0611da1c3e06f84ef81be63791"
+        "range": "=2026.12.8",
+        "commit": "696644d128f8a4a712741458cf6954105de15126"
       },
       "pluginApi": {
         "package": "openclaw",
-        "range": "=2026.12.3"
+        "range": "=2026.12.8"
       },
       "commandCenterSchema": {
         "readable": {
@@ -104,7 +104,7 @@
       "./dist/plugin.mjs"
     ],
     "compat": {
-      "pluginApi": "=2026.12.3"
+      "pluginApi": "=2026.12.8"
     }
   }
 }
