@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createAcceptanceReport, assertAcceptanceReportPassed, assertNonPerformanceAcceptanceEvidence, NON_PERFORMANCE_ROW_IDS, FINALIZATION_PHASES, RELEASE_ROW_IDS } from '../../src/acceptance-report.mjs';
 import { runBoundedAcceptanceSlice, runIsolatedAcceptanceSlices } from '../../src/acceptance-scenario-coordinator.mjs';
 import { captureFirstReleasePerformanceBaseline, validateReleasePerformanceBaseline, deriveReleasePerformanceBudget, RELEASE_PERFORMANCE_BASELINE_VERSION, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, releasePerformanceIdentity } from '../../src/performance-baseline.mjs';
+import { scanPublicEvidence } from '../../src/safety.mjs';
 
 // Two fixed subsystem lanes, not an extensible workflow registry. Each pair
 // settles before the next is admitted; scale never shares their resources.
@@ -9,6 +10,34 @@ const NATIVE_LANE = Object.freeze(['primary', 'keyboard', 'secure', 'bridgeDenie
 const COMPATIBILITY_LANE = Object.freeze(['hostMismatch', 'buildMismatch', 'pluginApiMismatch', 'bridgeProtocolMismatch', 'bindingMismatch', 'foreignRestoration', 'schemaMismatch']);
 const PARTICIPANTS = Object.freeze([...NATIVE_LANE, ...COMPATIBILITY_LANE, 'scale']);
 const PREREQUISITE_PARTICIPANTS = Object.freeze([...NATIVE_LANE, ...COMPATIBILITY_LANE]);
+const failureKinds = new Set(['AssertionError', 'AggregateError', 'HarnessFailure', 'TimeoutError', 'Error', 'TypeError']);
+const failureFrames = /\/(test\/real-host\.acceptance\.test|test\/support\/(?:first-live-native-(?:journey|release|degraded|restoration|compatibility|keyboard)|native-topic-workspace)|src\/(?:host-harness|acceptance-scenario-coordinator))\.mjs:(\d+):(\d+)/gu;
+const failureCategories = [
+  ['connection-refused', /ECONNREFUSED/u], ['catalog-readiness', /catalog.*(?:readiness|unavailable)|startup deadline/u],
+  ['browser-timeout', /locator\.|page\..*Timeout|Timeout.*exceeded/u], ['refusal', /refus|rejected|unexpected.*grant/iu],
+  ['native-contribution', /native.*contribution/u], ['native-sidebar', /native.*(?:grouping|sidebar)/u],
+  ['native-activation', /activation.*failed| did not mount/iu],
+];
+
+function reportPrerequisiteFailure(id, error) {
+  const pending = [error];
+  const details = [];
+  const countOrFlag = value => typeof value === 'boolean' || (Number.isSafeInteger(value) && Math.abs(value) <= 100)
+    ? value : undefined;
+  while (pending.length && details.length < 8) {
+    const issue = pending.shift();
+    const message = String(issue?.message ?? '').split(/\r?\n/u)[0];
+    const kind = failureKinds.has(issue?.name) ? issue.name : 'Other';
+    const category = failureCategories.find(([, pattern]) => pattern.test(message))?.[0];
+    const locations = Array.from(String(issue?.stack ?? '').matchAll(failureFrames), match => `${match[1]}.mjs:${match[2]}:${match[3]}`).slice(0, 3);
+    details.push({ kind, category, locations, actual: countOrFlag(issue?.actual), expected: countOrFlag(issue?.expected) });
+    if (issue?.cause) pending.push(issue.cause);
+    if (Array.isArray(issue?.errors)) pending.push(...issue.errors.slice(0, 8));
+  }
+  const line = JSON.stringify({ id, details });
+  scanPublicEvidence([line]);
+  console.error(`native-prerequisite-failure=${line}`);
+}
 
 function requireFacts(value, keys, label) {
   for (const key of keys) assert.equal(value?.[key], true, `${label}.${key} must be observed`);
@@ -58,6 +87,15 @@ function validateSupplementalEvidence(results) {
 }
 
 function captureFailure(failures, outcomes) {
+  if (process.env.COMMAND_CENTER_ACCEPTANCE_SCENARIO === 'native-release-prerequisites') {
+    for (const { id, error } of failures) {
+      try {
+        reportPrerequisiteFailure(id, error);
+      } catch {
+        console.error(`native-prerequisite-failure=${JSON.stringify({ id, withheld: true })}`);
+      }
+    }
+  }
   const error = new AggregateError(failures.map(entry => entry.error), `Native release capture failed: ${failures.map(entry => entry.id).join(', ')}`);
   error.outcomes = Object.freeze([...outcomes].map(([id, status]) => Object.freeze({ id, status })));
   if (failures.some(entry => entry.error?.fatalAcceptanceCleanup === true)) error.fatalAcceptanceCleanup = true;
