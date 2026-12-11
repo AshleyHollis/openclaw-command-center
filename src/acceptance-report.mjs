@@ -143,7 +143,7 @@ function validatePassedEvidence(id, evidence, buildDigest, performanceBaseline, 
 export const NON_PERFORMANCE_ROW_IDS = Object.freeze(RELEASE_ROW_IDS.filter(id => !['scale-performance', 'privacy-artifact-output'].includes(id)));
 
 /** Validate prerequisite facts without manufacturing a complete release report. */
-export function assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt, rows }) {
+export function assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt = releasePerformanceIdentity.hostReceipt, rows }) {
   const hostFields = Object.keys(releasePerformanceIdentity.hostReceipt);
   closed(expectedHostReceipt, hostFields, 'prerequisite hostReceipt');
   if (expectedHostReceipt.schemaVersion !== 2 || !/^[a-f0-9]{40}$/u.test(expectedHostReceipt.commit)

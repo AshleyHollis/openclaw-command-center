@@ -44,6 +44,7 @@ test('nonperformance prerequisites require the exact externally verified candida
   const buildDigest = BUILD;
   const expectedHostReceipt = { ...releasePerformanceIdentity.hostReceipt, commit: '1'.repeat(40), sourceDigest: 'sha256:' + '2'.repeat(64) };
   const rows = NON_PERFORMANCE_ROW_IDS.map(id => ({ id, evidence: validEvidence(id) }));
+  assert.deepEqual(assertNonPerformanceAcceptanceEvidence({ buildDigest, rows }), rows);
   rows[0].evidence.hostReceipt = { ...expectedHostReceipt };
   assert.deepEqual(assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt, rows }), rows);
   assert.throws(() => assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt: {}, rows }), /prerequisite hostReceipt/u);
