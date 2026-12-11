@@ -135,4 +135,3 @@ function mountAttentionReviews(container: HTMLElement, rows: { recordId: string;
 const renderers = { mountTitle, mountActivity, mountCoverage, mountIntakeRows, mountPlannerLanes, mountAttentionReviews };
 export const mountPlanner: ControlUiView = (container, context) => mountPlannerPage(container, context, undefined, renderers);
 export const mountDashboard = (container: Parameters<ControlUiView>[0], context: Parameters<ControlUiView>[1], intakeResumes: Parameters<typeof mountAttentionPage>[5]) => mountAttentionPage(container, context, undefined, 'dashboard', renderers, intakeResumes);
-
