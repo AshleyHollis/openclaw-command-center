@@ -102,9 +102,67 @@ jobs:
           prefix, journey = source[:start], source[start:]
           old = '{ candidateRoot: process.cwd() }'
           assert journey.count(old) == 1
-          file.write_text(prefix + journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }'), encoding='utf-8')
+          journey = journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }')
+          marker = '      const page = await createPage();\n      if (scale) page.on'
+          assert journey.count(marker) == 1
+          journey = journey.replace(marker, '''      const page = await createPage();
+                if (scale) await page.addInitScript(() => {
+                  const marks = [];
+                  const markRoute = () => {
+                    if (location.pathname.startsWith('/chat') && !marks.some(mark => mark.phase === 'chat-route')) {
+                      marks.push({ phase: 'chat-route', ms: Math.round(performance.now()) });
+                    }
+                  };
+                  const setHistory = key => {
+                    const original = history[key];
+                    history[key] = function (...args) {
+                      const result = original.apply(this, args);
+                      markRoute();
+                      return result;
+                    };
+                  };
+                  setHistory('pushState');
+                  setHistory('replaceState');
+                  const observer = new MutationObserver(() => {
+                    if (!location.pathname.startsWith('/chat')) return;
+                    if (!document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--visible')) return;
+                    marks.push({ phase: 'chat-pane', ms: Math.round(performance.now()) });
+                    observer.disconnect();
+                  });
+                  observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+                  window.__lifeTrace = marks;
+                });
+                if (scale) page.on''')
+          file.write_text(prefix + journey, encoding='utf-8')
+          scale = Path('test/support/first-live-native-scale.mjs')
+          source = scale.read_text(encoding='utf-8')
+          marker = '  observations.conversationCreateMs = now() - started;'
+          assert source.count(marker) == 1
+          trace = '''
+            if (measure) {
+              const trace = await page.evaluate(() => ({
+                navigation: performance.getEntriesByType('navigation').map(entry => ({
+                  responseStart: Math.round(entry.responseStart),
+                  domInteractive: Math.round(entry.domInteractive),
+                  domContentLoaded: Math.round(entry.domContentLoadedEventEnd)
+                })),
+                nativeMarks: window.__lifeTrace ?? [],
+                scripts: performance.getEntriesByType('resource').filter(entry => {
+                  const url = new URL(entry.name);
+                  return url.origin === location.origin && (url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs'));
+                }).map(entry => ({
+                  kind: entry.name.includes('/plugins/') ? 'plugin' : 'host',
+                  start: Math.round(entry.startTime), end: Math.round(entry.responseEnd),
+                  bytes: entry.transferSize
+                })).sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 12)
+              }));
+              console.log('life-native-timing=' + JSON.stringify(trace));
+            }
+          '''
+          scale.write_text(source.replace(marker, marker + trace), encoding='utf-8')
           PY
           node --check test/support/first-live-native-journey.mjs
+          node --check test/support/first-live-native-scale.mjs
       - name: Run full synthetic scale and check the immutable budget
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
