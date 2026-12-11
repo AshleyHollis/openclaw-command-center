@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { assertKeyboardFocus, tabTo } from './keyboard-navigation.mjs';
-import { openTopicDetails, assertNativeFormattedNote, resolveNativeManageTopicsLink, selectNativeSidebarView } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, resolveNativeManageTopicsLink, selectNativeSidebarView, verifyNativeUnavailableChatDestination } from './native-topic-workspace.mjs';
 import { requestAuthenticatedGateway } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
@@ -18,7 +18,7 @@ function hasExactCreatedReceipt(input, response) {
   const result = receipt?.result;
   const value = result?.value;
   return response?.ok === true && receipt?.schemaVersion === 1 && receipt.status === 'applied'
-    && receipt.logicalOperationId === input.logicalOperationId && result?.logicalOperationId === input.logicalOperationId
+    && receipt.requestId === response.id && receipt.logicalOperationId === input.logicalOperationId && result?.logicalOperationId === input.logicalOperationId
     && result?.status === 'applied' && value?.sourceReference?.topicId === input.topicId
     && typeof value.sourceReference.referenceId === 'string' && Boolean(value.sourceReference.referenceId)
     && typeof value.sessionId === 'string' && Boolean(value.sessionId);
@@ -48,7 +48,9 @@ export function createKeyboardConversationWire({ gatewayUrl, credential, topicId
       let accepted = false;
       return {
         sent(message) {
-          if (message?.type !== 'req' || typeof message.id !== 'string') return;
+          if (message?.type !== 'req') return;
+          if (loss && message.method === createMethod) loss.sends += 1;
+          if (typeof message.id !== 'string') return;
           if (message.method === 'connect') {
             accepted = false;
             connectId = Object.is(message.params?.auth?.token, credential) ? message.id : undefined;
@@ -56,7 +58,6 @@ export function createKeyboardConversationWire({ gatewayUrl, credential, topicId
           }
           const input = message.params;
           if (!accepted || input?.schemaVersion !== 1 || input.topicId !== topicId) return;
-          if (loss && message.method === createMethod) loss.sends += 1;
           if (loss?.admissionsAtLoss && admissions > loss.admissionsAtLoss && message.method === recoveryMethod('inspect')
             && !loss.restoredInspection) loss.restoredInspection = { socketIdentity, id: message.id, input };
           if (!pending || pending.request || message.method !== pending.method
@@ -413,6 +414,9 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   const inspection = interrupted.restoredInspection;
   const returnedReceipt = inspection?.response?.payload?.result;
   progress(returnedReceipt?.status === 'applied' ? 'lost-reply-recovery:applied' : 'lost-reply-recovery:awaiting-explicit-reconcile');
+  // Observe settled UI for the exact held operation before taking any action
+  // that could repair a lost focus target. Details may have closed on remount.
+  await creation.getByRole('status').filter({ hasText: lost.logicalOperationId }).waitFor({ state: 'attached', timeout: 30_000 });
   await assertKeyboardFocus(page);
   await openTopicDetails(nativePage, press);
   await announced(creation, lost.logicalOperationId);
@@ -494,25 +498,25 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     progress(`${state}:page-reopened`);
     await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor();
     await announced(nativePage, /Degraded · some capabilities are unavailable/u);
-    await openNotes(); await readNote();
+    await openNotes();
+    if (state === 'source-unavailable') {
+      announcements.push(await verifyNativeUnavailableChatDestination(nativePage));
+      assert.equal(await chatPane.count(), 0);
+    }
+    await readNote();
     progress(`${state}:note-read`);
     const currentNotes = await gatewayRead('command-center.v1.notes.browse', { schemaVersion: 1, topicId: fixture.topicId, offset: 0, limit: 50 });
     assert.equal(currentNotes.notes.length, 1);
     assert.equal(currentNotes.notes[0].sourceReference.referenceId, originalNote.sourceReference.referenceId);
     assert.equal(currentNotes.notes[0].revision, originalNote.revision);
     await openTopicDetails(nativePage, press);
-    await announced(creation, /unavailable|recovery|write access|refused/iu);
-    assert.equal(await createButton().isDisabled(), true);
     if (state === 'source-unavailable') {
-      const continueChat = button('Continue Chat');
-      assert.equal(await continueChat.isDisabled(), true);
-      const descriptionId = await continueChat.getAttribute('aria-describedby');
-      assert.ok(descriptionId, 'An unavailable Chat destination needs an accessible explanation');
-      const navigationStatus = nativePage.locator(`[id=${JSON.stringify(descriptionId)}]`);
-      await navigationStatus.filter({ hasText: /^Chat is unavailable for this Topic\.$/u }).waitFor();
-      announcements.push(await navigationStatus.textContent());
+      assert.equal(await creation.count(), 0);
+      assert.equal(await button('Create Conversation').count(), 0);
       assert.equal(await chatPane.count(), 0);
     } else {
+      await announced(creation, /unavailable|recovery|write access|refused/iu);
+      assert.equal(await createButton().isDisabled(), true);
       const inspection = conversations.watch(recoveryMethod('inspect'));
       await press(creation.getByRole('button', { name: 'Refresh creation status', exact: true }));
       const { input, response } = await observedResponse(inspection);
