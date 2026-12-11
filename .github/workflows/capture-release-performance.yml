@@ -1,12 +1,13 @@
-name: Life checkpoint Btrfs rehearsal
+name: OpenClaw Life installed Linux checks
 on: workflow_dispatch
 permissions:
   actions: read
   contents: read
 jobs:
   rehearse:
+    name: Exact-package Linux release checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -94,29 +95,30 @@ jobs:
           set -euo pipefail
           test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
           case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
+          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          git show FETCH_HEAD:test/real-host.acceptance.test.mjs > test/real-host.acceptance.test.mjs
           python3 - <<'PY'
           from pathlib import Path
 
-          file = Path('test/support/first-live-native-journey.mjs')
-          source = file.read_text(encoding='utf-8')
-          start = source.index('export async function exerciseNativeJourney(')
-          prefix, journey = source[:start], source[start:]
           old = '{ candidateRoot: process.cwd() }'
-          assert journey.count(old) == 1
-          journey = journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }')
-          file.write_text(prefix + journey, encoding='utf-8')
+          new = '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }'
+          for filename, boundary in (
+              ('test/support/first-live-native-journey.mjs', 'export async function exerciseNativeTopicToolsJourney('),
+              ('test/real-host.acceptance.test.mjs', 'async function exerciseFreshScenarioFixture('),
+              ('test/support/topic-conversation-model-host.test.mjs', None),
+          ):
+              file = Path(filename)
+              source = file.read_text(encoding='utf-8')
+              start = source.index(boundary) if boundary else 0
+              entry = source.index(old, start)
+              file.write_text(source[:entry] + new + source[entry + len(old):], encoding='utf-8')
           PY
           node --check test/support/first-live-native-journey.mjs
-      - name: Read roster identities through the upstream session-route contract
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          git show FETCH_HEAD:test/support/first-live-native-scale.mjs > test/support/first-live-native-scale.mjs
-          node --check test/support/first-live-native-scale.mjs
-      - name: Run full synthetic scale and check the immutable budget
+          node --check test/real-host.acceptance.test.mjs
+          node --check test/support/topic-conversation-model-host.test.mjs
+      - name: Run each installed check in its own Gateway process
         env:
-          COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
           COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
@@ -139,8 +141,20 @@ jobs:
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
-          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
+          failed=0
+          for scenario in conversation-plan-result-review diagnostic-reminder-lifecycle diagnostic-accounted-mixed-email; do
+            printf '::group::%s\n' "$scenario"
+            if ! COMMAND_CENTER_ACCEPTANCE_SCENARIO="$scenario" node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs; then
+              failed=1
+            fi
+            printf '::endgroup::\n'
+          done
+          printf '::group::Topic Conversation model routing\n'
+          if ! node --test --test-isolation=none --test-reporter=tap test/support/topic-conversation-model-host.test.mjs; then
+            failed=1
+          fi
+          printf '::endgroup::\n'
+          exit "$failed"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs

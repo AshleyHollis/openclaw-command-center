@@ -182,9 +182,21 @@ function isCommandCenterControlUiAsset(value) {
   catch { return false; }
 }
 
+function commandCenterGrants(config) {
+  const values = config?.[runtimeCapability.bootstrap.grantsField];
+  return Array.isArray(values) ? values.filter(value => value?.pluginId === 'command-center') : [];
+}
+
+function advertisesCommandCenterGrant(config) {
+  return commandCenterGrants(config).length > 0;
+}
+
 function routeGrant(config) {
-  const values = config?.[runtimeCapability.bootstrap.grantsField] || [];
-  return Array.isArray(values) && values.some((value) => value?.pluginId === 'command-center' && value?.path === controlUiAssetPrefix && value?.match === 'prefix');
+  return commandCenterGrants(config).some(value =>
+    value.match === 'prefix' && typeof value.path === 'string'
+    && value.path.startsWith(controlUiAssetPrefix)
+    && /^[a-f0-9]{64}\/$/u.test(value.path.slice(controlUiAssetPrefix.length))
+  );
 }
 
 async function waitForNotificationEmission(databasePath, { attempts = 100, status = 'sent', excludeEmissionId } = {}) {
@@ -345,7 +357,7 @@ async function mountedNativeTopicsPage(page, pluginDocument) {
     legacyIframeCount: document.querySelectorAll('iframe.plugin-tab-embed__frame').length
   }));
   if (!isControlUiPluginUrl(provenance.baseURI, { gatewayUrl: page.url(), pluginId: 'command-center', routeId: 'topics' }) ||
-      provenance.title !== 'Plugin — OpenClaw' || provenance.heading !== 'Topics' || provenance.legacyIframeCount !== 0 || !provenance.status) {
+      provenance.title !== 'Manage Topics — OpenClaw' || provenance.heading !== 'Topics' || provenance.legacyIframeCount !== 0 || !provenance.status) {
     throw new HarnessFailure('plugin-document-mismatch', `Command Center native page did not retain the exact host route and ready bridge surface: ${redactBrowserEvidence(JSON.stringify(provenance))}`);
   }
   return page;
@@ -690,7 +702,7 @@ async function assertPluginFrameUnavailable({ world, label }) {
     await page.goto(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'command-center', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }), { waitUntil: 'domcontentloaded', timeout: 30_000 });
     const bootstrapResponse = await bootstrap;
     assert.equal(hasSuccessfulBrowserResponse(bootstrapResponse), true, `${label} did not reach an authenticated terminal bootstrap response`);
-    assert.equal(routeGrant(await bootstrapResponse.value.json()), false, `${label} unexpectedly advertised a frame grant`);
+    assert.equal(advertisesCommandCenterGrant(await bootstrapResponse.value.json()), false, `${label} unexpectedly advertised a frame grant`);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.locator('iframe.plugin-tab-embed__frame').count(), 0, `${label} unexpectedly mounted a mutation-capable plugin frame`);
     return true;
@@ -722,7 +734,7 @@ async function exerciseDegradedSourceRow({ descriptor, buildReceipt, combined = 
       const status = statusResponse?.result ?? statusResponse;
       assert.equal(status.mode, 'degraded');
       assert.ok(status.unavailableCapabilities.includes('sessions'));
-      if (combined) assert.equal(routeGrant(bootstrap), false, 'combined degraded runtime must independently withhold the frame grant');
+      if (combined) assert.equal(advertisesCommandCenterGrant(bootstrap), false, 'combined degraded runtime must independently withhold the frame grant');
       const safeRead = await requestAuthenticatedGateway({ gatewayUrl: sourceWorld.gateway.url, credential: sourceWorld.gatewayCredential, method: 'command-center.v1.topics.list', params: { schemaVersion: 1 } });
       assert.ok(JSON.stringify(safeRead).includes('fictional-source-degraded-topic'));
       const blockedOperationId = randomUUID();
@@ -764,7 +776,7 @@ async function exerciseDegradedBridgeHostVariant({ descriptor, buildReceipt, sig
         bootstrap = await response.json();
         return true;
       }, degradedHost.earlyExit, { required: 2, attempts: 100, delayMs: 100, signal });
-      assert.equal(routeGrant(bootstrap), false, 'isolated plugin must not receive a withheld Control UI frame grant');
+      assert.equal(advertisesCommandCenterGrant(bootstrap), false, 'isolated plugin must not receive a withheld Control UI frame grant');
       const safeReadResponse = await requestAuthenticatedGateway({ gatewayUrl: degradedWorld.gateway.url, credential: degradedWorld.gatewayCredential, method: 'command-center.v1.sources.status', params: { schemaVersion: 1 } });
       const safeRead = safeReadResponse?.result ?? safeReadResponse;
       assert.equal(safeRead.mode, 'degraded');
@@ -1118,7 +1130,7 @@ async function exerciseRejectedCandidateVariant({ descriptor, buildReceipt, kind
           await variantHost.outputDrained;
           await assert.rejects(mutationRequest, (error) => (error?.cause?.code ?? error?.code) === 'ECONNREFUSED');
         } else {
-          assert.equal(routeGrant(bootstrap), false);
+          assert.equal(advertisesCommandCenterGrant(bootstrap), false);
           assert.equal((await mutationRequest()).status, 404);
           await assertPluginFrameUnavailable({ world: variantWorld, label: 'plugin API activation rejection' });
         }
@@ -1132,7 +1144,8 @@ async function exerciseRejectedCandidateVariant({ descriptor, buildReceipt, kind
         if (response.ok) bootstrap = await response.clone().json();
         return response.ok;
       }, variantHost.earlyExit, { required: 2, attempts: 100, delayMs: 100 });
-      assert.equal(routeGrant(bootstrap), kind === 'build', `${kind} variant frame grant differs from its activation boundary`);
+      const frameGrant = kind === 'build' ? routeGrant(bootstrap) : advertisesCommandCenterGrant(bootstrap);
+      assert.equal(frameGrant, kind === 'build', `${kind} variant frame grant differs from its activation boundary`);
       if (kind === 'build') {
         const statusResponse = await requestAuthenticatedGateway({ gatewayUrl: variantWorld.gateway.url, credential: variantWorld.gatewayCredential, method: 'command-center.v1.sources.status', params: { schemaVersion: 1 } });
         assert.equal((statusResponse?.result ?? statusResponse).mode, 'recovery-only');
