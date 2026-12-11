@@ -33,7 +33,7 @@ export function mountFinanceStatementSelectionControls(doc, { host, signal, topi
     if (reload.disabled) return;
     const run = ++generation;
     busy = true;
-    apply([]);
+    apply([], false);
     say('Checking saved statement selections…');
     sync();
     try {
@@ -67,7 +67,7 @@ export function mountFinanceStatementSelectionControls(doc, { host, signal, topi
       revision = savedRevision;
       pending = undefined;
       dirty = false;
-      apply(restored);
+      apply(restored, true);
       say(restored.some(source => source.unavailable) ? 'A saved statement is unavailable. Replace or remove it to resume the spending comparison.'
         : restored.length ? 'Saved statements verified in Knowledge.' : '');
     } catch (error) {

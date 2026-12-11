@@ -2,7 +2,7 @@ import { formatFinanceMoney } from './finance-dashboard.mjs';
 import { readFinancePostingEvidence } from './finance-knowledge-source.mjs';
 import { knowledgeRecordUrl } from './topic-knowledge.mjs';
 
-export function mountFinanceStatementEvidence(doc, { host, reader, signal, comparisonControl }) {
+export function mountFinanceStatementEvidence(doc, { host, reader, signal, comparisonControl, onUnavailable }) {
   const element = (tag, text) => {
     const node = doc.createElement(tag);
     node.textContent = text;
@@ -44,9 +44,9 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal, compa
 
   back.addEventListener('click', () => {
     const { origin, fallback } = comparison;
-    const target = origin.getClientRects().length ? origin : fallback() ?? comparisonControl;
+    const target = [origin, fallback(), comparisonControl].find(control => control?.getClientRects().length);
     clear();
-    target.focus();
+    target?.focus();
   }, { signal });
 
   async function open(reference, scope, { stillSelected = () => true, saved = false, review, origin, comparisonFallback } = {}) {
@@ -58,6 +58,7 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal, compa
     const current = () => run === generation && readable() && stillSelected() && (!origin || origin.isConnected);
     if (!current()) return;
     reviewing = Boolean(review);
+    let unavailableShown = false;
     comparison = origin ? { origin, fallback: comparisonFallback } : undefined;
     back.hidden = !comparison;
     const unavailable = saved ? 'The saved statement version is unavailable.' : 'The original statement version is unavailable. Select the statement again.';
@@ -93,9 +94,13 @@ export function mountFinanceStatementEvidence(doc, { host, reader, signal, compa
       status.textContent = '';
       if (title.getRootNode().activeElement === title) link.focus();
     } catch {
-      if (current()) status.textContent = unavailable;
+      if (current()) {
+        status.textContent = unavailable;
+        unavailableShown = true;
+        onUnavailable(reference.export, scope);
+      }
     } finally {
-      if (run === generation && !current()) {
+      if (run === generation && !unavailableShown && !current()) {
         if (comparison) clearComparison();
         else clear();
       }

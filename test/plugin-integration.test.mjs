@@ -772,11 +772,23 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
           assert.equal(await page.getByLabel('Verified CSV attachment', { exact: true }).isDisabled(), true);
           assert.equal(await page.getByLabel(account + ' statement through', { exact: true }).isDisabled(), true);
           assert.equal(await page.getByLabel('Knowledge record ID or link', { exact: true }).isDisabled(), true);
+          const reloadStatements = page.getByRole('button', { name: 'Reload saved statements', exact: true });
+          await reloadStatements.press('Enter');
+          await reloadStatements.and(page.locator('button:enabled')).waitFor();
+          assert.equal(await page.getByRole('button', { name: /Remove statement fictional-first.csv/ }).count(), 0);
         }
       } finally {
         finishVerification.resolve();
         if (verifying) await deliveredVerification.promise;
         if (held) await page.unroute('**/rpc', holdStatementVerification);
+      }
+      if (held) {
+        await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).and(page.locator('button:enabled')).press('Enter');
+        await page.getByLabel('Verified CSV attachment', { exact: true }).selectOption({ label: file });
+        await page.getByRole('button', { name: 'Read selected CSV', exact: true }).and(page.locator('button:enabled')).press('Enter');
+        await page.getByLabel(account + ' statement from', { exact: true }).fill('2026-07-01');
+        await page.getByLabel(account + ' statement through', { exact: true }).fill('2026-10-20');
+        await page.getByRole('button', { name: 'Add statement', exact: true }).and(page.locator('button:enabled')).press('Enter');
       }
       await page.getByText(`Added ${file}.`, { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Verified CSV attachment', { exact: true }).isEnabled(), true);
@@ -835,7 +847,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       heldEvidence.resolve();
       await releaseEvidence.promise;
       try { await route.fulfill({ response: await route.fetch() }); }
-      finally { deliveredEvidence.resolve(); }
+      catch (error) {
+        if (!error.message.includes('Route is already handled!')) throw error;
+      } finally { deliveredEvidence.resolve(); }
     };
     await page.route('**/rpc', pauseEvidence);
     try {
@@ -862,6 +876,9 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
     await evidencePanel.getByText('The original statement version is unavailable. Select the statement again.', { exact: true }).waitFor();
     assert.equal(await evidencePanel.getByRole('link').count(), 0);
+    assert.equal(await page.getByRole('heading', { name: 'Spending changes', exact: true }).count(), 0);
+    await evidencePanel.getByRole('button', { name: 'Back to spending', exact: true }).press('Enter');
+    assert.ok(await page.getByLabel('Compare spending through', { exact: true }).evaluate(node => node.getRootNode().activeElement === node));
     await page.getByRole('button', { name: 'Reload saved statements', exact: true }).press('Enter');
     await page.getByText('A saved statement is unavailable. Replace or remove it to resume the spending comparison.', { exact: true }).waitFor();
     await page.getByText(/fictional-second.csv · Original unavailable/).waitFor();
@@ -984,6 +1001,23 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByLabel('This old charge is still in my monthly cash assumptions', { exact: true }).check();
     await page.getByRole('button', { name: 'Save review', exact: true }).click();
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
+    await page.getByRole('button', { name: 'Save statement selections', exact: true }).press('Enter');
+    await page.getByText('Statement selections saved.', { exact: true }).waitFor();
+    const originalMusicStatement = statements.get('fictional-music-first');
+    statements.delete('fictional-music-first');
+    try {
+      await page.reload();
+      await page.getByText('Subscription savings are withheld while an original statement is unavailable.', { exact: true }).waitFor();
+      assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
+      await page.getByText('Saved subscription reviews', { exact: true }).press('Enter');
+      await page.getByLabel('Subscription to review').selectOption({ label: 'Example Music' });
+      assert.equal(await page.getByLabel('Review decision').inputValue(), 'cancelled');
+      await page.getByRole('button', { name: /Remove statement .*Original unavailable/ }).press('Enter');
+      await page.getByRole('button', { name: 'Save statement selections', exact: true }).press('Enter');
+      await page.getByText('Statement selections saved.', { exact: true }).waitFor();
+    } finally {
+      statements.set('fictional-music-first', originalMusicStatement);
+    }
     await page.reload();
     await page.getByText(/Expected plan includes confirmed cancellations for Example Music/).waitFor();
     const compareThrough = page.getByLabel('Compare spending through', { exact: true });

@@ -313,7 +313,8 @@ export function mountSubscriptionReview(doc, { host, signal, topicId, topicRevis
   void load();
   return {
     area,
-    setStatement(spending, scope) {
+    setStatement(spending, scope, sourceUnavailable = false) {
+      if (sourceUnavailable) latestDebits.clear();
       if (scope) {
         if (statementScope && !sameKnowledgeScope(statementScope, scope)) latestDebits.clear();
         statementScope = scope;
