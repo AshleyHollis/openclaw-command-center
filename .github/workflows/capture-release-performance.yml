@@ -1,4 +1,4 @@
-name: Life checkpoint Btrfs rehearsal
+name: Life retained restart diagnostic
 on: workflow_dispatch
 permissions:
   actions: read
@@ -94,7 +94,32 @@ jobs:
           set -euo pipefail
           test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
           case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
-      - name: Run full synthetic scale and check the immutable budget
+      - name: Install retained restart phase logging
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("test/support/first-live-native-journey.mjs")
+          code = path.read_text(encoding="utf-8")
+          changes = {
+              "async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, bootstrapPath":
+                  "async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, phase = () => {}, bootstrapPath",
+              "    // The scale import deliberately keeps": "    phase('migration-wait');\n    // The scale import deliberately keeps",
+              "  let attempt = 0;\n  await waitForConsecutiveReadiness(async (probeSignal) => {":
+                  "  phase('bootstrap-http-wait');\n  let attempt = 0;\n  await waitForConsecutiveReadiness(async (probeSignal) => {",
+              "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness":
+                  "  phase('authenticated-catalog-wait');\n  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness",
+              "        await restartHost();\n        bootstrapped": "        await restartHost();\n        progress('retained-child-launched');\n        bootstrapped",
+              "          onReady: () => { startupReadinessMs = scaleNow() - started; } });":
+                  "          phase: name => progress('retained-' + name),\n          onReady: () => { startupReadinessMs = scaleNow() - started; } });",
+          }
+          for old, new in changes.items():
+              assert code.count(old) == 1, old
+              code = code.replace(old, new)
+          path.write_text(code, encoding="utf-8")
+          PY
+          node --check test/support/first-live-native-journey.mjs
+      - name: Reproduce retained restart with synthetic Btrfs state
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
@@ -120,7 +145,6 @@ jobs:
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
-          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs
