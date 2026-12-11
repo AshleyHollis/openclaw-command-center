@@ -98,6 +98,8 @@ jobs:
           git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
           git show FETCH_HEAD:test/real-host.acceptance.test.mjs > test/real-host.acceptance.test.mjs
+          git show FETCH_HEAD:test/support/fictional-openai-model.mjs > test/support/fictional-openai-model.mjs
+          node --check test/support/fictional-openai-model.mjs
           python3 - <<'PY'
           from pathlib import Path
 

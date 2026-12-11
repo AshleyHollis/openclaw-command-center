@@ -46,7 +46,7 @@ function currentUserText(messages) {
   return '';
 }
 
-function currentTurnToolResultId(messages, pendingToolCalls) {
+function currentTurnToolResult(messages, pendingToolCalls) {
   // The host may append its normalized current-user record after the provider
   // tool result. Match an exact outstanding ID across the transcript first:
   // completed calls are removed immediately, so a historic result cannot
@@ -55,7 +55,7 @@ function currentTurnToolResultId(messages, pendingToolCalls) {
     const message = messages[index];
     const id = typeof message?.tool_call_id === 'string' ? message.tool_call_id
       : typeof message?.toolCallId === 'string' ? message.toolCallId : null;
-    if (message?.role === 'tool' && id && pendingToolCalls.has(id)) return id;
+    if (message?.role === 'tool' && id && pendingToolCalls.has(id)) return { id, message };
   }
   let latestUserIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -70,7 +70,7 @@ function currentTurnToolResultId(messages, pendingToolCalls) {
     // only when that result is after the current user turn and exactly one
     // fixture call remains pending; a historic result or two pending calls
     // never satisfies this fallback.
-    if (message?.role === 'tool' && !id && pendingToolCalls.size === 1) return pendingToolCalls.values().next().value;
+    if (message?.role === 'tool' && !id && pendingToolCalls.size === 1) return { id: pendingToolCalls.values().next().value, message };
   }
   return null;
 }
@@ -98,6 +98,10 @@ function latestToolResult(messages, callId) {
   const rows = [...messages].reverse();
   const message = callId ? rows.find(item => item?.role === 'tool' && (item.tool_call_id ?? item.toolCallId) === callId)
     ?? rows.find(item => item?.role === 'tool' && !item.tool_call_id && !item.toolCallId) : rows.find(item => item?.role === 'tool');
+  return parseToolResult(message);
+}
+
+function parseToolResult(message) {
   if (!message) return null;
   const content = typeof message.content === 'string' ? message.content : Array.isArray(message.content) ? message.content.map(part => part?.text ?? part?.content ?? '').join('') : '';
   try { return JSON.parse(content); } catch { return null; }
@@ -183,7 +187,8 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const tools = new Set((Array.isArray(body.tools) ? body.tools : []).map(entry => entry?.function?.name).filter(value => typeof value === 'string'));
     const currentMessage = messages.at(-1) ?? null;
-    const currentToolResultId = currentTurnToolResultId(messages, pendingToolCalls);
+    const currentResult = currentTurnToolResult(messages, pendingToolCalls);
+    const currentToolResultId = currentResult?.id ?? null;
     const completedToolAction = currentToolResultId === null ? null : pendingToolActions.get(currentToolResultId) ?? null;
     const completedRecallTarget = pendingRecallTargets.get(currentToolResultId);
     const completedCurrentTool = currentToolResultId !== null && pendingToolCalls.delete(currentToolResultId);
@@ -209,7 +214,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const recallFixtureTurn = noteRecall && currentUserText(messages).includes('[fixture:notes-recall]');
     const workboardWorkerPrompt = completeWorkboardResult ? isWorkboardWorkerPrompt(messages) : false;
     if (completedCurrentTool && (accountedPhaseOne || accountedPhaseTwo || targeted)) {
-      const result = latestToolResult(messages);
+      const result = parseToolResult(currentResult.message);
       if (completedToolAction === 'command_center_get_intake_source_account') accounted.loaded = result;
       if (completedToolAction === 'command_center_resolve_source_topic') accounted.resolved = result;
       if (completedToolAction === 'command_center_save_source_note') accounted.saved = result;
@@ -302,7 +307,31 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
         loopId: targeted.loopId, expectedRevision: targeted.expectedRevision
       } });
     } else if (accountedPhaseOne && accounted.phaseOneStep <= 6) {
-      const step = accounted.phaseOneStep++;
+      const step = accounted.phaseOneStep;
+      const required = step === 1 ? 'command_center_resolve_source_topic'
+        : step === 2 ? 'command_center_save_source_note' : null;
+      if (required) {
+        const result = step === 1 ? accounted.resolved : accounted.saved;
+        const exactResult = step === 1
+          ? result?.status === 'resolved' && typeof result.topicId === 'string' && Boolean(result.topicId.trim())
+            && typeof result.noteFolderReferenceId === 'string' && Boolean(result.noteFolderReferenceId.trim())
+          : ['applied', 'reconciled'].includes(result?.status) && typeof result.sourceReferenceId === 'string' && Boolean(result.sourceReferenceId.trim())
+            && result.path === acceptedExtraction.notePath && typeof result.revision === 'string' && /^sha256:[a-f0-9]{64}$/u.test(result.revision);
+        console.log(`accounted-email-tool-evidence=${JSON.stringify({
+          phase: step === 1 ? 'resolve-topic' : 'save-note',
+          expectedToolCompleted: completedToolAction === required,
+          offered: tools.has(required),
+          parsed: result != null,
+          status: ['resolved', 'applied', 'reconciled', 'unresolved', 'ambiguous', 'error'].includes(result?.status) ? result.status : null,
+          exactResult
+        })}`);
+        if (completedToolAction !== required || !exactResult) {
+          response.writeHead(422, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ error: { message: 'The fictional producer did not receive the exact required tool result.' } }));
+          return;
+        }
+      }
+      accounted.phaseOneStep += 1;
       if (step === 0) { action = 'accounted-resolve'; frames = toolCall({ id, model, name: 'command_center_resolve_source_topic', arguments: { topicName: acceptedExtraction.proposedTopic } }); }
       else if (step === 1) { action = 'accounted-save'; frames = toolCall({ id, model, name: 'command_center_save_source_note', arguments: { topicId: accounted.resolved?.topicId, noteFolderReferenceId: accounted.resolved?.noteFolderReferenceId, ...source, path: acceptedExtraction.notePath, markdown: acceptedExtraction.knowledgeMarkdown } }); }
       else if (step === 2) { action = 'accounted-plan'; frames = toolCall({ id, model, name: 'command_center_plan_intake_source', arguments: { ...source, checkpoint: 'page-1:fictional-real-host-mixed-message', observedAt: '2026-09-22T04:00:00.000Z', processorVersion: 'fictional-real-host-processor-v1', retainedNoteRevision: accounted.saved?.revision, acceptedExtraction, outcomes: [{ outcomeId: 'real-host-choice', kind: 'decision' }, { outcomeId: 'real-host-payment', kind: 'obligation' }, { outcomeId: 'real-host-reply', kind: 'obligation' }, { outcomeId: 'real-host-reference', kind: 'information' }], enumeration: { scope: 'complete', scannedCount: 1, remainingCount: 0, failedReadCount: 0, scanCapReached: false } } }); }

@@ -1467,7 +1467,13 @@ async function exerciseFreshScenarioFixture({ descriptor, buildReceipt, kind, wi
         await page.locator('openclaw-plugin-page').getByRole('button', { name: 'Open current Note', exact: true }).click();
         await page.locator('openclaw-plugin-page').getByText('Fictional retained real-host reference', { exact: true }).waitFor({ timeout: 30_000 });
         milestone('retained-note-inspected');
-        const finalDashboard = await readDashboard(scenarioWorld.gateway.url, { credential: scenarioWorld.gatewayCredential });
+        const dashboardReceipt = await requestAuthenticatedGateway({
+          gatewayUrl: scenarioWorld.gateway.url, credential: scenarioWorld.gatewayCredential, signal,
+          method: 'command-center.v1.dashboard.get', params: { schemaVersion: 1, activityOffset: 0, activityLimit: 50 },
+          responseTimeoutMs: EXTERNAL_OPERATION_TIMEOUT_MS
+        });
+        assert.equal(dashboardReceipt.status, 'applied');
+        const finalDashboard = dashboardReceipt.result;
         const finalEmail = finalDashboard.intakeCoverage.find(item => item.sourceKind === 'email');
         const quiet = finalEmail.recentSources[0].outcomes.find(item => item.kind === 'information');
         assert.notEqual(quiet.target.sourceVersion, 'email-change-key-real-host-52');
