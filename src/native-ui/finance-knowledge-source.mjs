@@ -38,9 +38,9 @@ export async function readSelectedFinanceStatement(reader, selection, signal) {
     ({ accountId, coverage: [{ from, through }], lastPosting: lastPosting.get(accountId) })) };
 }
 
-export async function readFinancePostingEvidence({ reader, reference, scope, signal }) {
+async function readFinanceEvidenceExport({ reader, reference, scope, signal }) {
   const unavailable = () => new Error('The original statement row is unavailable.');
-  const { recordId, path, sha256, row } = reference;
+  const { recordId, path, sha256 } = reference;
   signal?.throwIfAborted();
   const selectedScope = await reader.scope();
   signal?.throwIfAborted();
@@ -50,12 +50,49 @@ export async function readFinancePostingEvidence({ reader, reference, scope, sig
   signal?.throwIfAborted();
   const [locator] = matches;
   const postings = await readFinanceKnowledgeSource({ locator, readAttachment: reader.attachment, signal });
-  const posting = postings[row - 1];
   const originals = await reader.attachments(recordId, '.csv');
-  if (!posting || !originals.some(file => file.path === locator.path && file.sha256 === locator.sha256) ||
+  if (!originals.some(file => file.path === locator.path && file.sha256 === locator.sha256) ||
       !sameKnowledgeScope(selectedScope, await reader.scope())) throw unavailable();
   signal?.throwIfAborted();
-  return { locator, posting, scope: selectedScope };
+  return { locator, postings, scope: selectedScope };
+}
+
+export async function readFinancePostingEvidence({ reader, reference, scope, signal }) {
+  const { locator, postings, scope: originalScope } = await readFinanceEvidenceExport({ reader, reference, scope, signal });
+  const posting = postings[reference.row - 1];
+  if (!posting) throw new Error('The original statement row is unavailable.');
+  return { locator, posting, scope: originalScope };
+}
+
+export async function verifyFinanceCancellationEvidence({ reader, cancellations, scope, signal }) {
+  const activeScope = scope ?? await reader.scope();
+  const byExport = new Map();
+  for (const item of cancellations) {
+    const { recordId, sha256 } = item.evidence;
+    const key = JSON.stringify([recordId, sha256]);
+    if (!byExport.has(key)) byExport.set(key, []);
+    byExport.get(key).push(item);
+  }
+  const verified = [];
+  for (const items of byExport.values()) {
+    signal?.throwIfAborted();
+    const reference = items[0].evidence;
+    const original = await readFinanceEvidenceExport({ reader, reference, scope: activeScope, signal }).catch(() => null);
+    if (original) {
+      const { path, sha256 } = original.locator;
+      verified.push({
+        selection: { ...activeScope, id: reference.recordId, path, sha256 },
+        items: items.filter(({ evidence }) => original.postings[evidence.row - 1])
+      });
+    }
+  }
+  signal?.throwIfAborted();
+  const matches = byExport.size > 1 ? await Promise.all(verified.map(({ selection }) =>
+    findSelectedFinanceStatement(reader, selection).catch(() => null))) : verified;
+  if (!sameKnowledgeScope(activeScope, await reader.scope())) return [];
+  signal?.throwIfAborted();
+  const verifiedItems = new Set(verified.flatMap(({ items }, index) => matches[index] ? items : []));
+  return cancellations.filter(item => verifiedItems.has(item));
 }
 
 /** Combine declared statement windows for the selected exports. File rows never establish coverage. */

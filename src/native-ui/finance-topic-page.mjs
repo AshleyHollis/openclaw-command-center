@@ -1,4 +1,4 @@
-import { projectFinanceSpending, readFinanceKnowledgeSource, readFinancePostingEvidence } from './finance-knowledge-source.mjs';
+import { projectFinanceSpending, readFinanceKnowledgeSource, verifyFinanceCancellationEvidence } from './finance-knowledge-source.mjs';
 import { mountFinanceDashboard } from './finance-dashboard.mjs';
 import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
@@ -239,21 +239,10 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     cashPanel.setConfirmedCancellations([]);
     sourceSavingsStatus.textContent = 'Checking statement evidence for confirmed subscription savings…';
     void (async () => {
-      const verified = [];
       const readSignal = AbortSignal.any([signal, run.abort.signal]);
-      const activeScope = scope ?? await knowledge.scope().catch(() => null);
-      if (activeScope) {
-        for (const item of confirmed) {
-          if (readSignal.aborted || !canRead()) return;
-          try {
-            await readFinancePostingEvidence({ reader: knowledge, reference: item.evidence, scope: activeScope, signal: readSignal });
-            verified.push(item);
-          } catch {
-            // Keep the decision available for review while withholding its forecast effect.
-          }
-        }
-        if (!sameKnowledgeScope(activeScope, await knowledge.scope().catch(() => null))) verified.length = 0;
-      }
+      const verified = await verifyFinanceCancellationEvidence({
+        reader: knowledge, cancellations: confirmed, scope, signal: readSignal
+      }).catch(() => []);
       if (readSignal.aborted || !canRead()) return;
       sourceSavingsStatus.textContent = verified.length < confirmed.length
         ? 'Subscription savings are withheld while an original statement is unavailable.' : '';

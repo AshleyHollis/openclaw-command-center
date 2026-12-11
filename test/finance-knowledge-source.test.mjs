@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { loadFinanceSpending, projectFinanceSpending, readFinanceKnowledgeSource,
-  readSelectedFinanceStatement } from '../src/native-ui/finance-knowledge-source.mjs';
+  readSelectedFinanceStatement, verifyFinanceCancellationEvidence } from '../src/native-ui/finance-knowledge-source.mjs';
 import { parseFinanceCsv } from '../src/native-ui/finance-csv.mjs';
 import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
 import { createTopicKnowledgeReader } from '../src/native-ui/topic-knowledge.mjs';
@@ -26,6 +26,28 @@ test('reads the exact Knowledge original across chunk and UTF-8 boundaries', asy
   assert.equal(records[0].description, 'Café Example');
   assert.equal(records.at(-1).amountCents, -1234);
   assert.deepEqual(records.at(-1).sourceReference, { export: locator, record: 1800 });
+});
+
+test('checks a shared statement once and discards an original replaced during another cancellation check', async () => {
+  const scope = { agent: 'fictional-agent', vault: 'fictional-vault' };
+  const second = { ...locator, id: 'fictional-other-record' };
+  const confirmed = (recordId, row) => ({ evidence: { recordId, sha256: locator.sha256, row } });
+  const firstReviews = Array.from({ length: 299 }, (_, index) => confirmed(locator.id, index + 1));
+  const otherReview = confirmed(second.id, 1800);
+  const reads = [];
+  let firstAvailable = true;
+  const reader = {
+    scope: async () => scope,
+    attachments: async id => id === second.id ? [second] : firstAvailable ? [locator] : [],
+    attachment: async input => {
+      if (input.offset === 0) reads.push(input.id);
+      if (input.id === second.id) firstAvailable = false;
+      return attachment({ ...input, id: locator.id });
+    }
+  };
+  const result = await verifyFinanceCancellationEvidence({ reader, cancellations: [...firstReviews, otherReview] });
+  assert.deepEqual(reads, [locator.id, second.id]);
+  assert.deepEqual(result, [otherReview]);
 });
 
 test('restores only the exact saved statement and only its confirmed account coverage', async () => {
