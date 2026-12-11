@@ -295,20 +295,21 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     const deferred = await page.evaluate(() => {
       const first = [...window.pendingIdle.keys()];
       window.updatePendingRoster();
+      window.updatePendingRoster();
       return { first, pending: [...window.pendingIdle].map(([id, { timeout }]) => ({ id, timeout })) };
     });
     assert.equal(deferred.first.length, 1);
-    assert.equal(deferred.pending.length, 1, 'one latest sidebar load replaces the superseded mount');
-    assert.notEqual(deferred.pending[0].id, deferred.first[0]);
+    assert.equal(deferred.pending.length, 1, 'roster updates share the original idle deadline');
+    assert.equal(deferred.pending[0].id, deferred.first[0]);
     assert.ok(deferred.pending[0].timeout > 0 && deferred.pending[0].timeout <= 250, 'sidebar hydration has a bounded idle wait');
-    await page.evaluate(() => window.releaseHostIdle());
-    assert.equal(await project.isVisible(), true, 'an open Topic must stay visible while the replacement catalog is loading');
-    assert.equal(await countTopicReads(), readsBeforeHandoff + 1, 'only the newest mount requests a fresh catalog');
+    assert.equal(await project.isVisible(), true, 'an open Topic stays visible before the deferred catalog starts');
     assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await second.isVisible(), true);
     assert.equal(await secondChat.getAttribute('aria-current'), 'page', 'the exact selected chat is highlighted during loading');
     assert.equal(await second.getAttribute('aria-expanded'), 'true');
     assert.equal(await primary.getAttribute('aria-disabled'), 'true', 'the retained row must wait for current authority');
+    await page.evaluate(() => window.releaseHostIdle());
+    assert.equal(await countTopicReads(), readsBeforeHandoff + 1, 'only the newest mount requests a fresh catalog');
     const openCallsWhilePending = await page.evaluate(() => window.opened.length);
     await secondChat.press('Enter');
     assert.equal(await page.evaluate(() => window.opened.length), openCallsWhilePending, 'a stale action cannot navigate');

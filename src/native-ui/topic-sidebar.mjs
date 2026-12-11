@@ -41,6 +41,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   const { expandedTopics, collapsedCategories } = viewState;
   let hasRendered = false;
   let restoringScroll = false;
+  let deferredRefresh;
   let cancelDeferredRefresh;
   const paraId = `topic-para-${crypto.randomUUID()}`;
   const assignmentOperations = new Map();
@@ -524,9 +525,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   }
 
   function waitForHostPaint() {
+    if (deferredRefresh) return deferredRefresh;
     const window = document.defaultView;
-    return new Promise(resolve => {
-      const resume = () => { cancelDeferredRefresh = undefined; resolve(); };
+    deferredRefresh = new Promise(resolve => {
+      const resume = () => { deferredRefresh = undefined; cancelDeferredRefresh = undefined; resolve(); };
       if (typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function') {
         const callback = window.requestIdleCallback(resume, { timeout: 250 });
         cancelDeferredRefresh = () => { window.cancelIdleCallback(callback); resume(); };
@@ -535,11 +537,12 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         cancelDeferredRefresh = () => { window.clearTimeout(timer); resume(); };
       }
     });
+    return deferredRefresh;
   }
 
   async function load(initial = false, defer = false) {
     const generationId = ++generation; navigation.cancel(); assignments = new Map(); assignmentFailures = 0;
-    cancelDeferredRefresh?.();
+    if (!defer || !current(generationId)) cancelDeferredRefresh?.();
     if (!host.connection.connected || !host.connection.canRead || (viewState.topicProjection && viewState.topicProjection.authority !== authorityRevision())) {
       viewState.topicProjection = null; topicRows = []; selectedBinding = null; renderedSnapshot = '';
       for (const picker of assignmentPickers.splice(0)) picker.dispose();
@@ -548,13 +551,13 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (!current(generationId)) { for (const picker of assignmentPickers.splice(0)) picker.dispose(); clearDirectory(); hasRendered = false; projection.removeAttribute('aria-busy'); status.textContent = 'Connect with read access to view Topics.'; return; }
     status.textContent = 'Loading Topic workspace…';
     projection.setAttribute('aria-busy', 'true');
+    if (!hasRendered) render();
     for (const control of projection.querySelectorAll('[data-topic-catalog-action]')) control.setAttribute('aria-disabled', 'true');
     try {
-      // Let the native Chat route paint before rebuilding a retained sidebar
-      // and dispatching its full catalog and Inbox checks.
+      // Keep cached rows visible while giving native Chat a chance to paint
+      // before the fresh catalog and Inbox checks start.
       if (defer) await waitForHostPaint();
       if (!current(generationId)) return;
-      if (!hasRendered) render();
       const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
       if (!current(generationId) || !listed?.activeGroups) return;
       destination = listed;
