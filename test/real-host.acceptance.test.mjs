@@ -193,9 +193,7 @@ function advertisesCommandCenterGrant(config) {
 
 function routeGrant(config) {
   return commandCenterGrants(config).some(value =>
-    value.match === 'prefix' && typeof value.path === 'string'
-    && value.path.startsWith(controlUiAssetPrefix)
-    && /^[a-f0-9]{64}\/$/u.test(value.path.slice(controlUiAssetPrefix.length))
+    value.match === 'prefix' && value.path === controlUiAssetPrefix
   );
 }
 
