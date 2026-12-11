@@ -134,6 +134,8 @@ export default definePluginEntry({
         if (property === 'mailboxReview') return (input, runtime) => service.mailboxReview(input, runtime);
         if (property === 'mailboxRecord') return (input, runtime) => service.mailboxRecord(input, runtime);
         if (property === 'financePlanGet') return (input, runtime) => service.financePlanGet(input, runtime);
+        if (property === 'financeStatementSelections') return (input, runtime) => service.financeStatementSelections(input, runtime);
+        if (property === 'financeStatementSelectionsSave') return (input, runtime) => service.financeStatementSelectionsSave(input, runtime);
         if (property === 'financePlanBills') return (input, runtime) => service.financePlanBills(input, runtime);
         if (property === 'financePlanSave') return (input, runtime) => service.financePlanSave(input, runtime);
         if (property === 'financeShoppingPlans') return (input, runtime) => service.financeShoppingPlans(input, runtime);
