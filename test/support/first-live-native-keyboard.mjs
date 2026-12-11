@@ -437,6 +437,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     assert.equal(inspection?.response?.ok, true);
     assert.equal(inspection?.response?.payload?.schemaVersion, 1);
     assert.equal(inspection?.response?.payload?.status, 'applied');
+    assert.equal(inspection.response.payload.requestId, inspection.id);
     assert.equal(returnedReceipt?.status, 'applied');
     assert.equal(returnedReceipt?.topicId, fixture.topicId);
     assert.equal(returnedReceipt?.logicalOperationId, lost.logicalOperationId);
@@ -520,6 +521,7 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     } else {
       await announced(creation, /unavailable|recovery|write access|refused/iu);
       assert.equal(await createButton().isDisabled(), true);
+      progress('permission-refused:disabled-form-confirmed');
       const inspection = conversations.watch(recoveryMethod('inspect'));
       await press(creation.getByRole('button', { name: 'Refresh creation status', exact: true }));
       const { input, response } = await observedResponse(inspection);
@@ -528,10 +530,12 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
       assert.equal(response.error?.code, 'capability-unavailable');
       assert.equal(response.error?.details?.schemaVersion, 1);
       assert.equal(response.error?.details?.requestId, response.id);
-      // The native response owner intentionally does not render raw server
-      // messages. An unrecognized non-success keeps creation unavailable.
+      progress('permission-refused:native-denial-received');
+      // The native Gateway exposes its bounded source capability refusal.
+      // Authentication still leaves the held create unavailable.
       await announced(creation, /^Creation status is unavailable\./u);
-      await announced(creation, /Source Recovery is required before another write\./u);
+      await announced(creation, /The requested authoritative source capability is unavailable\./u);
+      progress('permission-refused:native-denial-announced');
       assert.equal(await createButton().isDisabled(), true);
       await ready(() => creation.getByRole('button', { name: 'Refresh creation status', exact: true }).isEnabled());
     }
