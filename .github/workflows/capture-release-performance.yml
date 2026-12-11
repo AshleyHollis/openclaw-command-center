@@ -1,4 +1,4 @@
-name: Life retained restart diagnostic
+name: Life checkpoint Btrfs rehearsal
 on: workflow_dispatch
 permissions:
   actions: read
@@ -94,74 +94,20 @@ jobs:
           set -euo pipefail
           test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
           case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
-      - name: Install retained restart phase logging
-        run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          path = Path("test/support/first-live-native-journey.mjs")
-          code = path.read_text(encoding="utf-8")
-          changes = {
-              "async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, bootstrapPath":
-                  "async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, phase = () => {}, bootstrapPath",
-              "    // The scale import deliberately keeps": "    phase('migration-wait');\n    // The scale import deliberately keeps",
-              "  let attempt = 0;\n  await waitForConsecutiveReadiness(async (probeSignal) => {":
-                  "  phase('bootstrap-http-wait');\n  let attempt = 0;\n  await waitForConsecutiveReadiness(async (probeSignal) => {",
-              "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness":
-                  "  phase('authenticated-catalog-wait');\n  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness",
-              "        await restartHost();\n        bootstrapped": "        await restartHost();\n        progress('retained-child-launched');\n        bootstrapped",
-              "          onReady: () => { startupReadinessMs = scaleNow() - started; } });":
-                  "          phase: name => progress('retained-' + name),\n          onReady: () => { startupReadinessMs = scaleNow() - started; } });",
-          }
-          changes.update({
-              "export async function readNativeControlUiReadiness({ world, signal }) {":
-                  "export async function readNativeControlUiReadiness({ world, signal, observe = () => {} }) {",
-              "    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;":
-                  "    const ready = !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;\n    observe(ready ? 'revision-present' : 'revision-missing');\n    return ready;",
-              "    if (isGatewayStartupPending(error)) return false;\n    throw error;\n  }\n}\n\nasync function waitForNativeControlUiReadiness":
-                  "    if (isGatewayStartupPending(error)) { observe('startup-sidecars'); return false; }\n    observe('other-gateway-error');\n    throw error;\n  }\n}\n\nasync function waitForNativeControlUiReadiness",
-              "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal }),":
-                  "  const loggedCatalogStates = new Set();\n  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal, observe: value => {\n    if (!loggedCatalogStates.has(value)) { loggedCatalogStates.add(value); phase('catalog-' + value); }\n  } }),",
-          })
-          missing = "    const ready = !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;"
-          changes["    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;"] = missing + """
-              observe(ready ? 'revision-present' : 'revision-missing');
-              if (!ready) {
-                const diagnostics = (catalog?.diagnostics ?? []).filter(row => row?.pluginId === 'command-center');
-                observe(diagnostics.some(row => row.code === 'custom-plugin-ui-disabled') ? 'browser-disabled'
-                  : diagnostics.length ? 'browser-diagnostic-present' : 'browser-diagnostic-absent');
-              }
-              return ready;"""
-          search = "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal }),"
-          changes[search] = """
-            const loggedCatalogStates = new Set();
-            let checkedBackend = false;
-            await waitForConsecutiveReadiness(async probeSignal => {
-              let revisionMissing = false;
-              const ready = await readNativeControlUiReadiness({ world, signal: probeSignal, observe: value => {
-                if (value === 'revision-missing') revisionMissing = true;
-                if (!loggedCatalogStates.has(value)) { loggedCatalogStates.add(value); phase('catalog-' + value); }
-              } });
-              if (revisionMissing && !checkedBackend) {
-                checkedBackend = true;
-                try {
-                  await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
-                    method: 'command-center.v1.sources.status', params: { schemaVersion: 1 }, responseTimeoutMs: 3000, signal: probeSignal });
-                  phase('backend-status-responded');
-                } catch (error) {
-                  if (probeSignal.aborted) throw error;
-                  phase(/unknown method|not found/iu.test(error?.message ?? '') ? 'backend-method-absent' : 'backend-status-error');
-                }
-              }
-              return ready;
-            },""".lstrip("\n")
-          for old, new in changes.items():
-              assert code.count(old) == 1, old
-              code = code.replace(old, new)
-          path.write_text(code, encoding="utf-8")
+          file = Path('test/support/first-live-native-journey.mjs')
+          source = file.read_text(encoding='utf-8')
+          start = source.index('export async function exerciseNativeJourney(')
+          prefix, journey = source[:start], source[start:]
+          old = '{ candidateRoot: process.cwd() }'
+          assert journey.count(old) == 1
+          journey = journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }')
+          file.write_text(prefix + journey, encoding='utf-8')
           PY
           node --check test/support/first-live-native-journey.mjs
-      - name: Reproduce retained restart with synthetic Btrfs state
+      - name: Run full synthetic scale and check the immutable budget
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
@@ -187,6 +133,7 @@ jobs:
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
+          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs
