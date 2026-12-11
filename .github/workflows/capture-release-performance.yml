@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: e72626aa0cf6d09c7d708608d3acfea51490f538
+          ref: 98669bb5deb32cb149b5d345afee7afd0ef23518
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -24,7 +24,7 @@ jobs:
       - name: Fetch the already sealed draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 48629867166 --name command-center-candidate-e72626aa0cf6d09c7d708608d3acfea51490f538 --dir "$RUNNER_TEMP/life-artifact"
+        run: gh run download 48677927288 --name command-center-candidate-98669bb5deb32cb149b5d345afee7afd0ef23518 --dir "$RUNNER_TEMP/life-artifact"
       - name: Prepare pinned host and browser
         run: |
           set -euo pipefail
@@ -65,8 +65,8 @@ jobs:
           import { parseHostDescriptor, pinnedHost, verifyHost } from './src/host-harness.mjs';
           const artifacts = path.join(process.env.RUNNER_TEMP, 'life-artifact');
           const expectedReceipt = JSON.parse(await readFile(path.join(artifacts, 'receipt.json'), 'utf8'));
-          if (expectedReceipt.sourceCommit !== 'e72626aa0cf6d09c7d708608d3acfea51490f538' ||
-              expectedReceipt.archive.sha256 !== '837f5d219fcf3a7b80582aacb6e3e3ae1d1808c7f69a8ae93ec34a66751d444c') throw new Error('Unexpected Command Center release candidate');
+          if (expectedReceipt.sourceCommit !== '98669bb5deb32cb149b5d345afee7afd0ef23518' ||
+              expectedReceipt.archive.sha256 !== 'ea2c371d623fb50c57597dc8729d93348aede9fb2615fdff6cb8287a89e07b0e') throw new Error('Unexpected Command Center release candidate');
           const verificationRoot = await mkdtemp(path.join(process.env.RUNNER_TEMP, 'life-package-private-'));
           const unpacked = path.join(verificationRoot, 'verified-life-package');
           await verifyPluginArtifact({ archivePath: path.join(artifacts, 'command-center.tgz'), expectedReceipt, destinationDirectory: unpacked });
