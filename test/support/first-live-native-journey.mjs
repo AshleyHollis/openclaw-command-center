@@ -7,6 +7,7 @@ import { deflateSync } from 'node:zlib';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { finalizeAcceptanceJourney } from '../../src/acceptance-finalization.mjs';
+import { profileNativeScale } from './life-scale-profile.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../../src/browser-evidence.mjs';
 import { assertBuiltDigest } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
@@ -1117,7 +1118,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const entryResponse = observeBrowserResponse(page.waitForResponse((candidate) => candidate.request().method() === 'GET' && candidate.url() === entryUrl.href, { timeout: 60_000 }), (error) => recordBounded(evidence.errors, redactBrowserEvidence(error.message)));
       // Navigate only through the real host router; its native loader imports
       // the revisioned entry and reports activation on its own live connection.
+      const scaleProfile = scale && await profileNativeScale(page, world.gateway.url);
       progress('native-page-load');
+      scaleProfile?.progress?.('cold-start');
       const topicsStarted = scaleNow();
       const topicsUrl = new URL(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics',
         fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }));
@@ -1751,8 +1754,10 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         });
       } else if (scale) {
         result = await exerciseNativeScaleStates({ page, world, host, signal, fixture, bootstrap, conversationLabel, messageText,
-          startupReadinessMs, topicsStarted, measure: !scaleDiagnostic, onProgress: progress,
+          startupReadinessMs, topicsStarted, measure: !scaleDiagnostic,
+          onProgress: stage => { progress(stage); scaleProfile.progress(stage); },
           observed: () => ({ topics: browserTopics, navigation: browserNavigation, chatSend: browserChatSend, chatAcknowledgement: browserChatAcknowledgement, ...scaleResponses }) });
+        await scaleProfile.finish();
         const playwrightPackage = JSON.parse(await readFile(new URL(import.meta.resolve('playwright-core/package.json')), 'utf8'));
         result = { ...result, browser: { engine: 'chromium', playwrightVersion: playwrightPackage.version, version: managedBrowser.browser.version() }, viewport: page.viewportSize() };
       } else {

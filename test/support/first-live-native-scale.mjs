@@ -105,6 +105,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   await ready(async () => !!observed().topics?.activeGroups?.project?.some(topic => topic.topicId === fixture.topicId && topic.usable));
   await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).waitFor();
   observations.topicsLoadMs = now() - topicsStarted;
+  onProgress('cold-end');
   const authoritativeTopics = await request(world, signal, 'topics.list');
   assert.deepEqual(observed().topics.activeGroups, authoritativeTopics.activeGroups);
 
@@ -212,6 +213,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   onProgress('conversation-create');
   await nativePage.getByRole('textbox', { name: 'Conversation label', exact: true }).fill(conversationLabel);
   started = now();
+  onProgress('conversation-start');
   await nativePage.getByRole('button', { name: 'Create Conversation', exact: true }).click();
   await ready(() => Boolean(observed().creation));
   const { input, receipt } = observed().creation;
@@ -263,6 +265,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   await chat.waitFor({ state: 'visible', timeout: 5_000 });
   onProgress('chat-pane-ready');
   observations.conversationCreateMs = now() - started;
+  onProgress('conversation-end');
   assert.notEqual(target.sessionId, fixture.sessionId);
   if (measure) onProgress(`observations-before-catalog-readback:${JSON.stringify(observations)}`);
   // This independent verification runs after the measured create action. Let

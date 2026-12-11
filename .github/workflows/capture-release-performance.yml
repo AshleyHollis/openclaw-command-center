@@ -1,10 +1,11 @@
-name: Life checkpoint Btrfs rehearsal
+name: OpenClaw Life browser diagnostics only
 on: workflow_dispatch
 permissions:
   actions: read
   contents: read
 jobs:
   rehearse:
+    name: Diagnostic sampling without a release verdict
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -89,6 +90,15 @@ jobs:
           await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
           await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
           NODE
+      - name: Load the diagnostic-only browser and roster observers
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          for file in first-live-native-journey.mjs first-live-native-scale.mjs life-scale-profile.mjs; do
+            git show "FETCH_HEAD:test/support/$file" > "test/support/$file"
+            node --check "test/support/$file"
+          done
       - name: Point the test launcher at the verified package
         run: |
           set -euo pipefail
@@ -107,14 +117,7 @@ jobs:
           file.write_text(prefix + journey, encoding='utf-8')
           PY
           node --check test/support/first-live-native-journey.mjs
-      - name: Read roster identities through the upstream session-route contract
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          git show FETCH_HEAD:test/support/first-live-native-scale.mjs > test/support/first-live-native-scale.mjs
-          node --check test/support/first-live-native-scale.mjs
-      - name: Run full synthetic scale and check the immutable budget
+      - name: Profile the packaged host through the existing synthetic scale
         env:
           COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
@@ -140,7 +143,7 @@ jobs:
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
-          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
+          grep -q 'life-scale-diagnostic=' "$RUNNER_TEMP/life-scale.log"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs
