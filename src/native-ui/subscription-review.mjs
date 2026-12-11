@@ -35,7 +35,7 @@ export function projectSubscriptionReviews({ reviews, opportunities, latestDebit
       hidden.add(review.id);
       if (review.includedInMonthlyCash) {
         const date = review.effectiveOn;
-        confirmed.push({ id: review.id, name: review.name, date, cents: review.cents, annual: review.annual,
+        confirmed.push({ id: review.id, name: review.name, date, cents: review.cents, annual: review.annual, evidence: review.evidence,
           monthEnd: review.monthEnd && financeMonthFrom(parseFinanceDate(date), 0, 31) === date });
       }
     }

@@ -1,4 +1,4 @@
-import { projectFinanceSpending, readFinanceKnowledgeSource } from './finance-knowledge-source.mjs';
+import { projectFinanceSpending, readFinanceKnowledgeSource, readFinancePostingEvidence } from './finance-knowledge-source.mjs';
 import { mountFinanceDashboard } from './finance-dashboard.mjs';
 import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
@@ -52,6 +52,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   let knowledgeScope;
   let statementSelections;
   let statementSelectionsVerified = !Number.isSafeInteger(topicRevision);
+  let cancellationVerification;
   let selectionVersion = 0;
   let shoppingGeneration = 0;
   let purchaseGeneration = 0;
@@ -211,15 +212,54 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       openSource: openStatementSource,
       openSavedSource: statementEvidence.openSaved, clearReviewSource: statementEvidence.clearReview,
       project({ opportunities, confirmed }) {
-        const unavailable = sources.some(source => source.unavailable);
-        sourceSavingsStatus.textContent = unavailable ? 'Subscription savings are withheld while an original statement is unavailable.' : '';
-        cashPanel.setConfirmedCancellations(statementSelectionsVerified && !unavailable ? confirmed : []);
+        verifyCancellationForecast(confirmed);
         renderSpending(opportunities);
       }
     });
   }
   const paypal = mountPayPalEvidence(doc, { host, signal, openBankSource: openStatementSource });
   const savings = mountSavingsComparisonPanel(doc, { host, signal, topicId: context.props.topicId, topicRevision });
+
+  function verifyCancellationForecast(confirmed) {
+    const sourceUnavailable = sources.some(source => source.unavailable);
+    const scope = knowledgeScope;
+    if (!statementSelectionsVerified || sourceUnavailable || !confirmed.length) {
+      cancellationVerification?.abort.abort();
+      cancellationVerification = undefined;
+      sourceSavingsStatus.textContent = sourceUnavailable
+        ? 'Subscription savings are withheld while an original statement is unavailable.' : '';
+      cashPanel.setConfirmedCancellations([]);
+      return;
+    }
+    const key = JSON.stringify([scope?.agent, scope?.vault, confirmed]);
+    if (cancellationVerification?.key === key) return;
+    cancellationVerification?.abort.abort();
+    const run = { key, abort: new AbortController(), confirmed };
+    cancellationVerification = run;
+    cashPanel.setConfirmedCancellations([]);
+    sourceSavingsStatus.textContent = 'Checking statement evidence for confirmed subscription savings…';
+    void (async () => {
+      const verified = [];
+      const readSignal = AbortSignal.any([signal, run.abort.signal]);
+      const activeScope = scope ?? await knowledge.scope().catch(() => null);
+      if (activeScope) {
+        for (const item of confirmed) {
+          if (readSignal.aborted || !canRead()) return;
+          try {
+            await readFinancePostingEvidence({ reader: knowledge, reference: item.evidence, scope: activeScope, signal: readSignal });
+            verified.push(item);
+          } catch {
+            // Keep the decision available for review while withholding its forecast effect.
+          }
+        }
+        if (!sameKnowledgeScope(activeScope, await knowledge.scope().catch(() => null))) verified.length = 0;
+      }
+      if (readSignal.aborted || !canRead()) return;
+      sourceSavingsStatus.textContent = verified.length < confirmed.length
+        ? 'Subscription savings are withheld while an original statement is unavailable.' : '';
+      cashPanel.setConfirmedCancellations(verified);
+    })();
+  }
 
   function clearReport() {
     view?.dispose();
@@ -246,7 +286,15 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   function retireStatementSource({ id, path, sha256 }, scope) {
     const index = sources.findIndex(({ selection, unavailable }) => !unavailable && sameKnowledgeScope(selection, scope) &&
       selection.id === id && selection.sha256 === sha256 && (!path || selection.path === path));
-    if (index === -1) return;
+    if (index === -1) {
+      const confirmed = cancellationVerification?.confirmed;
+      if (confirmed?.some(({ evidence }) => evidence.recordId === id && evidence.sha256 === sha256)) {
+        cancellationVerification.abort.abort();
+        cancellationVerification = undefined;
+        verifyCancellationForecast(confirmed);
+      }
+      return;
+    }
     sources[index] = { selection: sources[index].selection, unavailable: true };
     classifications.clear();
     refreshGroups();

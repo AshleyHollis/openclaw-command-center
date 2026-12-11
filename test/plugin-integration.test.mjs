@@ -1015,6 +1015,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       await page.getByRole('button', { name: /Remove statement .*Original unavailable/ }).press('Enter');
       await page.getByRole('button', { name: 'Save statement selections', exact: true }).press('Enter');
       await page.getByText('Statement selections saved.', { exact: true }).waitFor();
+      await page.reload();
+      await page.getByText('Subscription savings are withheld while an original statement is unavailable.', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Remove statement .*Original unavailable/ }).count(), 0);
+      assert.equal(await page.getByText(/Expected plan includes confirmed cancellations/).count(), 0);
     } finally {
       statements.set('fictional-music-first', originalMusicStatement);
     }
