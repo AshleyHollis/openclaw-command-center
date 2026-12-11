@@ -18,7 +18,7 @@ import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { withDeadline, stopHostOnAbort, isGatewayStartupPending, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeDockedTopicFiles, assertNativeConversationCreation, createNativeConversationObservation } from './native-topic-workspace.mjs';
+import { resolveNativeManageTopicsLink, openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeDockedTopicFiles, assertNativeConversationCreation, createNativeConversationObservation, nativeConversationCreateMethod } from './native-topic-workspace.mjs';
 
 // These capabilities qualify the metadata migration owner in isolation. They
 // do not enable deferred product services in the launched native application.
@@ -274,10 +274,16 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
       assert.equal(await nativePage.getByRole('button', { name: 'Create Topic', exact: true }).count(), 0);
       assert.equal(await nativePage.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
       const blockedId = randomUUID();
+      const intent = { schemaVersion: 1, topicId: '44444444-4444-4444-8444-444444444444',
+        expectedRevision: 0, logicalOperationId: blockedId, label: 'Fictional refused recovery Conversation' };
+      await assert.rejects(requestAuthenticatedGateway({
+        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: nativeConversationCreateMethod,
+        params: { ...intent, isPrimary: false }, scopes: ['operator.read', 'operator.write'], signal
+      }), { message: /^Authenticated command-center\.v1\.sessions\.create failed: recovery-only \(/u });
       const refused = await fetchJsonWithDeadline(`${world.gateway.url}/plugins/command-center/api/topic/actions`, {
         method: 'POST', redirect: 'error', signal,
         headers: { authorization: `Bearer ${world.gatewayCredential}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ schemaVersion: 1, action: 'conversations.create', topicId: '44444444-4444-4444-8444-444444444444', expectedRevision: 0, logicalOperationId: blockedId, label: 'Fictional refused recovery Conversation' })
+        body: JSON.stringify({ ...intent, action: 'conversations.create' })
       }, { label: 'native recovery-only retained write refusal', timeoutMs: 30_000 });
       assert.equal(refused.parseError, undefined);
       assert.equal(refused.response.ok, false);
@@ -306,8 +312,8 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
       assert.equal(await readFile(path.join(fixture.folder, fixture.notePath), 'utf8'), fixture.noteText);
       assert.equal(await workspace.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
       assert.equal(await workspace.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
-      await page.locator('openclaw-app-sidebar:visible [data-sidebar-entry="plugin:command-center/topics"]')
-        .getByRole('link', { name: 'Manage Topics', exact: true }).click({ timeout: 30_000 });
+      const manageTopicsLink = await resolveNativeManageTopicsLink(page, control => control.click({ timeout: 10_000 }));
+      await manageTopicsLink.click({ timeout: 30_000 });
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click({ timeout: 30_000 });
       await openTopicDetails(nativePage);

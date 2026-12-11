@@ -12,7 +12,7 @@ import { TrafficGuard } from '../../src/isolation.mjs';
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { openTopicDetails, assertNativeFormattedNote } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, nativeConversationCreateMethod } from './native-topic-workspace.mjs';
 import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
@@ -159,12 +159,17 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       // never manufacture request authority or an authoritativeSession shortcut.
       const beforeTopic = await gatewayRead('command-center.v1.topics.get', { schemaVersion: 1, topicId: fixture.topicId });
       const beforeSessions = await sessionIdentities(world, fixture, signal);
-      const input = { schemaVersion: 1, action: 'conversations.create', topicId: fixture.topicId,
+      const intent = { schemaVersion: 1, topicId: fixture.topicId,
         expectedRevision: beforeTopic.topic.revision, label: 'Fictional refused native Conversation', logicalOperationId: randomUUID() };
+      await assert.rejects(requestAuthenticatedGateway({
+        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: nativeConversationCreateMethod,
+        params: { ...intent, isPrimary: false }, scopes: ['operator.read', 'operator.write'], signal
+      }), { message: /^Authenticated command-center\.v1\.sessions\.create failed: capability-unavailable \(The requested authoritative source capability is unavailable\.\)$/u });
+      const httpInput = { ...intent, action: 'conversations.create' };
       const rejected = await fetchJsonWithDeadline(`${world.gateway.url}${actionPath}`, {
         method: 'POST', redirect: 'error', signal,
         headers: { authorization: `Bearer ${world.gatewayCredential}`, 'content-type': 'application/json' },
-        body: JSON.stringify(input)
+        body: JSON.stringify(httpInput)
       }, { label: 'native degraded authenticated Conversation refusal', timeoutMs: 30_000 });
       assert.equal(rejected.parseError, undefined);
       assert.equal(rejected.response.status, 422);
@@ -200,7 +205,7 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       progress('activation-observed');
       const source = Object.freeze({ capability: 'sessions', available: false, bindingObserved: true });
       const bridge = Object.freeze({ protocolVersion: runtimeCapability.schemaVersion, writeGrant: false, observedFromAuthenticatedAction: true,
-        action: input.action, httpStatus: rejected.response.status, errorCode: refused.code });
+        action: httpInput.action, httpStatus: rejected.response.status, errorCode: refused.code });
       result = Object.freeze({ schemaVersion: 2, mode: status.mode, safeReadObserved: true, mutationRejected: true,
         ...(sessionsUnavailable ? { source } : { bridge }), ...(sessionsUnavailable && writeGrantDenied ? { combinedGrantDenied: true, bridge } : {}) });
     } catch (error) { failure = error; }
