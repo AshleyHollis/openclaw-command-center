@@ -61,16 +61,29 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
         }
       };
       const deactivate = plugin.activate(host);
+      const coldModules = performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname)
+        .filter(pathname => pathname.startsWith('/native-ui/') && pathname.endsWith('.mjs'));
+      const heading = () => {
+        const existing = root.querySelector('h1');
+        if (existing) return Promise.resolve(existing);
+        return new Promise(resolve => {
+          const observer = new MutationObserver(() => {
+            const found = root.querySelector('h1');
+            if (found) { observer.disconnect(); resolve(found); }
+          });
+          observer.observe(root, { childList: true, subtree: true });
+        });
+      };
       const mount = pages.get('planner').mount;
       const firstScope = new AbortController();
       const first = mount(root, { host, signal: firstScope.signal, props: {}, presented: true });
-      const firstHeading = root.querySelector('h1');
+      const firstHeading = await heading();
       firstScope.abort();
       first.dispose();
       const cleared = root.childElementCount === 0;
       const secondScope = new AbortController();
       const second = mount(root, { host, signal: secondScope.signal, props: {}, presented: true });
-      const secondHeading = root.querySelector('h1');
+      const secondHeading = await heading();
       second.update({ host, signal: secondScope.signal, props: { topicId: 'fictional-topic' }, presented: true });
       deferred.reject(new Error('Late retired Planner reply'));
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -122,6 +135,7 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       };
       const dashboardScope = new AbortController();
       const dashboard = pages.get('attention').mount(root, { host, signal: dashboardScope.signal, props: {}, presented: true });
+      await heading();
       await tick();
       const activity = root.querySelector('[data-dashboard-section=activity]');
       const [action] = activity.querySelectorAll('button');
@@ -174,11 +188,11 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       dashboardScope.abort();
       dashboard.dispose();
       deactivate();
-      return { ...result, dashboard: dashboardResult, subscribers: subscribers.size, mountedChildren: root.childElementCount, registeredPages: pages.size };
+      return { ...result, coldModules, dashboard: dashboardResult, subscribers: subscribers.size, mountedChildren: root.childElementCount, registeredPages: pages.size };
     });
     const browserModules = await page.evaluate(() => performance.getEntriesByType('resource')
       .map(entry => new URL(entry.name).pathname).filter(pathname => pathname.startsWith('/native-ui/') && pathname.endsWith('.mjs')));
-    assert.deepEqual(browserModules, ['/native-ui/entry.mjs'], 'cold native activation keeps readers and Topic apps lazy');
+    assert.deepEqual(browserModules, ['/native-ui/entry.mjs', '/native-ui/planning.mjs'], 'native planning loads a single sealed bundle on first use');
     assert.deepEqual(finish, {
       firstTitle: 'Planner',
       secondTitle: 'Planner',
@@ -188,6 +202,7 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       lateReplyDiscarded: true,
       focus: 'Refresh Planner',
       requestCount: 3,
+      coldModules: ['/native-ui/entry.mjs'],
       dashboard: {
         title: 'Command Center',
         activityReplaced: true,

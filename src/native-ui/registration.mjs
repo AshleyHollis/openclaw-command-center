@@ -5,7 +5,6 @@ import { mountTopicNotesPanel } from './topic-notes-panel.mjs';
 import { createTopicGroupSetup } from './topic-group-setup.mjs';
 import { mountHistoryPage } from './history-page.mjs';
 import { mountNativeEntityHistory } from './entity-history-page.mjs';
-import { mountAttentionPage, mountPlannerPage } from './attention-page.mjs';
 import { createNativeCreationForm } from './creation-form.mjs';
 import { createNativeState } from './mutations.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
@@ -232,25 +231,32 @@ export function mountTopics(container, context, state = createNativeState(), mou
   };
 }
 
-function lazyTopicPage(label, load) {
+function lazyNativePage(label, load) {
   return (container, context) => {
     const status = container.ownerDocument.createElement('p');
     status.setAttribute('role', 'status');
+    status.tabIndex = -1;
     let view;
     let loading = false;
     let disposed = false;
     const presented = () => !disposed && !context.signal.aborted && !context.host.signal.aborted && context.presented !== false;
 
     async function open() {
-      if (loading || !presented()) return;
+      if (!presented()) return;
+      if (loading) {
+        if (status.parentNode !== container) container.replaceChildren(status);
+        return;
+      }
       loading = true;
       status.textContent = `Opening ${label}…`;
       container.replaceChildren(status);
       try {
         const mount = await load();
         if (!presented()) return;
+        const restoreFocus = status.getRootNode().activeElement === status;
         status.remove();
         view = mount(container, context);
+        if (restoreFocus) view?.focus?.();
       } catch {
         if (presented()) {
           status.textContent = `Could not open ${label}. Reload OpenClaw Life and try again.`;
@@ -268,7 +274,7 @@ function lazyTopicPage(label, load) {
         else if (presented()) void open();
         else status.remove();
       },
-      focus() { view?.focus?.(); },
+      focus() { if (view) view.focus?.(); else if (presented()) status.focus(); },
       dispose() { disposed = true; view?.dispose(); status.remove(); }
     };
   };
@@ -276,13 +282,16 @@ function lazyTopicPage(label, load) {
 
 /** @returns {import('openclaw/plugin-sdk/control-ui').ControlUiPluginV2} */
 export function createNativePlugin({
-  mountPlanner = mountPlannerPage,
+  loadPlanning = async () => {
+    const { mountPlannerPage, mountAttentionPage } = await import('./attention-page.mjs');
+    return { mountPlanner: mountPlannerPage,
+      mountDashboard: (container, context, intakeResumes) => mountAttentionPage(container, context, undefined, undefined, undefined, intakeResumes) };
+  },
   mountHistory = mountHistoryPage,
   mountTopicsPage = (container, context, state, readInitialTopics) => mountTopics(container, context, state, undefined, readInitialTopics),
   mountTopicWorkspace = mountTopicPage,
   sidebarRenderers,
-  filesRenderers,
-  mountDashboard = (container, context, intakeResumes) => mountAttentionPage(container, context, undefined, undefined, undefined, intakeResumes)
+  filesRenderers
 } = {}) {
   function activate(host) {
     const state = createNativeState(host.signal);
@@ -338,22 +347,29 @@ export function createNativePlugin({
     // second competing workspace in the primary navigation.
     const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state, () => readInitialTopics('page')) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicWorkspace(container, context, state, { lastConversations: sidebarState.lastConversations }) });
-    const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: lazyTopicPage('Finances', async () => {
+    const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: lazyNativePage('Finances', async () => {
       const { createFinancePlanDrafts, mountLinkedFinanceTopicPage } = await import('./finance-topic-page.mjs');
       return (container, context) => mountLinkedFinanceTopicPage(container, context, purchases, financePlans ??= createFinancePlanDrafts(host));
     }) });
     const cooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry',
-      mount: lazyTopicPage('Cooking and Pantry', async () => (await import('./cooking-topic-page.mjs')).mountLinkedCookingTopicPage) });
-    const research = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: lazyTopicPage('Research and Purchases', async () => {
+      mount: lazyNativePage('Cooking and Pantry', async () => (await import('./cooking-topic-page.mjs')).mountLinkedCookingTopicPage) });
+    const research = host.ui.registerPage({ id: 'research', label: 'Research and Purchases', mount: lazyNativePage('Research and Purchases', async () => {
       const { mountLinkedResearchTopicPage } = await import('./research-topic-page.mjs');
       return (container, context) => mountLinkedResearchTopicPage(container, context, purchases);
     }) });
     const supplier = host.ui.registerPage({ id: 'supplier-requests', label: 'Supplier Requests',
-      mount: lazyTopicPage('Supplier Requests', async () => (await import('./supplier-outbound-page.mjs')).mountLinkedSupplierOutbound) });
+      mount: lazyNativePage('Supplier Requests', async () => (await import('./supplier-outbound-page.mjs')).mountLinkedSupplierOutbound) });
     const histories = host.ui.registerPage({ id: 'histories', label: 'Imported History', mount: mountHistory });
     const entityHistory = host.ui.registerPage({ id: 'entity-history', label: 'Entity history', mount: mountNativeEntityHistory });
-    const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard', mount: (container, context) => mountDashboard(container, context, state.intakeResumes) }) : () => {};
-    const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner', mount: mountPlanner }) : () => {};
+    const attention = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'attention', label: 'Dashboard',
+      mount: lazyNativePage('Dashboard', async () => {
+        const { mountDashboard } = await loadPlanning();
+        return (container, context) => mountDashboard(container, context, state.intakeResumes);
+      })
+    }) : () => {};
+    const planner = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerPage({ id: 'planner', label: 'Planner',
+      mount: lazyNativePage('Planner', async () => (await loadPlanning()).mountPlanner)
+    }) : () => {};
     const section = 'command-center';
     const sectionNavigation = host.ui.registerNavigation({ id: section, label: 'Command Center', page: { id: FIRST_LIVE_FEATURES.dashboard ? 'attention' : 'topics' }, order: 7 });
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, parent: section, order: 11 });
