@@ -416,7 +416,10 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   progress(returnedReceipt?.status === 'applied' ? 'lost-reply-recovery:applied' : 'lost-reply-recovery:awaiting-explicit-reconcile');
   // Observe settled UI for the exact held operation before taking any action
   // that could repair a lost focus target. Details may have closed on remount.
-  await creation.getByRole('status').filter({ hasText: lost.logicalOperationId }).waitFor({ state: 'attached', timeout: 30_000 });
+  const settledStatus = nativePage.locator('form').filter({
+    has: page.getByRole('heading', { name: 'New Conversation', exact: true, includeHidden: true })
+  }).locator('[role="status"]').filter({ hasText: lost.logicalOperationId });
+  await settledStatus.waitFor({ state: 'attached', timeout: 30_000 });
   await assertKeyboardFocus(page);
   await openTopicDetails(nativePage, press);
   await announced(creation, lost.logicalOperationId);

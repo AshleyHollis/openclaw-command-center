@@ -10,6 +10,7 @@ on:
         options:
           - native-release-prerequisites
           - native-control-ui-activation
+          - desktop-keyboard-journey
           - diagnostic-degraded-source
           - diagnostic-combined-degraded
           - diagnostic-restoration
@@ -140,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$COMMAND_CENTER_ACCEPTANCE_SCENARIO" in
-            native-release-prerequisites|native-control-ui-activation|diagnostic-degraded-source|diagnostic-combined-degraded|diagnostic-restoration) ;;
+            native-release-prerequisites|native-control-ui-activation|desktop-keyboard-journey|diagnostic-degraded-source|diagnostic-combined-degraded|diagnostic-restoration) ;;
             *) exit 1;;
           esac
           if ! command -v mkfs.btrfs >/dev/null; then
