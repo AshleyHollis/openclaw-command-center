@@ -124,7 +124,7 @@ test('mounted shell assets resolve beneath the external-tab plugin path', async 
   });
 });
 
-test('the sealed native entry bundles the Planner renderer with its runtime notices', async () => {
+test('the sealed native entry defers the bundled Planner renderer and includes its runtime notices', async () => {
   await withIsolatedBuild(async ({ build, distRoot }) => {
     const receipt = await build();
     const files = new Set(receipt.files.map(file => file.path));
@@ -132,10 +132,13 @@ test('the sealed native entry bundles the Planner renderer with its runtime noti
       assert.ok(files.has(`native-ui/vendor/${license}-LICENSE.txt`), license);
     }
     assert.equal(files.has('native-ui/solid-entry.tsx'), false);
+    assert.equal(files.has('native-ui/solid-planning.tsx'), false);
     const entry = await readFile(path.join(distRoot, 'native-ui', 'entry.mjs'), 'utf8');
     assert.doesNotMatch(entry, /\bfrom\s*["'](?:solid-js|@solidjs\/[^"']+)["']/u);
     assert.ok(entry.includes('Manage Topics'), 'The native registration is bundled into the entry.');
-    assert.ok(entry.includes('data-board-lane'), 'The Solid Planner lane renderer is bundled into the entry.');
+    assert.ok(!entry.includes('data-board-lane'), 'The Solid Planner lane renderer is deferred.');
+    const planning = await readFile(path.join(distRoot, 'native-ui', 'planning.mjs'), 'utf8');
+    assert.ok(planning.includes('data-board-lane'), 'The sealed planning bundle contains the Solid Planner renderer.');
   });
 });
 

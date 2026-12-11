@@ -103,21 +103,26 @@ async function writeSealedPdfServerBundle(pdfjs, destination) {
 async function writeNativeUiBundle() {
   const { transform } = buildRequire('@solidjs/compiler');
   const { build: bundle } = buildRequire('esbuild');
-  const source = await readFile(path.join(sourceRoot, 'src', 'native-ui', 'solid-entry.tsx'), 'utf8');
-  const { code } = transform(source, { filename: 'solid-entry.tsx', requireImportSource: '@solidjs/web' });
-  await bundle({
-    stdin: { contents: code, loader: 'ts', resolveDir: path.join(distRoot, 'native-ui') },
-    nodePaths: [path.join(process.cwd(), 'node_modules')],
-    outfile: path.join(distRoot, 'native-ui', 'entry.mjs'),
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    minify: true,
-    legalComments: 'none',
-    // Reader and Topic app modules load on first use from the sealed directory.
-    external: ['./note-render.mjs', './document-preview.mjs', './finance-topic-page.mjs',
-      './cooking-topic-page.mjs', './research-topic-page.mjs', './supplier-outbound-page.mjs']
-  });
+  const nativeUi = path.join(distRoot, 'native-ui');
+  for (const name of ['entry', 'planning']) {
+    const filename = `solid-${name}.tsx`;
+    const source = await readFile(path.join(sourceRoot, 'src', 'native-ui', filename), 'utf8');
+    const { code } = transform(source, { filename, requireImportSource: '@solidjs/web' });
+    await bundle({
+      stdin: { contents: code, loader: 'ts', resolveDir: nativeUi },
+      nodePaths: [path.join(process.cwd(), 'node_modules')],
+      outfile: path.join(nativeUi, `${name}.mjs`),
+      bundle: true,
+      platform: 'browser',
+      format: 'esm',
+      minify: true,
+      legalComments: 'none',
+      // Reader and app modules load on first use from the sealed directory.
+      external: ['./note-render.mjs', './document-preview.mjs', './finance-topic-page.mjs',
+        './cooking-topic-page.mjs', './research-topic-page.mjs', './supplier-outbound-page.mjs',
+        ...(name === 'entry' ? ['./planning.mjs', './attention-page.mjs'] : [])]
+    });
+  }
   const runtimeLicenses = [
     [installedPackageRoot('solid-js'), 'solid-js'],
     [installedPackageRoot('@solidjs/web'), 'solidjs-web'],
@@ -161,7 +166,7 @@ async function buildUnlocked() {
   await cp(path.join(sourceRoot, 'src', 'metadata'), path.join(distRoot, 'metadata'), { recursive: true, verbatimSymlinks: true });
   for (const directory of ['sources', 'bridge', 'activity', 'maintenance', 'migration', 'attention', 'open-loops', 'conversation-plans', 'daily-workspace', 'search', 'topics', 'dashboard', 'notifications', 'http', 'native-ui', 'documents']) {
     await cp(path.join(sourceRoot, 'src', directory), path.join(distRoot, directory), {
-      recursive: true, verbatimSymlinks: true, filter: source => !source.endsWith(`${path.sep}solid-entry.tsx`)
+      recursive: true, verbatimSymlinks: true, filter: source => !['solid-entry.tsx', 'solid-planning.tsx'].includes(path.basename(source))
     });
   }
   await mkdir(path.join(distRoot, 'vendor'), { recursive: true });
