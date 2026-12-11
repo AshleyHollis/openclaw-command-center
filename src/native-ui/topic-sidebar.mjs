@@ -34,7 +34,8 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   let destination;
   let topicRows = viewState.topicProjection?.authority === observedAuthority ? viewState.topicProjection.rows : [];
   let verifiedGeneration = -1;
-  let assignments = new Map();
+  let assignments = null;
+  let inboxRequest;
   let selectedBinding;
   let assignmentFailures = 0;
   let renderedSnapshot = '';
@@ -176,9 +177,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     mainSessionKey: value.props.mainSessionKey ?? null,
     nativeSessionsHaveMore: value.props.nativeSessionsHaveMore === true,
     canLoadMore: typeof value.props.loadMoreNativeSessions === 'function',
-    sessions: (value.props.sessions ?? []).map(row => row && ({ key: row.key ?? null, sessionId: row.sessionId ?? null,
+    selectedSessionId: value.props.sessions?.find(row => row?.key === value.props.sessionKey)?.sessionId ?? null,
+    sessions: viewState.inboxOpen ? (value.props.sessions ?? []).map(row => row && ({ key: row.key ?? null, sessionId: row.sessionId ?? null,
       updatedAt: row.updatedAt ?? null, status: row.status ?? null, archived: row.archived === true, createdVia: row.createdVia ?? null,
-      displayName: row.displayName ?? null, title: row.title ?? null }))
+      displayName: row.displayName ?? null, title: row.title ?? null })) : null
   });
 
   async function browseTopic(topic, generationId) {
@@ -215,18 +217,33 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   function assignmentView(generationId) {
     // Inbox is an admission result, not a list of candidates. A bound or
     // unknown Conversation stays out until its authoritative membership is known.
-    const rows = eligibleSessions().filter(row => assignments.get(row.key)?.status === 'unbound');
+    const verified = assignments;
+    const active = () => viewState.inboxOpen && assignments === verified && current(generationId) && current(verifiedGeneration) && observedAuthority === authorityRevision();
+    const rows = verified && active() ? eligibleSessions().filter(row => verified.get(row.key) === 'unbound') : [];
     const body = document.createElement('div'); body.id = `${paraId}-inbox`; body.hidden = !viewState.inboxOpen;
-    const disclosure = button(`Inbox / Unassigned (${rows.length})`, () => {
+    const label = verified && !assignmentFailures ? `Inbox / Unassigned (${rows.length})` : 'Inbox / Unassigned';
+    const disclosure = button(label, () => {
       viewState.inboxOpen = !viewState.inboxOpen;
-      body.hidden = !viewState.inboxOpen; disclosure.setAttribute('aria-expanded', String(viewState.inboxOpen));
+      clearInbox();
+      render();
+      if (viewState.inboxOpen) void loadInbox(verifiedGeneration);
     });
     disclosure.setAttribute('aria-expanded', String(viewState.inboxOpen)); disclosure.setAttribute('aria-controls', body.id);
     disclosure.setAttribute('data-topic-control-key', 'inbox');
-    const empty = rows.length ? '' : current(verifiedGeneration) ? 'No unassigned conversations' : 'Checking unassigned conversations…';
+    const noResults = assignmentFailures ? 'No verified unassigned conversations' : 'No unassigned conversations';
+    const empty = rows.length ? '' : verified ? noResults : 'Checking unassigned conversations…';
+    if (assignmentFailures) {
+      const warning = document.createElement('p');
+      warning.setAttribute('role', 'status');
+      warning.textContent = `${assignmentFailures} native Conversation membership check${assignmentFailures === 1 ? '' : 's'} is unavailable; only verified unassigned Conversations appear in Inbox.`;
+      body.append(warning);
+    }
+    const operationStatus = document.createElement('p');
+    operationStatus.setAttribute('role', 'status');
+    if (rows.length) body.append(operationStatus);
     const entries = rows.map(row => {
       const name = row.displayName || row.title || row.key;
-      const chat = catalogButton('Open Chat', () => { creationDialog?.cancel(); host.sessions.open({ sessionKey: row.key }); });
+      const chat = catalogButton('Open Chat', () => { if (active()) { creationDialog?.cancel(); host.sessions.open({ sessionKey: row.key }); } });
       const targetLabel = document.createElement('label'); targetLabel.textContent = `Assign ${name} to Topic`;
       const options = allTopics().map(topic => ({ value: topic.topicId, label: topic.name, description: `${topic.paraCategory} · ${topic.topicId}` }));
       let selectedTopicId = '';
@@ -234,25 +251,25 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       const selection = document.createElement('p'); selection.textContent = 'Choose a Topic before assigning.';
       const assign = button('Assign to Topic', () => void (async () => {
         const target = allTopics().find(topic => topic.topicId === selectedTopicId);
-        if (!target || !current(generationId) || !host.connection.canWrite || assigning) return;
+        if (!target || !active() || !host.connection.canWrite || assigning) return;
         assigning = true;
-        assign.disabled = true; status.textContent = 'Assigning exact Conversation…';
+        assign.disabled = true; operationStatus.textContent = 'Assigning exact Conversation…';
         const operationKey = `${target.topicId}\u0000${row.key}\u0000${row.sessionId}\u0000${row.updatedAt}`;
         const input = assignmentOperations.get(operationKey) ?? Object.freeze({ schemaVersion: 1, logicalOperationId: crypto.randomUUID(), topicId: target.topicId, expectedTopicRevision: target.revision, sessionKey: row.key, expectedSessionId: row.sessionId, expectedSessionRevision: String(row.updatedAt), expectedMembership: 'unassigned' });
         const { logicalOperationId } = input;
         assignmentOperations.set(operationKey, input);
         try {
           const result = unwrap(await host.request('command-center.v1.sessions.assign-topic', input));
-          if (!current(generationId)) return;
+          if (!active()) return;
           if (!['applied', 'replayed'].includes(result?.status ?? '') || result?.logicalOperationId !== logicalOperationId || result?.referenceId !== `conversation-assignment:${logicalOperationId}` || result?.topicId !== target.topicId || result?.sessionKey !== row.key || result?.sessionId !== row.sessionId) throw new Error('The exact Topic assignment did not return an authoritative receipt.');
           assignmentOperations.delete(operationKey);
-          status.textContent = `Assigned to ${target.name}.`; await load();
-        } catch (error) { if (current(generationId)) status.textContent = host.redact(error?.message || 'Topic assignment outcome is unavailable.'); }
-        finally { assigning = false; if (current(generationId)) assign.disabled = !host.connection.canWrite || !allTopics().some(topic => topic.topicId === selectedTopicId); }
+          operationStatus.textContent = `Assigned to ${target.name}.`; await load();
+        } catch (error) { if (active()) operationStatus.textContent = host.redact(error?.message || 'Topic assignment outcome is unavailable.'); }
+        finally { assigning = false; if (active()) assign.disabled = !host.connection.canWrite || !allTopics().some(topic => topic.topicId === selectedTopicId); }
       })());
       assign.disabled = true;
       const choose = value => {
-        selectedTopicId = current(generationId) && allTopics().some(topic => topic.topicId === value) ? value : '';
+        selectedTopicId = active() && allTopics().some(topic => topic.topicId === value) ? value : '';
         const target = allTopics().find(topic => topic.topicId === selectedTopicId);
         selection.textContent = target ? `Selected Topic: ${target.name} (${target.paraCategory} · ${target.topicId})` : 'Choose a Topic before assigning.';
         assign.disabled = !target || !host.connection.canWrite || assigning;
@@ -402,8 +419,9 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         viewState.selection.revealed = true;
       }
     }
-    const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.availability, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), assignments: [...assignments.entries()].map(([key, value]) => [key, value?.status, value?.topicId ?? null]), inbox: eligibleSessions().map(row => [row.key, row.sessionId, row.updatedAt, row.displayName ?? null, row.title ?? null]), more: activeContext.props.nativeSessionsHaveMore === true });
-    const renderIdentity = `${generation}:${authorityRevision()}:${JSON.stringify(binding)}:${snapshot}`;
+    const inboxSnapshot = viewState.inboxOpen ? { assignments: assignments ? [...assignments] : null, assignmentFailures } : null;
+    const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.availability, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), inbox: inboxSnapshot, more: activeContext.props.nativeSessionsHaveMore === true });
+    const renderIdentity = `${generation}:${verifiedGeneration}:${authorityRevision()}:${JSON.stringify(binding)}:${snapshot}`;
     if (renderIdentity === renderedSnapshot) return;
     for (const picker of assignmentPickers.splice(0)) picker.dispose();
     const scrollTop = hasRendered ? scrollRegion?.scrollTop : viewState.scrollTop;
@@ -521,7 +539,33 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         scrollRegion.scrollTop = scrollTop; restoringScroll = false; viewState.scrollTop = scrollRegion.scrollTop;
       });
     }
-    if (assignmentFailures) status.textContent = `${assignmentFailures} native Conversation membership check${assignmentFailures === 1 ? '' : 's'} is unavailable; only verified unassigned Conversations appear in Inbox.`;
+  }
+
+  function clearInbox() {
+    inboxRequest = undefined;
+    assignments = null;
+    assignmentFailures = 0;
+  }
+
+  async function loadInbox(generationId) {
+    const canCheck = () => viewState.inboxOpen && current(generationId) && observedAuthority === authorityRevision();
+    if (!canCheck() || inboxRequest) return;
+    const request = {};
+    inboxRequest = request;
+    let failures = 0;
+    const memberships = await Promise.all(eligibleSessions().map(async ({ key }) => {
+      try {
+        const result = unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey: key }));
+        if (result?.sessionKey === key && ['unbound', 'bound', 'protected', 'protected-unavailable'].includes(result.status)) return [key, result.status];
+      } catch { /* Refused or unavailable membership must not appear in Inbox. */ }
+      failures += 1;
+      return [key, 'unavailable'];
+    }));
+    if (!canCheck() || inboxRequest !== request) return;
+    inboxRequest = undefined;
+    assignments = new Map(memberships);
+    assignmentFailures = failures;
+    render();
   }
 
   function waitForHostPaint() {
@@ -541,7 +585,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   }
 
   async function load(initial = false, defer = false) {
-    const generationId = ++generation; navigation.cancel(); assignments = new Map(); assignmentFailures = 0;
+    const generationId = ++generation; navigation.cancel(); clearInbox();
     if (!defer || !current(generationId)) cancelDeferredRefresh?.();
     if (!host.connection.connected || !host.connection.canRead || (viewState.topicProjection && viewState.topicProjection.authority !== authorityRevision())) {
       viewState.topicProjection = null; topicRows = []; selectedBinding = null; renderedSnapshot = '';
@@ -551,7 +595,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (!current(generationId)) { for (const picker of assignmentPickers.splice(0)) picker.dispose(); clearDirectory(); hasRendered = false; projection.removeAttribute('aria-busy'); status.textContent = 'Connect with read access to view Topics.'; return; }
     status.textContent = 'Loading Topic workspace…';
     projection.setAttribute('aria-busy', 'true');
-    if (!hasRendered) render();
+    if (!hasRendered || viewState.inboxOpen) render();
     for (const control of projection.querySelectorAll('[data-topic-catalog-action]')) control.setAttribute('aria-disabled', 'true');
     try {
       // Keep cached rows visible while giving native Chat a chance to paint
@@ -561,19 +605,16 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
       if (!current(generationId) || !listed?.activeGroups) return;
       destination = listed;
-      const candidates = eligibleSessions();
-      let failures = 0;
-      const [rows, memberships, binding] = await Promise.all([
+      const [rows, binding] = await Promise.all([
         Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
-        Promise.all(candidates.map(async row => { try { return [row.key, unwrap(await host.request('command-center.v1.sessions.topic-context', { schemaVersion: 1, sessionKey: row.key }))]; } catch { failures += 1; return [row.key, { status: 'unavailable' }]; } })),
         resolveSelectedBinding(activeContext.props.sessionKey)
       ]);
       if (!current(generationId)) return;
-      topicRows = rows.filter(Boolean); assignments = new Map(memberships); selectedBinding = binding; verifiedGeneration = generationId;
-      assignmentFailures = failures;
+      topicRows = rows.filter(Boolean); selectedBinding = binding; verifiedGeneration = generationId;
       if (viewState.active) viewState.topicProjection = { authority: authorityRevision(), rows: topicRows };
       render();
-      status.textContent = assignmentFailures ? String(assignmentFailures) + ' native Conversation membership check' + (assignmentFailures === 1 ? '' : 's') + ' is unavailable; only verified unassigned Conversations appear in Inbox.' : '';
+      status.textContent = '';
+      void loadInbox(generationId);
     } catch (error) { if (current(generationId)) status.textContent = host.redact(error?.message || 'Topics are unavailable.'); }
     finally { if (generationId === generation) projection.removeAttribute('aria-busy'); }
   }

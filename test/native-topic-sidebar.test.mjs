@@ -81,7 +81,10 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
               contentEncoding: 'identity', contentBase64: btoa(text), byteOffset: 0, nextOffset: text.length, totalBytes: text.length, complete: true } };
           }
           if (method.endsWith('sessions.topic-context')) {
+            if (window.membershipHold) await window.membershipHold;
             if (window.failedMembership === params.sessionKey) throw new Error('membership unavailable');
+            if (params.sessionKey === 'agent:main:history') return { result: { status: 'protected', sessionKey: params.sessionKey } };
+            if (params.sessionKey === 'agent:main:replaced-history') return { result: { status: 'protected-unavailable', sessionKey: params.sessionKey } };
             if (window.bindDeepLink && params.sessionKey === 'agent:main:linked') return { result: { schemaVersion: 1, status: 'bound', sessionKey: params.sessionKey, topicId: 'topic-project', referenceId: 'linked-ref', sessionId: 'linked-id' } };
             return { result: { schemaVersion: 1, status: 'unbound', sessionKey: params.sessionKey } };
           }
@@ -98,7 +101,13 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
       let context;
       context = { host, signal: viewLifetime.signal, presented: true, props: {
         sessionKey: 'agent:main:inbox', mainSessionKey: 'agent:main:main', nativeSessionsHaveMore: true,
-        sessions: [{ key: 'agent:main:inbox', sessionId: 'inbox-id', updatedAt: 17, displayName: 'Inbox one' }, { key: 'agent:main:inbox-two', sessionId: 'inbox-two-id', updatedAt: 18, displayName: 'Inbox two' }, { key: 'agent:main:failed', sessionId: 'failed-id', updatedAt: 19, status: 'failed', displayName: 'Terminal failed conversation' }],
+        sessions: [
+          { key: 'agent:main:inbox', sessionId: 'inbox-id', updatedAt: 17, displayName: 'Inbox one' },
+          { key: 'agent:main:inbox-two', sessionId: 'inbox-two-id', updatedAt: 18, displayName: 'Inbox two' },
+          { key: 'agent:main:history', sessionId: 'history-id', updatedAt: 19, displayName: 'Preserved transcript' },
+          { key: 'agent:main:replaced-history', sessionId: 'replacement-id', updatedAt: 20, displayName: 'Replaced transcript' },
+          { key: 'agent:main:failed', sessionId: 'failed-id', updatedAt: 21, status: 'failed', displayName: 'Terminal failed conversation' }
+        ],
         async loadMoreNativeSessions() { context = { ...context, props: { ...context.props, nativeSessionsHaveMore: false, sessions: [...context.props.sessions, { key: 'agent:main:inbox-three', sessionId: 'inbox-three-id', updatedAt: 19, displayName: 'Inbox three' }] } }; window.sidebar.update(context); }
       }, mountDefault: element => { element.textContent = 'Native conversation fallback'; return () => element.replaceChildren(); } };
       window.sidebar = window.mountSidebar(document.querySelector('#mount'), context);
@@ -152,6 +161,7 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     });
     const directory = page.locator('#manage-topics');
     const countTopicReads = () => page.evaluate(() => window.calls.filter(([method]) => method.endsWith('topics.list')).length);
+    const membershipReads = () => page.evaluate(() => window.calls.filter(([method]) => method.endsWith('sessions.topic-context')).map(([, params]) => params.sessionKey));
     await directory.getByRole('button', { name: 'View Notes for Fictional Project' }).waitFor();
     assert.equal(await countTopicReads(), 1, 'the first sidebar and Manage Topics mounts share one verified list');
     await directory.getByRole('button', { name: 'Refresh Topics' }).click();
@@ -179,11 +189,35 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     const project = page.getByRole('button', { name: 'Fictional Project', exact: true });
     const projectToggle = page.locator('[data-topic-control-key="topic:topic-project"]');
     await project.waitFor();
-    const inbox = page.getByRole('button', { name: 'Inbox / Unassigned (2)', exact: true });
+    const inbox = page.getByRole('button', { name: /^Inbox \/ Unassigned/ });
     assert.equal(await inbox.getAttribute('aria-expanded'), 'false');
+    assert.deepEqual(await membershipReads(), [], 'a cold collapsed Inbox dispatches no membership lookup');
+    assert.equal(await inbox.textContent(), 'Inbox / Unassigned', 'unverified Inbox count is omitted');
     assert.equal(await page.getByRole('button', { name: 'Assign to Topic', exact: true }).first().isVisible(), false);
+    await page.evaluate(() => { window.membershipHold = new Promise(resolve => { window.releaseMembership = resolve; }); });
     await inbox.press('Enter');
     assert.equal(await inbox.getAttribute('aria-expanded'), 'true');
+    await page.getByText('Checking unassigned conversations…', { exact: true }).waitFor();
+    assert.equal(await inbox.textContent(), 'Inbox / Unassigned');
+    assert.equal(await page.getByRole('button', { name: 'Assign to Topic', exact: true }).count(), 0);
+    assert.deepEqual((await membershipReads()).sort(), ['agent:main:history', 'agent:main:inbox', 'agent:main:inbox-two', 'agent:main:replaced-history']);
+    await inbox.press('Enter');
+    await page.evaluate(() => {
+      window.releaseRetiredMembership = window.releaseMembership;
+      window.membershipHold = new Promise(resolve => { window.releaseMembership = resolve; });
+    });
+    await inbox.press('Enter');
+    await page.evaluate(async () => {
+      window.releaseRetiredMembership();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal((await membershipReads()).length, 8, 'reopening checks the current native roster again');
+    assert.equal(await page.getByRole('button', { name: 'Assign to Topic', exact: true }).count(), 0, 'a retired lookup cannot enable the reopened Inbox');
+    await page.evaluate(() => { window.membershipHold = null; window.releaseMembership(); });
+    await page.getByRole('button', { name: 'Inbox / Unassigned (2)', exact: true }).waitFor();
+    assert.equal(await inbox.evaluate(el => el === document.activeElement), true, 'verified Inbox results preserve disclosure focus');
+    assert.equal(await page.getByText('Preserved transcript', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Replaced transcript', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Assign to Topic', exact: true }).first().isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'Assign to Topic', exact: true }).first().isDisabled(), true, 'a single eligible Topic must still be chosen explicitly');
     await inbox.press('Space');
@@ -283,12 +317,15 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     // A props-only update cannot catch this navigation regression.
     await page.getByRole('button', { name: 'Areas', exact: true }).click();
     const secondChat = page.getByRole('list', { name: 'Another fictional Topic conversations' }).getByRole('button', { name: 'Primary Conversation', exact: true });
+    await inbox.press('Enter');
+    assert.equal(await inbox.getAttribute('aria-expanded'), 'false');
     await secondChat.focus();
     await page.locator('#scroll').evaluate(el => { el.scrollTop = 150; });
     const beforeScroll = await page.locator('#scroll').evaluate(el => el.scrollTop);
     assert.ok(beforeScroll > 0);
     await page.evaluate(() => { window.remountOnOpen = true; window.holdCatalogOnRemount = true; window.holdHostIdle(); });
     const readsBeforeHandoff = await countTopicReads();
+    const membershipBeforeHandoff = (await membershipReads()).length;
     await secondChat.press('Enter');
     await page.waitForFunction(() => typeof window.releaseSidebarCatalog === 'function');
     assert.equal(await countTopicReads(), readsBeforeHandoff, 'the new native Chat mount does not start sidebar requests before its idle turn');
@@ -314,13 +351,16 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     await secondChat.press('Enter');
     assert.equal(await page.evaluate(() => window.opened.length), openCallsWhilePending, 'a stale action cannot navigate');
     await page.evaluate(() => { window.holdCatalogOnRemount = false; window.releaseSidebarCatalog(); });
-    await page.getByText('Inbox refreshed', { exact: true }).waitFor();
+    await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached' });
+    assert.equal((await membershipReads()).length, membershipBeforeHandoff, 'a retained Chat handoff skips membership work while the Inbox stays closed');
     assert.equal(await page.getByRole('button', { name: 'Areas', exact: true }).getAttribute('aria-expanded'), 'false', 'Conversation navigation retains collapsed PARA groups across the host remount');
     assert.equal(await secondChat.isVisible(), true, 'a single live chat remains visible after remount');
     assert.equal(await page.getByText('Native conversation fallback', { exact: true }).isVisible(), true, 'native fallback disclosure is retained');
     await page.waitForTimeout(300);
     assert.equal(await page.locator('#scroll').evaluate(el => el.scrollTop), beforeScroll, 'Conversation navigation restores the sidebar scroll position');
     assert.equal(await secondChat.evaluate(el => el === document.activeElement), true, 'keyboard navigation restores its originating sidebar control');
+    await inbox.press('Enter');
+    await page.getByText('Inbox refreshed', { exact: true }).waitFor();
     // The temporary presentation carries no authority or callbacks from the
     // old mount and never steals focus from the native composer.
     await page.evaluate(() => { window.remountSidebar('agent:main:other'); document.querySelector('input').focus(); });
