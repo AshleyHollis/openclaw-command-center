@@ -1328,10 +1328,25 @@ async function exerciseFreshScenarioFixture({ descriptor, buildReceipt, kind, wi
           await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
           await nativePage.getByRole('button', { name: `View Notes for ${nativeFixture.name}`, exact: true }).press('Enter');
           await nativePage.getByRole('heading', { name: nativeFixture.name, exact: true }).waitFor({ timeout: 30_000 });
-          await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
+          const continueChat = nativePage.getByRole('button', { name: 'Continue Chat', exact: true });
+          if (!await continueChat.isEnabled()) milestone('native-chat-awaiting-authoritative-catalog');
+          // The heading renders before the exact Conversation catalog. A
+          // keyboard press on the still-disabled native button has no effect.
+          await continueChat.and(page.locator('button:enabled')).press('Enter');
           const chatPane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
-          await chatPane.waitFor({ timeout: 30_000 });
-          await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, nativeFixture.sessionKey, { timeout: 30_000 });
+          try {
+            await chatPane.waitFor({ timeout: 30_000 });
+            await page.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, nativeFixture.sessionKey, { timeout: 30_000 });
+          } catch (error) {
+            const state = await page.evaluate(key => ({
+              chatRoute: location.pathname.includes('/chat/'),
+              dashboardRoute: location.pathname.includes('/dashboard/'),
+              panes: [...document.querySelectorAll('openclaw-chat-pane')].slice(0, 8).map(pane => ({
+                selected: pane.getAttribute('aria-hidden') === 'false', exact: pane.sessionKey === key
+              }))
+            }), nativeFixture.sessionKey).catch(() => null);
+            throw new Error(`The exact native Chat did not open: ${JSON.stringify(state)}`, { cause: error });
+          }
           return chatPane;
         };
         const sendNativeTurn = async (chatPane, message, completedAction) => {

@@ -1,13 +1,13 @@
-name: OpenClaw Life installed Linux checks
+name: OpenClaw Life installed guarded-bill check
 on: workflow_dispatch
 permissions:
   actions: read
   contents: read
 jobs:
   rehearse:
-    name: Exact-package Linux release checks
+    name: Exact-package guarded-bill journey
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -103,22 +103,16 @@ jobs:
 
           old = '{ candidateRoot: process.cwd() }'
           new = '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }'
-          for filename, boundary in (
-              ('test/support/first-live-native-journey.mjs', 'export async function exerciseNativeTopicToolsJourney('),
-              ('test/real-host.acceptance.test.mjs', 'async function exerciseFreshScenarioFixture('),
-              ('test/support/topic-conversation-model-host.test.mjs', None),
-          ):
-              file = Path(filename)
-              source = file.read_text(encoding='utf-8')
-              start = source.index(boundary) if boundary else 0
-              entry = source.index(old, start)
-              file.write_text(source[:entry] + new + source[entry + len(old):], encoding='utf-8')
+          file = Path('test/real-host.acceptance.test.mjs')
+          source = file.read_text(encoding='utf-8')
+          start = source.index('async function exerciseFreshScenarioFixture(')
+          entry = source.index(old, start)
+          file.write_text(source[:entry] + new + source[entry + len(old):], encoding='utf-8')
           PY
-          node --check test/support/first-live-native-journey.mjs
           node --check test/real-host.acceptance.test.mjs
-          node --check test/support/topic-conversation-model-host.test.mjs
-      - name: Run each installed check in its own Gateway process
+      - name: Run the installed guarded-bill journey
         env:
+          COMMAND_CENTER_ACCEPTANCE_SCENARIO: diagnostic-accounted-mixed-email
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
           COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
@@ -141,20 +135,8 @@ jobs:
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          failed=0
-          for scenario in conversation-plan-result-review diagnostic-reminder-lifecycle diagnostic-accounted-mixed-email; do
-            printf '::group::%s\n' "$scenario"
-            if ! COMMAND_CENTER_ACCEPTANCE_SCENARIO="$scenario" node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs; then
-              failed=1
-            fi
-            printf '::endgroup::\n'
-          done
-          printf '::group::Topic Conversation model routing\n'
-          if ! node --test --test-isolation=none --test-reporter=tap test/support/topic-conversation-model-host.test.mjs; then
-            failed=1
-          fi
-          printf '::endgroup::\n'
-          exit "$failed"
+          node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-bill-check.log"
+          grep -q 'qualification-claim={' "$RUNNER_TEMP/life-bill-check.log"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs
