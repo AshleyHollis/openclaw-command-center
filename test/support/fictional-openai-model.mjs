@@ -308,6 +308,12 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       } });
     } else if (accountedPhaseOne && accounted.phaseOneStep <= 6) {
       const step = accounted.phaseOneStep;
+      if (step === 0) console.log(`accounted-email-tool-presentation=${JSON.stringify({
+        direct: tools.has('command_center_resolve_source_topic'),
+        search: tools.has('tool_search'),
+        dispatch: tools.has('tool_call') || tools.has('dispatch_action'),
+        toolCount: tools.size
+      })}`);
       const required = step === 1 ? 'command_center_resolve_source_topic'
         : step === 2 ? 'command_center_save_source_note' : null;
       if (required) {

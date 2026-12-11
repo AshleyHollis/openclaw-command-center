@@ -1218,6 +1218,8 @@ async function exerciseFreshScenarioFixture({ descriptor, buildReceipt, kind, wi
         clarificationWorker: { enabled: true, notBefore: '2026-09-24T00:00:00.000Z', intervalSeconds: 30 }
       };
       config.tools = { ...(config.tools ?? {}), alsoAllow: [...new Set([...(config.tools?.alsoAllow ?? []), 'command_center_resolve_source_topic', 'command_center_plan_intake_source', 'command_center_get_intake_source_account', 'command_center_save_source_note', 'command_center_capture_source_commitment', 'command_center_record_intake_outcome', 'command_center_record_intake_receipt', 'command_center_get_pending_clarification', 'command_center_interpret_clarification'])] };
+      // Match the observed Life tool presentation for this direct-call fixture.
+      if (kind === 'accounted-email') config.tools.toolSearch = false;
       await writeFile(scenarioWorld.manifest.configPath, `${JSON.stringify(config)}\n`);
     }
     let scenarioHost = await withDeadline(`${kind} fresh host launch`, (signal) => launchPinnedHost({ descriptor, world: scenarioWorld, buildReceipt, signal }), 120_000);
