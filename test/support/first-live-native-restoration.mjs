@@ -16,7 +16,7 @@ import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs
 import { expectedRollbackRelease } from '../../src/metadata/recovery.mjs';
 import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
-import { withDeadline, stopHostOnAbort, isGatewayStartupPending, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
+import { withDeadline, stopHostOnAbort, isCommandCenterSourceStartupPending, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
 import { resolveNativeManageTopicsLink, openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeDockedTopicFiles, assertNativeConversationCreation, createNativeConversationObservation, nativeConversationCreateMethod } from './native-topic-workspace.mjs';
 
@@ -193,16 +193,22 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
     host = await withDeadline('native restoration host launch', launchSignal => launchPinnedHost({ descriptor, world, buildReceipt, signal: launchSignal }), 180_000, signal);
     removeAbortCleanup = stopHostOnAbort(signal, host);
     let catalog;
+    let status;
     await waitForConsecutiveReadiness(async probeSignal => {
       const response = await fetchJsonWithDeadline(`${world.gateway.url}${runtimeCapability.bootstrap.path}`, { headers: { authorization: `Bearer ${world.gatewayCredential}` }, signal: probeSignal }, { label: 'native restoration bootstrap', timeoutMs: 10_000 });
       if (!response.response.ok) return false;
       try {
         catalog = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'plugins.controlUi.list', signal: probeSignal });
+        if (!catalog?.plugins?.some(plugin => plugin.pluginId === 'command-center')) return false;
+        const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+          method: 'command-center.v1.sources.status', params: { schemaVersion: 1 }, signal: probeSignal });
+        status = response?.result ?? response;
+        return true;
       } catch (error) {
-        if (isGatewayStartupPending(error)) return false;
+        probeSignal.throwIfAborted();
+        if (isCommandCenterSourceStartupPending(error)) return false;
         throw error;
       }
-      return catalog?.plugins?.some(plugin => plugin.pluginId === 'command-center') === true;
     }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
     const plugins = catalog?.plugins?.filter(plugin => plugin.pluginId === 'command-center') ?? [];
     assert.equal(plugins.length, 1, 'The actual host must expose one native Command Center contribution');
@@ -220,8 +226,6 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
     assert.equal(bootstrap.body?.pluginAssetsRequireAuth, true);
     assert.equal(bootstrap.body?.pluginFrameGrants?.some(grant => grant.pluginId === 'command-center' && grant.match === 'prefix' && grant.path === grantPrefix), true);
     assert.equal(JSON.stringify(bootstrap.body).includes(world.gatewayCredential), false);
-    const statusResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'command-center.v1.sources.status', params: { schemaVersion: 1 }, signal });
-    const status = statusResponse?.result ?? statusResponse;
     if (recoveryOnly) {
       assert.equal(status.mode, 'recovery-only');
       assert.ok(status.diagnostics.some(entry => entry?.code === 'future-schema'));

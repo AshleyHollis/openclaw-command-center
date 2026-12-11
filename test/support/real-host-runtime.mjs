@@ -209,6 +209,13 @@ export function isGatewayStartupPending(error) {
   return error instanceof GatewayConnectFailure && error.startupPending === true;
 }
 
+export function isCommandCenterSourceStartupPending(error) {
+  return isGatewayStartupPending(error) || [
+    'Authenticated command-center.v1.sources.status failed: source-not-ready (Command Center source service is not ready.)',
+    'Authenticated command-center.v1.sources.status failed: UNAVAILABLE (command-center.v1.sources.status unavailable during gateway startup)'
+  ].includes(error?.message);
+}
+
 export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId }) {
   const requestSite = new Error(`Authenticated Gateway request site: ${method}`);
   signal ??= acceptanceSignalContext.getStore();

@@ -12,7 +12,7 @@ import { TrafficGuard } from '../../src/isolation.mjs';
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { openTopicDetails, assertNativeFormattedNote, nativeConversationCreateMethod } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, nativeConversationCreateMethod, verifyNativeUnavailableChatDestination } from './native-topic-workspace.mjs';
 import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
@@ -128,8 +128,7 @@ async function exerciseNativeDegraded({ descriptor, buildReceipt, sessionsUnavai
       progress('notes-opened');
       await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor();
       if (sessionsUnavailable) {
-        await nativePage.getByText('Chat is unavailable for this Topic.', { exact: true }).waitFor();
-        assert.equal(await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).isDisabled(), true);
+        await verifyNativeUnavailableChatDestination(nativePage);
         await assert.rejects(gatewayRead('command-center.v1.sessions.resolve-native', {
           schemaVersion: 1, topicId: fixture.topicId, referenceId: fixture.sessionReferenceId, expectedSessionId: fixture.sessionId
         }), /failed: capability-unavailable \(The requested authoritative source capability is unavailable\.\)$/u);

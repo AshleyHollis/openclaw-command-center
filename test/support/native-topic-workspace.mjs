@@ -63,6 +63,18 @@ export function assertNativeConversationCreation({ id, input, receipt, ok, reque
   return sourceReference.referenceId;
 }
 
+export async function verifyNativeUnavailableChatDestination(nativePage) {
+  const chat = nativePage.getByRole('button', { name: 'Continue Chat', exact: true });
+  await chat.waitFor();
+  const descriptionId = await chat.getAttribute('aria-describedby');
+  assert.ok(descriptionId, 'An unavailable Chat destination needs an accessible explanation');
+  const status = nativePage.locator('[id=' + JSON.stringify(descriptionId) + ']')
+    .filter({ hasText: /^(?:Chat is unavailable for this Topic|The exact Conversation is unavailable)\.$/u });
+  await status.waitFor();
+  assert.equal(await chat.isDisabled(), true);
+  return status.textContent();
+}
+
 export async function openTopicDetails(page, activate = summary => summary.press('Enter')) {
   const summary = page.locator('summary', { hasText: 'Conversations and history' });
   if (!await summary.evaluate(node => node.parentElement.open)) await activate(summary);

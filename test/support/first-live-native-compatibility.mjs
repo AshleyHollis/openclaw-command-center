@@ -16,7 +16,7 @@ import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { prepareNativeRestoredRuntimeState } from './first-live-native-restoration.mjs';
-import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, isGatewayStartupPending, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
+import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, isCommandCenterSourceStartupPending, launchManagedBrowser, redactBrowserEvidence, requestAuthenticatedGateway, stopHostOnAbort, withDeadline } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
 const unwrap = response => response?.result ?? response;
@@ -361,10 +361,7 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
         return true;
       } catch (error) {
         probeSignal.throwIfAborted();
-        if (isGatewayStartupPending(error) || [
-          'Authenticated command-center.v1.sources.status failed: source-not-ready (Command Center source service is not ready.)',
-          'Authenticated command-center.v1.sources.status failed: UNAVAILABLE (command-center.v1.sources.status unavailable during gateway startup)'
-        ].includes(error?.message)) return false;
+        if (isCommandCenterSourceStartupPending(error)) return false;
         throw error;
       }
     }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
