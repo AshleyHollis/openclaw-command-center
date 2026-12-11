@@ -40,7 +40,7 @@ function exactNames(value, required, label) {
   if (!Array.isArray(value) || value.length !== required.length || new Set(value).size !== required.length || required.some((name) => !value.includes(name))) invalid(`${label} must contain each required retained action or state exactly once`);
 }
 
-function validatePassedEvidence(id, evidence, buildDigest, performanceBaseline) {
+function validatePassedEvidence(id, evidence, buildDigest, performanceBaseline, expectedHostReceipt = releasePerformanceIdentity.hostReceipt) {
   let encoded;
   try { encoded = JSON.stringify(evidence); } catch { invalid(`${id} is not serializable`); }
   if (!encoded || Buffer.byteLength(encoded) > MAX_EVIDENCE_BYTES) invalid(`${id} is empty or unbounded`);
@@ -49,7 +49,7 @@ function validatePassedEvidence(id, evidence, buildDigest, performanceBaseline) 
     case 'pinned-host-startup': {
       closed(evidence, ['schemaVersion', 'hostReceipt', 'buildDigest', 'startupMigrationVerified', 'routeGrantObserved', 'secureOrigin', 'nativeUi'], id);
       if (evidence.buildDigest !== buildDigest) invalid(`${id}.buildDigest is stale`);
-      exactMap(evidence.hostReceipt, releasePerformanceIdentity.hostReceipt, `${id}.hostReceipt`);
+      exactMap(evidence.hostReceipt, expectedHostReceipt, `${id}.hostReceipt`);
       for (const key of ['startupMigrationVerified', 'routeGrantObserved']) yes(evidence[key], `${id}.${key}`);
       closed(evidence.secureOrigin, ['protocol', 'hostname', 'loopbackOnly'], `${id}.secureOrigin`);
       if (evidence.secureOrigin.protocol !== 'https:' || !evidence.secureOrigin.hostname.endsWith('.fictional.ts.net')) invalid(`${id}.secureOrigin is not fictional HTTPS`);
@@ -143,12 +143,18 @@ function validatePassedEvidence(id, evidence, buildDigest, performanceBaseline) 
 export const NON_PERFORMANCE_ROW_IDS = Object.freeze(RELEASE_ROW_IDS.filter(id => !['scale-performance', 'privacy-artifact-output'].includes(id)));
 
 /** Validate prerequisite facts without manufacturing a complete release report. */
-export function assertNonPerformanceAcceptanceEvidence({ buildDigest, rows }) {
+export function assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt, rows }) {
+  const hostFields = Object.keys(releasePerformanceIdentity.hostReceipt);
+  closed(expectedHostReceipt, hostFields, 'prerequisite hostReceipt');
+  if (expectedHostReceipt.schemaVersion !== 2 || !/^[a-f0-9]{40}$/u.test(expectedHostReceipt.commit)
+    || hostFields.filter(field => field.endsWith('Digest')).some(field => !DIGEST.test(expectedHostReceipt[field]))) {
+    invalid('prerequisite hostReceipt is not a sealed host identity');
+  }
   if (typeof buildDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(buildDigest)) invalid('prerequisite buildDigest is invalid');
   if (!Array.isArray(rows) || rows.length !== NON_PERFORMANCE_ROW_IDS.length || rows.some((row, index) => row?.id !== NON_PERFORMANCE_ROW_IDS[index])) invalid('prerequisite rows are not complete and canonical');
   for (const row of rows) {
     closed(row, ['id', 'evidence'], `prerequisite.${row.id}`);
-    validatePassedEvidence(row.id, row.evidence, buildDigest);
+    validatePassedEvidence(row.id, row.evidence, buildDigest, undefined, expectedHostReceipt);
   }
   return deepFreeze(structuredClone(rows));
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { assertAcceptanceReportPassed, createAcceptanceReport as createAcceptanceReportBase, FINALIZATION_PHASES, RELEASE_ROW_IDS, runAcceptanceRows } from '../src/acceptance-report.mjs';
+import { assertAcceptanceReportPassed, assertNonPerformanceAcceptanceEvidence, NON_PERFORMANCE_ROW_IDS, createAcceptanceReport as createAcceptanceReportBase, FINALIZATION_PHASES, RELEASE_ROW_IDS, runAcceptanceRows } from '../src/acceptance-report.mjs';
 import { captureFirstReleasePerformanceBaseline, deriveReleasePerformanceBudget, RELEASE_PERFORMANCE_BASELINE_VERSION, RELEASE_FIXTURE_COUNTS, RELEASE_FIXTURE_IDENTITY, RELEASE_MEASUREMENTS, releasePerformanceIdentity } from '../src/performance-baseline.mjs';
 
 const BUILD = 'a'.repeat(64);
@@ -38,6 +38,17 @@ test('scope-v2 acceptance requires report version 4, a separate budget and nativ
   assert.equal(report.rows.length, 9);
   assert.equal(report.finalization.length, 6);
   for (const row of report.rows) assert.equal(row.evidence.schemaVersion, 2);
+});
+
+test('nonperformance prerequisites require the exact externally verified candidate host', () => {
+  const buildDigest = BUILD;
+  const expectedHostReceipt = { ...releasePerformanceIdentity.hostReceipt, commit: '1'.repeat(40), sourceDigest: 'sha256:' + '2'.repeat(64) };
+  const rows = NON_PERFORMANCE_ROW_IDS.map(id => ({ id, evidence: validEvidence(id) }));
+  rows[0].evidence.hostReceipt = { ...expectedHostReceipt };
+  assert.deepEqual(assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt, rows }), rows);
+  assert.throws(() => assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt: {}, rows }), /prerequisite hostReceipt/u);
+  rows[0].evidence.hostReceipt.runtimeDigest = 'sha256:' + '3'.repeat(64);
+  assert.throws(() => assertNonPerformanceAcceptanceEvidence({ buildDigest, expectedHostReceipt, rows }), /hostReceipt\.runtimeDigest/u);
 });
 
 test('real-host release dispatches native producers and preserves the controller receipt boundary', async () => {
