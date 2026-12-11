@@ -2,13 +2,96 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
-import { hasSuccessfulBrowserResponse, observeBrowserResponse } from '../../src/browser-evidence.mjs';
 import { assertKeyboardFocus, tabTo } from './keyboard-navigation.mjs';
 import { openTopicDetails, assertNativeFormattedNote, resolveNativeManageTopicsLink, selectNativeSidebarView } from './native-topic-workspace.mjs';
 import { requestAuthenticatedGateway } from './real-host-runtime.mjs';
 
 const actionPath = '/plugins/command-center/api/topic/actions';
 const unwrap = response => response?.result ?? response;
+
+const createMethod = 'command-center.v1.sessions.create';
+const recoveryMethod = action => `command-center.v1.sessions.creation.${action}`;
+const operationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+function hasExactCreatedReceipt(input, response) {
+  const receipt = response?.payload;
+  const result = receipt?.result;
+  const value = result?.value;
+  return response?.ok === true && receipt?.schemaVersion === 1 && receipt.status === 'applied'
+    && receipt.logicalOperationId === input.logicalOperationId && result?.logicalOperationId === input.logicalOperationId
+    && result?.status === 'applied' && value?.sourceReference?.topicId === input.topicId
+    && typeof value.sourceReference.referenceId === 'string' && Boolean(value.sourceReference.referenceId)
+    && typeof value.sessionId === 'string' && Boolean(value.sessionId);
+}
+
+// Only the existing guarded real-server route calls these hooks. Match one
+// observation on its admitted socket, and leave every unrelated frame alone.
+export function createKeyboardConversationWire({ gatewayUrl, credential, topicId }) {
+  const origin = new URL(gatewayUrl);
+  origin.protocol = origin.protocol === 'https:' ? 'wss:' : 'ws:';
+  let pending;
+  let loss;
+  let admissions = 0;
+  return {
+    get admittedConnections() { return admissions; },
+    watch(method, { label, operationId, drop = false } = {}) {
+      assert.equal(pending, undefined, 'Observe one native keyboard operation at a time');
+      const action = { method, label, operationId, drop, sends: 0, dropped: 0 };
+      pending = action;
+      if (drop) loss = action;
+      return action;
+    },
+    socket(url) {
+      if (new URL(url).origin !== origin.origin) return;
+      const socketIdentity = {};
+      let connectId;
+      let accepted = false;
+      return {
+        sent(message) {
+          if (message?.type !== 'req' || typeof message.id !== 'string') return;
+          if (message.method === 'connect') {
+            accepted = false;
+            connectId = Object.is(message.params?.auth?.token, credential) ? message.id : undefined;
+            return;
+          }
+          const input = message.params;
+          if (!accepted || input?.schemaVersion !== 1 || input.topicId !== topicId) return;
+          if (loss && message.method === createMethod) loss.sends += 1;
+          if (loss?.admissionsAtLoss && admissions > loss.admissionsAtLoss && message.method === recoveryMethod('inspect')
+            && !loss.restoredInspection) loss.restoredInspection = { socketIdentity, id: message.id, input };
+          if (!pending || pending.request || message.method !== pending.method
+            || pending.label !== undefined && input.label !== pending.label
+            || pending.operationId !== undefined && input.logicalOperationId !== pending.operationId
+            || message.method === createMethod && (input.isPrimary !== false || !Number.isInteger(input.expectedRevision)
+              || !operationIdPattern.test(input.logicalOperationId ?? ''))) return;
+          pending.request = { socketIdentity, id: message.id, input };
+        },
+        received(message) {
+          if (message?.type !== 'res') return false;
+          if (connectId !== undefined && message.id === connectId) {
+            const auth = message.payload?.auth;
+            accepted = message.ok === true && message.payload?.type === 'hello-ok' && auth?.role === 'operator'
+              && Array.isArray(auth.scopes) && auth.scopes.some(scope => scope === 'operator.write' || scope === 'operator.admin');
+            if (accepted) admissions += 1;
+            connectId = undefined;
+            return false;
+          }
+          const inspection = loss?.restoredInspection;
+          if (inspection?.socketIdentity === socketIdentity && message.id === inspection.id) inspection.response = message;
+          const action = pending;
+          const request = action?.request;
+          if (!request || request.socketIdentity !== socketIdentity || message.id !== request.id) return false;
+          action.response = message;
+          pending = undefined;
+          if (!action.drop || !hasExactCreatedReceipt(request.input, message)) return false;
+          action.dropped += 1;
+          action.admissionsAtLoss = admissions;
+          return true;
+        }
+      };
+    }
+  };
+}
 
 // Unlike the historical iframe audit, inspect the actual composed native tree.
 // This only reads DOM/CSS: it does not add names, focus styles or host authority.
@@ -82,7 +165,7 @@ async function requireExactFocus(page, target, label) {
 
 // Called only after the shared native owner admits the pinned host, imports the
 // exact revisioned entry and mounts its real page. It owns no alternate runtime.
-export async function exerciseNativeKeyboardStates({ page, world, host: initialHost, fixture, native, signal, restartHost, reopenPage, browserGuard, workspaceOnly = false }) {
+export async function exerciseNativeKeyboardStates({ page, world, host: initialHost, fixture, native, signal, restartHost, reopenPage, conversations, workspaceOnly = false }) {
   page.setDefaultTimeout(30_000);
   const progress = phase => console.log(`native-keyboard-progress=${JSON.stringify({ phase })}`);
   let host = initialHost;
@@ -201,42 +284,43 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
     assert.equal(await nativePage.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
     assert.equal(await nativePage.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
   };
-  const actionResponse = action => observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === actionPath && response.request().postDataJSON()?.action === action, { timeout: 30_000 }));
-  const appliedReceipt = async (observed, action, original) => {
-    if (!hasSuccessfulBrowserResponse(observed)) {
-      const response = observed.value;
-      const data = await response?.json().catch(() => null);
-      const code = typeof data?.code === 'string' && /^[a-z0-9-]{1,80}$/u.test(data.code) ? data.code : null;
-      throw new Error(`Native HTTP ${action} did not settle successfully: ${JSON.stringify({ observed: observed.observed, status: response?.status() ?? null, code })}`);
+  const observedResponse = async action => {
+    await ready(() => Boolean(action.response));
+    return { input: action.request.input, response: action.response };
+  };
+  const appliedReceipt = async (action, original) => {
+    const { input, response } = await observedResponse(action);
+    assert.equal(input.topicId, fixture.topicId);
+    assert.equal(response.ok, true);
+    const receipt = response.payload;
+    assert.equal(receipt.schemaVersion, 1);
+    assert.equal(receipt.status, 'applied');
+    assert.equal(receipt.result.logicalOperationId, input.logicalOperationId);
+    if (action.method === createMethod) {
+      assert.equal(hasExactCreatedReceipt(input, response), true, 'Native creation must return the exact Topic/operation/Session receipt');
+      return { input, logicalOperationId: input.logicalOperationId, referenceId: receipt.result.value.sourceReference.referenceId };
     }
-    const requestHeaders = observed.value.request().headers();
-    assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-    assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-    const input = observed.value.request().postDataJSON();
-    assert.equal(input.action, action); assert.equal(input.topicId, fixture.topicId);
-    const receipt = await observed.value.json();
-    assert.equal(receipt.schemaVersion, 1); assert.equal(receipt.status, 'applied');
-    assert.equal(receipt.logicalOperationId, input.logicalOperationId);
+    assert.equal(input.logicalOperationId, original.logicalOperationId);
     assert.equal(receipt.result.topicId, fixture.topicId);
+    assert.equal(receipt.result.status, 'applied');
     assert.equal(typeof receipt.result.referenceId, 'string'); assert.ok(receipt.result.referenceId);
-    if (original) assert.equal(input.logicalOperationId, original.logicalOperationId);
-    return { input, receipt };
+    return { input, logicalOperationId: input.logicalOperationId, referenceId: receipt.result.referenceId };
   };
   const acknowledge = async receipt => {
-    const pending = actionResponse('conversations.creation.acknowledge');
-    // The preceding assertion leaves focus on the adjacent plugin-owned Open
-    // control. Advance once through the real sequential order and activate
-    // the acknowledgment with the keyboard.
+    const pending = conversations.watch(recoveryMethod('acknowledge'), { operationId: receipt.logicalOperationId });
+    // Advance from the adjacent Open control through the real sequential order.
     await press(creation.getByRole('button', { name: 'Acknowledge created Conversation', exact: true }));
-    const observed = await pending;
-    assert.equal(hasSuccessfulBrowserResponse(observed), true);
-    assert.deepEqual(observed.value.request().postDataJSON(), { schemaVersion: 1, action: 'conversations.creation.acknowledge', topicId: fixture.topicId, logicalOperationId: receipt.logicalOperationId, referenceId: receipt.result.referenceId });
-    const value = await observed.value.json();
-    assert.equal(value.status, 'acknowledged'); assert.equal(value.logicalOperationId, receipt.logicalOperationId);
-    assert.equal(value.result.referenceId, receipt.result.referenceId);
+    const { input, response } = await observedResponse(pending);
+    assert.deepEqual(input, { schemaVersion: 1, topicId: fixture.topicId, logicalOperationId: receipt.logicalOperationId, referenceId: receipt.referenceId });
+    assert.equal(response.ok, true);
+    const value = response.payload;
+    assert.equal(value.schemaVersion, 1);
+    assert.equal(value.status, 'acknowledged');
+    assert.equal(value.result.status, 'acknowledged');
+    assert.equal(value.result.logicalOperationId, receipt.logicalOperationId);
+    assert.equal(value.result.referenceId, receipt.referenceId);
     await openTopicDetails(nativePage, press);
-  await ready(() => createButton().isEnabled());
+    await ready(() => createButton().isEnabled());
   };
 
   const keyboardEvidence = () => ({
@@ -284,13 +368,13 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await ready(() => createButton().isEnabled());
   const label = 'Fictional keyboard Conversation';
   await type(creation.getByRole('textbox', { name: 'Conversation label', exact: true }), label);
-  const creating = actionResponse('conversations.create');
+  const creating = conversations.watch(createMethod, { label });
   await press(createButton());
-  const first = await appliedReceipt(await creating, 'conversations.create');
+  const first = await appliedReceipt(creating);
   assert.equal(first.input.label, label);
-  assert.deepEqual(Object.keys(first.input).sort(), ['action', 'expectedRevision', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
+  assert.deepEqual(Object.keys(first.input).sort(), ['expectedRevision', 'isPrimary', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
   assert.match(first.input.logicalOperationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
-  const created = await exactConversation(first.receipt.result.referenceId, 2);
+  const created = await exactConversation(first.referenceId, 2);
   assert.notEqual(created.sessionId, fixture.sessionId);
   await verifyChat(created);
   // Creation is authoritative before the host roster necessarily finishes
@@ -309,61 +393,66 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
   await tabTo(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
   await complete('conversation-create');
   // Release only the exact owned applied receipt before a second deliberate ID.
-  await acknowledge(first.receipt);
+  await acknowledge(first);
 
-  let lost;
-  let interceptionFailure;
-  let intercepted = 0;
-  const loseCreationReply = async route => {
-    const request = route.request();
-    if (request.method() !== 'POST' || request.postDataJSON()?.action !== 'conversations.create') return route.fallback();
-    let response;
-    // Forward the real authenticated request once, then suppress only its reply.
-    // No fabricated payload, server result, identity or permission is supplied.
-    try {
-      intercepted += 1;
-      assert.equal(intercepted, 1, 'An uncertain operation must never automatically redispatch creation');
-      assert.equal(new URL(request.url()).origin, new URL(world.gateway.url).origin);
-      browserGuard.assert(new URL(request.url()).hostname, 'browser-native-lost-reply');
-      const requestHeaders = request.headers();
-      assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-      assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-      response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 30_000 });
-      assert.equal(response.ok(), true);
-      lost = { input: request.postDataJSON(), receipt: await response.json() };
-      assert.equal(lost.receipt.status, 'applied');
-      assert.equal(lost.receipt.logicalOperationId, lost.input.logicalOperationId);
-      assert.equal(lost.receipt.result.topicId, fixture.topicId);
-    } catch (error) { interceptionFailure = error; }
-    finally { await response?.dispose(); await route.abort('failed'); }
-  };
-  await page.route(`**${actionPath}`, loseCreationReply);
-  try {
-    await type(creation.getByRole('textbox', { name: 'Conversation label', exact: true }), 'Fictional interrupted keyboard Conversation');
-    await press(createButton());
-    await announced(creation, /creation outcome is unknown/iu);
-    if (interceptionFailure) throw interceptionFailure;
-    assert.ok(lost); assert.equal(intercepted, 1);
-    assert.notEqual(lost.input.logicalOperationId, first.input.logicalOperationId);
-    await announced(creation, lost.input.logicalOperationId);
-    assert.equal(await createButton().isDisabled(), true);
-    // Do not mask a lost-focus defect by tabbing first. The settled state must
-    // retain a visible, named, enabled focus destination on its own.
-    await assertKeyboardFocus(page);
-    await complete('unknown-creation');
-    const pending = actionResponse('conversations.creation.reconcile');
+  const interruptedLabel = 'Fictional interrupted keyboard Conversation';
+  await type(creation.getByRole('textbox', { name: 'Conversation label', exact: true }), interruptedLabel);
+  const interrupted = conversations.watch(createMethod, { label: interruptedLabel, drop: true });
+  await press(createButton());
+  const lost = await appliedReceipt(interrupted);
+  assert.equal(interrupted.dropped, 1, 'Suppress only the one exact applied response from the real Gateway');
+  assert.equal(interrupted.sends, 1, 'The real Gateway must receive one create');
+  assert.notEqual(lost.logicalOperationId, first.logicalOperationId);
+  // The browser must re-admit itself on a real socket after losing the
+  // applied response. Neither the reply nor a transport error is synthesized.
+  await ready(() => conversations.admittedConnections > interrupted.admissionsAtLoss);
+  // Reconnection can retire the previous plugin activation. Its replacement
+  // inspects the durable operation before allowing another create.
+  const unknown = creation.getByRole('status').filter({ hasText: /creation outcome is unknown/iu });
+  await ready(async () => Boolean(interrupted.restoredInspection?.response) || await unknown.isVisible());
+  const inspection = interrupted.restoredInspection;
+  const returnedReceipt = inspection?.response?.payload?.result;
+  progress(returnedReceipt?.status === 'applied' ? 'lost-reply-recovery:applied' : 'lost-reply-recovery:awaiting-explicit-reconcile');
+  await assertKeyboardFocus(page);
+  await openTopicDetails(nativePage, press);
+  await announced(creation, lost.logicalOperationId);
+  assert.equal(await createButton().isDisabled(), true);
+  await complete('unknown-creation');
+
+  let recovered;
+  if (await unknown.isVisible()) {
+    const pending = conversations.watch(recoveryMethod('reconcile'), { operationId: lost.logicalOperationId });
     await press(creation.getByRole('button', { name: 'Check creation outcome', exact: true }));
-    const recovered = await appliedReceipt(await pending, 'conversations.creation.reconcile', lost.input);
-    assert.deepEqual(recovered.input, { schemaVersion: 1, action: 'conversations.creation.reconcile', topicId: fixture.topicId, logicalOperationId: lost.input.logicalOperationId });
-    assert.equal(recovered.receipt.result.referenceId, lost.receipt.result.referenceId);
-    const recoveredTarget = await exactConversation(lost.receipt.result.referenceId, 3);
-    await press(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
-    await verifyChat(recoveredTarget);
-    await returnFromChat();
-    await openTopicDetails(nativePage, press);
-    await acknowledge(recovered.receipt);
-    assert.equal(intercepted, 1, 'Check/open/acknowledge must never submit another create');
-  } finally { await page.unroute(`**${actionPath}`, loseCreationReply); }
+    recovered = await appliedReceipt(pending, lost);
+    assert.deepEqual(recovered.input, { schemaVersion: 1, topicId: fixture.topicId, logicalOperationId: lost.logicalOperationId });
+  } else {
+    assert.deepEqual(inspection?.input, { schemaVersion: 1, topicId: fixture.topicId });
+    assert.equal(inspection?.response?.ok, true);
+    assert.equal(inspection?.response?.payload?.schemaVersion, 1);
+    assert.equal(inspection?.response?.payload?.status, 'applied');
+    assert.equal(returnedReceipt?.status, 'applied');
+    assert.equal(returnedReceipt?.topicId, fixture.topicId);
+    assert.equal(returnedReceipt?.logicalOperationId, lost.logicalOperationId);
+    assert.equal(returnedReceipt?.referenceId, lost.referenceId);
+    const confirmed = unwrap(await requestAuthenticatedGateway({
+      gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: recoveryMethod('reconcile'),
+      params: { schemaVersion: 1, topicId: fixture.topicId, logicalOperationId: lost.logicalOperationId },
+      scopes: ['operator.read', 'operator.write'], signal,
+    }));
+    assert.equal(confirmed.status, 'applied');
+    assert.equal(confirmed.topicId, fixture.topicId);
+    assert.equal(confirmed.logicalOperationId, lost.logicalOperationId);
+    assert.equal(confirmed.referenceId, lost.referenceId);
+    recovered = confirmed;
+  }
+  assert.equal(recovered.referenceId, lost.referenceId);
+  const recoveredTarget = await exactConversation(lost.referenceId, 3);
+  await press(creation.getByRole('button', { name: 'Open created Conversation', exact: true }));
+  await verifyChat(recoveredTarget);
+  await returnFromChat();
+  await openTopicDetails(nativePage, press);
+  await acknowledge(recovered);
+  assert.equal(interrupted.sends, 1, 'Check/open/acknowledge must never submit another create');
 
   const originalConfig = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
   const nativeIdentities = async () => {
@@ -424,13 +513,14 @@ export async function exerciseNativeKeyboardStates({ page, world, host: initialH
       announcements.push(await navigationStatus.textContent());
       assert.equal(await chatPane.count(), 0);
     } else {
-      const inspection = actionResponse('conversations.creation.inspect');
+      const inspection = conversations.watch(recoveryMethod('inspect'));
       await press(creation.getByRole('button', { name: 'Refresh creation status', exact: true }));
-      const response = await inspection;
-      assert.equal(response.observed, true); assert.equal(response.value.status(), 422);
-      const refusal = await response.value.json();
-      assert.equal(refusal.code, 'capability-unavailable');
-      assert.equal(refusal.message, 'Control UI grant is unavailable.');
+      const { input, response } = await observedResponse(inspection);
+      assert.deepEqual(input, { schemaVersion: 1, topicId: fixture.topicId });
+      assert.equal(response.ok, false);
+      assert.equal(response.error?.code, 'capability-unavailable');
+      assert.equal(response.error?.details?.schemaVersion, 1);
+      assert.equal(response.error?.details?.requestId, response.id);
       // The native response owner intentionally does not render raw server
       // messages. An unrecognized non-success keeps creation unavailable.
       await announced(creation, /^Creation status is unavailable\./u);

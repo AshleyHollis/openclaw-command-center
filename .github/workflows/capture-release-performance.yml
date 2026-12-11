@@ -110,7 +110,7 @@ jobs:
           case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
           git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          for file in real-host.acceptance.test.mjs support/first-live-native-journey.mjs support/native-topic-workspace.mjs support/first-live-native-degraded.mjs support/first-live-native-release.mjs support/first-live-native-compatibility.mjs support/first-live-native-restoration.mjs support/first-live-native-keyboard.mjs support/real-host-runtime.mjs; do
+          for file in real-host.acceptance.test.mjs native-workspace-selectors.test.mjs support/first-live-native-journey.mjs support/native-topic-workspace.mjs support/first-live-native-degraded.mjs support/first-live-native-release.mjs support/first-live-native-compatibility.mjs support/first-live-native-restoration.mjs support/first-live-native-keyboard.mjs support/real-host-runtime.mjs; do
             git show "FETCH_HEAD:test/$file" > "test/$file"
             node --check "test/$file"
           done
@@ -166,6 +166,6 @@ jobs:
           else
             grep -Fq "acceptance-scenario-result={\"schemaVersion\":1,\"outcome\":\"passed\",\"scenario\":\"$COMMAND_CENTER_ACCEPTANCE_SCENARIO\"" "$RUNNER_TEMP/life-prerequisites.log"
           fi
-      - name: Check sealed-build symlink boundaries on Linux
+      - name: Check sealed-build boundaries and native workspace selectors
         if: always()
-        run: node --test test/build.test.mjs
+        run: node --test test/build.test.mjs test/native-workspace-selectors.test.mjs

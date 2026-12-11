@@ -22,7 +22,7 @@ import { NOTE_FOLDER_IDENTITY_FILE } from '../../src/sources/note-folder-identit
 import { controlUiPluginUrl, isCommandCenterMetadataReady, isCommandCenterMigrationReady, readCommandCenterMigrationProgress, recordStartupObservation } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { withDeadline, stopHostOnAbort, launchManagedBrowser, closeManagedBrowser, redactBrowserEvidence, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory, isGatewayStartupPending } from './real-host-runtime.mjs';
-import { exerciseNativeKeyboardStates } from './first-live-native-keyboard.mjs';
+import { createKeyboardConversationWire, exerciseNativeKeyboardStates } from './first-live-native-keyboard.mjs';
 import { captureInstalledNoteCitation, exerciseCitationFromNativeChat, prepareInstalledCitationNote } from './installed-note-citation.mjs';
 import { tabTo } from './keyboard-navigation.mjs';
 import { prepareNativeLegacyBootstrap, readNativeLegacyBootstrap } from './first-live-native-bootstrap.mjs';
@@ -1048,6 +1048,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
       const messageText = 'Fictional native Conversation message for exact Session readback.';
       const attachmentMessageText = 'File this fictional native attachment into the exact Topic Documents folder.';
+      const keyboardConversations = keyboard ? createKeyboardConversationWire({
+        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, topicId: fixture.topicId
+      }) : undefined;
       const phoneTopic = notesWorkspaceOnly && process.env.COMMAND_CENTER_TOPIC_CITATION_VIEWPORT === 'phone';
       const primaryCreation = exercisesCreatedConversation ? createNativeConversationObservation({
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, topicId: fixture.topicId, label: conversationLabel
@@ -1065,12 +1068,14 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         catch (error) { recordBounded(evidence.errors, redactBrowserEvidence(error.message)); void socket.close(); return; }
         const server = socket.connectToServer();
         const creation = primaryCreation?.forSocket(socket.url());
+        const keyboardSocket = keyboardConversations?.socket(socket.url());
         const requests = new Map();
         const diagnostics = new Map();
         socket.onMessage((payload) => {
           server.send(payload);
           let message; try { message = JSON.parse(String(payload)); } catch { return; }
           creation?.sent(message);
+          keyboardSocket?.sent(message);
           if (scale && message?.type === 'req' && scaleRpcTrace.has(message.method) && diagnostics.size < 32) {
             diagnostics.set(message.id, message.method);
             progress(`browser-rpc-request:${message.method}`);
@@ -1086,8 +1091,14 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           }
         });
         server.onMessage((payload) => {
+          let message; try { message = JSON.parse(String(payload)); } catch { socket.send(payload); return; }
+          if (keyboardSocket?.received(message)) {
+            // Interrupt this isolated socket only after its exact committed
+            // reply was observed. All other messages are forwarded unchanged.
+            void socket.close({ code: 1012, reason: 'Isolated applied receipt lost' });
+            return;
+          }
           socket.send(payload);
-          let message; try { message = JSON.parse(String(payload)); } catch { return; }
           creation?.received(message);
           if (message?.type !== 'res') return;
           const tracedMethod = diagnostics.get(message.id);
@@ -1743,7 +1754,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         // authenticated public route rather than copying the stripped URL.
         const nativeUrl = controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics',
           fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential });
-        result = await exerciseNativeKeyboardStates({ page, world, host, fixture, native, signal, restartHost, browserGuard,
+        result = await exerciseNativeKeyboardStates({ page, world, host, fixture, native, signal, restartHost, conversations: keyboardConversations,
           workspaceOnly: keyboardWorkspaceOnly,
           reopenPage: async previous => {
             const next = await createPage();
@@ -2036,9 +2047,18 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(await readFile(path.join(fixture.folder, fixture.notePath), 'utf8'), fixture.noteText);
       assert.equal(await nativePage.getByRole('textbox', { name: 'Note draft', exact: true }).count(), 0);
       assert.equal(await nativePage.getByRole('button', { name: 'Save Note', exact: true }).count(), 0);
-      await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter');
+      // Continue Chat may pick the most recent linked Conversation. This
+      // restart check explicitly selects the original Primary by both IDs.
+      const originalPrimary = restartedConversations.conversations.find(row => row.isPrimary);
+      assert.equal(originalPrimary?.referenceId, fixture.sessionReferenceId);
+      assert.equal(originalPrimary.sessionId, fixture.sessionId);
+      await openTopicDetails(nativePage);
+      const primaryRow = nativePage.locator('li[data-reference-id=' + JSON.stringify(fixture.sessionReferenceId)
+        + '][data-session-id=' + JSON.stringify(fixture.sessionId) + ']');
+      browserNavigation = undefined;
+      await primaryRow.getByRole('button', { name: originalPrimary.displayName, exact: true }).press('Enter', { timeout: 30_000 });
       await chatPane.waitFor({ timeout: 30_000 });
-      await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey);
+      await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
       assert.equal(browserNavigation?.input.topicId, fixture.topicId);
       assert.equal(browserNavigation?.input.referenceId, fixture.sessionReferenceId);
       assert.equal(browserNavigation?.input.expectedSessionId, fixture.sessionId);

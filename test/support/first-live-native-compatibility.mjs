@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { cp, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { cp, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { finalizeAcceptanceJourney } from '../../src/acceptance-finalization.mjs';
 import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../../src/browser-evidence.mjs';
 import { assertBuiltDigest } from '../../src/build.mjs';
-import { withIsolatedWorld } from '../../src/fixtures.mjs';
+import { fixtureEnvironment, withIsolatedWorld } from '../../src/fixtures.mjs';
 import { HarnessFailure, assertNoFatalHostOutput, assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, parseHostDescriptor, pinnedHost, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { TrafficGuard } from '../../src/isolation.mjs';
 import { resolveCommandCenterDatabasePath, resolveCommandCenterRecoveryMigrationPath } from '../../src/metadata/path.mjs';
@@ -20,6 +22,7 @@ import { boundedHostEvidence, closeManagedBrowser, configureEvidencePage, isComm
 
 const actionPath = '/plugins/command-center/api/topic/actions';
 const unwrap = response => response?.result ?? response;
+const runHostCli = promisify(execFile);
 
 // Exact file evidence is read only while the owning host is stopped. These
 // tiny fictional stores retain the pre-existing migration byte-proof seam.
@@ -194,12 +197,16 @@ export async function exerciseNativePluginApiMismatchVariant({ descriptor, build
     await assertBuiltDigest(buildReceipt);
     const candidateRoot = path.join(world.tempRoot, 'candidate-plugin-api');
     await mkdir(candidateRoot);
-    for (const name of ['package.json', 'openclaw.plugin.json', 'dist']) await cp(path.join(process.cwd(), name), path.join(candidateRoot, name), { recursive: true, verbatimSymlinks: true });
+    const installedRoot = world.manifest.candidate.root;
+    for (const name of ['package.json', 'openclaw.plugin.json', 'dist']) {
+      await cp(path.join(installedRoot, name), path.join(candidateRoot, name), { recursive: true, verbatimSymlinks: true });
+    }
     const packagePath = path.join(candidateRoot, 'package.json');
     const manifest = JSON.parse(await readFile(packagePath, 'utf8'));
     const requiredPluginApi = '=1900.1.1';
     manifest.openclaw.compat.pluginApi = requiredPluginApi;
-    await writeFile(packagePath, `${JSON.stringify(manifest)}\n`);
+    const variantPackage = `${JSON.stringify(manifest)}\n`;
+    await writeFile(packagePath, variantPackage);
     const hostPackage = JSON.parse(await readFile(path.join(descriptor.checkout, 'package.json'), 'utf8'));
     assert.equal(hostPackage.name, 'openclaw');
     assert.equal(hostPackage.version, pinnedHost.packageVersion, 'API refusal evidence must name the same host version verified by launch');
@@ -207,9 +214,9 @@ export async function exerciseNativePluginApiMismatchVariant({ descriptor, build
     config.plugins.load.paths = [candidateRoot];
     await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
     const runtime = await exerciseNativeCompatibilitySurface({ world, descriptor, buildReceipt, signal, kind: 'plugin-api', topicId,
-      expectedRevision: 0, logicalOperationId: randomUUID(), requiredPluginApi, hostVersion: hostPackage.version, onFinalization });
+      expectedRevision: 0, logicalOperationId: randomUUID(), requiredPluginApi, hostVersion: hostPackage.version, packagePath, onFinalization });
     assert.deepEqual(await recoveryBytes(stateDir), before, 'Skipped plugin activation must not open or migrate its restored store');
-    assert.equal(JSON.parse(await readFile(packagePath, 'utf8')).openclaw.compat.pluginApi, requiredPluginApi);
+    assert.equal(await readFile(packagePath, 'utf8'), variantPackage, 'API rejection must preserve the exact variant manifest');
     return Object.freeze({ kind: 'plugin-api', ...runtime, restoredStatePreserved: true, recoveryArtifactsPreserved: true });
   }, { candidateRoot: process.cwd() });
 }
@@ -220,55 +227,49 @@ async function nativeSessionIdentities(gatewayRead) {
   return response.sessions.map(({ key, sessionId }) => ({ key, sessionId })).sort((left, right) => left.key.localeCompare(right.key));
 }
 
-async function observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, gatewayRead, openPage }) {
-  const refusalMessage = `plugin requires plugin API ${requiredPluginApi}, but this host is ${hostVersion}; skipping `;
-  // Rejection may end the Gateway or leave it alive without this plugin. The
-  // exact loader diagnostic is mandatory before either outcome is accepted.
-  const observesRefusal = output => ['discovery', 'load'].some(phase => output.includes(refusalMessage + phase));
-  let observed = observesRefusal(host.diagnostics.stdout) || observesRefusal(host.diagnostics.stderr);
-  // Match while the isolated process output is flowing. The retained prefix
-  // and tail are intentionally bounded and may no longer contain this line.
-  const streams = [
-    [host.child.stdout, host.diagnostics.stdoutTail],
-    [host.child.stderr, host.diagnostics.stderrTail],
-  ].map(([stream, retainedTail]) => {
-    let tail = retainedTail?.slice(-1024) ?? '';
-    observed ||= observesRefusal(tail);
-    const inspect = chunk => {
-      const output = tail + chunk;
-      observed ||= observesRefusal(output);
-      tail = output.slice(-1024);
-    };
-    stream.on('data', inspect);
-    return { stream, inspect };
-  });
+async function assertNativePluginApiDiagnostic({ world, host, signal, requiredPluginApi, hostVersion, packagePath }) {
+  const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+  assert.deepEqual(configured.plugins.load.paths, [path.dirname(packagePath)]);
+  const variantPackage = await realpath(packagePath);
+  const guard = new URL('../../src/isolated-child-guard.mjs', import.meta.url);
+  let report;
   try {
-    await withDeadline('native plugin API compatibility refusal', async probeSignal => {
-      while (!observed) {
-        probeSignal.throwIfAborted(); signal?.throwIfAborted();
-        if (host.child.exitCode !== null || host.child.signalCode !== null) {
-          await host.outputDrained;
-          if (!observed) throw new Error('Host exited without the expected plugin API refusal');
-          break;
-        }
-        await new Promise(resolve => setTimeout(resolve, 100));
+    const { stdout } = await withDeadline('native plugin API compatibility refusal', probeSignal => runHostCli(
+      host.host.runtimeExecutable ?? process.execPath, [host.host.wrapper, 'plugins', 'list', '--json'], {
+        cwd: host.host.checkout,
+        env: {
+          PATH: process.env.PATH,
+          [fixtureEnvironment]: world.manifestPath,
+          OPENCLAW_CONFIG_PATH: world.manifest.configPath,
+          HOME: world.root, TMPDIR: world.tempRoot, TMP: world.tempRoot, TEMP: world.tempRoot,
+          COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1',
+          NODE_OPTIONS: `--import=${guard.href}`
+        },
+        maxBuffer: 2 * 1024 * 1024, signal: probeSignal
       }
-    }, 30_000, signal);
-  } catch (error) {
-    const output = [host.diagnostics.stdout, host.diagnostics.stderr, host.diagnostics.stdoutTail, host.diagnostics.stderrTail].join('\n');
-    console.log('native-plugin-api-refusal-observation=' + JSON.stringify({
-      hostExited: host.child.exitCode !== null || host.child.signalCode !== null,
-      pluginNotFound: host.diagnostics.category === 'plugin-not-found',
-      apiRequirementLogged: output.includes('plugin requires plugin API'),
-      expectedRangeLogged: output.includes(requiredPluginApi),
-      expectedHostLogged: output.includes('but this host is ' + hostVersion),
-      discoverySkipped: output.includes('skipping discovery'),
-      loadSkipped: output.includes('skipping load'),
-    }));
-    throw error;
-  } finally {
-    for (const { stream, inspect } of streams) stream.off('data', inspect);
+    ), 30_000, signal);
+    report = JSON.parse(stdout);
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error('The isolated pinned host did not return its plugin discovery report.');
   }
+  const refusal = `plugin requires plugin API ${requiredPluginApi}, but this host is ${hostVersion}; skipping `;
+  let matchingDiagnostic = false;
+  for (const row of [...(report?.registry?.diagnostics ?? []), ...(report?.diagnostics ?? [])]) {
+    if (row?.pluginId !== 'command-center' || row.configDisposition !== 'preserve' ||
+        typeof row.source !== 'string' || typeof row.message !== 'string') continue;
+    if (!['discovery', 'load'].some(phase => row.message.startsWith(`${refusal}${phase} (`))) continue;
+    if (await realpath(row.source).catch(() => null) === variantPackage) matchingDiagnostic = true;
+  }
+  assert.equal(matchingDiagnostic, true, 'The pinned host must identify this exact incompatible package and API range');
+  assert.equal(Array.isArray(report?.plugins), true, 'The plugin inventory must be present');
+  assert.equal(report.plugins.some(plugin => plugin.id === 'command-center' && plugin.enabled), false);
+}
+
+async function observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, packagePath, gatewayRead, openPage }) {
+  // Metadata discovery has an exact public diagnostic even when Gateway startup
+  // does not print it. Gateway authority is verified below on its real endpoint.
+  await assertNativePluginApiDiagnostic({ world, host, signal, requiredPluginApi, hostVersion, packagePath });
   const exited = new HarnessFailure('plugin-api-host-exit', 'The incompatible plugin prevented Gateway startup');
   const processExit = host.child.exitCode !== null || host.child.signalCode !== null
     ? Promise.resolve(exited) : new Promise(resolve => host.child.once('exit', () => resolve(exited)));
@@ -320,7 +321,7 @@ async function observeNativePluginApiRefusal({ world, host, signal, topicId, exp
 
 // Refusal variants share one native surface owner, not a copied Gateway or
 // browser implementation. All transport/lifetime primitives remain shared.
-async function exerciseNativeCompatibilitySurface({ world, descriptor, buildReceipt, signal, kind, topicId, name, expectedRevision, logicalOperationId, channelId, requiredPluginApi, hostVersion, onFinalization }) {
+async function exerciseNativeCompatibilitySurface({ world, descriptor, buildReceipt, signal, kind, topicId, name, expectedRevision, logicalOperationId, channelId, requiredPluginApi, hostVersion, packagePath, onFinalization }) {
   const guard = new TrafficGuard();
   const evidence = { requests: [], responses: [], console: [], errors: [] };
   let host;
@@ -342,7 +343,7 @@ async function exerciseNativeCompatibilitySurface({ world, descriptor, buildRece
     removeAbortCleanup = stopHostOnAbort(signal, host);
     const gatewayRead = async (method, params = { schemaVersion: 1 }, requestSignal = signal) => unwrap(await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, signal: requestSignal }));
     if (kind === 'plugin-api') {
-      result = await observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, gatewayRead, openPage });
+      result = await observeNativePluginApiRefusal({ world, host, signal, topicId, expectedRevision, logicalOperationId, requiredPluginApi, hostVersion, packagePath, gatewayRead, openPage });
       expectedAdmissionFailure = host.diagnostics.category === 'plugin-not-found';
     } else {
     await waitForConsecutiveReadiness(async probeSignal => {

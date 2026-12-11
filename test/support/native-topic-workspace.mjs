@@ -16,7 +16,7 @@ export function createNativeConversationObservation({ gatewayUrl, credential, to
       return {
         sent(message) {
           if (message?.type !== 'req' || typeof message.id !== 'string') return;
-          if (message.method === 'connect' && message.params?.auth?.token === credential
+          if (message.method === 'connect' && Object.is(message.params?.auth?.token, credential)
               && message.params?.role === 'operator') connecting = message.id;
           if (authenticated && message.method === nativeConversationCreateMethod
               && message.params?.topicId === topicId && message.params?.label === label) {
@@ -275,12 +275,12 @@ async function revealNativeTopic({ page, fixture, actionLabel }) {
     await category.waitFor({ state: 'visible', timeout: 10_000 });
     if (await category.getAttribute('aria-expanded') !== 'true') {
       await category.click({ timeout: 10_000 });
-      await page.waitForFunction((control) => control.getAttribute('aria-expanded') === 'true', await category.elementHandle(), { timeout: 10_000 });
+      await category.and(topicSidebar.locator('[aria-expanded="true"]')).waitFor({ state: 'visible', timeout: 10_000 });
     }
     await topic.waitFor({ state: 'visible', timeout: 10_000 });
     if (await topic.getAttribute('data-expanded') !== 'true') {
-      await topic.locator(`[data-topic-control-key=${JSON.stringify(`toggle:${fixture.topicId}`)}]`).click({ timeout: 10_000 });
-      await page.waitForFunction((entry) => entry.getAttribute('data-expanded') === 'true', await topic.elementHandle(), { timeout: 10_000 });
+      await topic.locator(`[data-topic-control-key=${JSON.stringify(`topic:${fixture.topicId}`)}]`).click({ timeout: 10_000 });
+      await topic.and(topicSidebar.locator('[data-expanded="true"]')).waitFor({ state: 'visible', timeout: 10_000 });
     }
     return { sidebar, topic };
   } catch (error) {
@@ -301,13 +301,11 @@ export async function openNativeTopicConversation({ page, fixture, referenceId, 
   const { sidebar, topic } = await revealNativeTopic({ page, fixture, actionLabel: 'Conversation' });
   const key = `conversation:${fixture.topicId}:${referenceId}`;
   const more = topic.locator(`[data-topic-control-key=${JSON.stringify(`more:${fixture.topicId}`)}]`);
-  let conversation = topic.locator(`[data-topic-control-key=${JSON.stringify(key)}]`);
+  const conversation = topic.locator(`[data-topic-control-key=${JSON.stringify(key)}]`);
   try {
-    await topic.locator('[data-topic-catalog-action]:not([aria-disabled="true"])').first().waitFor({ timeout: 10_000 });
-    if (await conversation.count()) {
-      if (!(await more.evaluate(node => node.parentElement.open))) await more.click();
-    } else if (referenceId === fixture.sessionReferenceId) {
-      conversation = topic.locator(`[data-topic-control-key=${JSON.stringify(`topic:${fixture.topicId}`)}]`);
+    await conversation.waitFor({ state: 'attached', timeout: 10_000 });
+    if (!await conversation.isVisible() && await more.isVisible() && !await more.evaluate(node => node.parentElement.open)) {
+      await more.click({ timeout: 10_000 });
     }
     await conversation.waitFor({ state: 'visible', timeout: 10_000 });
     await conversation.click({ timeout: 10_000 });

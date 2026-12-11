@@ -227,9 +227,9 @@ test('native Conversation activation switches from Pages and finds the exact rec
       category.addEventListener('click', () => {
         category.setAttribute('aria-expanded', 'true');
         const projects = document.querySelector('#projects'); projects.hidden = false;
-        projects.innerHTML = '<section data-topic-id="topic-one" data-expanded="false"><button data-topic-control-key="toggle:topic-one">Topic One</button><div hidden><button data-topic-catalog-action>Chat</button><details><summary data-topic-control-key="more:topic-one">More</summary><button data-topic-catalog-action data-topic-control-key="conversation:topic-one:created-ref">Created Conversation</button></details></div></section>';
+        projects.innerHTML = '<section data-topic-id="topic-one" data-expanded="false"><button data-topic-control-key="topic:topic-one">Topic One</button><div hidden><button data-topic-catalog-action>Chat</button><details><summary data-topic-control-key="more:topic-one">More</summary><button data-topic-catalog-action data-topic-control-key="conversation:topic-one:created-ref">Created Conversation</button></details></div></section>';
         const topic = projects.querySelector('[data-topic-id="topic-one"]');
-        topic.querySelector('[data-topic-control-key="toggle:topic-one"]').addEventListener('click', () => {
+        topic.querySelector('[data-topic-control-key="topic:topic-one"]').addEventListener('click', () => {
           topic.dataset.expanded = 'true'; topic.querySelector('div').hidden = false;
         });
         topic.querySelector('[data-topic-control-key="conversation:topic-one:created-ref"]').addEventListener('click', () => { document.body.dataset.openedReference = 'created-ref'; });
