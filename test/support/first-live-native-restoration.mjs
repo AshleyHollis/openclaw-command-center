@@ -8,7 +8,7 @@ import { hasSuccessfulBrowserResponse, observeBrowserResponse } from '../../src/
 import { assertBuiltDigest } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { assertNoFatalHostOutput, assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
-import { TrafficGuard } from '../../src/isolation.mjs';
+import { assertWebSocketDestination, TrafficGuard } from '../../src/isolation.mjs';
 import { runtimeCapability } from '../../src/runtime-capability.mjs';
 import { resolveCommandCenterDatabasePath, resolveCommandCenterRecoveryMigrationPath } from '../../src/metadata/path.mjs';
 import { COMMAND_CENTER_SCHEMA_VERSION, metadataSchemaV1Sql } from '../../src/metadata/schema.mjs';
@@ -18,7 +18,7 @@ import { controlUiPluginUrl } from '../../src/acceptance-readiness.mjs';
 import { scanPublicEvidence } from '../../src/safety.mjs';
 import { withDeadline, stopHostOnAbort, isGatewayStartupPending, launchManagedBrowser, closeManagedBrowser, boundedHostEvidence, configureEvidencePage, requestAuthenticatedGateway, readAuthenticatedHistory } from './real-host-runtime.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
-import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeDockedTopicFiles } from './native-topic-workspace.mjs';
+import { openTopicDetails, assertNativeFormattedNote, assertNativeNoteSource, openNativeTopicConversation, openNativeDockedTopicFiles, assertNativeConversationCreation, createNativeConversationObservation } from './native-topic-workspace.mjs';
 
 // These capabilities qualify the metadata migration owner in isolation. They
 // do not enable deferred product services in the launched native application.
@@ -239,6 +239,25 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
     managedBrowser = await withDeadline('native restoration browser launch', () => launchManagedBrowser({ headless: true, timeout: 60_000 }), 60_000, signal);
     const page = await managedBrowser.browser.newPage({ viewport: { width: 1440, height: 900 } });
     await configureEvidencePage(page, guard, evidence);
+    const label = 'Fictional restored Conversation';
+    const creation = fixture ? createNativeConversationObservation({
+      gatewayUrl: world.gateway.url, credential: world.gatewayCredential, topicId: fixture.topicId, label
+    }) : undefined;
+    if (creation) {
+      const gatewayOrigin = new URL(world.gateway.url).origin.replace(/^http/u, 'ws');
+      await page.routeWebSocket(url => url.origin === gatewayOrigin, socket => {
+        assertWebSocketDestination(guard, socket.url());
+        const server = socket.connectToServer();
+        const observer = creation.forSocket(socket.url());
+        const observe = (payload, inspect) => {
+          let message;
+          try { message = JSON.parse(String(payload)); } catch { return; }
+          inspect(message);
+        };
+        socket.onMessage(payload => { server.send(payload); observe(payload, observer.sent); });
+        server.onMessage(payload => { socket.send(payload); observe(payload, observer.received); });
+      });
+    }
     const entryResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'GET' && response.url() === entryUrl.href, { timeout: 60_000 }));
     await page.goto(controlUiPluginUrl({ gatewayUrl: world.gateway.url, pluginId: 'command-center', routeId: 'topics', fragmentParameter: runtimeCapability.authentication.urlFragmentParameter, credential: world.gatewayCredential }), { waitUntil: 'domcontentloaded', timeout: 30_000 });
     const loadedEntry = await entryResponse;
@@ -292,47 +311,26 @@ async function exerciseNativeRestoredSurface({ world, descriptor, buildReceipt, 
       await nativePage.getByRole('heading', { name: 'Topics', exact: true }).waitFor({ timeout: 30_000 });
       await nativePage.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }).click({ timeout: 30_000 });
       await openTopicDetails(nativePage);
-      const label = 'Fictional restored Conversation';
-      const creationResponse = observeBrowserResponse(page.waitForResponse(response => response.request().method() === 'POST'
-        && new URL(response.url()).pathname === '/plugins/command-center/api/topic/actions'
-        && response.request().postDataJSON()?.action === 'conversations.create', { timeout: 30_000 }));
       await nativePage.getByRole('textbox', { name: 'Conversation label', exact: true }).fill(label);
       await nativePage.getByRole('button', { name: 'Create Conversation', exact: true }).click({ timeout: 30_000 });
-      const observed = await creationResponse;
-      assert.equal(hasSuccessfulBrowserResponse(observed), true);
-      const creationUrl = new URL(observed.value.url());
-      assert.equal(creationUrl.origin, new URL(world.gateway.url).origin);
-      const creationHeaders = await observed.value.request().allHeaders();
-      assert.equal(observed.value.request().resourceType(), 'fetch');
-      assert.equal(creationHeaders['x-openclaw-control-ui-relay'], undefined, 'The native loader must not impersonate the retired opaque-frame relay');
-      const requestHeaders = observed.value.request().headers();
-      assert.equal(requestHeaders.authorization === `Bearer ${world.gatewayCredential}`, true);
-      assert.equal(requestHeaders['x-openclaw-control-ui-relay'], undefined);
-      const input = observed.value.request().postDataJSON();
-      assert.deepEqual(Object.keys(input).sort(), ['action', 'expectedRevision', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
-      assert.equal(input.topicId, fixture.topicId);
-      assert.equal(input.label, label);
-      const receipt = await observed.value.json();
-      assert.equal(receipt.status, 'applied');
-      assert.equal(receipt.logicalOperationId, input.logicalOperationId);
-      assert.equal(receipt.result?.action, 'conversations.create');
-      assert.equal(receipt.result.topicId, fixture.topicId);
-      assert.equal(typeof receipt.result.referenceId, 'string');
-      assert.notEqual(receipt.result.referenceId, fixture.sessionReferenceId);
+      await waitForConsecutiveReadiness(() => Boolean(creation.result()), host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+      const referenceId = assertNativeConversationCreation(creation.result(), { topicId: fixture.topicId, label });
+      assert.equal(typeof referenceId, 'string');
+      assert.notEqual(referenceId, fixture.sessionReferenceId);
       const conversationsResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'command-center.v1.sessions.browse', params: { schemaVersion: 1, topicId: fixture.topicId, includeClosed: false }, signal });
       const conversations = conversationsResponse?.result ?? conversationsResponse;
       assert.equal(conversations.topicId, fixture.topicId);
       assert.equal(conversations.conversations.length, 2);
       assert.equal(conversations.conversations.find(row => row.isPrimary)?.referenceId, fixture.sessionReferenceId);
-      const created = conversations.conversations.filter(row => row.referenceId === receipt.result.referenceId);
+      const created = conversations.conversations.filter(row => row.referenceId === referenceId);
       assert.equal(created.length, 1);
       assert.equal(created[0].isPrimary, false);
       assert.equal(created[0].status, 'open');
       assert.notEqual(created[0].sessionId, fixture.sessionId);
-      await openNativeTopicConversation({ page, fixture, referenceId: receipt.result.referenceId });
-      const navigationResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'command-center.v1.sessions.navigate', params: { schemaVersion: 1, topicId: fixture.topicId, referenceId: receipt.result.referenceId, nativeChat: true }, signal });
+      await openNativeTopicConversation({ page, fixture, referenceId });
+      const navigationResponse = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method: 'command-center.v1.sessions.navigate', params: { schemaVersion: 1, topicId: fixture.topicId, referenceId, nativeChat: true }, signal });
       const navigation = navigationResponse?.result ?? navigationResponse;
-      assert.equal(navigation.sourceReference.referenceId, receipt.result.referenceId);
+      assert.equal(navigation.sourceReference.referenceId, referenceId);
       assert.equal(navigation.sourceReference.topicId, fixture.topicId);
       assert.equal(navigation.sessionId, created[0].sessionId);
       const historyResponse = await readAuthenticatedHistory({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, sessionKey: navigation.sessionKey, signal });

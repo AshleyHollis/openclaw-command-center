@@ -1,5 +1,68 @@
 import assert from 'node:assert/strict';
 
+export const nativeConversationCreateMethod = 'command-center.v1.sessions.create';
+
+export function createNativeConversationObservation({ gatewayUrl, credential, topicId, label }) {
+  const gateway = new URL(gatewayUrl);
+  gateway.protocol = gateway.protocol === 'https:' ? 'wss:' : 'ws:';
+  let result;
+  let requests = 0;
+  return {
+    forSocket(url) {
+      if (new URL(url).origin !== gateway.origin) return;
+      let connecting;
+      let authenticated = false;
+      let creating;
+      return {
+        sent(message) {
+          if (message?.type !== 'req' || typeof message.id !== 'string') return;
+          if (message.method === 'connect' && message.params?.auth?.token === credential
+              && message.params?.role === 'operator') connecting = message.id;
+          if (authenticated && message.method === nativeConversationCreateMethod
+              && message.params?.topicId === topicId && message.params?.label === label) {
+            requests += 1;
+            if (requests === 1) creating = { id: message.id, input: message.params };
+          }
+        },
+        received(message) {
+          if (message?.type !== 'res') return;
+          const hello = message.payload;
+          if (message.id === connecting && message.ok === true && hello?.type === 'hello-ok'
+              && hello.auth?.role === 'operator'
+              && hello.auth.scopes?.some(scope => scope === 'operator.write' || scope === 'operator.admin')) authenticated = true;
+          if (creating && message.id === creating.id) {
+            result = { ...creating, receipt: message.payload, ok: message.ok === true };
+            creating = undefined;
+          }
+        },
+      };
+    },
+    result: () => result && { ...result, requests },
+  };
+}
+
+export function assertNativeConversationCreation({ id, input, receipt, ok, requests }, { topicId, label }) {
+  assert.equal(requests, 1, 'The user activation must submit one browser Conversation request');
+  assert.equal(ok, true, 'The authenticated browser Conversation request must succeed');
+  assert.deepEqual(Object.keys(input).sort(), ['expectedRevision', 'isPrimary', 'label', 'logicalOperationId', 'schemaVersion', 'topicId']);
+  assert.equal(input.schemaVersion, 1);
+  assert.equal(input.topicId, topicId);
+  assert.equal(input.label, label);
+  assert.equal(input.isPrimary, false);
+  assert.ok(Number.isSafeInteger(input.expectedRevision) && input.expectedRevision >= 0);
+  assert.match(input.logicalOperationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  assert.equal(receipt.schemaVersion, 1);
+  assert.equal(receipt.status, 'applied');
+  assert.equal(receipt.requestId, id);
+  assert.equal(receipt.logicalOperationId, input.logicalOperationId);
+  assert.equal(receipt.result.logicalOperationId, input.logicalOperationId);
+  const { sourceReference, sessionId } = receipt.result.value;
+  assert.equal(sourceReference.topicId, topicId);
+  assert.ok(typeof sourceReference.referenceId === 'string' && sourceReference.referenceId.trim());
+  assert.ok(typeof sessionId === 'string' && sessionId.trim());
+  return sourceReference.referenceId;
+}
+
 export async function openTopicDetails(page, activate = summary => summary.press('Enter')) {
   const summary = page.locator('summary', { hasText: 'Conversations and history' });
   if (!await summary.evaluate(node => node.parentElement.open)) await activate(summary);
