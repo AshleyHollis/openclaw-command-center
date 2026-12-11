@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import { finalizeAcceptanceJourney } from '../../src/acceptance-finalization.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../../src/browser-evidence.mjs';
 import { assertBuiltDigest } from '../../src/build.mjs';
@@ -1775,9 +1776,26 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(fixtureTopic.usable, true, 'The existing Topic must have verified source bindings');
       assert.equal(fixtureTopic.topicId, fixture.topicId);
       progress('primary-sidebar-grouping');
-      await selectNativeCategoryGrouping(page);
-      progress('primary-sidebar-roster');
-      await organizeNativeTopicConversations({ page, nativePage, fixture, observedRosters: () => scaleResponses.rosters });
+      // Manage Topics owns the Organize action. The normal Chat route owns the Sessions sidebar.
+      const sidebarPage = await createPage();
+      try {
+        const chatPath = buildControlUiSessionPath({ namespace: 'chat', sessionKey: fixture.sessionKey, shortIdLength: 32 });
+        assert.ok(chatPath, 'Existing fixture Session must have an exact native Chat path');
+        const chatUrl = new URL(chatPath, world.gateway.url);
+        chatUrl.hash = new URLSearchParams({ [runtimeCapability.authentication.urlFragmentParameter]: world.gatewayCredential }).toString();
+        try {
+          await sidebarPage.goto(chatUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        } catch {
+          throw new Error('The authenticated native Chat route did not load for the Topic sidebar check.');
+        }
+        await sidebarPage.waitForFunction(key => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key,
+          fixture.sessionKey, { timeout: 30_000 });
+        await selectNativeCategoryGrouping(sidebarPage);
+        progress('primary-sidebar-roster');
+        await organizeNativeTopicConversations({ page, nativePage, fixture, sidebarPage, observedRosters: () => scaleResponses.rosters });
+      } finally {
+        await sidebarPage.close();
+      }
       const planned = catalogJourney ? { path: 'Z Projects/Alpha/Planning/Plan.md',
         text: await readFile(path.join(fixture.folder, 'Z Projects', 'Alpha', 'Planning', 'Plan.md'), 'utf8') } : undefined;
       const catalogPages = catalogJourney ? await readNativeCatalogPagesToPath({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,

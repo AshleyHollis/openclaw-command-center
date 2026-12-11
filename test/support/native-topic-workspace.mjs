@@ -158,7 +158,7 @@ export async function selectNativeCategoryGrouping(page) {
 
 // Exercise only the visible native UI, using the authenticated journey's real
 // Gateway and fixture. No mocked transport, injected app state, or raw writes.
-export async function organizeNativeTopicConversations({ page, nativePage, fixture, observedRosters = () => [] }) {
+export async function organizeNativeTopicConversations({ page, nativePage, fixture, sidebarPage = page, observedRosters = () => [] }) {
   const row = nativePage.getByRole('listitem').filter({ has: page.getByRole('button', { name: `View Notes for ${fixture.name}`, exact: true }) });
   await row.locator('summary').filter({ hasText: 'More' }).click();
   await row.getByRole('button', { name: 'Organize Conversations in native group', exact: true }).click({ timeout: 30_000 });
@@ -167,7 +167,7 @@ export async function organizeNativeTopicConversations({ page, nativePage, fixtu
   assert.match(await status.textContent(), /1 Conversations organized\. 0 already grouped and preserved\. 0 blocked and left unchanged\./);
   // Sidebar reconciliation can briefly retain a hidden predecessor beside
   // the current section. Bind the journey to the visible native section.
-  const sidebar = page.locator('openclaw-app-sidebar:visible').first();
+  const sidebar = sidebarPage.locator('openclaw-app-sidebar:visible').first();
   const group = sidebar.locator(`[data-session-section="category:${fixture.name}"]`);
   try { await group.waitFor({ state: 'visible', timeout: 30_000 }); }
   catch (error) {
@@ -175,7 +175,7 @@ export async function organizeNativeTopicConversations({ page, nativePage, fixtu
       keys: Object.keys(item),
       matching: (item.value?.sessions ?? item.sessions ?? []).filter(session => session.key === fixture.sessionKey).map(session => ({ category: session.category, kind: session.kind, ownerPresent: Boolean(session.ownerId) }))
     }));
-    const sections = await page.locator('[data-session-section]').evaluateAll(elements => elements.map(element => {
+    const sections = await sidebarPage.locator('[data-session-section]').evaluateAll(elements => elements.map(element => {
       const style = getComputedStyle(element);
       const rect = element.getBoundingClientRect();
       return { id: element.getAttribute('data-session-section'), display: style.display, visibility: style.visibility,

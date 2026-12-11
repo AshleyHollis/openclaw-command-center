@@ -1,13 +1,13 @@
-name: OpenClaw Life installed Linux checks
+name: OpenClaw Life Linux release prerequisites
 on: workflow_dispatch
 permissions:
   actions: read
   contents: read
 jobs:
   rehearse:
-    name: Exact-package Linux release checks
+    name: Exact-package Linux prerequisite matrix
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -97,28 +97,30 @@ jobs:
           case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
           git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          git show FETCH_HEAD:test/real-host.acceptance.test.mjs > test/real-host.acceptance.test.mjs
+          for file in real-host.acceptance.test.mjs support/first-live-native-journey.mjs support/native-topic-workspace.mjs; do
+            git show "FETCH_HEAD:test/$file" > "test/$file"
+            node --check "test/$file"
+          done
           python3 - <<'PY'
           from pathlib import Path
 
           old = '{ candidateRoot: process.cwd() }'
           new = '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }'
-          for filename, boundary in (
-              ('test/support/first-live-native-journey.mjs', 'export async function exerciseNativeTopicToolsJourney('),
-              ('test/real-host.acceptance.test.mjs', 'async function exerciseFreshScenarioFixture('),
-              ('test/support/topic-conversation-model-host.test.mjs', None),
+          for filename, ordinary_roots in (
+              ('test/real-host.acceptance.test.mjs', 11),
+              ('test/support/first-live-native-journey.mjs', 3),
+              ('test/support/first-live-native-compatibility.mjs', 4),
+              ('test/support/first-live-native-degraded.mjs', 1),
+              ('test/support/first-live-native-restoration.mjs', 1),
           ):
               file = Path(filename)
               source = file.read_text(encoding='utf-8')
-              start = source.index(boundary) if boundary else 0
-              entry = source.index(old, start)
-              file.write_text(source[:entry] + new + source[entry + len(old):], encoding='utf-8')
+              assert source.count(old) == ordinary_roots, filename
+              file.write_text(source.replace(old, new), encoding='utf-8')
           PY
-          node --check test/support/first-live-native-journey.mjs
-          node --check test/real-host.acceptance.test.mjs
-          node --check test/support/topic-conversation-model-host.test.mjs
-      - name: Run each installed check in its own Gateway process
+      - name: Run the existing 14-participant prerequisite matrix
         env:
+          COMMAND_CENTER_ACCEPTANCE_SCENARIO: native-release-prerequisites
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
           COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
@@ -141,20 +143,8 @@ jobs:
           export TMPDIR="$mountpoint"
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          failed=0
-          for scenario in conversation-plan-result-review diagnostic-reminder-lifecycle diagnostic-accounted-mixed-email; do
-            printf '::group::%s\n' "$scenario"
-            if ! COMMAND_CENTER_ACCEPTANCE_SCENARIO="$scenario" node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs; then
-              failed=1
-            fi
-            printf '::endgroup::\n'
-          done
-          printf '::group::Topic Conversation model routing\n'
-          if ! node --test --test-isolation=none --test-reporter=tap test/support/topic-conversation-model-host.test.mjs; then
-            failed=1
-          fi
-          printf '::endgroup::\n'
-          exit "$failed"
+          node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-prerequisites.log"
+          grep -q 'acceptance-prerequisites={' "$RUNNER_TEMP/life-prerequisites.log"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs
