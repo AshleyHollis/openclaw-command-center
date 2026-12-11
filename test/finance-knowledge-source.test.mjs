@@ -109,7 +109,8 @@ test('retains verified recurring charges when spending needs a longer comparison
   ];
   const report = projectFinanceSpending({ month: '2026-10', through, sources });
   assert.equal(report.status, 'partial');
-  assert.deepEqual(report.categories, []);
+  assert.deepEqual(report.comparedPeriods.map(period => period.from), ['2026-10-01', '2026-09-01']);
+  assert.deepEqual(report.categories.map(row => [row.currentCents, row.baselineCents]), [[3000, 3000]]);
   assert.deepEqual(report.recurring.map(candidate => [candidate.accountId, candidate.nextAvoidableOn, candidate.monthlyCents]),
     [['fictional-covered-account', '2026-11-02', 1500]]);
   assert.deepEqual(report.recurring[0].evidence.map(item => item.sourceReference), sources[0].records.map(row => row.sourceReference));

@@ -40,6 +40,11 @@ const report = {
   ]
 };
 
+const lastMonthSpending = compareFinanceSpending({ ...comparison,
+  accounts: [{ accountId, coverage: [{ from: '2026-09-01', through: '2026-10-20' }] }],
+  transactions: [...comparison.transactions, transaction('unclassified', '2026-10-16', '', 100, 'unclassified')]
+});
+
 test('monthly comparison requires equivalent coverage and keeps deduplication scoped to an account', () => {
   const repeated = [
     ...comparison.transactions,
@@ -158,6 +163,24 @@ test('Finance preview links evidence and compares independent scenarios at deskt
     if (process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT) await page.screenshot({ path: process.env.COMMAND_CENTER_FINANCE_PHONE_SCREENSHOT, fullPage: true });
     await page.evaluate(() => window.view.dispose());
     assert.equal(await page.getByRole('heading', { name: 'Finances' }).count(), 0);
+    await page.evaluate(async spending => {
+      const { mountFinanceDashboard } = await import('/finance-dashboard.mjs');
+      window.view = mountFinanceDashboard(document.querySelector('main'), { spending, opportunities: [] }, {
+        openSource: source => window.sources.push(source), onCancellationChange: () => {}
+      });
+    }, lastMonthSpending);
+    await page.getByText('Days 1–20, compared with the same days last month.', { exact: true }).waitFor();
+    await page.getByText(/Statement coverage is incomplete/).waitFor();
+    await page.getByText('1 unclassified transaction is excluded from this comparison.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Household +$41.00', exact: true }).press('Enter');
+    const partialPayee = page.getByText('Example Supply Co · +$41.00', { exact: true });
+    await partialPayee.press('Enter');
+    const partialHistory = page.locator('details').filter({ has: partialPayee });
+    await partialHistory.getByText('$124.00 this month · $83.00 last month', { exact: true }).waitFor();
+    assert.equal(await partialHistory.getByRole('row').count(), 3);
+    await partialHistory.getByRole('listitem').filter({ hasText: '2026-09-14' }).getByRole('button', { name: 'Open source for Example Supply Co' }).press('Enter');
+    assert.equal(await page.evaluate(() => window.sources.at(-1)), 'fictional-household-09');
+    await page.evaluate(() => window.view.dispose());
     await page.setViewportSize({ width: 1100, height: 720 });
 
     await page.evaluate(async () => {
