@@ -22,8 +22,12 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
 
   const spending = element('section');
   const spendingHeading = element('h2', 'Spending changes');
+  const comparedPeriods = report.spending.comparedPeriods ?? report.spending.periods;
+  const lastMonthOnly = comparedPeriods?.length === 2;
+  const baselineLabel = lastMonthOnly ? 'last month' : 'three-month average';
   const comparisonDay = Number(report.spending.periods?.[0]?.through.slice(-2));
-  const comparisonDescription = comparisonDay ? `Days 1–${comparisonDay}, compared with the same days in the previous three months.` : 'Compared with the same days in the previous three months.';
+  const comparisonRange = lastMonthOnly ? 'last month' : 'in the previous three months';
+  const comparisonDescription = comparisonDay ? `Days 1–${comparisonDay}, compared with the same days ${comparisonRange}.` : `Compared with the same days ${comparisonRange}.`;
   const spendingDescription = element('p', comparisonDescription);
   const categoryList = element('ul');
   categoryList.className = 'cc-finance-categories';
@@ -55,7 +59,7 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   const differenceFor = row => row.currentCents - row.baselineCents;
   const signed = difference => `${difference > 0 ? '+' : ''}${money(difference)}`;
   function payeeBreakdown(charges) {
-    const periods = report.spending.periods.map(({ from, through }) => ({
+    const periods = comparedPeriods.map(({ from, through }) => ({
       from, through, count: 0, cents: 0, refunds: 0
     }));
     for (const charge of charges) {
@@ -96,7 +100,8 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
   }
   function showCategory(category) {
     for (const [id, button] of categoryButtons) button.setAttribute('aria-pressed', String(id === category.id));
-    const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month · ${money(category.baselineCents)} three-month average`);
+    const summary = element('p', `${money(category.currentCents)} this month · ${money(category.previousCents)} last month`);
+    if (!lastMonthOnly) summary.append(` · ${money(category.baselineCents)} ${baselineLabel}`);
     sourceList.replaceChildren(element('h3', `${category.name} transactions`), summary);
     if (previewSpendingReduction && category.currentCents > 0) {
       const preview = element('button', 'Preview a spending cut');
@@ -113,7 +118,7 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
         detail.append(element('summary', `${payee.name} · ${signed(differenceFor(payee))}`));
         listen(detail, 'toggle', () => {
           if (detail.open && detail.children.length === 1) {
-            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} three-month average`),
+            detail.append(element('p', `${money(payee.currentCents)} this month · ${money(payee.baselineCents)} ${baselineLabel}`),
               ...payeeBreakdown(payee.charges), chargeList(payee.charges));
           }
         });
@@ -139,8 +144,10 @@ export function mountFinanceDashboard(container, report, { openSource, embedded 
     categoryList.append(row);
   }
   spending.append(spendingHeading, spendingDescription);
-  if (report.spending.status === 'needs-classification') {
-    spending.append(element('p', `${report.spending.unclassifiedCount} unclassified transactions are excluded from this comparison.`));
+  const unclassified = report.spending.unclassifiedCount;
+  if (unclassified > 0) {
+    spending.append(element('p', unclassified === 1 ? '1 unclassified transaction is excluded from this comparison.'
+      : `${unclassified} unclassified transactions are excluded from this comparison.`));
   }
   if (report.spending.status === 'partial') {
     const missing = report.spending.periods.filter(period => period.covered === false).map(period => `${period.from} to ${period.through}`);
