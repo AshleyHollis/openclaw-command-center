@@ -10,6 +10,7 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 import { createTopicPageActionsHandler } from '../src/topics/page-http.mjs';
 import { createRequestScopedConversationRuntime } from '../src/bridge/gateway-method-dispatch.mjs';
+import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { assertFirstLiveTopicAction } from '../src/release-scope.mjs';
 
 // Only native dispatch/catalog are external fixtures. The owner and SQLite are real.
@@ -96,7 +97,10 @@ test('owned durable creation receipt can be inspected, reconciled and explicitly
     const reopened = new AuthoritativeSourceService({ metadata: second, sessionStore, capabilities: { sessions: true, notes: false, scheduler: false } });
     const inspection = await reopened.sessionsCreationInspect({ topicId: input.topicId }, runtime);
     assert.deepEqual(inspection, { schemaVersion: 1, status: 'applied', logicalOperationId: input.logicalOperationId, expectedTopicRevision: 0, label: 'Planning', referenceId: original.value.sourceReference.referenceId, sessionId: original.value.sessionId });
-    assert.deepEqual(await reopened.sessionsCreationReconcile({ topicId: input.topicId, logicalOperationId: input.logicalOperationId }, runtime), original);
+    assert.deepEqual(await reopened.sessionsCreationReconcile(
+      { topicId: input.topicId, logicalOperationId: input.logicalOperationId },
+      { creationAuthority: runtime.creationAuthority }
+    ), original);
     const ack = { topicId: input.topicId, logicalOperationId: input.logicalOperationId, referenceId: inspection.referenceId };
     assert.deepEqual(await reopened.sessionsCreationAcknowledge(ack, runtime), { schemaVersion: 1, status: 'acknowledged', logicalOperationId: input.logicalOperationId, referenceId: inspection.referenceId });
     await reopened.sessionsCreationAcknowledge(ack, runtime);
@@ -121,6 +125,42 @@ test('unknown recovery is non-dispatching and cannot be acknowledged or bypassed
   assert.equal(metadata.getTopicOperation(missing), null);
   assert.equal(metadata.getOperation(missing), null);
   assert.equal(effects, 1);
+}));
+
+function nativeReconciler(service) {
+  const methods = new Map();
+  registerBridgeMethods({ registerGatewayMethod: (name, handler) => methods.set(name, handler) }, service);
+  const method = methods.get('command-center.v1.sessions.creation.reconcile');
+  return async ({ topicId, logicalOperationId }, operatorId = 'fictional-operator') => {
+    const client = { connId: 'fictional-live-connection', authenticatedOperatorId: operatorId,
+      connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
+    const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []) };
+    let response;
+    await method({ req: { id: 'fictional-reconcile-request' }, params: { schemaVersion: 1, topicId, logicalOperationId },
+      client, context, respond: (ok, result, error) => { response = { ok, result, error }; } });
+    return response;
+  };
+}
+
+test('native Gateway reconciliation recovers only an existing operation without dispatch authority', async () => fixture(async ({ service, input, runtime, rows }) => {
+  const reconcile = nativeReconciler(service);
+  const operation = { topicId: input.topicId, logicalOperationId: input.logicalOperationId };
+  await assert.rejects(service.sessionsCreate(input, { creationAuthority: runtime.creationAuthority }), { code: 'capability-unavailable' });
+  const nativeDispatch = runtime.gatewayRequest;
+  runtime.gatewayRequest = async (...args) => {
+    await nativeDispatch(...args);
+    throw new Error('Fictional lost Gateway reply');
+  };
+  const original = await service.sessionsCreate(input, runtime);
+  assert.equal(original.status, 'unknown');
+  const identities = [...rows];
+  const response = await reconcile(operation);
+  assert.equal(response.ok, true, response.error?.code);
+  assert.equal(response.result.status, 'unknown');
+  assert.deepEqual(response.result.result, { status: 'unknown', topicId: input.topicId, logicalOperationId: input.logicalOperationId });
+  assert.equal((await reconcile({ ...operation, logicalOperationId: randomUUID() })).error.code, 'unavailable');
+  assert.equal((await reconcile(operation, 'fictional-other-operator')).error.code, 'unavailable');
+  assert.deepEqual([...rows], identities, 'No reconciliation may dispatch or replace an existing native Session');
 }));
 
 test('foreign recovery reveals no private intent and cannot acknowledge an owned receipt', async () => fixture(async ({ service, input, runtime, metadata, calls }) => {
@@ -178,12 +218,19 @@ test('reconciliation cannot attach a stored result after authority retires durin
   active = true;
   const read = sessionStore.getSessionEntry;
   sessionStore.getSessionEntry = request => Promise.resolve().then(() => { active = false; return read(request); });
-  await assert.rejects(service.sessionsCreationReconcile({ topicId: input.topicId, logicalOperationId: input.logicalOperationId }, runtime), { code: 'forbidden' });
+  const operation = { topicId: input.topicId, logicalOperationId: input.logicalOperationId };
+  await assert.rejects(service.sessionsCreationReconcile(operation, { creationAuthority: runtime.creationAuthority }), { code: 'forbidden' });
   assert.equal(metadata.getTopicOperation(input.logicalOperationId).state, 'unknown');
   assert.equal(metadata.listSourceReferences(input.topicId).length, 1);
   sessionStore.getSessionEntry = read;
   active = true;
-  assert.equal((await service.sessionsCreationReconcile({ topicId: input.topicId, logicalOperationId: input.logicalOperationId }, runtime)).status, 'applied');
+  const response = await nativeReconciler(service)(operation);
+  assert.equal(response.ok, true, response.error?.code);
+  assert.equal(response.result.status, 'applied');
+  assert.equal(response.result.result.topicId, input.topicId);
+  assert.equal(response.result.result.logicalOperationId, input.logicalOperationId);
+  const exact = await service.sessionsNavigate({ topicId: input.topicId, referenceId: response.result.result.referenceId, nativeChat: true });
+  assert.equal(exact.sessionId, 'created-id-1');
   assert.equal(calls(), 1);
 }));
 
