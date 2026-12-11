@@ -73,7 +73,8 @@ async function fixture(run, options = {}) {
           }
           if (method.endsWith('histories.list')) return { result: { histories: [] } };
           if (options.nativeConversationReceipt && method.endsWith('sessions.creation.inspect')) {
-            return { schemaVersion: 1, status: 'clear', result: { status: 'clear', topicId } };
+            const { status, logicalOperationId, result } = structuredClone(window.recovery);
+            return { schemaVersion: 1, status, result: { status, topicId, logicalOperationId, ...result } };
           }
           if (options.nativeConversationReceipt && method.endsWith('sessions.create')) {
             const { logicalOperationId } = params;
@@ -309,6 +310,40 @@ for (const mismatch of ['Action', 'Topic']) test(`a forged native creation ${mis
   assert.equal(posted.topicId, '11111111-1111-4111-8111-111111111111');
   assert.match(await page.getByRole('status').filter({ hasText: 'Conversation creation outcome' }).textContent(), /outcome is unknown/i);
 }, { start: 'topic' }));
+
+test('verified native Topic reactivation restores only unclaimed keyboard focus', { timeout: 30000 }, () => fixture(async page => {
+  await openTopicDetails(page);
+  const submit = page.getByRole('button', { name: 'Create Conversation', exact: true });
+  await submit.and(page.locator(':enabled')).focus();
+  assert.equal(await submit.evaluate(node => node.matches(':focus')), true);
+  const receipt = recoveredCreation('applied');
+  await page.evaluate(value => { window.recovery = value; window.reactivate(); }, receipt);
+
+  const allTopics = page.getByRole('button', { name: 'All Topics', exact: true });
+  await allTopics.and(page.locator(':focus')).waitFor();
+  await openTopicDetails(page);
+  await page.getByText(new RegExp(receipt.logicalOperationId, 'u')).waitFor();
+  assert.equal(await submit.isDisabled(), true);
+  const open = page.getByRole('button', { name: 'Open created Conversation', exact: true });
+  await open.and(page.locator(':enabled')).focus();
+  assert.equal(await open.evaluate(node => node.matches(':focus')), true);
+  await page.evaluate(() => window.setConnection({ connected: false }));
+  await page.getByText('Connect with read access to view Notes.', { exact: true }).waitFor();
+  await page.evaluate(() => window.setConnection({ connected: true }));
+  await allTopics.and(page.locator(':focus')).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(({ method }) => method.endsWith('sessions.create')).length), 0);
+
+  await page.evaluate(() => {
+    const shell = document.createElement('button');
+    shell.textContent = 'Fictional shell navigation';
+    document.body.append(shell);
+    shell.focus();
+    window.reactivate();
+  });
+  await page.getByRole('heading', { name: 'Fictional project', exact: true }).waitFor();
+  const shell = page.getByRole('button', { name: 'Fictional shell navigation', exact: true });
+  assert.equal(await shell.evaluate(node => node === document.activeElement), true);
+}, { start: 'topic', shadow: true, nativeConversationReceipt: true }));
 
 test('late recovery settlement does not steal newer keyboard focus in the native shadow root', { timeout: 30000 }, () => fixture(async page => {
   await openTopicDetails(page);
