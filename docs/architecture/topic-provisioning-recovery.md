@@ -22,11 +22,11 @@ durable native Session witnesses and refuses created-Session cleanup.
   or cold transcript state, transcript and trajectory events, and ACP stream
   events before commit. A plugin subagent deletion helper does not provide
   these exact lifecycle guards.
-- `openclaw/plugin-sdk/file-access-runtime` exposes
-  `publishDurableDirectoryNoReplace`, backed by the pinned
-  `@openclaw/fs-safe/atomic` native no-replace rename. It checks the staged
-  directory identity and syncs the parent. The existing durable marker stager
-  and Btrfs identity reader provide the prepublication folder witness.
+- Command Center publishes the staged sibling directory through
+  `openclaw/plugin-sdk/file-access-runtime` using the public root-bound move
+  with overwrite disabled. It checks the staged and parent directory identities
+  at publication and syncs the parent. The durable marker stager and Btrfs
+  identity reader provide the prepublication folder witness.
 
 ## Command Center guards and checkpoints
 
