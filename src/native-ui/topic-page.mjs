@@ -699,7 +699,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       return true;
     } catch (error) { if (!readSignal.aborted && current(pending)) report(error); }
   }
-  async function load() {
+  async function load({ focusOnEntry = false } = {}) {
     planWorkspace?.dispose(); planWorkspace = undefined;
     cancel(); const pending = catalogGeneration;
     const readerAtLoad = generation;
@@ -740,6 +740,11 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       viewState.browserPath ??= '';
       filter.value = viewState.filter;
       heading.textContent = topic.name;
+      // A native reconnect can retire the focused form. Give a verified Topic
+      // page an entry point only when another control has not claimed focus.
+      if (focusOnEntry && !panel && document.activeElement === document.body && document.hasFocus() && back.isConnected) {
+        back.focus({ preventScroll: true });
+      }
       if (overview) {
         overview.describeTopic(topic);
         if (!topicSourceAvailable(topic, 'session') || topic.lifecycle !== 'active') overview.chatDestination(null, false);
@@ -1139,9 +1144,12 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     creation?.sync();
     noteCreation?.sync();
     if (!host.connection.canWrite) { writing.abort(); writing = new AbortController(); }
-    if (connected !== readable()) { connected = readable(); void load(); } else { showDraft(); refreshOverviewChat(); }
+    if (connected !== readable()) {
+      connected = readable();
+      void load({ focusOnEntry: connected });
+    } else { showDraft(); refreshOverviewChat(); }
   });
-  void load();
+  void load({ focusOnEntry: true });
   return {
     async openFiledDocument(document) {
       if (!document || typeof document.referenceId !== 'string' || typeof document.path !== 'string' || typeof document.revision !== 'string') throw new Error('The exact filed document is unavailable.');
