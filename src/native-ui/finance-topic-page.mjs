@@ -6,6 +6,7 @@ import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
 import { mountFinanceStatementEvidence } from './finance-statement-evidence.mjs';
+import { mountFinanceStatementSelectionControls } from './finance-statement-selection-controls.mjs';
 import { mountPayPalEvidence } from './finance-paypal-panel.mjs';
 import { mountFinancePlanControls } from './finance-plan-controls.mjs';
 import { mountFinanceBillControls } from './finance-bill-controls.mjs';
@@ -49,6 +50,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   let statement;
   let view;
   let knowledgeScope;
+  let statementSelections;
   let selectionVersion = 0;
   let shoppingGeneration = 0;
   let purchaseGeneration = 0;
@@ -77,7 +79,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
         if (!signal.aborted) {
           inspect.disabled = false;
           read.disabled = candidates.length === 0;
-          add.disabled = !statement;
+          add.disabled = !statement || statementSelections?.editable() === false;
         }
       }
     });
@@ -129,7 +131,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   }
   function refreshGroups() {
     const selected = groups.value;
-    const keys = new Set(sources.flatMap(source => source.records.filter(row => row.kind === 'unclassified').map(groupKey)));
+    const keys = new Set(sources.flatMap(source => source.records?.filter(row => row.kind === 'unclassified').map(groupKey) ?? []));
     for (const key of classifications.keys()) if (!keys.has(key)) classifications.delete(key);
     groups.replaceChildren(...[...keys].sort().map(key => {
       const [account, description, direction] = JSON.parse(key);
@@ -227,19 +229,35 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     renderSources();
     render();
   }
+  function retireKnowledgeSources() {
+    sources.splice(0, sources.length, ...sources.map(({ selection }) => ({ selection, unavailable: true })));
+    classifications.clear();
+    cancellations.clear();
+    reviewStatus.textContent = '';
+    refreshGroups();
+    renderSources();
+    render();
+  }
   function renderSources() {
-    latestCoverage = sources.flatMap(source => source.accounts.map(account => account.coverage[0].through)).sort().at(-1);
+    latestCoverage = sources.flatMap(source => source.accounts?.map(account => account.coverage[0].through) ?? []).sort().at(-1);
     useLatestCoverage.hidden = !latestCoverage;
     useLatestCoverage.textContent = latestCoverage ? `Use newest statement end · ${latestCoverage}` : '';
     imported.replaceChildren(...sources.map(source => {
-      const summary = source.locator.name + ' · ' + source.accounts.map(({ accountId, coverage: [period], lastPosting }) =>
-        `${accountId} ${period.from} to ${period.through} · Latest CSV posting ${lastPosting}`).join(', ');
+      const summary = source.unavailable
+        ? `${source.selection.path.split('/').at(-1)} · Original unavailable · ${source.selection.coverage
+          .map(({ accountId, from, through }) => `${accountId} ${from} to ${through}`).join(', ')}`
+        : source.locator.name + ' · ' + source.accounts.map(({ accountId, coverage: [period], lastPosting }) =>
+          `${accountId} ${period.from} to ${period.through} · Latest CSV posting ${lastPosting}`).join(', ');
       const item = element('li', summary);
       const remove = element('button', 'Remove statement');
       remove.type = 'button';
+      remove.disabled = statementSelections?.editable() === false;
+      remove.dataset.removeStatement = '';
       remove.setAttribute('aria-label', `Remove statement ${summary}`);
       remove.addEventListener('click', () => {
+        if (!canRead() || statementSelections?.editable() === false) return;
         sources.splice(sources.indexOf(source), 1);
+        statementSelections?.edited();
         renderSources();
         refreshGroups();
         render();
@@ -257,7 +275,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     coverages.hidden = true;
     candidates = [];
     attachments.replaceChildren();
-    discardSources();
+    retireKnowledgeSources();
     throw new Error('The Knowledge store changed. Select the source again.');
   }
   function renderSpending(opportunities) {
@@ -286,9 +304,9 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   function render() {
     statementEvidence.clearComparison();
     statementEvidence.clear();
-    if (!through.input.value || !sources.length) {
+    if (!through.input.value || !sources.length || sources.some(source => source.unavailable)) {
       currentSpending = undefined;
-      paypal.setBankSources(sources, knowledgeScope);
+      paypal.setBankSources([], knowledgeScope);
       if (subscriptionControls) subscriptionControls.setStatement(undefined, knowledgeScope);
       else renderSpending([]);
       return;
@@ -315,7 +333,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     requireSelectionScope(selection, selectedScope);
     const previousScope = knowledgeScope;
     knowledgeScope = selectedScope;
-    if (previousScope && !sameKnowledgeScope(previousScope, selectedScope)) discardSources();
+    if (previousScope && !sameKnowledgeScope(previousScope, selectedScope)) retireKnowledgeSources();
     const found = await knowledge.attachments(selection.id, '.csv');
     if (version !== selectionVersion) return;
     await requireCurrentStore();
@@ -371,7 +389,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
     const version = selectionVersion;
     const reviewed = statement;
     const active = () => version === selectionVersion && canRead();
-    if (!reviewed || !active()) return;
+    if (!reviewed || !active() || statementSelections?.editable() === false) return;
     const { locator, records, windows } = reviewed;
     status.textContent = `Verifying ${locator.name} before adding it…`;
     searchForm.inert = true;
@@ -394,7 +412,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       attachments.disabled = false;
       coverages.disabled = false;
     }
-    if (!active() || statement !== reviewed) return;
+    if (!active() || statement !== reviewed || statementSelections?.editable() === false) return;
     if (!originals.some(original => original.path === locator.path && original.sha256 === locator.sha256)) {
       clearStatement();
       candidates = [];
@@ -407,11 +425,15 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       if (!from.input.value || !end.input.value || end.input.value < from.input.value) throw new Error('Enter a valid statement date range for each account.');
       return { accountId: label, coverage: [{ from: from.input.value, through: end.input.value }], lastPosting: last };
     });
-    const index = sources.findIndex(source => source.locator.id === locator.id && source.locator.path === locator.path);
-    const source = { locator, accounts,
+    const selection = { ...knowledgeScope, id: locator.id, path: locator.path, sha256: locator.sha256,
+      coverage: accounts.map(({ accountId, coverage: [period] }) => ({ accountId, ...period })) };
+    const index = sources.findIndex(source => sameKnowledgeScope(source.selection, selection) &&
+      source.selection.id === selection.id && source.selection.path === selection.path);
+    const source = { locator, selection, accounts,
       records: records[0].format === 'anz' ? records.map(row => ({ ...row, accountId: accounts[0].accountId })) : records };
     if (index < 0) sources.push(source);
     else sources[index] = source;
+    statementSelections?.edited();
     const latest = accounts.map(account => account.coverage[0].through).sort().at(-1);
     if (!through.input.value) through.input.value = latest;
     renderSources();
@@ -505,6 +527,27 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const shoppingRefresh = element('button', 'Refresh linked shopping plans');
   shoppingRefresh.type = 'button';
   const linkedContext = { schemaVersion: 1, topicId: context.props.topicId };
+  if (Number.isSafeInteger(topicRevision)) {
+    statementSelections = mountFinanceStatementSelectionControls(doc, { host, signal, topicId: linkedContext.topicId, topicRevision,
+      reader: knowledge, capture: () => sources.map(source => source.selection),
+      apply(restored) {
+        sources.splice(0, sources.length, ...restored);
+        classifications.clear();
+        cancellations.clear();
+        knowledgeScope = restored.find(source => !source.unavailable)?.selection;
+        through.input.value = '';
+        reviewStatus.textContent = '';
+        refreshGroups();
+        renderSources();
+        through.input.value = latestCoverage ?? '';
+        render();
+      },
+      updateActions(editable) {
+        add.disabled = !editable || !statement;
+        for (const control of imported.querySelectorAll('[data-remove-statement]')) control.disabled = !editable;
+      }
+    });
+  }
   let hadReadAccess = canRead();
   async function loadShopping() {
     if (!canRead()) return;
@@ -560,6 +603,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
       }
     }
     planControls?.connectionChanged();
+    statementSelections?.connectionChanged();
     subscriptionControls?.connectionChanged();
     if (readable) return;
     searchGeneration += 1;
@@ -584,9 +628,11 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
   page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported,
+    ...(statementSelections ? [statementSelections.area] : []),
     review, paypal.root, element('h2', 'Planning assumptions'), through.label, useLatestCoverage, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
     ...(subscriptionControls ? [subscriptionControls.area] : []), statementEvidence.panel, savings);
   container.replaceChildren(page);
+  void statementSelections?.load();
   if (context.props.section === 'savings') {
     savings.open = true;
     savings.querySelector('summary').focus();

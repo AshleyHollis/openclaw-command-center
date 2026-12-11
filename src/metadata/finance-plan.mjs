@@ -4,6 +4,7 @@ import { listFinanceBills, maxFinanceBillLinks, readFinanceBill } from './financ
 import { installShoppingPlans } from './shopping-plans.mjs';
 import { installSavingsWatch } from './savings-watch.mjs';
 import { installSubscriptionReviews } from './subscription-reviews.mjs';
+import { installFinanceStatementSelections } from './finance-statement-selections.mjs';
 
 export const financePlanCheckpoint = 'finance-plan.checkpoint.v1';
 export const financePlanReceipt = 'finance-plan.save.v1';
@@ -85,6 +86,7 @@ export function installFinancePlan(service, { mutate, inspect, ErrorType }) {
   installShoppingPlans(service, { mutate, inspect, fail, operation, insert, activeTopic });
   installSavingsWatch(service, { mutate, inspect, fail, operation, insert, activeTopic });
   installSubscriptionReviews(service, { mutate, inspect, fail, operation, insert, activeTopic });
+  installFinanceStatementSelections(service, { mutate, inspect, fail, operation, insert, activeTopic });
 
   service.getFinancePlan = ({ topicId, principalId }, assertCurrent) => inspect(db => {
     assertCurrent();

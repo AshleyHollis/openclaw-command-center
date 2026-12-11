@@ -9,6 +9,35 @@ export async function readFinanceKnowledgeSource({ locator, readAttachment, sign
   return parseFinanceCsv(text, { id, path, sha256 });
 }
 
+export async function findSelectedFinanceStatement(reader, selection) {
+  if (!sameKnowledgeScope(selection, await reader.scope())) throw new Error('The saved statement belongs to another Knowledge store.');
+  const matches = (await reader.attachments(selection.id, '.csv')).filter(file =>
+    file.path === selection.path && file.sha256 === selection.sha256);
+  if (matches.length !== 1) throw new Error('The saved statement version is unavailable.');
+  return matches[0];
+}
+
+export async function readSelectedFinanceStatement(reader, selection, signal) {
+  const locator = await findSelectedFinanceStatement(reader, selection);
+  const original = await readFinanceKnowledgeSource({ locator, readAttachment: reader.attachment, signal });
+  const headerless = original[0]?.format === 'anz';
+  const records = headerless && selection.coverage.length === 1
+    ? original.map(row => ({ ...row, accountId: selection.coverage[0].accountId })) : original;
+  const lastPosting = new Map();
+  for (const { accountId, date } of records) {
+    if (!lastPosting.has(accountId) || date > lastPosting.get(accountId)) lastPosting.set(accountId, date);
+  }
+  if (!records.length || lastPosting.size !== selection.coverage.length ||
+      selection.coverage.some(({ accountId }) => !lastPosting.has(accountId))) {
+    throw new Error('Saved coverage does not match the accounts in the statement.');
+  }
+  await findSelectedFinanceStatement(reader, selection);
+  if (!sameKnowledgeScope(selection, await reader.scope())) throw new Error('The saved statement belongs to another Knowledge store.');
+  signal?.throwIfAborted();
+  return { locator, selection, records, accounts: selection.coverage.map(({ accountId, from, through }) =>
+    ({ accountId, coverage: [{ from, through }], lastPosting: lastPosting.get(accountId) })) };
+}
+
 export async function readFinancePostingEvidence({ reader, reference, scope, signal }) {
   const unavailable = () => new Error('The original statement row is unavailable.');
   const { recordId, path, sha256, row } = reference;

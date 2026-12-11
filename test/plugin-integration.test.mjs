@@ -121,6 +121,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   };
   const service = createMetadataService(host.api, { supplierProvider, mailboxReader });
   const planSaves = [];
+  const statementSaves = [];
   const reviewSaves = [];
   const chargeObservations = [];
   const watchSaves = [];
@@ -276,7 +277,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   statements.set('fictional-kitchen-other', { bytes: alternateKitchen, sha256: createHash('sha256').update(alternateKitchen).digest('hex'),
     filename: 'fictional-kitchen.json' });
   const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-knowledge-source.mjs',
-    'finance-statement-evidence.mjs', 'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
+    'finance-statement-evidence.mjs', 'finance-statement-selection-controls.mjs', 'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
     'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
     'subscription-review-controls.mjs', 'subscription-review.mjs',
@@ -387,6 +388,11 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
             .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the save receipt.' }));
           return;
         }
+        if (method === 'command-center.v1.finance-plan.statement-selections-save' && statementSaves.push(params) === 1) {
+          response.writeHead(503, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ code: 'unknown', message: 'Fixture lost the statement selection receipt.' }));
+          return;
+        }
         if (method === 'command-center.v1.finance-plan.subscription-observe') chargeObservations.push(params);
         if (method === 'command-center.v1.finance-plan.subscription-save' && reviewSaves.push(params) === 1) {
           response.writeHead(503, { 'content-type': 'application/json' })
@@ -443,6 +449,10 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     finally { seed.close(); }
     await service.start();
     registerBridgeMethods(host.api, new Proxy(service, { get(target, name) { return name === 'topics' ? service.topicService : target[name]; } }));
+    const initialStatements = await host.authenticatedGatewayRequest('command-center.v1.finance-plan.statement-selections', {
+      schemaVersion: 1, topicId
+    });
+    assert.deepEqual(initialStatements.result, { revision: 0, sources: [] });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -772,6 +782,17 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
       assert.equal(await page.getByLabel('Verified CSV attachment', { exact: true }).isEnabled(), true);
       await page.getByRole('button', { name: 'Remove statement ' + file, exact: false }).waitFor();
     }
+    await page.getByRole('button', { name: 'Save statement selections', exact: true }).press('Enter');
+    await page.getByText('Fixture lost the statement selection receipt.', { exact: true }).waitFor().catch(async error => {
+      throw new Error('Expected a lost statement selection receipt. Status: ' +
+        (await page.getByRole('status').allTextContents()).join(' / '), { cause: error });
+    });
+    await page.getByRole('button', { name: 'Retry saving statements', exact: true }).press('Enter');
+    await page.getByText('Statement selections saved.', { exact: true }).waitFor();
+    assert.deepEqual(statementSaves[0], statementSaves[1]);
+    await page.reload();
+    await page.getByText('Saved statements verified in Knowledge.', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Compare spending through', { exact: true }).inputValue(), '2026-10-20');
     const originalViewport = page.viewportSize();
     for (const [category, vendor, attachment, cents, width] of [
       ['Household', 'Fictional first vendor', firstEvidence, '-$125.00', 1280],
@@ -841,8 +862,14 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Open source for Fictional second vendor', exact: true }).first().press('Enter');
     await evidencePanel.getByText('The original statement version is unavailable. Select the statement again.', { exact: true }).waitFor();
     assert.equal(await evidencePanel.getByRole('link').count(), 0);
+    await page.getByRole('button', { name: 'Reload saved statements', exact: true }).press('Enter');
+    await page.getByText('A saved statement is unavailable. Replace or remove it to resume the spending comparison.', { exact: true }).waitFor();
+    await page.getByText(/fictional-second.csv · Original unavailable/).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'Spending changes', exact: true }).count(), 0);
     await page.getByRole('button', { name: /Remove statement fictional-first.csv/ }).press('Enter');
     await page.getByRole('button', { name: /Remove statement fictional-second.csv/ }).press('Enter');
+    await page.getByRole('button', { name: 'Save statement selections', exact: true }).press('Enter');
+    await page.getByText('Statement selections saved.', { exact: true }).waitFor();
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('fictional-anz-extended');
     await page.getByRole('button', { name: 'Find CSV attachments', exact: true }).press('Enter');
     await page.getByText('1 verified CSV attachment found.', { exact: true }).waitFor();
@@ -854,7 +881,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await page.getByRole('button', { name: 'Add statement', exact: true }).press('Enter');
     const extendedStatement = page.getByRole('button', { name: /Remove statement fictional-anz-extended.csv.*Fictional spending account/ });
     await extendedStatement.waitFor();
-    await page.getByText('1 unclassified transactions are excluded from this comparison.', { exact: true }).waitFor();
+    await page.getByText('1 unclassified transaction is excluded from this comparison.', { exact: true }).waitFor();
     await extendedStatement.press('Enter');
     await page.getByLabel('Knowledge record ID or link', { exact: true }).fill('');
     async function addStatement(id, from, through) {
@@ -1353,12 +1380,13 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, checkOn: '2026-02-30' }), { code: 'invalid-request' });
     await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, expectedRevision: watchedInsurance.revision - 1 }), { code: 'conflict' });
     await assert.rejects(host.authenticatedGatewayRequest(reviewRoute, { ...insuranceReview, recordId: 'fictional-wrong-comparison' }), { code: 'not-applied' });
-    await preRenewal.getByRole('button', { name: 'Stage disabled insurance check', exact: true }).waitFor();
+    assert.equal(await preRenewal.getByRole('button', { name: 'Stage disabled insurance check', exact: true }).isVisible(), false);
     const previewReceipt = (await host.authenticatedGatewayRequest(reviewRoute, insuranceReview)).result;
+    assert.equal(previewReceipt.canStage, false);
     const stageRoute = 'command-center.v1.finance-plan.insurance-schedule-stage';
     await assert.rejects(host.authenticatedGatewayRequest(stageRoute, { ...insuranceReview,
-      reviewDigest: previewReceipt.reviewDigest, checkOn: localDay(4), logicalOperationId: randomUUID()
-    }), { code: 'conflict' });
+      reviewDigest: previewReceipt.reviewDigest, logicalOperationId: randomUUID()
+    }), { code: 'feature-unavailable' });
     assert.deepEqual([...scheduler.jobs], jobsBeforeReview);
     insuranceRecordAvailable = false;
     await checkQuoteRecord.press('Enter');

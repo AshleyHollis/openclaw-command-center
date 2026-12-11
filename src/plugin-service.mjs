@@ -1,4 +1,6 @@
 import { verifyResearchEquipmentSource } from './open-loops/research-equipment-evidence.mjs';
+import { findSelectedFinanceStatement, readSelectedFinanceStatement } from './native-ui/finance-knowledge-source.mjs';
+import { createTopicKnowledgeReader } from './native-ui/topic-knowledge.mjs';
 import { verifySubscriptionChargeEvidence } from './open-loops/finance-subscription-evidence.mjs';
 import { verifyRetailerCollection } from './open-loops/retailer-collection-evidence.mjs';
 import { previewInsuranceSchedule } from './open-loops/insurance-schedule-preview.mjs';
@@ -274,6 +276,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
   });
   const providerReady = typeof outbound?.authorize === 'function' && typeof outbound?.dispatch === 'function' && typeof outbound?.reconcile === 'function';
   const canUseSupplierProvider = (approval, action = 'send') => providerReady &&
+    (supplierProvider !== undefined || FIRST_LIVE_FEATURES.liveSupplierOutbound) &&
     (!approval?.draft.quote || typeof outbound.readQuote === 'function') &&
     (!approval?.draft.appointment || typeof outbound.callAppointment === 'function') &&
     (supplierProvider !== undefined || Boolean(approval && outbound.authorize(approval, action)));
@@ -899,6 +902,32 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         saved: metadata.getFinancePlan({ topicId, principalId }, assertCurrent)
       }));
     },
+    financeStatementSelections({ topicId }, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) =>
+        metadata.getFinanceStatementSelections({ topicId, principalId }, assertCurrent));
+    },
+    financeStatementSelectionsSave(params, runtime) {
+      return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => metadata.saveFinanceStatementSelections(
+        { ...params, principalId }, assertCurrent, async selections => {
+          if (typeof runtime.requestFinanceKnowledge !== 'function') {
+            throw new SourceServiceError('capability-unavailable', 'The authenticated Knowledge reader is unavailable.');
+          }
+          const signal = runtime.signal ?? new AbortController().signal;
+          const reader = createTopicKnowledgeReader({
+            connection: { connected: true, canRead: true }, request: runtime.requestFinanceKnowledge
+          }, signal);
+          try {
+            for (const selection of selections) await readSelectedFinanceStatement(reader, selection, signal);
+            if (selections.length > 1) {
+              for (const selection of selections) await findSelectedFinanceStatement(reader, selection);
+            }
+          } catch {
+            assertCurrent();
+            throw new SourceServiceError('not-applied', 'A selected original or its account coverage could not be verified in Knowledge.');
+          }
+          assertCurrent();
+        }));
+    },
     financePlanBills({ topicId, linkedIds }, runtime) {
       return withFinancePlan(runtime, (metadata, _principalId, assertCurrent) => metadata.listFinancePlanBills({
         topicId, linkedIds, timeZone: api.config?.agents?.defaults?.userTimezone ?? 'UTC'
@@ -927,7 +956,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       }));
     },
     financeInsuranceSchedulePreview(request, runtime) {
-      return withInsuranceReview(request, runtime, (_metadata, _assertCurrent, { preview }, reviewDigest) => ({ ...preview, reviewDigest }));
+      return withInsuranceReview(request, runtime, (_metadata, _assertCurrent, { preview }, reviewDigest) =>
+        ({ ...preview, reviewDigest, canStage: FIRST_LIVE_FEATURES.insuranceCollectionStaging }));
     },
     financeInsuranceScheduleStage(request, runtime) {
       return withInsuranceReview(request, runtime, async (metadata, assertCurrent, review, reviewDigest) => {
@@ -1058,7 +1088,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     supplierOutboundInspect(input, runtime) {
       const { metadata, principalId, current } = supplierContext(runtime, input.topicId);
       const approval = metadata.inspectSupplierOutbound({ topicId: input.topicId, principalId }, current);
-      const emailAccounts = supplierProvider === undefined ? outbound.accounts(principalId, input.topicId) : [];
+      const emailAccounts = supplierProvider === undefined && FIRST_LIVE_FEATURES.liveSupplierOutbound
+        ? outbound.accounts(principalId, input.topicId) : [];
       return { providerAvailable: approval ? canUseSupplierProvider(approval, 'reconcile') : canUseSupplierProvider(approval) || emailAccounts.length > 0,
         approval: publicApproval(approval), ...(emailAccounts.length ? { emailAccounts } : {}) };
     },

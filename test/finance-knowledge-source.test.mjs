@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { loadFinanceSpending, projectFinanceSpending, readFinanceKnowledgeSource } from '../src/native-ui/finance-knowledge-source.mjs';
+import { loadFinanceSpending, projectFinanceSpending, readFinanceKnowledgeSource,
+  readSelectedFinanceStatement } from '../src/native-ui/finance-knowledge-source.mjs';
 import { parseFinanceCsv } from '../src/native-ui/finance-csv.mjs';
 import { inferFinanceRecurringCharges } from '../src/native-ui/finance-recurring.mjs';
 import { createTopicKnowledgeReader } from '../src/native-ui/topic-knowledge.mjs';
@@ -25,6 +26,33 @@ test('reads the exact Knowledge original across chunk and UTF-8 boundaries', asy
   assert.equal(records[0].description, 'Café Example');
   assert.equal(records.at(-1).amountCents, -1234);
   assert.deepEqual(records.at(-1).sourceReference, { export: locator, record: 1800 });
+});
+
+test('restores only the exact saved statement and only its confirmed account coverage', async () => {
+  const store = { agent: 'fictional-agent', vault: 'fictional-vault' };
+  const selection = { ...store, ...locator, coverage: [
+    { accountId: 'fictional-account', from: '2026-07-01', through: '2026-09-05' }
+  ] };
+  let activeStore = store;
+  let activeLocator = locator;
+  const reader = {
+    scope: async () => activeStore, attachments: async () => [activeLocator],
+    attachment: async input => attachment(input)
+  };
+  const result = await readSelectedFinanceStatement(reader, selection);
+  assert.equal(result.records.length, 1800);
+  assert.deepEqual(result.accounts, [{ accountId: 'fictional-account', lastPosting: '2026-09-03',
+    coverage: [{ from: '2026-07-01', through: '2026-09-05' }] }]);
+  await assert.rejects(readSelectedFinanceStatement(reader, { ...selection,
+    coverage: [{ ...selection.coverage[0], accountId: 'fictional-other' }]
+  }), /does not match/);
+  activeLocator = { ...locator, sha256: 'b'.repeat(64) };
+  await assert.rejects(readSelectedFinanceStatement(reader, selection), /version is unavailable/);
+  activeLocator = locator;
+  await assert.rejects(readSelectedFinanceStatement({ ...reader, attachment: async input => {
+    activeStore = { ...store, vault: 'fictional-replacement-vault' };
+    return attachment(input);
+  } }, selection), /another Knowledge store/);
 });
 
 test('rejects a changed original, a truncated chunk and access revoked mid-read', async () => {

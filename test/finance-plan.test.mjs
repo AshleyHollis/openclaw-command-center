@@ -8,6 +8,59 @@ import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { seedFinanceBill } from './support/finance-bill-fixture.mjs';
 
+test('saved statement selections fence competing writes, exact replay and revoked authority across reopen', async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'cc-statements-'));
+  const open = () => openCommandCenterMetadataService({ stateDir });
+  const owner = { topicId: 'fictional-area', principalId: 'fictional-operator' };
+  const guard = () => {};
+  const selection = {
+    agent: 'fictional-agent', vault: 'fictional-vault', id: 'fictional-record', path: 'example.csv', sha256: 'a'.repeat(64),
+    coverage: [{ accountId: 'Fictional account', from: '2026-09-01', through: '2026-11-30' }]
+  };
+  let store = open();
+  try {
+    const topic = store.createTopic({ topicId: owner.topicId, name: 'Fictional Area', paraCategory: 'area', lifecycle: 'active' });
+    store.createTopic({ topicId: 'fictional-other-topic', name: 'Fictional Other', paraCategory: 'area', lifecycle: 'active' });
+    const request = { ...owner, expectedTopicRevision: topic.revision, expectedRevision: 0,
+      logicalOperationId: randomUUID(), input: { sources: [selection] } };
+    const empty = { revision: 0, sources: [] };
+    let revoked = false;
+    await assert.rejects(store.saveFinanceStatementSelections(request, () => {
+      if (revoked) throw new Error('Access revoked');
+    }, async () => { revoked = true; }), /revoked/);
+    assert.deepEqual(store.getFinanceStatementSelections(owner, guard), empty);
+    assert.equal(store.getOperation(request.logicalOperationId), null);
+    await assert.rejects(store.saveFinanceStatementSelections(request, guard, async () => {
+      throw new Error('Original removed');
+    }), /removed/);
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    const delayed = store.saveFinanceStatementSelections({ ...request, logicalOperationId: randomUUID() }, guard, () => waiting);
+    let checks = 0;
+    const receipt = await store.saveFinanceStatementSelections(request, guard, async sources => {
+      checks++;
+      assert.deepEqual(sources, [selection]);
+    });
+    release();
+    await assert.rejects(delayed, { code: 'conflict' });
+    assert.equal(receipt.revision, 1);
+    assert.equal(checks, 1);
+    store.close();
+    store = open();
+    assert.deepEqual(store.getFinanceStatementSelections(owner, guard), { revision: 1, sources: [selection] });
+    assert.deepEqual(store.getFinanceStatementSelections({ ...owner, principalId: 'fictional-other' }, guard), empty);
+    assert.deepEqual(store.getFinanceStatementSelections({ ...owner, topicId: 'fictional-other-topic' }, guard), empty);
+    await assert.rejects(store.saveFinanceStatementSelections({ ...request, input: { sources: [] } }, guard), { code: 'conflict' });
+    const removal = { ...request, expectedRevision: 1, logicalOperationId: randomUUID(), input: { sources: [] } };
+    assert.equal((await store.saveFinanceStatementSelections(removal, guard)).revision, 2);
+    assert.deepEqual(await store.saveFinanceStatementSelections(request, guard), receipt);
+    assert.deepEqual(store.getFinanceStatementSelections(owner, guard), { ...empty, revision: 2 });
+  } finally {
+    store.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
 test('Cash Plan commits one private revision and exact receipt in SQLite', async () => {
   const stateDir = await mkdtemp(path.join(tmpdir(), 'cc-cash-plan-'));
   const owner = { topicId: 'fictional-area', principalId: 'fictional-operator' };

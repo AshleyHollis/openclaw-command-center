@@ -68,6 +68,9 @@ _Avoid_: portal, Global Dashboard
 **Spending Comparison**:
 A comparison of category spending through equivalent days in the current and recent months, with the charges behind each difference.
 
+**Statement Selection**:
+An operator's saved choice of exact Knowledge attachments and confirmed account coverage for a Finances Topic. Reopening Finances verifies those originals again. The selection records references and coverage, while Knowledge remains authoritative for postings.
+
 **Cash Projection**:
 An estimate of future cash available after expected income and commitments. A what-if scenario shows how a contemplated change would affect cash and Savings Goals.
 

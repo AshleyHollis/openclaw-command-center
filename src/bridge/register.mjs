@@ -284,6 +284,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.mailbox.record': (service, params, runtime) => service.mailboxRecord(params, runtime),
   'command-center.v1.supplier-outbound.inspect': (service, params, runtime) => service.supplierOutboundInspect(params, runtime),
   'command-center.v1.finance-plan.get': (service, params, runtime) => service.financePlanGet(params, runtime),
+  'command-center.v1.finance-plan.statement-selections': (service, params, runtime) => service.financeStatementSelections(params, runtime),
+  'command-center.v1.finance-plan.statement-selections-save': (service, params, runtime) => service.financeStatementSelectionsSave(params, runtime),
   'command-center.v1.finance-plan.bills': (service, params, runtime) => service.financePlanBills(params, runtime),
   'command-center.v1.finance-plan.save': (service, params, runtime) => service.financePlanSave(params, runtime),
   'command-center.v1.finance-plan.shopping-plans': (service, params, runtime) => service.financeShoppingPlans(params, runtime),
@@ -437,6 +439,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             runtime.insuranceScheduler = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal });
           }
           const readsKnowledge = previewsCollection || stagesInsurance || method === 'command-center.v1.finance-plan.insurance-schedule-preview' ||
+            method === 'command-center.v1.finance-plan.statement-selections-save' ||
             method === 'command-center.v1.finance-plan.subscription-observe' ||
             (method === 'command-center.v1.finance-plan.savings-watch-save' && ['collect-daily', 'replace'].includes(params.input?.action));
           if (readsKnowledge &&

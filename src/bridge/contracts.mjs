@@ -59,6 +59,7 @@ export const READ_METHODS = Object.freeze([
   'command-center.v1.mailbox.review',
   'command-center.v1.supplier-outbound.inspect',
   'command-center.v1.finance-plan.get',
+  'command-center.v1.finance-plan.statement-selections',
   'command-center.v1.finance-plan.bills',
   'command-center.v1.finance-plan.shopping-plans',
   'command-center.v1.finance-plan.savings-watch',
@@ -136,6 +137,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.supplier-outbound.act',
   'command-center.v1.research.equipment-link-save',
   'command-center.v1.finance-plan.save',
+  'command-center.v1.finance-plan.statement-selections-save',
   'command-center.v1.finance-plan.shopping-plan-save',
   'command-center.v1.finance-plan.savings-watch-save',
   'command-center.v1.finance-plan.insurance-schedule-stage',
@@ -324,11 +326,22 @@ function actionResultSchema(method) {
     }
     if (WRITE_METHODS.includes(method)) return { type: 'object', additionalProperties: false,
       properties: { revision, updatedAt: string }, required: ['revision', 'updatedAt'] };
+    if (method.endsWith('.statement-selections')) {
+      const coverage = { type: 'object', additionalProperties: false,
+        properties: { accountId: string, from: string, through: string }, required: ['accountId', 'from', 'through'] };
+      const fields = { agent: string, vault: string, id: string, path: string, sha256: string,
+        coverage: { type: 'array', items: coverage } };
+      return { type: 'object', additionalProperties: false, properties: {
+        revision: { type: 'integer', minimum: 0 }, sources: { type: 'array', items: { type: 'object',
+          additionalProperties: false, properties: fields, required: Object.keys(fields) } }
+      }, required: ['revision', 'sources'] };
+    }
     if (method.endsWith('.insurance-schedule-preview')) {
       const recordFields = { kind: { enum: ['policy', 'quote'] }, provider: string, recordId: nullableString, version: {
         type: ['object', 'null'], additionalProperties: false, properties: { revision, hash: string }, required: ['revision', 'hash']
       } };
-      const fields = { name: string, renewalOn: string, checkOn: string, checkAt: string, timeZone: string, reviewDigest: string, sources: {
+      const fields = { name: string, renewalOn: string, checkOn: string, checkAt: string, timeZone: string, reviewDigest: string,
+        canStage: { type: 'boolean' }, sources: {
         type: 'array', items: { type: 'object', additionalProperties: false, properties: recordFields, required: Object.keys(recordFields) }
       } };
       return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
@@ -704,6 +717,8 @@ const required = Object.freeze({
   'command-center.v1.research.equipment-link-save': ['topicId', 'attachment', 'assetIndex', 'expectedRevision', 'expectedTopicRevision', 'purchaseId', 'quoteRevision'],
   'command-center.v1.supplier-outbound.purchases': ['topicId'],
   'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
   'command-center.v1.finance-plan.shopping-plans': ['topicId'],
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
@@ -846,6 +861,8 @@ const fields = Object.freeze({
   'command-center.v1.research.equipment-link-save': ['topicId', 'attachment', 'assetIndex', 'expectedRevision', 'expectedTopicRevision', 'purchaseId', 'quoteRevision'],
   'command-center.v1.supplier-outbound.purchases': ['topicId', 'view'],
   'command-center.v1.finance-plan.get': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections': ['topicId'],
+  'command-center.v1.finance-plan.statement-selections-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],
   'command-center.v1.finance-plan.bills': ['topicId', 'linkedIds'],
   'command-center.v1.finance-plan.shopping-plans': ['topicId'],
   'command-center.v1.finance-plan.shopping-plan-save': ['topicId', 'expectedRevision', 'expectedTopicRevision', 'input'],

@@ -129,7 +129,7 @@ export function mountSavingsComparisonPanel(doc, context) {
         result.replaceChildren(node('p', `${preview.name} · Renewal ${preview.renewalOn}`),
           node('p', `Proposed check ${preview.checkOn} at 9 am (${preview.timeZone}).`), list);
         status.textContent = 'Schedule preview ready.';
-        if (preview.sources.some(record => record.version) && host.connection.canWrite) {
+        if (preview.canStage === true && preview.sources.some(record => record.version) && host.connection.canWrite) {
           pending = { ...input, reviewDigest: preview.reviewDigest, logicalOperationId: crypto.randomUUID() };
           stage.hidden = false;
         }
