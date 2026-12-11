@@ -123,6 +123,38 @@ jobs:
               "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal }),":
                   "  const loggedCatalogStates = new Set();\n  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal, observe: value => {\n    if (!loggedCatalogStates.has(value)) { loggedCatalogStates.add(value); phase('catalog-' + value); }\n  } }),",
           })
+          missing = "    const ready = !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;"
+          changes["    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;"] = missing + """
+              observe(ready ? 'revision-present' : 'revision-missing');
+              if (!ready) {
+                const diagnostics = (catalog?.diagnostics ?? []).filter(row => row?.pluginId === 'command-center');
+                observe(diagnostics.some(row => row.code === 'custom-plugin-ui-disabled') ? 'browser-disabled'
+                  : diagnostics.length ? 'browser-diagnostic-present' : 'browser-diagnostic-absent');
+              }
+              return ready;"""
+          search = "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal }),"
+          changes[search] = """
+            const loggedCatalogStates = new Set();
+            let checkedBackend = false;
+            await waitForConsecutiveReadiness(async probeSignal => {
+              let revisionMissing = false;
+              const ready = await readNativeControlUiReadiness({ world, signal: probeSignal, observe: value => {
+                if (value === 'revision-missing') revisionMissing = true;
+                if (!loggedCatalogStates.has(value)) { loggedCatalogStates.add(value); phase('catalog-' + value); }
+              } });
+              if (revisionMissing && !checkedBackend) {
+                checkedBackend = true;
+                try {
+                  await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+                    method: 'command-center.v1.sources.status', params: { schemaVersion: 1 }, responseTimeoutMs: 3000, signal: probeSignal });
+                  phase('backend-status-responded');
+                } catch (error) {
+                  if (probeSignal.aborted) throw error;
+                  phase(/unknown method|not found/iu.test(error?.message ?? '') ? 'backend-method-absent' : 'backend-status-error');
+                }
+              }
+              return ready;
+            },""".lstrip("\n")
           for old, new in changes.items():
               assert code.count(old) == 1, old
               code = code.replace(old, new)
