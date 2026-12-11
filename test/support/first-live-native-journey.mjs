@@ -8,6 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { finalizeAcceptanceJourney } from '../../src/acceptance-finalization.mjs';
 import { profileNativeScale } from './life-scale-profile.mjs';
+import { probePluginShellPreloads } from './life-plugin-preload-probe.mjs';
 import { hasSuccessfulBrowserResponse, observeBrowserResponse, recordBounded } from '../../src/browser-evidence.mjs';
 import { assertBuiltDigest } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
@@ -1758,6 +1759,12 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           onProgress: stage => { progress(stage); scaleProfile.progress(stage); },
           observed: () => ({ topics: browserTopics, navigation: browserNavigation, chatSend: browserChatSend, chatAcknowledgement: browserChatAcknowledgement, ...scaleResponses }) });
         await scaleProfile.finish();
+        const builtHtml = await readFile(path.join(descriptor.runtimeRoot, 'node_modules/openclaw/dist/control-ui/index.html'), 'utf8');
+        await probePluginShellPreloads({ createPage, topicsUrl, builtHtml, topicName: fixture.name,
+          authorizeRequest: request => {
+            browserGuard.assert(new URL(request.url()).hostname, 'browser');
+            recordBounded(evidence.requests, redactBrowserEvidence(`${request.method()} ${request.url()}`));
+          } });
         const playwrightPackage = JSON.parse(await readFile(new URL(import.meta.resolve('playwright-core/package.json')), 'utf8'));
         result = { ...result, browser: { engine: 'chromium', playwrightVersion: playwrightPackage.version, version: managedBrowser.browser.version() }, viewport: page.viewportSize() };
       } else {

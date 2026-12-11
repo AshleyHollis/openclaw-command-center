@@ -1,4 +1,4 @@
-name: OpenClaw Life browser diagnostics only
+name: OpenClaw Life browser preload diagnostics only
 on: workflow_dispatch
 permissions:
   actions: read
@@ -95,7 +95,7 @@ jobs:
           set -euo pipefail
           git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          for file in first-live-native-journey.mjs first-live-native-scale.mjs life-scale-profile.mjs; do
+          for file in first-live-native-journey.mjs first-live-native-scale.mjs life-scale-profile.mjs life-plugin-preload-probe.mjs; do
             git show "FETCH_HEAD:test/support/$file" > "test/support/$file"
             node --check "test/support/$file"
           done
@@ -144,6 +144,7 @@ jobs:
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
           grep -q 'life-scale-diagnostic=' "$RUNNER_TEMP/life-scale.log"
+          grep -q 'life-plugin-preload-probe=' "$RUNNER_TEMP/life-scale.log"
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs
