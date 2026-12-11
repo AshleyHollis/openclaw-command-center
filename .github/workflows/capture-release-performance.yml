@@ -113,6 +113,16 @@ jobs:
               "          onReady: () => { startupReadinessMs = scaleNow() - started; } });":
                   "          phase: name => progress('retained-' + name),\n          onReady: () => { startupReadinessMs = scaleNow() - started; } });",
           }
+          changes.update({
+              "export async function readNativeControlUiReadiness({ world, signal }) {":
+                  "export async function readNativeControlUiReadiness({ world, signal, observe = () => {} }) {",
+              "    return !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;":
+                  "    const ready = !!catalog?.plugins?.find(entry => entry.pluginId === 'command-center')?.revision;\n    observe(ready ? 'revision-present' : 'revision-missing');\n    return ready;",
+              "    if (isGatewayStartupPending(error)) return false;\n    throw error;\n  }\n}\n\nasync function waitForNativeControlUiReadiness":
+                  "    if (isGatewayStartupPending(error)) { observe('startup-sidecars'); return false; }\n    observe('other-gateway-error');\n    throw error;\n  }\n}\n\nasync function waitForNativeControlUiReadiness",
+              "  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal }),":
+                  "  const loggedCatalogStates = new Set();\n  await waitForConsecutiveReadiness(probeSignal => readNativeControlUiReadiness({ world, signal: probeSignal, observe: value => {\n    if (!loggedCatalogStates.has(value)) { loggedCatalogStates.add(value); phase('catalog-' + value); }\n  } }),",
+          })
           for old, new in changes.items():
               assert code.count(old) == 1, old
               code = code.replace(old, new)
