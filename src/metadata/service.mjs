@@ -2,10 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { isNoteFolderIdentity } from '../sources/note-folder-identity-format.mjs';
+import { entityReviewSlots } from '../sources/entity-review-slots.mjs';
 import {
   COMMAND_CENTER_SCHEMA_VERSION,
+  SCHEMA_NINE_COMMAND_CENTER_VERSION,
   SCHEMA_EIGHT_COMMAND_CENTER_VERSION,
   SCHEMA_SEVEN_COMMAND_CENTER_VERSION,
   SCHEMA_SIX_COMMAND_CENTER_VERSION,
@@ -39,6 +42,7 @@ import {
   applyV6ToV7Migration,
   applyV7ToV8Migration,
   applyV8ToV9Migration,
+  applyV9ToV10Migration,
   validateMigrationLedger
 } from './migration-ledger.mjs';
 import {
@@ -57,6 +61,7 @@ import { TOPIC_BOOTSTRAP_OPERATION, installTopicBootstrapMetadata } from './topi
 import { RECONCILIATION_OPERATION, installReconciliationMetadata } from './reconciliation.mjs';
 import { CONDITIONAL_PRIMARY_MODE, PROVISIONING_PRIMARY_OPERATION, installProvisioningPrimaryMetadata, assertConditionalFolderClaims } from './provisioning-primary.mjs';
 import { installOpenLoopMetadata } from './open-loops.mjs';
+import { openLoopDeadlineMs } from '../open-loops/quiet-attention.mjs';
 import { BILL_ACTION_KINDS, installBillActionMetadata } from './bill-actions.mjs';
 import { PLAN_KINDS } from '../conversation-plans/contract.mjs';
 import { installConversationPlanMetadata } from './conversation-plans.mjs';
@@ -69,10 +74,14 @@ import { NOTE_PROPOSAL_KIND } from '../maintenance/proposal-contract.mjs';
 import { installTransactionIntake } from './transaction-intake.mjs';
 import { installDecisionMemory } from './decision-memory.mjs';
 import { installEntityCorrections } from './entity-corrections.mjs';
+import { installEntityIdentityMetadata, isEntityIdentityOperation } from './entity-identities.mjs';
+import { emailReaderGraphAnchors } from './email-reader-anchors.mjs';
+import { installEntityReviewMetadata, isEntityReviewOperation } from './entity-reviews.mjs';
 import { installSelectedSourceIntake } from './selected-source-intake.mjs';
 import { createRenovationFollowThrough } from './renovation-follow-through.mjs';
-import { emailReaderLocatorOperationId, emailReaderLocatorOperationPrefix, intakeSourceOperationId } from '../open-loops/email-reader-locator.mjs';
+import { emailReaderLocatorOperationId, emailReaderLocatorOperationPrefix, intakeSourceOperationId, normalizeGraphReaderLocation } from '../open-loops/email-reader-locator.mjs';
 import { producerSourceExternalId } from '../open-loops/intake-retry.mjs';
+import { matchesIntakeOutcomeKind } from '../open-loops/intake-accounting.mjs';
 import { emailReaderPlanDigest, normalizeEmailReaderPlan } from '../open-loops/email-reader-plan.mjs';
 import { emailReaderRefreshIntentDigest, emailReaderRefreshOperationId, normalizeEmailReaderRefreshReceipt } from '../open-loops/email-reader-refresh-receipt.mjs';
 import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
@@ -436,6 +445,9 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
     } else if (schemaVersion === SCHEMA_EIGHT_COMMAND_CENTER_VERSION) {
       const priorFailure = inspectSchemaOneDatabase(database, SCHEMA_EIGHT_COMMAND_CENTER_VERSION);
       if (priorFailure) return priorFailure;
+    } else if (schemaVersion === SCHEMA_NINE_COMMAND_CENTER_VERSION) {
+      const priorFailure = inspectSchemaOneDatabase(database, SCHEMA_NINE_COMMAND_CENTER_VERSION);
+      if (priorFailure) return priorFailure;
     } else if (schemaVersion !== COMMAND_CENTER_SCHEMA_VERSION) return coreFailure('unversioned-schema', 'The existing Command Center database is not a declared migratable schema.', 'Use the separate migration or recovery workflow before writing metadata.', null);
   } finally {
     closeQuietly(database);
@@ -467,6 +479,23 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
     }
   } catch (error) { return recoveryFailure(error, schemaVersion); }
 
+  if (schemaVersion === SCHEMA_NINE_COMMAND_CENTER_VERSION) {
+    try {
+      if (!material.exists) material = ensureRecoverySnapshot({ stateDir, databasePath, sourceSchemaVersion: SCHEMA_NINE_COMMAND_CENTER_VERSION });
+    } catch (error) { return recoveryFailure(error, SCHEMA_NINE_COMMAND_CENTER_VERSION); }
+    let migrationDatabase;
+    try {
+      migrationDatabase = new DatabaseSync(databasePath);
+      migrationDatabase.exec('PRAGMA foreign_keys = ON;');
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+    } catch {
+      return coreFailure('migration-failed', 'The schema-9 to schema-10 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', SCHEMA_NINE_COMMAND_CENTER_VERSION);
+    } finally { closeQuietly(migrationDatabase); }
+    migrationHooks?.afterDatabaseCommit?.();
+    try { markRecoveryCommitted(material); } catch (error) { return recoveryFailure(error, COMMAND_CENTER_SCHEMA_VERSION); }
+    return validateCurrentSchema(databasePath, stateDir);
+  }
+
   if (schemaVersion === SCHEMA_EIGHT_COMMAND_CENTER_VERSION) {
     try {
       if (!material.exists) material = ensureRecoverySnapshot({ stateDir, databasePath, sourceSchemaVersion: SCHEMA_EIGHT_COMMAND_CENTER_VERSION });
@@ -476,6 +505,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       migrationDatabase = new DatabaseSync(databasePath);
       migrationDatabase.exec('PRAGMA foreign_keys = ON;');
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       return coreFailure('migration-failed', 'The schema-8 to schema-9 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', SCHEMA_EIGHT_COMMAND_CENTER_VERSION);
     } finally { closeQuietly(migrationDatabase); }
@@ -494,6 +524,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       migrationDatabase.exec('PRAGMA foreign_keys = ON;');
       applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       return coreFailure('migration-failed', 'The schema-7 to schema-8 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', SCHEMA_SEVEN_COMMAND_CENTER_VERSION);
     } finally { closeQuietly(migrationDatabase); }
@@ -513,6 +544,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       applyV6ToV7Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       return coreFailure('migration-failed', 'The schema-6 to schema-7 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', SCHEMA_SIX_COMMAND_CENTER_VERSION);
     } finally { closeQuietly(migrationDatabase); }
@@ -533,6 +565,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       applyV6ToV7Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       return coreFailure('migration-failed', 'The schema-4 to schema-5 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', PRIOR_COMMAND_CENTER_SCHEMA_VERSION);
     } finally { closeQuietly(migrationDatabase); }
@@ -554,6 +587,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       applyV6ToV7Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       return coreFailure('migration-failed', 'The schema-4 to schema-6 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', ATTENTION_METADATA_SCHEMA_VERSION);
     } finally { closeQuietly(migrationDatabase); }
@@ -576,6 +610,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       applyV6ToV7Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       return coreFailure('migration-failed', 'The schema-3 to schema-5 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', LEGACY_MIGRATION_SCHEMA_VERSION);
     } finally { closeQuietly(migrationDatabase); }
@@ -599,6 +634,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
       applyV6ToV7Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
       applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+      applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     } catch {
       closeQuietly(migrationDatabase);
       return coreFailure('migration-failed', 'The schema-2 to schema-4 migration was rolled back and the store remains recovery-only.', 'Retry startup with the current supported release before allowing metadata mutations.', LEGACY_METADATA_SCHEMA_VERSION);
@@ -626,6 +662,7 @@ function inspectExistingDatabase(databasePath, stateDir, migrationHooks) {
     applyV6ToV7Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     applyV7ToV8Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
     applyV8ToV9Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
+    applyV9ToV10Migration(migrationDatabase, { snapshotId: material.manifest.snapshotId, hooks: migrationHooks });
   } catch (error) {
     closeQuietly(migrationDatabase);
     return coreFailure('migration-failed', 'The schema-1 to schema-4 migration was rolled back and the store remains recovery-only.', 'Retry startup with the retained verified snapshot or restore the prior compatible release.', SOURCE_SCHEMA_VERSION);
@@ -767,6 +804,11 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   const opened = readOnly ? openReadOnlyCore(resolvedStateDir, databasePath) : openCore(resolvedStateDir, databasePath, migrationHooks);
   const operating = evaluateOperatingMode({ core: opened.core, capabilities: normalizedCapabilities });
   let database = opened.database;
+  database?.function('email_reader_locator_prefix', { deterministic: true, directOnly: true }, emailReaderLocatorOperationPrefix);
+  database?.function('open_loop_deadline_ms', { deterministic: true, directOnly: true },
+    (dueAt, timing) => openLoopDeadlineMs({ dueAt, ...(timing === null ? {} : JSON.parse(timing)) }));
+  database?.function('entity_email_slot_id', { deterministic: true, directOnly: true },
+    (sourceExternalId, sourceVersion, quoteId, companyEmail) => entityReviewSlots.email({ sourceExternalId, sourceVersion, quoteId, companyEmail }).id);
   let closed = false;
   let projectionService;
 
@@ -1263,7 +1305,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
         if (plans.length !== 1) throw new CommandCenterMetadataError('conflict', 'The exact intake source plan is unavailable.');
         const plan = JSON.parse(plans[0].result_identity);
         const planned = plan.outcomes?.find(item => item.outcomeId === result.outcomeId);
-        if (!planned || planned.kind !== result.kind) throw new CommandCenterMetadataError('intent-mismatch', 'The intake outcome does not match its source plan.');
+        if (!planned || planned.kind !== result.kind || !matchesIntakeOutcomeKind(planned.kind, result.status)) throw new CommandCenterMetadataError('intent-mismatch', 'The intake outcome does not match its source plan.');
         if (['applied', 'pending-decision'].includes(result.status)) {
           const loop = db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(result.loopId);
           const plannedTopicName = plan.acceptedExtraction?.proposedTopic;
@@ -1410,7 +1452,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       if (readerPlan && !existing) throw new CommandCenterMetadataError('conflict', 'Reader refresh completion requires its durable start.');
       if (readerPlan) for (const record of readerPlan.records) {
         const sourceExternalId = producerSourceExternalId(receipt.sourceNamespace, record.sourceExternalId);
-        const locator = { schemaVersion: 1, sourceExternalId, sourceVersion: record.sourceVersion, messageId: record.messageId, status: record.status, ...(record.webLink ? { webLink: record.webLink } : {}), observedAt: record.observedAt };
+        const locator = { schemaVersion: 1, sourceExternalId, sourceVersion: record.sourceVersion, messageId: record.messageId, status: record.status, ...(record.webLink ? { webLink: record.webLink } : {}), observedAt: record.observedAt, ...(record.graph ? { graph: record.graph } : {}) };
         const latestLocator = db.prepare("SELECT rowid, * FROM operation_journal WHERE logical_operation_id LIKE ? AND operation_kind = 'email-reader.locator.v1' ORDER BY updated_at DESC, logical_operation_id DESC LIMIT 1").get(`${emailReaderLocatorOperationPrefix(sourceExternalId, record.sourceVersion)}%`);
         if (!latestLocator || latestLocator.state !== 'applied' || latestLocator.transport_request_id !== logicalOperationId || latestLocator.rowid <= existing.rowid || latestLocator.created_at < existing.created_at || latestLocator.created_at > updatedAt || latestLocator.logical_operation_id !== emailReaderLocatorOperationId(locator) || latestLocator.result_identity !== JSON.stringify(locator)) throw new CommandCenterMetadataError('conflict', 'The exact reader location effect was not applied by this attempt.');
       }
@@ -1445,6 +1487,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     return mutate(null, (db) => {
       const existing = db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId);
       if (isImportedHistoryOperation(operationKind) || isImportedHistoryOperation(existing?.operation_kind)) throw new CommandCenterMetadataError('history-owner-required', 'Imported History receipts require their dedicated owner.');
+      if (isEntityIdentityOperation(operationKind) || isEntityIdentityOperation(existing?.operation_kind)) throw new CommandCenterMetadataError('entity-owner-required', 'Entity identity receipts require their dedicated owner.');
+      if (isEntityReviewOperation(operationKind) || isEntityReviewOperation(existing?.operation_kind)) throw new CommandCenterMetadataError('entity-review-owner-required', 'Entity review receipts require their dedicated owner.');
       if (operationKind === TOPIC_BOOTSTRAP_OPERATION || existing?.operation_kind === TOPIC_BOOTSTRAP_OPERATION) throw new CommandCenterMetadataError('bootstrap-owner-required', 'Topic bootstrap receipts require their dedicated owner.');
       if (operationKind === RECONCILIATION_OPERATION || existing?.operation_kind === RECONCILIATION_OPERATION) throw new CommandCenterMetadataError('reconciliation-owner-required', 'Reconciliation receipts require their dedicated owner.');
       if (operationKind === PROVISIONING_PRIMARY_OPERATION || existing?.operation_kind === PROVISIONING_PRIMARY_OPERATION) throw new CommandCenterMetadataError('provisioning-owner-required', 'Conditional provisioning receipts require their dedicated owner.');
@@ -1472,11 +1516,25 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   };
   service.getOperation = (logicalOperationId) => readOne('SELECT * FROM operation_journal WHERE logical_operation_id = ?', [requiredString(logicalOperationId, 'logicalOperationId')], mapOperation) || null;
   service.listOperations = () => readMany('SELECT * FROM operation_journal ORDER BY created_at, logical_operation_id', [], mapOperation);
+  service.findAcceptedEmailNoteOutcomes = ({ topicId, referenceId, path, observedRevision }) => readMany(
+    `SELECT * FROM operation_journal
+      WHERE operation_kind = 'intake-outcome.email.v1' AND state = 'applied' AND result_status = 'quiet'
+        AND CASE WHEN json_valid(result_identity) THEN
+          json_extract(result_identity, '$.kind') = 'information'
+          AND json_extract(result_identity, '$.topicId') = ?
+          AND json_extract(result_identity, '$.sourceReferenceId') = ?
+          AND json_extract(result_identity, '$.sourcePath') = ?
+          AND (? IS NULL OR json_extract(result_identity, '$.sourceReferenceVersion') = ?)
+        END
+      LIMIT 2`, [topicId, referenceId, path, observedRevision, observedRevision], mapOperation);
 
   // A reader location may change after an Outlook folder move. It is not an
   // intake outcome or an observation and must never reconcile an open loop.
+  const graphReaderAnchors = emailReaderGraphAnchors(':prefix');
+  const sameGraphAnchor = (left, right) => left.mailboxId === right.mailboxId && left.immutableMessageId === right.immutableMessageId;
+
   service.recordEmailReaderLocator = (input = {}) => {
-    allowedKeys(input, ['sourceExternalId', 'sourceVersion', 'messageId', 'webLink', 'status', 'observedAt', 'refreshOperationId'], 'Email reader locator');
+    allowedKeys(input, ['sourceExternalId', 'sourceVersion', 'messageId', 'webLink', 'status', 'observedAt', 'refreshOperationId', 'graph'], 'Email reader locator');
     const sourceExternalId = requiredString(input.sourceExternalId, 'sourceExternalId');
     const sourceVersion = requiredString(input.sourceVersion, 'sourceVersion');
     const messageId = requiredString(input.messageId, 'messageId');
@@ -1489,7 +1547,10 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const observedAt = new Date(observedAtInput).toISOString();
     const refreshOperationId = input.refreshOperationId === undefined ? undefined : requiredString(input.refreshOperationId, 'refreshOperationId');
     if (refreshOperationId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(refreshOperationId)) throw new CommandCenterMetadataError('invalid-value', 'Reader refresh operation identity is invalid.');
-    const locator = { schemaVersion: 1, sourceExternalId, sourceVersion, messageId, status: input.status, ...(webLink ? { webLink } : {}), observedAt };
+    const graph = normalizeGraphReaderLocation(input.graph, input.status, () => {
+      throw new CommandCenterMetadataError('invalid-value', 'Graph reader location is invalid.');
+    });
+    const locator = { schemaVersion: 1, sourceExternalId, sourceVersion, messageId, status: input.status, ...(webLink ? { webLink } : {}), observedAt, ...(graph ? { graph } : {}) };
     const logicalOperationId = emailReaderLocatorOperationId(locator);
     const intentDigest = `sha256:${createHash('sha256').update(JSON.stringify(locator)).digest('hex')}`;
     return mutate(null, db => {
@@ -1513,6 +1574,17 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
           return Object.freeze({ disposition: 'duplicate', locator: Object.freeze(prior) });
         }
       }
+      if (locator.status === 'available') {
+        const prefix = emailReaderLocatorOperationPrefix(sourceExternalId, sourceVersion);
+        const anchors = db.prepare(graphReaderAnchors).all({ prefix });
+        if (anchors.some(anchor => !graph || !sameGraphAnchor(anchor, graph))) {
+          throw new CommandCenterMetadataError('conflict', 'The accepted email already has a different immutable Graph identity.');
+        }
+        if (anchors.some(({ firstDay, lastDay }) => firstDay !== lastDay
+          || firstDay && graph?.sentDay && firstDay !== graph.sentDay)) {
+          throw new CommandCenterMetadataError('conflict', 'The accepted email already has a different Graph send date.');
+        }
+      }
       db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest, operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
         VALUES (?, ?, ?, 'email-reader.locator.v1', 'applied', ?, ?, ?, ?, ?)`).run(logicalOperationId, refreshOperationId ?? logicalOperationId, intentDigest, input.status === 'available' ? 'unverified' : 'unavailable', JSON.stringify(locator), messageId, observedAt, observedAt);
       return Object.freeze({ disposition: latest ? 'updated' : 'recorded', locator: Object.freeze(locator) });
@@ -1525,6 +1597,15 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     try {
       const locator = JSON.parse(row.resultIdentity);
       if (locator.sourceExternalId !== sourceExternalId || locator.sourceVersion !== sourceVersion || typeof locator.messageId !== 'string' || typeof locator.observedAt !== 'string' || !Number.isFinite(Date.parse(locator.observedAt)) || !['available', 'unavailable'].includes(locator.status) || (locator.status === 'available' ? validatedOutlookWebLink(locator.webLink) !== locator.webLink : locator.webLink !== undefined)) return null;
+      if (locator.status === 'available') {
+        const anchors = inspect(db => db.prepare(graphReaderAnchors).all({ prefix }));
+        if (anchors.length !== (locator.graph === undefined ? 0 : 1)) return null;
+        if (locator.graph !== undefined && (!normalizeGraphReaderLocation(locator.graph, locator.status, () => null)
+          || !sameGraphAnchor(anchors[0], locator.graph) || anchors[0].firstDay !== anchors[0].lastDay)) return null;
+        const sentDay = anchors[0]?.firstDay;
+        // A same-message folder refresh may omit the accepted send date.
+        if (sentDay && locator.graph.sentDay === undefined) locator.graph = { ...locator.graph, sentDay };
+      }
       return Object.freeze(locator);
     } catch { return null; }
   };
@@ -1699,6 +1780,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const updatedAt = timestamp(value.updatedAt, 'updatedAt');
     if (stateId !== 'legacy-discord-v1' || schemaVersion !== 1) throw new CommandCenterMetadataError('invalid-value', 'Unsupported migration state identity.');
     return mutate(null, (db) => {
+      if (db.prepare('SELECT 1 FROM migration_completion WHERE completion_id = ?').get(stateId)) {
+        throw new CommandCenterMetadataError('migration-checkpoint-stale', 'The migration is already complete.');
+      }
       const existing = db.prepare('SELECT revision FROM migration_state WHERE state_id = ?').get(stateId);
       const revision = existing ? existing.revision + 1 : integerValue(value.revision ?? 1, 'revision', { minimum: 1 });
       db.prepare(`INSERT INTO migration_state (state_id, schema_version, config_digest, source_digest, revision, phase, failure_code, failure_summary, failure_count, updated_at)
@@ -1708,33 +1792,33 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     });
   };
 
-  service.setMigrationOccurrences = (sourceChannelId, occurrences) => {
+  function writeMigrationOccurrences(db, sourceChannelId, occurrences) {
     const channelId = requiredString(sourceChannelId, 'sourceChannelId');
     if (!Array.isArray(occurrences)) throw new CommandCenterMetadataError('invalid-value', 'migration occurrences must be an array');
-    return mutate(null, (db) => {
-      const affected = [];
-      for (const occurrence of occurrences) {
-        const value = objectValue(occurrence, 'migration occurrence');
-        allowedKeys(value, ['occurrenceId', 'occurrenceDigest', 'displayOrder', 'destinationMessageId', 'destinationAnchor'], 'migration occurrence');
-        const occurrenceId = requiredString(value.occurrenceId, 'occurrenceId');
-        const occurrenceDigest = requiredString(value.occurrenceDigest, 'occurrenceDigest');
-        const displayOrder = integerValue(value.displayOrder, 'displayOrder', { minimum: 0 });
-        const destinationMessageId = value.destinationMessageId == null ? null : requiredString(value.destinationMessageId, 'destinationMessageId');
-        const destinationAnchorJson = value.destinationAnchor == null ? null : JSON.stringify(objectValue(value.destinationAnchor, 'destinationAnchor'));
-        const destinationAnchorDigest = destinationAnchorJson ? 'sha256:' + createHash('sha256').update(destinationAnchorJson).digest('hex') : null;
-        if (destinationAnchorJson && destinationAnchorJson.length > 2000) throw new CommandCenterMetadataError('invalid-value', 'destinationAnchor is too large.');
-        const existing = db.prepare('SELECT occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest FROM migration_occurrences WHERE source_channel_id = ? AND occurrence_id = ?').get(channelId, occurrenceId);
-        if (existing && (existing.occurrence_digest !== occurrenceDigest || existing.display_order !== displayOrder || (existing.destination_message_id && destinationMessageId && existing.destination_message_id !== destinationMessageId) || (existing.destination_anchor_json && destinationAnchorJson && existing.destination_anchor_json !== destinationAnchorJson))) throw new CommandCenterMetadataError('conflict', 'Migration occurrence identity cannot be rebound.');
-        const persisted = db.prepare(`INSERT INTO migration_occurrences (source_channel_id, occurrence_id, occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest) VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(source_channel_id, occurrence_id) DO UPDATE SET destination_message_id = COALESCE(migration_occurrences.destination_message_id, excluded.destination_message_id), destination_anchor_json = COALESCE(migration_occurrences.destination_anchor_json, excluded.destination_anchor_json), destination_anchor_digest = COALESCE(migration_occurrences.destination_anchor_digest, excluded.destination_anchor_digest)
-          RETURNING *`).get(channelId, occurrenceId, occurrenceDigest, displayOrder, destinationMessageId, destinationAnchorJson, destinationAnchorDigest);
-        affected.push(mapMigrationOccurrence(persisted));
-      }
-      return affected;
-    });
-  };
+    const affected = [];
+    for (const occurrence of occurrences) {
+      const value = objectValue(occurrence, 'migration occurrence');
+      allowedKeys(value, ['occurrenceId', 'occurrenceDigest', 'displayOrder', 'destinationMessageId', 'destinationAnchor'], 'migration occurrence');
+      const occurrenceId = requiredString(value.occurrenceId, 'occurrenceId');
+      const occurrenceDigest = requiredString(value.occurrenceDigest, 'occurrenceDigest');
+      const displayOrder = integerValue(value.displayOrder, 'displayOrder', { minimum: 0 });
+      const destinationMessageId = value.destinationMessageId == null ? null : requiredString(value.destinationMessageId, 'destinationMessageId');
+      const destinationAnchorJson = value.destinationAnchor == null ? null : JSON.stringify(objectValue(value.destinationAnchor, 'destinationAnchor'));
+      const destinationAnchorDigest = destinationAnchorJson ? 'sha256:' + createHash('sha256').update(destinationAnchorJson).digest('hex') : null;
+      if (destinationAnchorJson && destinationAnchorJson.length > 2000) throw new CommandCenterMetadataError('invalid-value', 'destinationAnchor is too large.');
+      const existing = db.prepare('SELECT occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest FROM migration_occurrences WHERE source_channel_id = ? AND occurrence_id = ?').get(channelId, occurrenceId);
+      if (existing && (existing.occurrence_digest !== occurrenceDigest || existing.display_order !== displayOrder || (existing.destination_message_id && destinationMessageId && existing.destination_message_id !== destinationMessageId) || (existing.destination_anchor_json && destinationAnchorJson && existing.destination_anchor_json !== destinationAnchorJson))) throw new CommandCenterMetadataError('conflict', 'Migration occurrence identity cannot be rebound.');
+      const persisted = db.prepare(`INSERT INTO migration_occurrences (source_channel_id, occurrence_id, occurrence_digest, display_order, destination_message_id, destination_anchor_json, destination_anchor_digest) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_channel_id, occurrence_id) DO UPDATE SET destination_message_id = COALESCE(migration_occurrences.destination_message_id, excluded.destination_message_id), destination_anchor_json = COALESCE(migration_occurrences.destination_anchor_json, excluded.destination_anchor_json), destination_anchor_digest = COALESCE(migration_occurrences.destination_anchor_digest, excluded.destination_anchor_digest)
+        RETURNING *`).get(channelId, occurrenceId, occurrenceDigest, displayOrder, destinationMessageId, destinationAnchorJson, destinationAnchorDigest);
+      affected.push(mapMigrationOccurrence(persisted));
+    }
+    return affected;
+  }
+  service.setMigrationOccurrences = (sourceChannelId, occurrences) =>
+    mutate(null, db => writeMigrationOccurrences(db, sourceChannelId, occurrences));
 
-  service.setMigrationChannel = (input) => {
+  function writeMigrationChannel(db, input, expected) {
     const value = objectValue(input, 'migration channel');
     allowedKeys(value, ['sourceChannelId', 'topicId', 'noteFolderReferenceId', 'sessionReferenceId', 'sessionId', 'phase', 'expectedCount', 'expectedDigest', 'importedCount', 'importedDigest', 'nextOrdinal', 'failureCode', 'failureSummary', 'failureCount', 'updatedAt'], 'migration channel');
     const sourceChannelId = requiredString(value.sourceChannelId, 'sourceChannelId');
@@ -1752,18 +1836,35 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const failureCode = value.failureCode === undefined || value.failureCode === null ? null : optionalString(value.failureCode, 'failureCode');
     const failureSummary = value.failureSummary === undefined || value.failureSummary === null ? null : optionalString(value.failureSummary, 'failureSummary').slice(0, 300);
     const updatedAt = timestamp(value.updatedAt, 'updatedAt');
-    return mutate(null, (db) => {
-      const existing = db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId);
-      if (existing && (existing.topic_id !== topicId || existing.note_folder_reference_id !== noteFolderReferenceId || existing.session_reference_id !== sessionReferenceId || existing.session_id !== sessionId)) {
-        throw new CommandCenterMetadataError('conflict', 'Migration destination identity cannot be rebound.');
-      }
-      db.prepare(`INSERT INTO migration_channels
-        (source_channel_id, topic_id, note_folder_reference_id, session_reference_id, session_id, phase, expected_count, expected_digest, imported_count, imported_digest, next_ordinal, failure_code, failure_summary, failure_count, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(source_channel_id) DO UPDATE SET phase = excluded.phase, expected_count = excluded.expected_count, expected_digest = excluded.expected_digest, imported_count = excluded.imported_count, imported_digest = excluded.imported_digest, next_ordinal = excluded.next_ordinal, failure_code = excluded.failure_code, failure_summary = excluded.failure_summary, failure_count = excluded.failure_count, updated_at = excluded.updated_at`).run(
-        sourceChannelId, topicId, noteFolderReferenceId, sessionReferenceId, sessionId, phase, expectedCount, expectedDigest, importedCount, importedDigest, nextOrdinal, failureCode, failureSummary, failureCount, updatedAt
-      );
-      return mapMigrationChannel(db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId));
+    const existing = db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId);
+    if (expected !== undefined && (existing?.phase === 'complete' || !isDeepStrictEqual(mapMigrationChannel(existing) ?? null, expected))) {
+      throw new CommandCenterMetadataError('migration-checkpoint-stale', 'Migration channel progress changed before its checkpoint could be saved.');
+    }
+    if (!existing && db.prepare("SELECT 1 FROM migration_completion WHERE completion_id = 'legacy-discord-v1'").get()) {
+      throw new CommandCenterMetadataError('migration-checkpoint-stale', 'The migration is already complete.');
+    }
+    if (existing && (existing.topic_id !== topicId || existing.note_folder_reference_id !== noteFolderReferenceId || existing.session_reference_id !== sessionReferenceId || existing.session_id !== sessionId)) {
+      throw new CommandCenterMetadataError('conflict', 'Migration destination identity cannot be rebound.');
+    }
+    db.prepare(`INSERT INTO migration_channels
+      (source_channel_id, topic_id, note_folder_reference_id, session_reference_id, session_id, phase, expected_count, expected_digest, imported_count, imported_digest, next_ordinal, failure_code, failure_summary, failure_count, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_channel_id) DO UPDATE SET phase = excluded.phase, expected_count = excluded.expected_count, expected_digest = excluded.expected_digest, imported_count = excluded.imported_count, imported_digest = excluded.imported_digest, next_ordinal = excluded.next_ordinal, failure_code = excluded.failure_code, failure_summary = excluded.failure_summary, failure_count = excluded.failure_count, updated_at = excluded.updated_at`).run(
+      sourceChannelId, topicId, noteFolderReferenceId, sessionReferenceId, sessionId, phase, expectedCount, expectedDigest, importedCount, importedDigest, nextOrdinal, failureCode, failureSummary, failureCount, updatedAt
+    );
+    return mapMigrationChannel(db.prepare('SELECT * FROM migration_channels WHERE source_channel_id = ?').get(sourceChannelId));
+  }
+  service.setMigrationChannel = (input, expected) => mutate(null, db => writeMigrationChannel(db, input, expected));
+  service.commitLegacyDiscordMigrationOccurrence = (channel, occurrence, expected) => {
+    const anchor = occurrence.destinationAnchor;
+    if (!expected || !anchor || channel.phase !== 'importing' || channel.importedCount !== anchor.activeMessagePosition + 1
+        || channel.nextOrdinal !== channel.importedCount || channel.importedCount > channel.expectedCount
+        || !occurrence.destinationMessageId || anchor.entryId !== occurrence.destinationMessageId || anchor.sessionId !== channel.sessionId) {
+      throw new CommandCenterMetadataError('invalid-value', 'Migration checkpoint must describe its exact anchored occurrence.');
+    }
+    return mutate(null, db => {
+      const [persisted] = writeMigrationOccurrences(db, channel.sourceChannelId, [occurrence]);
+      return { anchor: persisted, channel: writeMigrationChannel(db, channel, expected) };
     });
   };
 
@@ -2649,6 +2750,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   installTransactionIntake(service, { ErrorType: CommandCenterMetadataError });
   installDecisionMemory(service, { ErrorType: CommandCenterMetadataError });
   installEntityCorrections(service, { ErrorType: CommandCenterMetadataError });
+  const identityEffects = installEntityIdentityMetadata(service, { mutate, inspect, ErrorType: CommandCenterMetadataError });
+  installEntityReviewMetadata(service, { mutate, inspect, ErrorType: CommandCenterMetadataError, ...identityEffects });
   installSelectedSourceIntake(service, { ErrorType: CommandCenterMetadataError });
   const renovation = createRenovationFollowThrough(service);
   service.recordRenovationRequirement = renovation.recordRequirement;

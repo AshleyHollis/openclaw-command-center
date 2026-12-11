@@ -321,9 +321,10 @@ export class NoteAdapter {
 
   // Internal read lease: retain descriptor identities until the model publication
   // fence. No new filesystem writes or projection observations are performed.
-  async prepareRecallRead(input = {}) {
+  async prepareRecallRead(input = {}, { retainContent = true, supportingNoteEditPath } = {}) {
     const note = await this.read({ ...input, observe: false });
     const root = this.fsSafeRoot.rootReal;
+    const editDirectory = supportingNoteEditPath === undefined ? null : path.dirname(path.join(root, normalizeNotePath(supportingNoteEditPath)));
     const rootStat = fstatSync(this.rootDescriptor);
     const parent = await this.openParent(root, input.path, { operation: 'read' });
     const descriptors = [];
@@ -353,13 +354,19 @@ export class NoteAdapter {
         if (closed) throw sourceError('source-recovery', 'The Note recall lease ended.');
         this.assertCurrentRoot(root);
         const namedRoot = lstatSync(root);
-        if (this.rootObservedRevision !== rootRevision || this.rootLocatorVersion !== locatorVersion || !sameStat(rootStat, namedRoot)
+        // Staging a sibling Note edit changes its directory entries. The edit
+        // directory must still be the same directory, and the original file and
+        // folder witness must still match their full observations.
+        const sameRoot = editDirectory === root ? sameIdentity(rootStat, namedRoot) : sameStat(rootStat, namedRoot);
+        if (this.rootObservedRevision !== rootRevision || this.rootLocatorVersion !== locatorVersion || !sameRoot
+          || !namedRoot.isDirectory() || namedRoot.isSymbolicLink()
           || rootStat.mode !== namedRoot.mode || rootStat.uid !== namedRoot.uid || rootStat.gid !== namedRoot.gid) {
           throw sourceError('source-recovery', 'The recall folder was replaced.');
         }
         for (const component of parent.chain.slice(1)) {
           const named = lstatSync(component.namedPath);
-          if (!named.isDirectory() || named.isSymbolicLink() || !sameIdentity(component.stat, named) || component.stat.mode !== named.mode || component.stat.uid !== named.uid || component.stat.gid !== named.gid || component.stat.ctimeMs !== named.ctimeMs) throw sourceError('source-recovery', 'The recall directory was replaced.');
+          if (!named.isDirectory() || named.isSymbolicLink() || !sameIdentity(component.stat, named) || component.stat.mode !== named.mode || component.stat.uid !== named.uid || component.stat.gid !== named.gid
+            || (editDirectory !== component.namedPath && component.stat.ctimeMs !== named.ctimeMs)) throw sourceError('source-recovery', 'The recall directory was replaced.');
         }
         const named = lstatSync(notePath);
         if (!sameStat(stat, fstatSync(fd)) || !sameStat(stat, named) || named.isSymbolicLink()) throw sourceError('conflict', 'The recall Note changed.');
@@ -372,7 +379,8 @@ export class NoteAdapter {
       };
       await parent.handle.close();
       assertCurrent();
-      return Object.freeze({ note, assertCurrent, close() { if (!closed) { closed = true; for (const descriptor of descriptors) closeSync(descriptor); } } });
+      const retained = retainContent ? note : Object.freeze({ revision: note.revision, verifiedBytes: Buffer.isBuffer(note.bytes) });
+      return Object.freeze({ note: retained, assertCurrent, close() { if (!closed) { closed = true; for (const descriptor of descriptors) closeSync(descriptor); } } });
     } catch (error) {
       for (const descriptor of descriptors) closeSync(descriptor);
       await parent.handle.close().catch(() => {});

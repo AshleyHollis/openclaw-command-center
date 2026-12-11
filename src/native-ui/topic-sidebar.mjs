@@ -1,6 +1,5 @@
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicConversationDialog } from './topic-creation-dialog.mjs';
-import { mountTopicPage } from './topic-page.mjs';
 import { createNativeState } from './mutations.mjs';
 import { topicSourceAvailable } from './topic-source-availability.mjs';
 
@@ -19,7 +18,7 @@ export function createTopicSidebarState(signal) {
 
 /** PARA is presentation only; exact Topic references remain the authority. */
 export function mountTopicSidebar(container, context, viewState = createTopicSidebarState(), creationState = createNativeState(context.signal), {
-  mountShell, mountDirectory, mountWorkspace = mountTopicPage, readInitialTopics
+  mountShell, mountDirectory, mountWorkspace, readInitialTopics
 } = {}) {
   const { host } = context;
   const lifetime = new AbortController();
@@ -282,7 +281,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     navigation.cancel();
     host.navigation.openPage({ id: 'topic', params: { topicId: entry.topic.topicId } });
   }
-  function openTopicFiles(entry, returnFocusTarget) {
+  async function openTopicFiles(entry, returnFocusTarget) {
     creationDialog?.cancel();
     navigation.cancel();
     closeFiles?.();
@@ -307,7 +306,9 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         label: `Files for ${entry.topic.name}`, content, returnFocusTarget, style: '--openclaw-modal-width:52rem',
         onCancel: () => { close(); return false; }
       });
-      page = mountWorkspace(reader, { ...activeContext, signal: readerSignal, props: { topicId: entry.topic.topicId } }, creationState, { panel: true, docked: true, useNativeExplorer: false });
+      const mount = mountWorkspace ?? (await import('./topic-page.mjs')).mountTopicPage;
+      if (readerSignal.aborted) return;
+      page = mount(reader, { ...activeContext, signal: readerSignal, props: { topicId: entry.topic.topicId } }, creationState, { panel: true, docked: true, useNativeExplorer: false });
     } catch (error) {
       close();
       publishNavigationError(error);

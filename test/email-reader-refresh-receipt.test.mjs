@@ -4,8 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { resolveCommandCenterDatabasePath } from '../src/metadata/path.mjs';
+import { emailReaderLocatorOperationId } from '../src/open-loops/email-reader-locator.mjs';
 import { emailReaderRefreshOperationId, recordEmailReaderRefreshReceipt } from '../src/open-loops/email-reader-refresh-receipt.mjs';
 import { recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
 import { recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
@@ -27,14 +30,15 @@ const acceptedCapture = metadata => recordIntakeReceipt(metadata, {
   scope: { accountBinding: `sha256:${'a'.repeat(64)}`, folders: ['inbox'], sinceUtc: '2026-09-22T00:00:00.000Z', beforeUtc: '2026-09-23T00:00:00.000Z', maxMessages: 2, batchKind: 'bounded' }
 });
 const readerPlan = { schemaVersion: 1, purpose: 'command-center-email-reader-locators', sourceNamespace: namespace, records: [
-  { sourceExternalId: 'fictional-one', sourceVersion: 'upstream-one', messageId: 'message-one', status: 'available', webLink: 'https://outlook.office.com/mail/id/fictional-one', observedAt: '2026-09-23T01:00:30.000Z' },
+  { sourceExternalId: 'fictional-one', sourceVersion: 'upstream-one', messageId: 'message-one', status: 'available', webLink: 'https://outlook.office.com/mail/id/fictional-one', observedAt: '2026-09-23T01:00:30.000Z',
+    graph: { mailboxId: 'fictional-mailbox', immutableMessageId: 'fictional-original', sentDay: '2026-09-22' } },
   { sourceExternalId: 'fictional-two', sourceVersion: 'upstream-two', messageId: 'message-two', status: 'unavailable', observedAt: '2026-09-23T01:00:30.000Z' }
 ] };
 const acceptedReaders = (metadata, refreshOperationId) => {
   for (const record of readerPlan.records) {
     const sourceExternalId = producerSourceExternalId(namespace, record.sourceExternalId);
     recordIntakeSourcePlan(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId, sourceVersion: record.sourceVersion, checkpoint: `fictional-${record.sourceExternalId}`, observedAt: '2026-09-23T00:56:00.000Z', processorVersion: 'fictional-v1', acceptedExtraction: { schemaVersion: 1, notePath: '', knowledgeMarkdown: '', obligations: [], noAction: { outcomeId: 'none', summary: 'Fictional information only' } }, outcomes: [{ outcomeId: 'none', kind: 'no-action' }] });
-    metadata.recordEmailReaderLocator({ sourceExternalId, sourceVersion: record.sourceVersion, messageId: record.messageId, status: record.status, ...(record.webLink ? { webLink: record.webLink } : {}), observedAt: record.observedAt, ...(refreshOperationId ? { refreshOperationId } : {}) });
+    metadata.recordEmailReaderLocator({ sourceExternalId, sourceVersion: record.sourceVersion, messageId: record.messageId, status: record.status, ...(record.webLink ? { webLink: record.webLink } : {}), ...(record.graph ? { graph: record.graph } : {}), observedAt: record.observedAt, ...(refreshOperationId ? { refreshOperationId } : {}) });
   }
 };
 
@@ -54,6 +58,10 @@ test('reader refresh attempt survives reopen, completes once, and cannot change 
     const completed = receipt(firstAttempt, 'completed', '2026-09-23T01:01:00.000Z', { linkedCount: 1, unavailableCount: 1, readerPlanDigest: emailReaderPlanDigest(readerPlan) });
     assert.throws(() => recordEmailReaderRefreshReceipt(metadata, completed, readerPlan), /exact reader location effect/);
     acceptedReaders(metadata, emailReaderRefreshOperationId(pending));
+    const wrongGraphPlan = { ...readerPlan, records: [{ ...readerPlan.records[0], graph: {
+      ...readerPlan.records[0].graph, sentDay: '2026-09-23'
+    } }, readerPlan.records[1]] };
+    assert.throws(() => recordEmailReaderRefreshReceipt(metadata, { ...completed, readerPlanDigest: emailReaderPlanDigest(wrongGraphPlan) }, wrongGraphPlan), /exact reader location effect/);
     assert.equal(recordEmailReaderRefreshReceipt(metadata, completed, readerPlan).disposition, 'updated');
     assert.equal(recordEmailReaderRefreshReceipt(metadata, completed, readerPlan).disposition, 'duplicate');
     metadata.recordEmailReaderLocator({ sourceExternalId: producerSourceExternalId(namespace, 'fictional-one'), sourceVersion: 'upstream-one', messageId: 'newer-message', status: 'unavailable', observedAt: '2026-09-23T01:02:00.000Z' });
@@ -61,6 +69,44 @@ test('reader refresh attempt survives reopen, completes once, and cannot change 
     assert.equal(metadata.listEmailReaderRefreshOperations(namespace)[0].resultStatus, 'completed');
     assert.throws(() => recordEmailReaderRefreshReceipt(metadata, receipt(firstAttempt, 'failed', '2026-09-23T01:02:00.000Z', { failureCode: 'provider-read-failed' })), /cannot be replaced/);
     assert.throws(() => metadata.recordOperation({ logicalOperationId: 'other', transportRequestId: 'other', intentDigest: 'sha256:other', operationKind: 'email-reader.refresh.v1', state: 'applied', resultStatus: 'completed', resultIdentity: '{}', observedRevision: batchId, createdAt: completed.observedAt, updatedAt: completed.observedAt }), /dedicated owner/);
+  } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test('old conflicting Graph locators leave the accepted source without a current original', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'cc-reader-conflict-'));
+  let metadata;
+  try {
+    metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+    acceptedReaders(metadata);
+    const first = readerPlan.records[0];
+    const sourceExternalId = producerSourceExternalId(namespace, first.sourceExternalId);
+    const graph = { mailboxId: 'fictional-mailbox', immutableMessageId: 'fictional-original' };
+    const located = metadata.recordEmailReaderLocator({
+      ...first, sourceExternalId, graph, observedAt: '2026-09-23T01:01:00.000Z'
+    }).locator;
+    metadata.close();
+    metadata = undefined;
+
+    // Model a second locator written before previously accepted Graph identities were enforced.
+    const replaced = { ...located, observedAt: '2026-09-23T01:02:00.000Z',
+      graph: { ...graph, immutableMessageId: 'fictional-replacement' } };
+    const db = new DatabaseSync(resolveCommandCenterDatabasePath(stateDir));
+    try {
+      const operationId = emailReaderLocatorOperationId(replaced);
+      db.prepare(`INSERT INTO operation_journal (logical_operation_id, transport_request_id, intent_digest,
+        operation_kind, state, result_status, result_identity, observed_revision, created_at, updated_at)
+        SELECT ?, ?, intent_digest, operation_kind, state, result_status, ?, observed_revision, ?, ?
+        FROM operation_journal WHERE logical_operation_id = ?`)
+        .run(operationId, operationId, JSON.stringify(replaced), replaced.observedAt, replaced.observedAt, emailReaderLocatorOperationId(located));
+    } finally { db.close(); }
+
+    metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+    assert.equal(metadata.getEmailReaderLocator(sourceExternalId, first.sourceVersion), null);
+    assert.throws(() => metadata.recordEmailReaderLocator({
+      ...first, sourceExternalId, graph, observedAt: '2026-09-23T01:03:00.000Z'
+    }), { code: 'conflict' });
+    const other = readerPlan.records[1];
+    assert.equal(metadata.getEmailReaderLocator(producerSourceExternalId(namespace, other.sourceExternalId), other.sourceVersion).status, 'unavailable');
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
@@ -91,7 +137,7 @@ test('reader refresh cannot reuse locator effects from before its durable start'
     const beforeStart = receipt(firstAttempt, 'completed', '2026-09-23T01:02:00.000Z', { linkedCount: 1, unavailableCount: 1, readerPlanDigest: emailReaderPlanDigest(readerPlan) });
     assert.throws(() => recordEmailReaderRefreshReceipt(metadata, beforeStart, readerPlan), /not applied by this attempt/);
     const refreshedPlan = { ...readerPlan, records: readerPlan.records.map(record => ({ ...record, observedAt: '2026-09-23T01:01:30.000Z' })) };
-    for (const record of refreshedPlan.records) metadata.recordEmailReaderLocator({ sourceExternalId: producerSourceExternalId(namespace, record.sourceExternalId), sourceVersion: record.sourceVersion, messageId: record.messageId, status: record.status, ...(record.webLink ? { webLink: record.webLink } : {}), observedAt: record.observedAt, refreshOperationId: emailReaderRefreshOperationId(receipt(firstAttempt, 'pending', '2026-09-23T01:01:00.000Z')) });
+    for (const record of refreshedPlan.records) metadata.recordEmailReaderLocator({ sourceExternalId: producerSourceExternalId(namespace, record.sourceExternalId), sourceVersion: record.sourceVersion, messageId: record.messageId, status: record.status, ...(record.webLink ? { webLink: record.webLink } : {}), ...(record.graph ? { graph: record.graph } : {}), observedAt: record.observedAt, refreshOperationId: emailReaderRefreshOperationId(receipt(firstAttempt, 'pending', '2026-09-23T01:01:00.000Z')) });
     const afterStart = { ...beforeStart, readerPlanDigest: emailReaderPlanDigest(refreshedPlan) };
     assert.equal(recordEmailReaderRefreshReceipt(metadata, afterStart, refreshedPlan).disposition, 'updated');
   } finally { metadata.close(); await rm(stateDir, { recursive: true, force: true }); }

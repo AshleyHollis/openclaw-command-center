@@ -126,10 +126,14 @@ export function sourceCommitmentCaptureToolFactory({ getOwners } = {}) {
   if (typeof getOwners !== 'function') throw new TypeError('Source commitment capture requires authoritative owners.');
   return () => ({
     name: 'command_center_capture_source_commitment',
-    description: 'Capture one obligation or bounded suggestion from a maintained email or Note producer after it has created an exact Topic Note reference. Do not call for informational knowledge with no unresolved action.',
+    description: 'Capture one obligation or bounded suggestion from a maintained email or Note producer, or from an exact verified filing. For a document, use its filed Source Reference ID and byte revision as the source ID and version. Do not call for informational knowledge with no unresolved action.',
     parameters: Object.freeze({ type: 'object', additionalProperties: false, properties: {
-      topicId: { type: 'string', minLength: 1 }, sourceKind: { type: 'string', enum: ['email', 'note'] }, sourceExternalId: { type: 'string', minLength: 1 }, sourceVersion: { type: 'string', minLength: 1 }, sourceReferenceId: { type: 'string', minLength: 1 }, sourcePath: { type: 'string', minLength: 1 }, sourceReferenceVersion: { type: 'string', minLength: 1 },
+      topicId: { type: 'string', minLength: 1 }, sourceKind: { type: 'string', enum: ['email', 'note', 'document'] }, sourceExternalId: { type: 'string', minLength: 1 }, sourceVersion: { type: 'string', minLength: 1 }, sourceReferenceId: { type: 'string', minLength: 1 }, sourcePath: { type: 'string', minLength: 1 }, sourceReferenceVersion: { type: 'string', minLength: 1 },
       title: { type: 'string', minLength: 1 }, obligationId: { type: 'string', minLength: 1 }, obligationKind: { type: 'string', enum: ['payment'] }, correlationNamespace: { type: 'string', minLength: 1 }, correlationId: { type: 'string', minLength: 1 }, provenance: { type: 'string', enum: ['explicit', 'inferred', 'idea', 'quoted'] }, confidence: { type: 'number', minimum: 0, maximum: 1 },
+      supportingNote: { type: 'object', additionalProperties: false,
+        properties: { referenceId: { type: 'string', minLength: 1 }, path: { type: 'string', minLength: 1 },
+          observedRevision: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' } },
+        required: ['referenceId', 'path', 'observedRevision'] },
       paymentIdentity: paymentIdentitySchema, dueAt: { type: 'string' }, reviewAt: { type: 'string' }, plannedAt: { type: 'string' }, importance: { type: 'string', enum: ['critical', 'high', 'normal', 'low'] }, importanceOrigin: { type: 'string', enum: ['source', 'processing'] }, effortMinutes: { type: 'integer', minimum: 1, maximum: 10080 }, contexts: { type: 'array', items: { type: 'string' }, maxItems: 8 }, dependencies: { type: 'array', items: { type: 'string' }, maxItems: 16 }
     }, required: ['topicId', 'sourceKind', 'sourceExternalId', 'sourceVersion', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'title', 'obligationId', 'provenance'] }),
     async execute(_toolCallId, params) {

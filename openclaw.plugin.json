@@ -16,9 +16,29 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookGraphReader": {
+        "type": "object",
+        "description": "Read original retained mail from one mailbox with the mail owner's rotating Mail.Read access token.",
+        "additionalProperties": false,
+        "required": ["mailboxId", "accessTokenFile"],
+        "properties": {
+          "mailboxId": { "type": "string", "pattern": "^[A-Za-z0-9_+=/-]{1,1000}$" },
+          "accessTokenFile": { "type": "string", "minLength": 1 }
+        }
+      },
       "entityHistorySource": {
         "type": "object",
         "description": "Read-only administrator-approved Entity history bindings. The exact catalog is digest-pinned and cannot be supplied by UI callers.",
+        "additionalProperties": false,
+        "required": ["root", "expectedSha256"],
+        "properties": {
+          "root": { "type": "string", "minLength": 1 },
+          "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      },
+      "smsHistorySource": {
+        "type": "object",
+        "description": "Read-only administrator-approved Android SMS search snapshot. Never queries a handset.",
         "additionalProperties": false,
         "required": ["root", "expectedSha256"],
         "properties": {

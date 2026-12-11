@@ -1,3 +1,5 @@
+import { createEmailEntityReview } from './email-entity-review.mjs';
+import { createFiledDocumentIssuer } from './filed-document-issuer.mjs';
 import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { exactTopicSourcePage } from './topic-source-navigation.mjs';
 import { mountTopicOverview, readTopicAttention } from './topic-overview.mjs';
@@ -190,6 +192,16 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const readerControls = { breadcrumb, noteTitle, noteModes, documentAction, content, source,
     suggestionMenu: suggestion?.menu, suggestionDialog: suggestion?.dialog, backToOverview: overview?.back };
   const { readerBody, dispose: disposeReader } = (renderReader ?? mountReaderChrome)(reader, readerControls);
+  const emailReview = panel ? undefined : createEmailEntityReview(document, signal);
+  const filedDocumentIssuer = panel ? undefined : createFiledDocumentIssuer({ document, host, signal });
+  if (emailReview) {
+    noteModes.append(emailReview.trigger);
+    readerBody.prepend(emailReview.panel);
+  }
+  if (filedDocumentIssuer) {
+    noteModes.append(filedDocumentIssuer.trigger);
+    readerBody.prepend(filedDocumentIssuer.panel);
+  }
   const toolbar = element('div'); toolbar.className = 'reader-toolbar';
   const sections = [];
   if (panel) {
@@ -589,6 +601,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     noteText = ''; renderGeneration += 1; showReaderPath(documentEntry.path);
     content.hidden = false; source.hidden = true; source.textContent = ''; documentAction.hidden = false; documentAction.disabled = false;
     readingMode.hidden = true; sourceMode.hidden = true;
+    filedDocumentIssuer?.offer({ descriptor, documentSignal: readSignal,
+      isCurrent: () => current(pending) && selected === descriptor });
     content.textContent = 'Loading original attachment preview…'; status.textContent = 'Verifying original attachment…';
     try {
       await verifyContext?.();
@@ -658,6 +672,11 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       await verifyContext?.();
       if (readSignal.aborted || !current(pending)) return;
       noteText = result.text; await renderNoteView();
+      if (!readSignal.aborted && current(pending) && emailReview && host.connection.canWrite === true) {
+        const { sourceKind: _kind, ...note } = descriptor;
+        void emailReview.offer({ host, note, noteSignal: readSignal,
+          isCurrent: () => current(pending) && selected === descriptor && descriptor.observedRevision === note.observedRevision });
+      }
       if (readSignal.aborted || !current(pending)) return;
       if (result.revision === descriptor.observedRevision) verifiedCitation = descriptor;
       refreshCitation();
@@ -940,6 +959,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }
       if (receipt.status === 'applied') {
         selected.observedRevision = result.revision;
+        emailReview?.reset();
         verifiedCitation = undefined;
         noteText = receipt.text;
         renderNoteView();
@@ -1129,7 +1149,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     suggestion?.sync();
     creation?.sync();
     noteCreation?.sync();
-    if (!host.connection.canWrite) { writing.abort(); writing = new AbortController(); }
+    if (!host.connection.canWrite) { writing.abort(); writing = new AbortController(); emailReview?.reset(); filedDocumentIssuer?.reset(); }
     if (connected !== readable()) { connected = readable(); void load(); } else { showDraft(); refreshOverviewChat(); }
   });
   void load();

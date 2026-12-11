@@ -140,7 +140,7 @@ test('producer intake CLI consumes accepted extraction with distinct upstream an
     const replay = await runConfiguredProducerIntake({ planPath, expectedDigest: producerIntakePlanDigest(plan), config: {}, hostFileAccess });
     assert.equal(first.status, 'healthy-processed'); assert.equal(replay.status, 'healthy-processed');
     await assert.rejects(() => runConfiguredProducerIntake({ planPath, expectedDigest: producerIntakePlanDigest(plan), resumeAttemptId: 'one', config: {}, hostFileAccess }), { code: 'producer-retry-original-unavailable' }, 'a healthy run cannot be reprocessed through the retry command');
-    const readerPlan = { schemaVersion: 1, purpose: 'command-center-email-reader-locators', sourceNamespace: plan.sourceNamespace, records: [{ sourceExternalId: 'fictional-message-id', sourceVersion: 'email-change-key-9', messageId: 'fictional-moved-message-id', status: 'available', webLink: 'https://outlook.office.com/mail/archive/id/fictional-moved-message-id', observedAt: '2026-09-22T13:00:00.000Z' }] };
+    const readerPlan = { schemaVersion: 1, purpose: 'command-center-email-reader-locators', sourceNamespace: plan.sourceNamespace, records: [{ sourceExternalId: 'fictional-message-id', sourceVersion: 'email-change-key-9', messageId: 'fictional-moved-message-id', status: 'available', webLink: 'https://outlook.office.com/mail/archive/id/fictional-moved-message-id', observedAt: '2026-09-22T13:00:00.000Z', graph: { mailboxId: 'fictional-mailbox', immutableMessageId: 'fictional-immutable-message' } }] };
     const readerPath = path.join(root, 'reader-plan.json'); await writeFile(readerPath, JSON.stringify(readerPlan));
     assert.deepEqual(await runConfiguredEmailReaderPlan({ planPath: readerPath, expectedDigest: emailReaderPlanDigest(readerPlan) }), { schemaVersion: 1, status: 'applied', count: 1, recorded: 1, updated: 0, duplicate: 0, stale: 0 });
     assert.deepEqual(await runConfiguredEmailReaderPlan({ planPath: readerPath, expectedDigest: emailReaderPlanDigest(readerPlan) }), { schemaVersion: 1, status: 'applied', count: 1, recorded: 0, updated: 0, duplicate: 1, stale: 0 });
@@ -155,7 +155,9 @@ test('producer intake CLI consumes accepted extraction with distinct upstream an
       const receipt = JSON.parse(verification.listOperations().find(item => item.operationKind === 'intake-receipt.email.v1').resultIdentity);
       assert.deepEqual(receipt.scope, plan.scope);
       assert.deepEqual(receipt.enumeration, plan.enumeration);
-      assert.equal(verification.getEmailReaderLocator(observation.source.externalId, observation.facts.sourceVersion).webLink, readerPlan.records[0].webLink);
+      const location = verification.getEmailReaderLocator(observation.source.externalId, observation.facts.sourceVersion);
+      assert.equal(location.webLink, readerPlan.records[0].webLink);
+      assert.deepEqual(location.graph, readerPlan.records[0].graph);
     } finally { verification.close(); }
   } finally { if (saved === undefined) delete process.env.OPENCLAW_STATE_DIR; else process.env.OPENCLAW_STATE_DIR = saved; }
 });

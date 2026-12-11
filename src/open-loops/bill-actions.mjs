@@ -18,6 +18,19 @@ function envelope(input, fields) {
   if (fields.includes('logicalOperationId')) assertLogicalOperationId(input.logicalOperationId);
 }
 
+export async function readBoundBillWorkboardCard(binding, nativeRequest) {
+  const result = await nativeRequest('workboard.cards.list', { boardId: binding.boardId });
+  if (!Array.isArray(result?.cards)) fail('unavailable', 'Native Workboard read is unavailable.');
+  const matches = result.cards.filter(card => card.id === binding.cardId);
+  if (matches.length !== 1) fail('unavailable', 'The exact native card is unavailable.');
+  const card = matches[0], automation = card.metadata?.automation;
+  if (automation?.tenant !== binding.tenantId || (automation.boardId ?? 'default') !== binding.boardId
+    || automation.idempotencyKey !== binding.createIntent.idempotencyKey || !Number.isFinite(card.updatedAt)) {
+    fail('conflict', 'Native tenant, board or action correlation changed.');
+  }
+  return card;
+}
+
 export function createBillActionAdapter({ metadata, nativeRequest, authorize, readEvidence, prepareRetainedNoteRead, sendPrivateWebPush, logger, now = () => new Date().toISOString() }) {
   if (![nativeRequest, authorize, readEvidence, prepareRetainedNoteRead].every(value => typeof value === 'function') || !metadata?.reserveBillActionBinding) throw new TypeError('Bill actions require their durable metadata, authenticated native transport and current evidence owner.');
   const publicationSnapshots = new WeakMap(), predecessorSnapshots = new WeakMap();
@@ -135,13 +148,8 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
   }
   async function cardFor(loopId, binding, write = false) {
     authority(loopId, write);
-    const result = await nativeRequest('workboard.cards.list', { boardId: binding.boardId });
+    const card = await readBoundBillWorkboardCard(binding, nativeRequest);
     authority(loopId, write);
-    if (!Array.isArray(result?.cards)) fail('unavailable', 'Native Workboard read is unavailable.');
-    const matches = result.cards.filter(card => card.id === binding.cardId);
-    if (matches.length !== 1) fail('unavailable', 'The exact native card is unavailable.');
-    const card = matches[0], automation = card.metadata?.automation;
-    if (automation?.tenant !== binding.tenantId || (automation.boardId ?? 'default') !== binding.boardId || automation.idempotencyKey !== binding.createIntent.idempotencyKey || !Number.isFinite(card.updatedAt)) fail('conflict', 'Native tenant, board or action correlation changed.');
     return card;
   }
   async function read({ loopId }) {

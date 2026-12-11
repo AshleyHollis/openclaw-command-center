@@ -50,14 +50,18 @@ test('native picker assignment starts empty, disambiguates Topics and never repl
   await page.evaluate(() => { window.holdAssignment = false; window.releaseAssignment(); });
   await page.getByRole('status').filter({ hasText: 'Fictional response lost' }).waitFor();
   assert.equal(await assign.isDisabled(), true, 'a failed pending assignment cannot enable the cleared destination');
+  async function refreshWorkspace() {
+    await page.locator('summary[aria-label="Topic options"]').click();
+    await page.getByRole('button', { name: 'Refresh Topic workspace', exact: true }).click();
+  }
   await page.evaluate(() => { window.topics[1].revision = 9; });
-  await page.getByRole('button', { name: 'Refresh Topic workspace' }).click();
+  await refreshWorkspace();
   await page.waitForFunction(() => window.pickers.length >= 2);
   assert.equal(await picker.inputValue(), ''); assert.equal(await assign.isDisabled(), true);
   await picker.selectOption('fictional-two'); await assign.click(); await page.waitForFunction(() => window.assignments.length === 2);
   assert.deepEqual(await page.evaluate(() => window.assignments[0]), await page.evaluate(() => window.assignments[1]), 'retry retains original UUID and Topic revision rather than adopting a new base');
   await page.evaluate(() => { window.oldPicker = window.pickers.at(-1); window.topics = [window.topics[0]]; });
-  await page.getByRole('button', { name: 'Refresh Topic workspace' }).click();
+  await refreshWorkspace();
   await page.waitForFunction(() => window.pickers.at(-1).options.length === 2);
   await page.evaluate(() => window.oldPicker.onSelect('fictional-two'));
   assert.equal(await picker.inputValue(), ''); assert.equal(await assign.isDisabled(), true);

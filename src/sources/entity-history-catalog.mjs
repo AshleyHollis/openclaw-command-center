@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { readPreservedSourceFile } from '../migration/preservation-bundle.mjs';
@@ -45,6 +47,15 @@ function parseCatalog(bytes) {
 
 export function createEntityHistoryCatalog(config) {
   const configured = config !== undefined;
+  function revision() {
+    if (!configured) return null;
+    const { root } = config;
+    const file = path.join(root, 'entity-history.json');
+    if (realpathSync(root) !== root || realpathSync(file) !== file) throw unavailable();
+    const stat = lstatSync(file, { bigint: true });
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 256n * 1024n) throw unavailable();
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+  }
   async function read(assertCurrent) {
     assertCurrent();
     if (!configured) return new Map();
@@ -65,6 +76,22 @@ export function createEntityHistoryCatalog(config) {
   }
   return {
     configured,
+    async prepare(assertCurrent) {
+      try {
+        const before = revision();
+        const entries = [...(await read(assertCurrent)).values()];
+        const assertCatalog = () => {
+          assertCurrent();
+          try { if (!isDeepStrictEqual(revision(), before)) throw unavailable(); }
+          catch { throw unavailable(); }
+        };
+        assertCatalog();
+        return { entries, assertCurrent: assertCatalog };
+      } catch (error) {
+        if (error?.code === 'unauthenticated') throw error;
+        throw unavailable();
+      }
+    },
     async list(assertCurrent) { return [...(await read(assertCurrent)).values()]; },
     async find(entity, assertCurrent) {
       if (!validEntity(entity)) throw sourceError('invalid-request', 'Invalid Entity identity.');

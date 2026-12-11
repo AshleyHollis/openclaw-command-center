@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
 import { recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
 import { createIntakeReviewService } from '../src/open-loops/intake-review.mjs';
 
@@ -19,7 +20,7 @@ function admit(metadata, index, status, evidence = {}) {
   recordIntakeSourcePlan(metadata, {
     ...source, checkpoint: 'fictional-provider-page', observedAt: timestamp(index), processorVersion: 'fictional-processor',
     acceptedExtraction: {
-      schemaVersion: 1, notePath: 'Invoices/fixture.md', knowledgeMarkdown: '',
+      schemaVersion: 1, notePath: 'Invoices/fixture.md', knowledgeMarkdown: '', proposedTopic: 'Fictional review topic',
       obligations: [{ obligationId: 'primary', title: 'Fictional obligation', provenance: 'explicit' }],
       noAction: { outcomeId: 'independent', summary: 'Fictional resolved sibling' }
     },
@@ -79,7 +80,16 @@ test('the authenticated Intake review pages oldest-first across the ten recent s
   assert.deepEqual(metadata.listOperations(), before);
   assert.deepEqual(metadata.listOpenLoops(), []);
   admit(metadata, 45, 'failed');
-  recordIntakeOutcome(metadata, { ...old, status: 'no-action', recordedAt: timestamp(46) });
+  const topicId = 'topic-fictional-review';
+  metadata.createTopic({ topicId, name: 'Fictional review topic', paraCategory: 'project', lifecycle: 'active', createdAt: timestamp(46) });
+  const capture = createCommitmentCaptureService({ metadata });
+  const { loop } = await capture.capture({
+    schemaVersion: 1, logicalOperationId: 'fictional-review-capture', topicId,
+    sourceKind: old.sourceKind, sourceExternalId: old.sourceExternalId, sourceVersion: old.sourceVersion,
+    obligationId: old.outcomeId, title: 'Fictional obligation', provenance: 'explicit',
+    occurredAt: old.recordedAt, observedAt: timestamp(46)
+  });
+  recordIntakeOutcome(metadata, { ...old, status: 'applied', loopId: loop.loopId, recordedAt: timestamp(46) });
   const { result: second } = await request('list', { cursor: first.nextCursor, limit: 2 });
   assert.equal(second.total, 43);
   assert.deepEqual(second.rows.map(row => row.summary), ['Fictional outcome 2', 'Fictional outcome 3']);

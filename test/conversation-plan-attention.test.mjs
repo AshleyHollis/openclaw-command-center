@@ -7,7 +7,7 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAttentionService } from '../src/attention/service.mjs';
 import { PLAN_REQUEST_CAPABILITY, PLAN_REQUEST_REASON } from '../src/attention/source-policy.mjs';
 import { createPlanRequestEpisodeOwner } from '../src/conversation-plans/request-episodes.mjs';
-import { verifyPlanHumanRequest, readPlanHumanRequests } from '../src/conversation-plans/human-requests.mjs';
+import { verifyPlanHumanRequest, readPlanHumanRequests, readVerifiedPlanHumanRequests } from '../src/conversation-plans/human-requests.mjs';
 import { PLAN_FAMILY, planDigest } from '../src/conversation-plans/contract.mjs';
 
 function fixture(t) {
@@ -127,6 +127,11 @@ test('an explicit review-worded native question keeps its question identity and 
   assert.equal(observation.requests.length, 1); assert.equal(observation.requests[0].kind, 'question');
   const proof = await verifyPlanHumanRequest({ card, request: observation.requests[0], known: false, nativeRequest, assertCurrent() {}, now: () => 100 });
   assert.equal(proof.state, 'pending'); assert.equal(proof.request.kind, 'question');
+  const read = () => readVerifiedPlanHumanRequests({ card, nativeRequest, assertCurrent() {}, now: () => 100 });
+  assert.deepEqual((await read()).requests, [proof.request]);
+  question.status = 'answered';
+  assert.deepEqual((await read()).requests, []);
+  question.status = 'pending';
   card.runId = 'another-run';
   assert.equal((await verifyPlanHumanRequest({ card, request: proof.request, known: true, nativeRequest, assertCurrent() {}, now: () => 100 })).availability, 'unavailable');
 });

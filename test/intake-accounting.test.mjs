@@ -849,6 +849,41 @@ test('an applied obligation cannot be accounted under a different Topic', async 
   } finally { await temporary.cleanup(); }
 });
 
+test('the outcome owner refuses a terminal result that belongs to a different admitted outcome kind', async () => {
+  const temporary = await temporaryStateDir('command-center-intake-outcome-kind-');
+  const metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+  try {
+    addTopic(metadata);
+    const plan = sourcePlan();
+    recordIntakeSourcePlan(metadata, plan);
+    const { payment, decision } = addEffects(metadata);
+    const base = { schemaVersion: 1, sourceKind: plan.sourceKind, sourceExternalId: plan.sourceExternalId,
+      sourceVersion: plan.sourceVersion, recordedAt: plan.observedAt };
+    const obligation = { ...base, outcomeId: 'pay-invoice', kind: 'obligation', summary: 'Pay fictional invoice' };
+    const question = { ...base, outcomeId: 'choose-delivery', kind: 'decision', summary: 'Choose a fictional delivery window', loopId: decision.loopId };
+
+    assert.throws(() => recordIntakeOutcome(metadata, { ...obligation, status: 'no-action' }), { code: 'intent-mismatch' });
+    assert.throws(() => recordIntakeOutcome(metadata, { ...question, status: 'applied' }), { code: 'intent-mismatch' });
+    assert.equal(metadata.listOperations().filter(item => item.operationKind === 'intake-outcome.email.v1').length, 0);
+
+    const applied = recordIntakeOutcome(metadata, { ...obligation, status: 'applied', loopId: payment.loopId });
+    assert.equal(applied.outcome.loopId, payment.loopId);
+    const pending = recordIntakeOutcome(metadata, { ...question, status: 'pending-decision' });
+    assert.equal(pending.outcome.status, 'pending-decision');
+    const legacy = {
+      ...metadata,
+      listOperations: () => metadata.listOperations().map(operation => operation.logicalOperationId === applied.logicalOperationId
+        ? { ...operation, resultStatus: 'no-action', resultIdentity: JSON.stringify({ ...obligation, status: 'no-action' }) }
+        : operation)
+    };
+    const [account] = projectIntakeAccounts(legacy, plan.sourceKind);
+    assert.deepEqual(account.outcomes.find(item => item.outcomeId === obligation.outcomeId),
+      { outcomeId: obligation.outcomeId, kind: 'obligation', status: 'unknown', errorCode: 'intake-outcome-kind-mismatch' });
+    assert.equal(account.counts.failed, 1);
+    assert.equal(account.counts.decisionsPending, 1);
+  } finally { metadata.close(); await temporary.cleanup(); }
+});
+
 test('the intake owner commits one durable result across simultaneous SQLite owners', async () => {
   const temporary = await temporaryStateDir('command-center-intake-concurrent-');
   let first; let second;

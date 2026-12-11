@@ -12,6 +12,9 @@ const id = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const isMessenger = intent => intent.schemaVersion === 3 || intent.schemaVersion === 4;
 const messageCount = receipt => receipt.intent.sourceMessageCount ?? receipt.verifiedCount;
+const messengerMessageId = value => typeof value === 'string' && /^cc-messenger-history-[a-f0-9]{64}$/u.test(value);
+const messengerRevision = (receipt, messageId) => hash(['messenger-original-v1', receipt.historyId,
+  receipt.intent.sourceManifestSha256, receipt.intent.sourceDigest, messageId]);
 const authority = check => { if (typeof check !== 'function' || check()?.then) fail('history-authority-unavailable'); };
 function request(input, keys) {
   if (!input || input.schemaVersion !== 1 || Object.keys(input).some(key => !['schemaVersion', ...keys].includes(key))) fail('history-request-invalid');
@@ -140,6 +143,31 @@ export async function createPreservedHistoryReader(options) {
         preservationStatus: file.preservationDisposition ? 'declared-representation-unverified' : 'declared-size-matched' } }));
   }
   return Object.freeze({
+    async prepareMessengerMessages(input, check) {
+      request(input, ['historyId', 'messageIds']);
+      if (!Array.isArray(input.messageIds) || !input.messageIds.length || input.messageIds.length > 48
+        || !input.messageIds.every(messengerMessageId) || new Set(input.messageIds).size !== input.messageIds.length) fail('history-request-invalid');
+      authority(check);
+      const { receipt, source, messenger } = await selected(input.historyId);
+      if (!messenger) fail('history-source-conflict');
+      const assertCurrent = () => assertOwner(receipt, check, messenger);
+      // Follow the original reader's receipt and native custody verification.
+      // Archive threads prove the single native anchor before opening export rows.
+      await readVerifiedPreservedHistory({ metadata, historyId: receipt.historyId, prepared: source, sessionStore,
+        transcripts, storePath, config, env, assertCurrent,
+        readPage: { offset: 0, limit: 1 } });
+      const messages = input.messageIds.flatMap(messageId => {
+        const position = messenger.originalPosition(messageId);
+        if (position < 0) return [];
+        const original = transcripts.redactSessionTranscriptMessage(messenger.original(messageId), config);
+        const author = original.__openclaw.senderName;
+        if (typeof author !== 'string' || !author.trim() || author === 'Sender unavailable') return [];
+        return [{ messageId, messageRevision: messengerRevision(receipt, messageId), position, author,
+          timestamp: new Date(original.timestamp).toISOString(), text: original.content }];
+      });
+      assertCurrent();
+      return { messages, assertCurrent };
+    },
     async list(input, check) {
       request(input, ['topicId']); authority(check);
       if (input.topicId !== undefined && (typeof input.topicId !== 'string' || !input.topicId.trim())) fail('history-request-invalid');
@@ -187,7 +215,8 @@ export async function createPreservedHistoryReader(options) {
         const exported = entry.message.__openclaw.importedMessengerHistoryV1;
         const message = exported ? { messageId: entry.entryId, author: entry.message.__openclaw.senderName, bot: false,
           timestamp: new Date(entry.message.timestamp).toISOString(), text: entry.message.content,
-          detailsJson: JSON.stringify({ ...exported,
+          detailsJson: JSON.stringify({ ...exported, messageRevision: messengerRevision(receipt, entry.entryId),
+            senderAssociationRevision: metadata.getMessengerSenderAssociation?.({ historyId: input.historyId, messageId: entry.entryId })?.revision ?? null,
             unavailableAttachments: exported.attachmentReferences.filter(uri => !messenger.describeMedia(uri,
               { verified: receipt.intent.schemaVersion === 3 })) }, null, 2),
           attachments: filesFor(input.historyId, entry, messenger).map(item => item.descriptor) }

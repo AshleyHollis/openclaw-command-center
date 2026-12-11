@@ -105,6 +105,7 @@ type HistoryRowMessage = {
   unavailableCount: number;
   attachments: { file: HistoryFile; caption?: string }[];
   original: unknown;
+  senderControl?: HTMLElement;
 };
 
 function mountHistoryCatalog(container: HTMLElement, rows: HistoryRow[], open: (historyId: string) => void) {
@@ -122,6 +123,7 @@ function mountHistoryMessages(container: HTMLElement, rows: HistoryRowMessage[],
       <h2>{message.author}</h2>
       <time dateTime={message.timestamp}>{message.timestamp}</time>
       <pre style={{ 'white-space': 'pre-wrap', 'font-family': 'inherit' }}>{message.text}</pre>
+      {message.senderControl}
       {message.embedText.map(text => <p>{text}</p>)}
       {message.unavailableCount > 0 && <p>{unavailableAttachmentText(message.unavailableCount)}</p>}
       {message.attachments.map(({ file, caption }) => (

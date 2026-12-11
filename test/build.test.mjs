@@ -134,7 +134,8 @@ test('the sealed native entry bundles the Planner renderer with its runtime noti
     assert.equal(files.has('native-ui/solid-entry.tsx'), false);
     const entry = await readFile(path.join(distRoot, 'native-ui', 'entry.mjs'), 'utf8');
     assert.doesNotMatch(entry, /\bfrom\s*["'](?:solid-js|@solidjs\/[^"']+)["']/u);
-    assert.match(entry, /\.\/registration\.mjs/u);
+    assert.ok(files.has('native-ui/registration.mjs'));
+    assert.match(entry, /\bregisterPage\b/u);
   });
 });
 

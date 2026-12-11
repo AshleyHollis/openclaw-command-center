@@ -380,7 +380,15 @@ export class TopicDocumentFilingService {
       if (verified?.outcome !== 'applied' && !restored) throw sourceError('conflict', 'The original document no longer has its causal publication identity.');
       return service.notes.recovery.withCreateCompletionFence(noteInput, async fence => {
         fence();
-        const result = await read(true);
+        const { source, document } = record.result.value;
+        const attachment = [source?.referenceId, source?.sessionId, source?.entryId, source?.attachmentReferenceId];
+        // The completed filing owns the attachment lineage. Transcript generation
+        // and the destination reference are observations, not original identities.
+        const originalAttachmentKey = attachment.every(value => typeof value === 'string' && value.length > 0)
+          && Number.isSafeInteger(source.mediaIndex) && source.mediaIndex >= 0
+          ? createHash('sha256').update(JSON.stringify([...attachment, source.mediaIndex, document.revision])).digest('hex')
+          : undefined;
+        const result = await read(true, originalAttachmentKey);
         fence();
         if (restored && JSON.stringify(verifiedRestoredDocument(this.metadata, record, restoreContext)) !== JSON.stringify(restored)) {
           throw sourceError('conflict', 'The verified detached document changed during read.');

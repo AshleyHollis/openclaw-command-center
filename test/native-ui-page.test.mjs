@@ -216,6 +216,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       };
       window.deactivate = plugin.activate(host);
       window.registrationCount = () => registrations.size;
+      window.registrationKeys = () => [...registrations.keys()].sort();
       const panel = scenario.includes('panel');
       const evidence = ['Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario);
       context = { host, signal: lifetime.signal, props: panel ? { sessionKey: 'agent:fictional:chat', agentId: 'fictional' } : ['Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario) ? { topicId: 'fictional-topic', sourceReferenceId: 'fictional-note-evidence', sourcePath: 'Inbox/reference.md', evidenceSourceVersion: 'note-v1' } : evidence ? { topicId: 'fictional-topic', sourceReferenceId: 'fictional-document', sourcePath: 'Documents/ATO/return.pdf', evidenceSourceVersion: 'sha256:8c39a3fe40d6c8d46260914e943df7d2a921ab4c92b6f48803c867fb854bf1b2' } : {}, presented: true,
@@ -661,7 +662,11 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     await page.waitForFunction(() => window.opened.length === 1, null, { timeout: 2000 });
     assert.deepEqual(await page.evaluate(() => window.opened), [{ sessionKey: 'agent:fictional:chat', agentId: 'fictional' }]);
     assert.equal(await page.locator('textarea,[contenteditable=true],iframe').count(), 0);
-    assert.equal(await page.evaluate(() => window.registrationCount()), 11);
+    assert.deepEqual(await page.evaluate(() => window.registrationKeys()), [
+      'navigation:attention', 'navigation:command-center', 'navigation:entity-history', 'navigation:histories',
+      'navigation:planner', 'navigation:topics', 'page:attention', 'page:entity-history', 'page:histories',
+      'page:planner', 'page:topic', 'page:topics', 'replacement:topic-files', 'replacement:topic-sidebar'
+    ]);
     await page.evaluate(() => window.disposeNative());
     assert.equal(await page.evaluate(() => window.registrationCount()), 0);
     assert.equal(await page.locator('#mount').innerText(), '');

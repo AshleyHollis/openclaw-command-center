@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runNativeReleaseCapture } from './support/first-live-native-release.mjs';
 import * as nativeRelease from './support/first-live-native-release.mjs';
-import { FINALIZATION_PHASES, RELEASE_ROW_IDS } from '../src/acceptance-report.mjs';
+import { assertAcceptanceReportPassed, FINALIZATION_PHASES, RELEASE_ROW_IDS } from '../src/acceptance-report.mjs';
+import canonical from '../src/compatibility-tuple.json' with { type: 'json' };
 import { RELEASE_MEASUREMENTS, releasePerformanceIdentity } from '../src/performance-baseline.mjs';
+import { createScaleMeasurementIdentity, selectedScaleMeasurement } from '../scripts/validate-scale-qualification-log.mjs';
 
 // These fictional runner doubles test the orchestration boundary only. They
 // neither launch OpenClaw nor qualify any native/runtime acceptance frontier.
@@ -67,8 +74,8 @@ function setup() {
     events.push(`stop:${id}`);
     return evidence[id];
   }]));
-  const { schemaVersion: _version, commit: _commit, ...integrity } = releasePerformanceIdentity.hostReceipt;
-  const options = { descriptor: { integrity }, buildReceipt: { digest }, capturePerformanceBaseline: true, runners,
+  const { schemaVersion, commit, ...integrity } = releasePerformanceIdentity.hostReceipt;
+  const options = { descriptor: { schemaVersion, commit, integrity }, buildReceipt: { digest }, capturePerformanceBaseline: true, runners,
     onProgress: event => events.push(event), scanArtifacts: async () => {
       assert.equal(active, 0);
       assert.equal(events.includes('stop:scale'), true);
@@ -163,6 +170,27 @@ test('pure orchestration: early prerequisites run fourteen participants in two l
   assert.equal(state.maximumActive(), 2);
   assert.equal('report' in result, false);
   assert.equal('performanceBaseline' in result, false);
+});
+
+test('pure orchestration: prerequisites bind the selected host independently of the historical performance host', async () => {
+  const state = setup();
+  const options = prerequisiteOptions(state);
+  options.descriptor.commit = canonical.host.commit;
+  options.descriptor.integrity.runtimeDigest = `sha256:${'b'.repeat(64)}`;
+  const expected = { schemaVersion: options.descriptor.schemaVersion, commit: options.descriptor.commit, ...options.descriptor.integrity };
+  state.evidence.primary.startup.hostReceipt = expected;
+
+  const result = await nativeRelease.runNativeReleasePrerequisites(options);
+  assert.deepEqual(result.rows[0].evidence.hostReceipt, expected);
+  assert.deepEqual(result.hostIntegrity, options.descriptor.integrity);
+  assert.equal(result.performanceQualified, false);
+
+  state.evidence.primary.startup.hostReceipt = releasePerformanceIdentity.hostReceipt;
+  await assert.rejects(nativeRelease.runNativeReleasePrerequisites(options), /supplied pinned host receipt/u);
+
+  options.descriptor.integrity.runtimeDigest = 'invalid';
+  state.evidence.primary.startup.hostReceipt = { ...expected, runtimeDigest: 'invalid' };
+  await assert.rejects(nativeRelease.runNativeReleasePrerequisites(options), /hostReceipt.runtimeDigest/u);
 });
 
 test('pure orchestration: prerequisite entry refuses scale, capture options and failed privacy', async () => {
@@ -322,6 +350,123 @@ test('pure orchestration: a pinned baseline is reused without recapture and bind
   const recapture = setup();
   await assert.rejects(runNativeReleaseCapture({ ...recapture.options, baseline: first.capturedBaseline }), /must not replace/u);
   assert.equal(recapture.events.length, 0);
+});
+
+test('pure orchestration: a current-host report requires exact measured evidence and retains the historical budget', async () => {
+  const baseline = JSON.parse(await readFile(new URL('./fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8'));
+  const state = setup();
+  const { descriptor } = state.options;
+  descriptor.commit = canonical.host.commit;
+  descriptor.integrity.runtimeDigest = `sha256:${'b'.repeat(64)}`;
+  const expected = { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...descriptor.integrity };
+  state.evidence.primary.startup.hostReceipt = expected;
+  state.evidence.scale.browser = baseline.browser;
+  state.evidence.scale.measurementIdentity = selectedScaleMeasurement({
+    hostVersion: canonical.host.range.slice(1), hostReceipt: expected, buildDigest: digest, baseline
+  });
+
+  const options = { ...state.options, capturePerformanceBaseline: false, baseline };
+  const { report, capturedBaseline } = await runNativeReleaseCapture(options);
+  assert.equal(capturedBaseline, undefined);
+  assert.deepEqual(report.performanceBaseline, baseline);
+  assert.deepEqual(report.rows[0].evidence.hostReceipt, expected);
+  assert.equal(assertAcceptanceReportPassed(structuredClone(report), expected), true);
+  assert.throws(() => assertAcceptanceReportPassed(structuredClone(report)), /hostReceipt.commit/u);
+  assert.throws(() => assertAcceptanceReportPassed(structuredClone(report), { ...expected, runtimeDigest: baseline.hostReceipt.runtimeDigest }), /hostReceipt.runtimeDigest/u);
+
+  state.evidence.scale.measurementIdentity.buildDigest = 'c'.repeat(64);
+  await assert.rejects(runNativeReleaseCapture(options), /Measured candidate identity differs/u);
+});
+
+test('release sealer rejects slices that differ from the independently selected run, host or build', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cc-qualification-seal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('../scripts/seal-release-qualification.mjs', import.meta.url));
+  const baseline = JSON.parse(await readFile(new URL('./fixtures/release-performance-baseline.native-workspace.v3.json', import.meta.url), 'utf8'));
+  const state = setup();
+  const { descriptor } = state.options;
+  descriptor.commit = canonical.host.commit;
+  descriptor.integrity.runtimeDigest = `sha256:${'b'.repeat(64)}`;
+  const selection = {
+    sourceCommit: 'f'.repeat(40), workflowRun: '101',
+    hostImage: `ghcr.io/ashleyhollis/openclaw@sha256:${'e'.repeat(64)}`,
+    hostVersion: canonical.host.range.slice(1),
+    hostReceipt: { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...descriptor.integrity },
+    buildDigest: digest
+  };
+  state.evidence.primary.startup.hostReceipt = selection.hostReceipt;
+  const prerequisiteEvidence = await nativeRelease.runNativeReleasePrerequisites(prerequisiteOptions(state));
+  const wrap = (scenario, evidence) => ({
+    schemaVersion: 1, kind: 'command-center-release-qualification-slice', scenario,
+    sourceCommit: selection.sourceCommit, workflowRun: selection.workflowRun, hostImage: selection.hostImage, buildDigest: digest, evidence
+  });
+  const prerequisites = wrap('native-release-prerequisites', prerequisiteEvidence);
+  const scale = {
+    ...wrap('scale-performance', { schemaVersion: 1, outcome: 'passed', scenario: 'scale-performance',
+      scenarioIds: ['scale-performance'], buildDigest: digest, performanceQualified: false,
+      evidence: { ...state.evidence.scale, browser: baseline.browser, measurementIdentity: selectedScaleMeasurement({ ...selection, baseline }) } }),
+    finalization: FINALIZATION_PHASES.flatMap(phase => ['started', 'passed'].map(status => ({
+      schemaVersion: 1, scenario: 'scale-performance', phase, status
+    })))
+  };
+  let attempt = 0;
+  const run = async ({ selected = selection, prerequisiteSlice = prerequisites, scaleSlice = scale, legacy = false } = {}) => {
+    const destination = path.join(root, String(++attempt));
+    const selectionPath = path.join(root, 'selection.json');
+    await Promise.all([
+      writeFile(selectionPath, JSON.stringify(selected)),
+      writeFile(path.join(root, 'native-release-prerequisites.json'), JSON.stringify(prerequisiteSlice)),
+      writeFile(path.join(root, 'scale-performance.json'), JSON.stringify(scaleSlice))
+    ]);
+    const env = { ...process.env, QUALIFICATION_SLICE_DIRECTORY: root, QUALIFICATION_OUTPUT_DIRECTORY: destination,
+      GITHUB_SHA: selection.sourceCommit, GITHUB_RUN_ID: selection.workflowRun, IMAGE: selection.hostImage };
+    if (legacy) delete env.QUALIFICATION_SELECTION_PATH;
+    else env.QUALIFICATION_SELECTION_PATH = selectionPath;
+    const result = spawnSync(process.execPath, [script], { env, encoding: 'utf8' });
+    assert.ifError(result.error);
+    return { result, receiptPath: path.join(destination, 'receipt.json') };
+  };
+
+  const passed = await run();
+  assert.equal(passed.result.status, 0, passed.result.stderr);
+  const sealed = JSON.parse(await readFile(passed.receiptPath, 'utf8'));
+  assert.equal(sealed.schemaVersion, 2);
+  assert.deepEqual(sealed.measurementIdentity, scale.evidence.evidence.measurementIdentity);
+  assert.deepEqual(sealed.acceptance.performanceBaseline, baseline);
+
+  const historicalState = setup();
+  const historicalPrerequisite = wrap('native-release-prerequisites',
+    await nativeRelease.runNativeReleasePrerequisites(prerequisiteOptions(historicalState)));
+  const historicalScale = structuredClone(scale);
+  delete historicalScale.evidence.evidence.measurementIdentity;
+  const historical = await run({ prerequisiteSlice: historicalPrerequisite, scaleSlice: historicalScale, legacy: true });
+  assert.equal(historical.result.status, 0, historical.result.stderr);
+  assert.equal(JSON.parse(await readFile(historical.receiptPath, 'utf8')).schemaVersion, 1);
+  historicalScale.evidence.evidence.measurementIdentity = createScaleMeasurementIdentity({
+    ...scale.evidence.evidence.measurementIdentity, hostVersion: baseline.hostVersion, hostReceipt: baseline.hostReceipt, buildDigest: 'c'.repeat(64)
+  });
+  const foreignHistorical = await run({ prerequisiteSlice: historicalPrerequisite, scaleSlice: historicalScale, legacy: true });
+  assert.equal(foreignHistorical.result.status, 1);
+  assert.match(foreignHistorical.result.stderr, /Historical measurement identity differs/u);
+
+  for (const { change, error } of [
+    { change: a => { a.selected.workflowRun = '102'; }, error: /102/u },
+    { change: a => { a.selected.buildDigest = 'c'.repeat(64); }, error: /selected build/u },
+    { change: a => { a.selected.hostReceipt.runtimeDigest = `sha256:${'d'.repeat(64)}`; }, error: /runtimeDigest/u },
+    { change: a => { a.prerequisiteSlice.evidence.rows[0].evidence.hostReceipt.contractDigest = `sha256:${'d'.repeat(64)}`; }, error: /contractDigest/u },
+    { change: a => { delete a.scaleSlice.evidence.evidence.measurementIdentity; }, error: /measurement identity/u },
+    { change: a => { a.scaleSlice.evidence.evidence.measurementIdentity.buildDigest = 'c'.repeat(64); }, error: /Measured candidate identity differs/u },
+    { change: a => { a.scaleSlice.evidence.evidence.observations.conversationCreateMs = 1e9; }, error: /frozen performance budget/u },
+    { change: a => { a.scaleSlice.finalization.pop(); }, error: /scale finalization differs/u },
+    { change: a => { a.legacy = true; }, error: /runtimeDigest/u }
+  ]) {
+    const input = structuredClone({ selected: selection, prerequisiteSlice: prerequisites, scaleSlice: scale });
+    change(input);
+    const failed = await run(input);
+    assert.equal(failed.result.status, 1);
+    assert.match(failed.result.stderr, error);
+    await assert.rejects(readFile(failed.receiptPath), { code: 'ENOENT' });
+  }
 });
 
 test('pure orchestration: missing producer counts and false restoration evidence cannot be filled from defaults', async () => {

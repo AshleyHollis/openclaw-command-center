@@ -33,7 +33,7 @@ export function mountConversationPlanWorkspace(container, { host, signal, topicI
             try {
               const currentRow = await request('reconcile', { input: row.input, logicalOperationId: row.input.logicalOperationId });
               if (!live(version)) return;
-              if (currentRow.availability !== 'available' || currentRow.card.id !== row.card.id || currentRow.card.sessionKey !== row.card.sessionKey || currentRow.card.runId !== row.card.runId || !currentRow.attention?.eligible || !currentRow.attention.requests?.some(request => original.id === request.id && original.kind === request.kind && original.requestRevision === request.requestRevision && original.episodeId === request.episodeId && original.episodeRevision === request.episodeRevision)) { status.textContent = 'This native human request changed. Refresh tracked plans.'; return; }
+              if (currentRow.availability !== 'available' || currentRow.card.id !== row.card.id || currentRow.card.sessionKey !== row.card.sessionKey || currentRow.card.runId !== row.card.runId || !currentRow.attention?.eligible || !currentRow.attention.requests?.some(request => original.id === request.id && original.kind === request.kind && typeof original.requestRevision === 'string' && original.requestRevision === request.requestRevision)) { status.textContent = 'This native human request changed. Refresh tracked plans.'; return; }
               if (resultReview) host.navigation.openPage(nativeWorkboardCardTarget({ ...row.input.destination, cardId: currentRow.card.id }));
               else host.sessions.open({ sessionKey: currentRow.card.sessionKey });
             } catch { if (live(version)) status.textContent = 'Current native human-request authority is unavailable.'; }

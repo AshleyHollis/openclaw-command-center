@@ -61,6 +61,42 @@ _Avoid_: channel page
 
 ## Knowledge and conversation
 
+**Entity**
+
+A person or company with a durable Command Center identity in one OpenClaw instance. Its identity persists when a linked source record is replaced.
+
+**Provisional identity**
+
+An unresolved person or company role on an exact source observation. Its source and role remain available for later attribution while evidence for a durable Entity is incomplete.
+
+**Entity source link**
+
+A verified association between an Entity and an exact, scoped record in another system, with provenance for how the link was established.
+
+**Entity association**
+
+The resolved Entity for one role on an original source observation. The sender, a referenced subject, and a document issuer can resolve independently.
+
+**Email sender review**
+
+A non-urgent Attention review requested by an operator who marks the sender of an exact accepted email as necessary for a current accepted commitment. The operator can confirm an eligible Entity or leave the sender unresolved. The commitment retains its identity and state. Routine email intake creates no sender review.
+
+**Entity merge**
+
+A reviewed resolution from an established absorbed Entity to an established surviving Entity. Both original identities and their evidence remain part of the lineage.
+
+**Guided separation**
+
+A reviewed change that restores independent Entity identities and resolves the associations supported by evidence. An uncertain association becomes an unresolved allocation.
+
+**Unresolved allocation**
+
+A specific association or claim whose Entity remains uncertain after guided separation. Its original evidence and any protected decision remain available for review.
+
+**Verified identifier**
+
+An identifier whose responsible source owner or explicit confirmation establishes the assignment, its scope, and its applicability to the selected role and time.
+
 **Note**:
 A durable knowledge document whose authoritative content lives in the user's Obsidian vault and belongs to exactly one Topic through its Note Folder. OpenClaw may create, update, or freely rewrite it without per-write approval.
 

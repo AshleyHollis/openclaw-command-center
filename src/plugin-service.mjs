@@ -8,6 +8,7 @@ import { openCommandCenterMetadataService } from './metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from './migration/service.mjs';
 import { createPreservedHistoryReader } from './migration/preserved-history-read.mjs';
 import { createAuthoritativeSourceService } from './sources/service.mjs';
+import { prepareEntityHistoryOriginal } from './sources/entity-originals.mjs';
 import { createTopicService } from './topics/service.mjs';
 import { inspectTopicDiscoverability } from './topics/discoverability.mjs';
 import { SourceServiceError } from './sources/errors.mjs';
@@ -30,7 +31,7 @@ import { createDailyWorkspaceService } from './daily-workspace/service.mjs';
 import { createBillActionAdapter } from './open-loops/bill-actions.mjs';
 import { createConversationPlanOwner } from './conversation-plans/owner.mjs';
 import { createConversationPlanSource } from './conversation-plans/source.mjs';
-import { readPlanHumanRequests, verifyPlanHumanRequest } from './conversation-plans/human-requests.mjs';
+import { readPlanHumanRequests, readVerifiedPlanHumanRequests, verifyPlanHumanRequest } from './conversation-plans/human-requests.mjs';
 import { createPlanRequestEpisodeOwner } from './conversation-plans/request-episodes.mjs';
 import { createNativePlanTranscriptAdapter, nativePlanSourceSelection } from './conversation-plans/native-source.mjs';
 import { createNativePlanGatewayAdapter } from './conversation-plans/native-gateway.mjs';
@@ -210,7 +211,10 @@ export function createMetadataService(api) {
       verifyRequest: ({ card, request, known, requestLink, assertCurrent }) => verifyPlanHumanRequest({ card, request, known, requestLink, nativeRequest: runtime.nativeRequest, assertCurrent }) }) : null;
     const owner = createConversationPlanOwner({ metadata, nativeRequest: (method, params, options) => method === 'workboard.cards.create' ? nativeGateway.create(params, options) : runtime.nativeRequest(method, params, options),
       projectHumanRequests: requestEpisodes ? requestEpisodes.project : async () => ({ availability: 'unavailable', eligible: false, requests: [], unavailableCount: 0, resultReviewAvailability: 'unqualified' }),
-      readHumanRequests: (card, assertCurrent) => readPlanHumanRequests({ card, nativeRequest: runtime.nativeRequest, assertCurrent }),
+      readHumanRequests: (card, assertCurrent, { verify }) => {
+        const readRequests = verify ? readVerifiedPlanHumanRequests : readPlanHumanRequests;
+        return readRequests({ card, nativeRequest: runtime.nativeRequest, assertCurrent });
+      },
       // Native retains transcript identity under its writer lock. This closure
       // checks CC ownership only and must never query the paused source worker.
       readSource: source.readSource, assertSourceCurrent: origin => source.inspect(origin, false, { nativeIdentity: false }),
@@ -226,7 +230,7 @@ export function createMetadataService(api) {
         for (const binding of metadata.listConversationPlans()) {
           if (binding.principalId !== runtime.principalId) continue;
           if (input.topicId && input.topicId !== binding.input.source.topicId) continue;
-          try { rows.push(await owner.reconcile(binding.input)); } catch { unavailableCount++; }
+          try { rows.push(await owner.read(binding.input)); } catch { unavailableCount++; }
         }
         assertCurrent();
         const currentRows = rows.filter(row => { try { if (!row.input) { unavailableCount++; return false; } source.inspect(row.input.source); return true; } catch { unavailableCount++; return false; } });
@@ -338,6 +342,27 @@ export function createMetadataService(api) {
       }
       const target = saved.target.target;
       let prepared = saved.intent;
+      let filedLease;
+      const assertFiledCurrent = () => {
+        if (!metadataService.getOpenLoopSupportingNoteIntent(decisionOperationId)?.current) {
+          throw new SourceServiceError('conflict', 'The decision changed before the supporting Note write.');
+        }
+        filedLease?.assertCurrent();
+      };
+      const prepareFiledCitation = async () => {
+        if (!target.filedSource || filedLease) return;
+        filedLease = await prepareEntityHistoryOriginal(sourceService, {
+          ...target.filedSource, topicId: target.topicId, sourceKind: 'document'
+        }, { retainContent: false, supportingNoteEditPath: target.path });
+        if (filedLease.note?.verifiedBytes !== true || filedLease.note.revision !== target.filedSource.observedRevision) {
+          throw new SourceServiceError('conflict', 'The exact filed source for the Note citation changed.');
+        }
+        assertFiledCurrent();
+      };
+      const editNote = async noteEffect => {
+        await prepareFiledCitation();
+        return sourceService.notesEdit(noteEffect, target.filedSource ? { assertCurrent: assertFiledCurrent } : undefined);
+      };
       try {
         // A retained producer Note is also the exact evidence for sibling
         // outcomes in the accepted source plan. Keep its admitted revision
@@ -362,12 +387,13 @@ export function createMetadataService(api) {
           }
         }
         if (!prepared) {
+          await prepareFiledCitation();
           const current = await sourceService.notesRead({ schemaVersion: 1, topicId: target.topicId,
             referenceId: target.referenceId, path: target.path, sourceKind: 'note' });
           if (current.revision !== target.expectedRevision) throw new SourceServiceError('conflict', 'The supporting Note changed before the decision could be recorded there.');
           let annotation;
           try { annotation = prepareSupportingNoteAnnotation({ text: current.text,
-            loopId: saved.loopId, observation: saved.observation }); }
+            loopId: saved.loopId, observation: saved.observation, filedSource: target.filedSource }); }
           catch { throw new SourceServiceError('conflict', 'The managed supporting Note block needs review before it can be updated.'); }
           prepared = metadataService.prepareOpenLoopSupportingNoteIntent({ schemaVersion: 1,
             decisionOperationId, expectedLoopRevision: saved.loopRevision,
@@ -379,9 +405,9 @@ export function createMetadataService(api) {
           expectedRevision: target.expectedRevision, text: prepared.text };
         if (saved.intent) {
           const verified = await sourceService.notesEditReconcile(noteEffect);
-          if (verified.status === 'not-applied') await sourceService.notesEdit(noteEffect);
+          if (verified.status === 'not-applied') await editNote(noteEffect);
           else if (verified.status !== 'applied') throw new SourceServiceError('unknown', 'The supporting Note effect is not yet verified.');
-        } else await sourceService.notesEdit(noteEffect);
+        } else await editNote(noteEffect);
         const sourceOperation = metadataService.getOperation(prepared.logicalOperationId);
         if (sourceOperation?.state !== 'applied' || !sourceOperation.observedRevision) throw new SourceServiceError('unknown', 'The supporting Note effect lacks an applied operation receipt.');
         const outcome = metadataService.recordOpenLoopSupportingNoteOutcome({ schemaVersion: 1,
@@ -398,7 +424,7 @@ export function createMetadataService(api) {
           status, reason }); }
         catch { return Object.freeze({ status: 'superseded' }); }
         return Object.freeze({ status, reason });
-      }
+      } finally { filedLease?.close(); }
     });
   }
   function reconcileOpenLoopReminder(result, parentOperationId, runtime = {}) {

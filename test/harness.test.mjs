@@ -360,6 +360,16 @@ test('expected plugin rejection cannot hide a later authentication failure acros
   assert.throws(() => assertNoFatalHostOutput({ category: 'plugin-not-found' }, { expectedPluginNotFound: true }), /complete fatal output/u);
 });
 
+test('the exact plugin API refusal is observable after the redacted log cap', () => {
+  const diagnostics = {};
+  const observe = createHostOutputClassifier(diagnostics);
+  observe('Fictional startup output\n'.repeat(200));
+  observe('plugin requires plugin API =1900.1.1, but this host');
+  observe(' is 2026.12.3; skipping discovery\n');
+  assert.deepEqual(diagnostics.pluginApiRefusal, { required: '=1900.1.1', host: '2026.12.3' });
+  assert.deepEqual(diagnostics.fatalCategories, []);
+});
+
 test('unreadable child traffic evidence fails closed rather than passing as no traffic', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'command-center-evidence-'));
   try {

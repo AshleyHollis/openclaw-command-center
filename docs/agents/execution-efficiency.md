@@ -6,6 +6,8 @@ Keep one reviewable outcome per batch. A focused diagnostic may answer a design 
 
 Use a Linux-local source snapshot, Linux-installed dependencies and an isolated temporary state directory. Record the source commit, package lockfile, build digest, host commit and package digest before testing. Preserve earlier artifacts and logs; do not relabel a build after source changes. Normalize permissions on a Windows-to-Linux copy before packaging or testing. OpenClaw rejects a world-writable plugin path or entry file.
 
+Create the source archive with `git -c core.autocrlf=false -c core.eol=lf archive --format=tar <source-commit>` so a Windows-side archive and the hosted build use the same source bytes.
+
 After packaging, run the read-only admission gate from the candidate root with the same environment as the intended acceptance run:
 
 ```sh

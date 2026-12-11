@@ -28,6 +28,10 @@ function claimRow(row, visibleIds) {
   };
 }
 
+export function assertCatalogEntityClaim(row) {
+  claimRow(row, new Set());
+}
+
 // The Source Service calls this with admitted evidence only. A half-open
 // interval means "applicable from this day until before that day"; a null
 // start means unknown and can never establish a current value. A null end is

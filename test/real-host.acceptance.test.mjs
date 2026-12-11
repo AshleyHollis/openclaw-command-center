@@ -64,6 +64,19 @@ const acceptancePlan = resolveRealHostAcceptancePlan(process.env.COMMAND_CENTER_
 if (capturePerformanceBaseline && acceptancePlan.kind === 'prerequisites') throw new Error('Native prerequisites cannot capture performance.');
 if (capturePerformanceBaseline && acceptancePlan.kind === 'focused' && !acceptancePlan.scenarioIds?.includes('scale-performance')) throw new Error('Only the focused scale-performance acceptance can capture a performance baseline.');
 
+function bindScaleMeasurement(evidence, descriptor, buildReceipt) {
+  return { ...evidence, measurementIdentity: createScaleMeasurementIdentity({
+    schemaVersion: 1,
+    hostVersion: compatibility.host.range.slice(1),
+    hostReceipt: { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...descriptor.integrity },
+    buildDigest: buildReceipt.digest,
+    browser: evidence.browser,
+    viewport: evidence.viewport,
+    fixtureIdentity: RELEASE_FIXTURE_IDENTITY,
+    fixtureCounts: evidence.fixtureCounts
+  }) };
+}
+
 function boundedAcceptanceErrors(error, entries = [], seen = new Set()) {
   if (!error || seen.has(error) || entries.length >= 24) return entries;
   seen.add(error);
@@ -2544,18 +2557,7 @@ test('mounts the built plugin through the isolated authenticated external tab', 
       throw error;
     }
     await scanSealedCandidateSafety(buildReceipt);
-    if (scale) {
-      evidence = { ...evidence, measurementIdentity: createScaleMeasurementIdentity({
-        schemaVersion: 1,
-        hostVersion: compatibility.host.range.slice(1),
-        hostReceipt: { schemaVersion: descriptor.schemaVersion, commit: descriptor.commit, ...descriptor.integrity },
-        buildDigest: buildReceipt.digest,
-        browser: evidence.browser,
-        viewport: evidence.viewport,
-        fixtureIdentity: RELEASE_FIXTURE_IDENTITY,
-        fixtureCounts: evidence.fixtureCounts
-      }) };
-    }
+    if (scale) evidence = bindScaleMeasurement(evidence, descriptor, buildReceipt);
     scanPublicEvidence([JSON.stringify(evidence)]);
     let capturedBaseline;
     if (capturePerformanceBaseline) {
@@ -2604,7 +2606,8 @@ test('mounts the built plugin through the isolated authenticated external tab', 
         restoration: ({ signal, onFinalization }) => withIsolatedWorld(world => exerciseNativeRestorationMatrix({
           stateDir: path.join(world.root, '.openclaw'), descriptor, buildReceipt, world, signal, onFinalization
         }), { candidateRoot: process.cwd() }),
-        ...(prerequisitesOnly ? {} : { scale: bind(exerciseNativeScaleJourney) })
+        ...(prerequisitesOnly ? {} : { scale: async context =>
+          bindScaleMeasurement(await bind(exerciseNativeScaleJourney)(context), descriptor, buildReceipt) })
       },
       onProgress: ({ id, status }) => reportProgress(testContext, `native-participant:${id}:${status}`),
       scanArtifacts: async ({ signal, participantEvidence, rowEvidence, performanceBaseline }) => {

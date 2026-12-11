@@ -219,6 +219,10 @@ export function createHostOutputClassifier(diagnostics) {
       // The closed category vocabulary bounds this evidence independently of logs.
       diagnostics.category ||= categories[0];
       for (const category of categories) if (!diagnostics.fatalCategories.includes(category)) diagnostics.fatalCategories.push(category);
+      const apiRefusal = /plugin requires plugin API (=\d{4}\.\d+\.\d+), but this host is ([\d.]+(?:-[\w.-]+)?); skipping (?:discovery|load)\b/u.exec(output);
+      if (apiRefusal && !diagnostics.pluginApiRefusal) {
+        diagnostics.pluginApiRefusal = Object.freeze({ required: apiRefusal[1], host: apiRefusal[2] });
+      }
     }
     return categories[0];
   };

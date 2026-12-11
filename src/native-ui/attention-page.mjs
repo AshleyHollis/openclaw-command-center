@@ -1,6 +1,7 @@
 import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 import { renderBillActionCards } from './bill-action-cards.mjs';
+import { renderEntityReviewCards } from './entity-review-cards.mjs';
 import { intakeCoverageView, renderIntakeCoverage } from './intake-coverage.mjs';
 import { createIntakeReview } from './intake-review.mjs';
 import { exactTopicSourcePage } from './topic-source-navigation.mjs';
@@ -26,6 +27,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let recordId = context.props.notificationRecord;
   let attentionRecordId = context.props.attentionRecord;
   let billActionLoopId = context.props.billAction;
+  let entityReview = context.props.entityReview;
+  let entityReviewKind = context.props.entityReviewKind;
   const billTarget = () => billActionLoopId !== undefined ||
     (typeof recordId === 'string' && privateAlertRecord.test(recordId));
   let topicAttentionEpisode = context.props.topicAttentionEpisode;
@@ -1455,6 +1458,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') {
           const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'Needs you'));
           const jump = element('a', 'Jump to dashboards'); jump.href = '#command-center-dashboards'; jump.className = 'cc-dashboard-jump'; focusTitle.append(jump); focus.append(focusTitle);
+          const initial = typeof entityReview === 'string' && entityReview.length <= 300
+            && ['preview-merge', 'preview-separation', 'preview-email-sender', 'allocation'].includes(entityReviewKind)
+            ? { requestId: entityReview, kind: entityReviewKind } : undefined;
+          focus.append(renderEntityReviewCards(host, { document, signal, current: () => current(pending), writable, operations, initial }));
           const dashboardsTitle = element('div'); dashboardsTitle.className = 'cc-zone-head'; dashboardsTitle.append(element('h2', 'Topics and context')); dashboards.append(dashboardsTitle);
           renderDashboardPreferences(dashboards, dashboard, pending);
           renderBriefings(dashboards, dashboard, pending);
@@ -1516,9 +1523,14 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
         if (pageMode === 'dashboard') { renderActivity(Array.isArray(dashboard?.activity?.records) ? dashboard.activity.records : [], pending, dashboards); applyDashboardPreferences(dashboards); }
         const coverageKnown = Array.isArray(dashboard.intakeCoverage) && dashboard.intakeCoverage.length > 0;
-        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id]') && dashboard.billActions === undefined) { const empty = element('h2', 'No actionable items remain'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
+        if (!content.querySelector('[data-open-loop-id],[data-workspace-loop-id]') && dashboard.billActions === undefined) { const empty = element('h2', 'No open-loop actions are shown'); empty.dataset.attentionEmpty = 'true'; empty.tabIndex = -1; focus.append(empty); }
         restoreTransientUiState(removedLoopId);
-        report([message || (cards.length || dashboard.openLoops?.attentionTotal ? 'Review the current Attention items and open loops.' : coverageKnown ? 'No current Attention items. Intake coverage is shown in Dashboards.' : 'No items are shown, but intake coverage is unknown. Do not treat this as a complete inbox.'), inventoryWarning].filter(Boolean).join(' ')); return;
+        const summary = cards.length || dashboard.openLoops?.attentionTotal
+          ? 'Review the current Attention items and open loops.'
+          : ['No time-sensitive alerts are shown.',
+            pageMode === 'dashboard' ? 'Check Entity reviews for pending decisions.' : '',
+            coverageKnown ? 'Intake coverage is shown in Dashboards.' : 'Intake coverage is unknown.'].filter(Boolean).join(' ');
+        report([message || summary, inventoryWarning].filter(Boolean).join(' ')); return;
       }
       const matches = cards.filter((card) => recordId
         ? card.notificationRecordIds?.includes(recordId)
@@ -1561,10 +1573,12 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   return {
     update(next) {
       if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
-          topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented) return;
+          topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId && presented === next.presented &&
+          entityReview === next.props.entityReview && entityReviewKind === next.props.entityReviewKind) return;
       recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
       topicAttentionEpisode = next.props.topicAttentionEpisode;
       billActionLoopId = next.props.billAction; topicFilter = next.props.topicId; presented = next.presented;
+      entityReview = next.props.entityReview; entityReviewKind = next.props.entityReviewKind;
       void load();
     },
     focus() { refresh.focus(); },

@@ -9,6 +9,7 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 import { createTopicPageActionsHandler } from '../src/topics/page-http.mjs';
 import { createRequestScopedConversationRuntime } from '../src/bridge/gateway-method-dispatch.mjs';
+import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { assertFirstLiveTopicAction } from '../src/release-scope.mjs';
 
 // Exercise the real HTTP adapter, request-scoped authority and SQLite owner.
@@ -19,16 +20,22 @@ test('authenticated recovery routes restore the original receipt and require exp
   const rows = new Map([['agent:main:fictional:primary', { sessionId: 'primary-id', updatedAt: 10 }]]);
   let metadata;
   let handler;
+  let reconcileBridge;
   let effects = 0;
   const gatewayContext = {};
   const scope = { pluginId: 'command-center', gatewayMethodDispatchAllowed: true,
-    client: { authenticatedUserProfile: { profileId: 'fictional-owner' }, connect: { role: 'operator', scopes: ['operator.write'] } },
+    client: { connId: 'fictional-connection', authenticatedUserProfile: { profileId: 'fictional-owner' }, connect: { role: 'operator', scopes: ['operator.write'] } },
     resolveGatewayContext: () => gatewayContext };
   function reopen() {
     metadata?.close();
     metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true } });
     const service = new AuthoritativeSourceService({ metadata, capabilities: { sessions: true, notes: false, scheduler: false },
       sessionStore: { listSessionEntries: () => [...rows].map(([sessionKey, entry]) => ({ sessionKey, entry })), getSessionEntry: ({ sessionKey }) => rows.get(sessionKey) } });
+    registerBridgeMethods({
+      registerGatewayMethod(method, invoke) {
+        if (method === 'command-center.v1.sessions.creation.reconcile') reconcileBridge = invoke;
+      }
+    }, service);
     handler = createTopicPageActionsHandler(service, { assertAction: assertFirstLiveTopicAction,
       createConversationRuntime: () => createRequestScopedConversationRuntime({ getRequestScope: () => scope,
         dispatchGatewayMethod: async (method) => {
@@ -46,6 +53,15 @@ test('authenticated recovery routes restore the original receipt and require exp
     const response = { setHeader() {}, end(value) { body = JSON.parse(value); } };
     await handler(request, response);
     return { status: response.statusCode, body };
+  }
+  async function reconcileNative(logicalOperationId) {
+    let outcome;
+    await reconcileBridge({
+      params: { schemaVersion: 1, topicId, logicalOperationId }, client: scope.client,
+      context: { getClientConnIds: predicate => new Set(predicate(scope.client) ? [scope.client.connId] : []) },
+      respond(ok, result, error) { outcome = { ok, result, error }; }
+    });
+    return outcome;
   }
   try {
     reopen();
@@ -76,6 +92,16 @@ test('authenticated recovery routes restore the original receipt and require exp
     const reconciled = await post('conversations.creation.reconcile', { logicalOperationId: input.logicalOperationId });
     assert.equal(reconciled.body.status, 'applied', JSON.stringify(reconciled));
     assert.equal(reconciled.body.result.referenceId, referenceId);
+    const native = await reconcileNative(input.logicalOperationId);
+    assert.equal(native.ok, true, JSON.stringify(native.error));
+    assert.equal(native.result.logicalOperationId, input.logicalOperationId);
+    assert.equal(native.result.result.referenceId, referenceId);
+    const missingNative = await reconcileNative(randomUUID());
+    assert.equal(missingNative.ok, false);
+    scope.client.authenticatedUserProfile.profileId = 'different-operator';
+    const foreignNative = await reconcileNative(input.logicalOperationId);
+    assert.equal(foreignNative.ok, false);
+    scope.client.authenticatedUserProfile.profileId = 'fictional-owner';
     const missing = await post('conversations.creation.reconcile', { logicalOperationId: randomUUID() });
     assert.notEqual(missing.status, 200);
     assert.equal(effects, 1, 'Reconciliation cannot dispatch a missing operation');

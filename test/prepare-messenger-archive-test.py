@@ -134,6 +134,88 @@ class MessengerPreparationTest(unittest.TestCase):
         self.assertIn("duplicate-export-member", result.stderr)
         self.assertFalse(output.exists())
 
+    def test_reads_referenced_json_attachments_as_exact_bytes(self):
+        self.write_account()
+        attachments = [
+            ("a-files/broken.json", b'{"incomplete":'),
+            ("z-files/message-like.json", b'{"messages":["fictional document"]}'),
+            ("z-files/large.json", b"x" * (4 * 1024 * 1024 + 1)),
+        ]
+        self.write_zip(extras=attachments, rows=[{
+            "timestamp": 1700000000000, "senderName": "Fictional builder",
+            "media": [{"uri": "./" + name} for name, _ in attachments],
+        }])
+        output, result = self.command()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        manifest = self.read_catalogue(output, report)["encrypted", "thread.json"]
+        self.assertEqual(report["encrypted"]["parts"], 1)
+        self.assertEqual(report["encrypted"]["retainedReferences"], len(attachments))
+        self.assertEqual(manifest["media"], [
+            {"path": name, "bytes": len(data), "sha256": digest(data)}
+            for name, data in sorted(attachments)
+        ])
+        for name, data in attachments:
+            self.assertEqual((output / "encrypted" / name).read_bytes(), data)
+        _, replay = self.command("replayed")
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), report)
+
+    def test_rejects_invalid_encrypted_json_without_an_attachment_reference(self):
+        self.write_account()
+        for name, data, code in [
+            ("bad.json", b'{"incomplete":', "invalid-message-json"),
+            ("bad.json", b'{"messages":[42]}', "invalid-message-part"),
+            ("bad.json", b"x" * (4 * 1024 * 1024 + 1), "message-part-size-limit"),
+        ]:
+            with self.subTest(code=code):
+                self.write_zip(extras=[(name, data)])
+                output, result = self.command()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(code, result.stderr)
+                self.assertNotIn(name, result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_valid_thread_shaped_attachment_stays_opaque_in_both_path_orders(self):
+        self.write_account()
+        second_thread = {"participants": ["Fictional second contact"], "threadName": "Second conversation",
+                         "messages": [{"timestamp": 1700000000001, "senderName": "Fictional second contact"}]}
+        for name in ("a-attachment.json", "z-attachment.json"):
+            with self.subTest(name=name):
+                attachment = {**second_thread, "threadName": "Shared conversation document",
+                              "messages": [{**second_thread["messages"][0], "media": [{"uri": "./other-thread.json"}]}]}
+                raw = json.dumps(attachment).encode()
+                self.write_zip(extras=[(name, raw), ("other-thread.json", json.dumps(second_thread).encode())],
+                               rows=[{"timestamp": 1700000000000, "senderName": "Fictional builder",
+                                      "media": [{"uri": "./" + name}]}])
+                output, result = self.command("staged-" + name[0])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                manifests = self.read_catalogue(output, report)
+                self.assertEqual({key for root, key in manifests if root == "encrypted"}, {"thread.json", "other-thread.json"})
+                self.assertEqual(report["encrypted"]["records"], 2)
+                self.assertEqual(report["encrypted"]["attachmentReferences"], 1)
+                self.assertEqual(manifests["encrypted", "thread.json"]["media"],
+                                 [{"path": name, "bytes": len(raw), "sha256": digest(raw)}])
+                self.assertEqual((output / "encrypted" / name).read_bytes(), raw)
+                _, replay = self.command("replayed-" + name[0])
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                self.assertEqual(json.loads(replay.stdout), report)
+
+    def test_rejects_encrypted_parts_with_no_unambiguous_role(self):
+        self.write_account()
+        other = {"participants": ["Fictional contact"], "threadName": "Other conversation",
+                 "messages": [{"timestamp": 1700000000001, "senderName": "Fictional contact",
+                               "media": [{"uri": "thread.json"}]}]}
+        self.write_zip(extras=[("other-thread.json", json.dumps(other).encode())],
+                       rows=[{"timestamp": 1700000000000, "senderName": "Fictional builder",
+                              "media": [{"uri": "other-thread.json"}]}])
+        output, result = self.command()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ambiguous-json-member", result.stderr)
+        self.assertNotIn("other-thread", result.stderr)
+        self.assertFalse(output.exists())
+
     def test_mismatched_thread_and_existing_output_fail_closed(self):
         self.write_account(thread_path="inbox/fictional-different")
         self.write_zip()

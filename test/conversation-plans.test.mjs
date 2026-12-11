@@ -17,13 +17,22 @@ test('native card capacity and canonical dotted board names are validated withou
   input.snapshot.outcome = 'x'.repeat(181); assert.throws(() => validatePlan(input), error => error.code === 'invalid-request');
   input.snapshot.outcome = 'Fictional'; input.snapshot.steps = ['x'.repeat(2000), 'y'.repeat(2000)]; assert.throws(() => validatePlan(input), error => error.code === 'invalid-request');
 });
-function fixture(t) {
+function fixture(t, { observeRequests = false } = {}) {
   const stateDir = mkdtempSync(path.join(os.tmpdir(), 'fictional-plan-'));
   let metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
   t.after(() => { metadata.close(); rmSync(stateDir, { recursive: true, force: true }); });
   const input = fictionalPlan(); let card, revoked = false, sourceChanged = false, wrongScope = false, lost = false, before = false, unavailable = false, writes = 0, reads = 0, hook = () => {};
+  let readOnly = false, publications = 0;
   const owner = () => createConversationPlanOwner({ metadata,
-    authorize: () => { if (revoked) throw Object.assign(new Error('revoked'), { code: 'unauthenticated' }); return { principalId: 'fictional-operator' }; },
+    authorize: ({ write }) => {
+      if (revoked) throw Object.assign(new Error('revoked'), { code: 'unauthenticated' });
+      if (write && readOnly) throw Object.assign(new Error('read-only'), { code: 'read-only' });
+      return { principalId: 'fictional-operator' };
+    },
+    ...(observeRequests ? {
+      readHumanRequests: async () => ({ availability: 'available', requests: [] }),
+      projectHumanRequests: async ({ observation, assertCurrent }) => { assertCurrent(); publications++; return observation; }
+    } : {}),
     assertSourceCurrent: () => { if (sourceChanged) throw Object.assign(new Error('source changed'), { code: 'unavailable' }); },
     readSource: async source => ({ available: !sourceChanged, source }),
     nativeRequest: async (method, params, options) => {
@@ -38,7 +47,8 @@ function fixture(t) {
       if (unavailable) throw Object.assign(new Error('disconnected'), { code: 'unavailable' });
       return { cards: card ? [{ ...card, metadata: { ...card.metadata, automation: { ...card.metadata.automation, ...(wrongScope ? { tenant: 'wrong-tenant' } : {}) } } }] : [] };
     } });
-  return { input, stateDir, owner, get metadata() { return metadata; }, get card() { return card; }, get writes() { return writes; }, get reads() { return reads; }, revoke: () => { revoked = true; }, sourceChanged: () => { sourceChanged = true; }, wrongScope: () => { wrongScope = true; }, lose: () => { lost = true; }, before: value => { before = value; }, unavailable: value => { unavailable = value; }, hook: value => { hook = value; }, reopen: () => { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } }); } };
+  return { input, stateDir, owner, get metadata() { return metadata; }, get card() { return card; }, get writes() { return writes; }, get reads() { return reads; },
+    get publications() { return publications; }, readOnly: value => { readOnly = value; }, revoke: () => { revoked = true; }, sourceChanged: () => { sourceChanged = true; }, wrongScope: () => { wrongScope = true; }, lose: () => { lost = true; }, before: value => { before = value; }, unavailable: value => { unavailable = value; }, hook: value => { hook = value; }, reopen: () => { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } }); } };
 }
 test('concurrent/double-click admission and restart preserve exactly one card and snapshot', async t => {
   const f = fixture(t); const rows = await Promise.all([f.owner().track(f.input), f.owner().track(f.input)]);
@@ -49,6 +59,26 @@ test('concurrent/double-click admission and restart preserve exactly one card an
 test('response loss resolves by exact readback; reconcile never creates or starts', async t => {
   const f = fixture(t); f.lose(); const row = await f.owner().track(f.input); assert.equal(row.card.id, 'fictional-native-card');
   f.reopen(); await f.owner().reconcile(f.input); assert.equal(f.writes, 1);
+});
+test('reading an accepted plan cannot bind an observed card or publish Attention', async t => {
+  const f = fixture(t, { observeRequests: true });
+  f.lose();
+  f.hook(() => { if (f.writes) throw Object.assign(new Error('disconnected'), { code: 'unavailable' }); });
+  await assert.rejects(f.owner().track(f.input), { code: 'unavailable' });
+  f.reopen();
+  f.hook(() => {});
+  f.readOnly(true);
+  assert.equal((await f.owner().read(f.input)).card.id, f.card.id);
+  assert.equal(f.metadata.getConversationPlan(f.input.source).cardId, null);
+  assert.equal(f.publications, 0);
+  await assert.rejects(f.owner().reconcile(f.input), { code: 'read-only' });
+  f.readOnly(false);
+  assert.equal((await f.owner().reconcile(f.input)).card.id, f.card.id);
+  assert.equal(f.metadata.getConversationPlan(f.input.source).cardId, f.card.id);
+  assert.equal(f.publications, 1);
+  await f.owner().read(f.input);
+  assert.equal(f.publications, 1);
+  assert.equal(f.writes, 1);
 });
 test('another click reserves its operation ID; it cannot be reused for another source', async t => {
   const f = fixture(t); await f.owner().track(f.input);

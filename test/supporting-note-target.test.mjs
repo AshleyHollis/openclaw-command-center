@@ -39,6 +39,32 @@ test('supporting Note selection refuses ambiguous, missing and foreign targets',
     { schemaVersion: 1, status: 'conflict', reason: 'supporting-note-reference-unavailable' });
 });
 
+test('a filed obligation selects only its separately confirmed supporting Note and exact original citation', () => {
+  const filedSource = { referenceId: 'document:fictional-invoice', path: 'Documents/fictional.pdf',
+    observedRevision: 'sha256:' + 'a'.repeat(64) };
+  const filed = { ...capture, source: { system: 'command-center-capture', kind: 'document', externalId: filedSource.referenceId },
+    facts: { sourceReferenceId: filedSource.referenceId, sourcePath: filedSource.path, sourceVersion: filedSource.observedRevision,
+      sourceReferenceVersion: filedSource.observedRevision, supportingNote: { referenceId: reference.referenceId,
+        path: capture.facts.sourcePath, observedRevision: capture.facts.sourceReferenceVersion } } };
+  const filing = { ...filedSource, topicId: loop.topicId, sourceKind: 'document', sourceSystem: 'obsidian' };
+  const choose = (item, document = filing) => selectSupportingNoteTarget({ loop, observations: [item],
+    getSourceReference: id => id === reference.referenceId ? reference : id === filing.referenceId ? document : null });
+  const ready = choose(filed);
+  assert.deepEqual(ready.target.filedSource, filedSource);
+  assert.equal(ready.target.referenceId, reference.referenceId);
+  assert.equal(ready.target.expectedRevision, reference.observedRevision);
+  assert.equal(choose({ ...filed, facts: { ...filed.facts, supportingNote: undefined } }).status, 'none');
+  assert.equal(choose(filed, { ...filing, observedRevision: 'sha256:' + 'b'.repeat(64) }).status, 'conflict');
+  assert.equal(choose({ ...filed, facts: { ...filed.facts,
+    supportingNote: { ...filed.facts.supportingNote, referenceId: filing.referenceId } } }).status, 'conflict');
+
+  const annotation = prepareSupportingNoteAnnotation({ text: '# Fictional Topic Note\n', loopId: loop.loopId, filedSource,
+    observation: { observationId: 'fictional-paid', occurredAt: '2026-09-25T00:00:00Z',
+      facts: { operationKind: 'payment-status', paymentState: 'paid', rationale: 'Fictional evidence checked.' } } });
+  assert.ok(annotation.text.includes('Filed source ' + filedSource.referenceId + ' at revision ' + filedSource.observedRevision));
+  assert.ok(!annotation.text.includes(filedSource.path));
+});
+
 test('an accepted bill decision retains its exact supporting Note target across restart', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-supporting-note-target-'));
   let metadata;

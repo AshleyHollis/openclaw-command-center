@@ -4,13 +4,13 @@ function unavailable() {
   return sourceError('source-recovery', 'The exact Entity evidence original is unavailable.');
 }
 
-async function prepareDocument(service, input) {
+async function prepareDocument(service, input, options) {
   let lease;
   try {
-    return await service.documents.readOriginalDocument(input, async owned => {
+    return await service.documents.readOriginalDocument(input, async (owned, originalAttachmentKey) => {
       if (owned !== true) throw unavailable();
-      lease = await service.prepareNotesRecall({ ...input, returnBytes: true });
-      return { ...lease, revision: lease.note.revision };
+      lease = await service.prepareNotesRecall({ ...input, returnBytes: true }, options);
+      return { ...lease, revision: lease.note.revision, originalAttachmentKey };
     });
   } catch (error) {
     lease?.close();
@@ -18,7 +18,7 @@ async function prepareDocument(service, input) {
   }
 }
 
-export function prepareEntityHistoryOriginal(service, source) {
-  if (source.sourceKind === 'document') return prepareDocument(service, source);
-  return service.prepareNotesRecall(source);
+export function prepareEntityHistoryOriginal(service, source, options) {
+  if (source.sourceKind === 'document') return prepareDocument(service, source, options);
+  return service.prepareNotesRecall(source, options);
 }

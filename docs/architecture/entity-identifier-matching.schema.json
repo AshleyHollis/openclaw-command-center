@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Command Center Entity matching contract cases",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "cases"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "status", "input", "expected"],
+        "properties": {
+          "name": { "$ref": "#/definitions/text" },
+          "status": { "enum": ["approved", "proposed"] },
+          "input": { "$ref": "#/definitions/input" },
+          "expected": { "$ref": "#/definitions/result" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "day": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "role": { "enum": ["sender", "recipient", "referenced-subject", "document-issuer"] },
+    "entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entityId", "revision", "kind"],
+      "properties": {
+        "entityId": { "$ref": "#/definitions/text" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "kind": { "enum": ["person", "company"] }
+      }
+    },
+    "original": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceKind", "sourceScope", "id", "revision"],
+      "properties": {
+        "sourceKind": { "enum": ["email", "messenger", "sms", "document", "knowledge"] },
+        "sourceScope": { "$ref": "#/definitions/text" },
+        "id": { "$ref": "#/definitions/text" },
+        "revision": { "$ref": "#/definitions/text" }
+      }
+    },
+    "identifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "issuer", "accountScope", "role", "value", "verification", "witnessId", "from", "until"],
+      "properties": {
+        "kind": { "enum": ["email-address", "phone-number", "customer-account-reference"] },
+        "issuer": { "$ref": "#/definitions/text" },
+        "accountScope": { "$ref": "#/definitions/text" },
+        "role": { "$ref": "#/definitions/role" },
+        "value": { "$ref": "#/definitions/text" },
+        "verification": { "enum": ["owner-verified-assignment", "explicitly-confirmed-assignment", "unverified"] },
+        "witnessId": { "$ref": "#/definitions/text" },
+        "from": { "anyOf": [{ "$ref": "#/definitions/day" }, { "type": "null" }] },
+        "until": { "anyOf": [{ "$ref": "#/definitions/day" }, { "type": "null" }] }
+      }
+    },
+    "confirmedRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original", "role", "entity", "witnessId"],
+      "properties": {
+        "original": { "$ref": "#/definitions/original" },
+        "role": { "$ref": "#/definitions/role" },
+        "entity": { "$ref": "#/definitions/entity" },
+        "witnessId": { "$ref": "#/definitions/text" }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity", "identifiers"],
+      "properties": {
+        "entity": { "$ref": "#/definitions/entity" },
+        "identifiers": { "type": "array", "maxItems": 16, "items": { "$ref": "#/definitions/identifier" } }
+      }
+    },
+    "protection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decisionId", "entityId", "kind"],
+      "properties": {
+        "decisionId": { "$ref": "#/definitions/text" },
+        "entityId": { "$ref": "#/definitions/text" },
+        "kind": { "enum": ["keep-separate", "identity-correction"] }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "original", "role", "occurredOn", "identifiers", "confirmations", "candidates", "protections"],
+      "properties": {
+        "instanceId": { "$ref": "#/definitions/text" },
+        "original": { "$ref": "#/definitions/original" },
+        "role": { "$ref": "#/definitions/role" },
+        "occurredOn": { "anyOf": [{ "$ref": "#/definitions/day" }, { "type": "null" }] },
+        "identifiers": { "type": "array", "maxItems": 16, "items": { "$ref": "#/definitions/identifier" } },
+        "confirmations": { "type": "array", "maxItems": 16, "items": { "$ref": "#/definitions/confirmedRole" } },
+        "candidates": { "type": "array", "maxItems": 100, "items": { "$ref": "#/definitions/candidate" } },
+        "protections": { "type": "array", "maxItems": 100, "items": { "$ref": "#/definitions/protection" } }
+      }
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": { "status": { "const": "unmatched" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "entity", "witnessIds"],
+          "properties": {
+            "status": { "const": "match" },
+            "entity": { "$ref": "#/definitions/entity" },
+            "witnessIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/text" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "reason", "entities"],
+          "properties": {
+            "status": { "const": "review-needed" },
+            "reason": { "enum": ["multiple-entities", "protected-identity", "unknown-applicability"] },
+            "entities": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/entity" } }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,8 @@
 import { gzipSync } from 'node:zlib';
 import { prepareEntityHistoryOriginal } from './entity-originals.mjs';
+import { createEntityReviewRequests } from './entity-review-requests.mjs';
 import { createEntityHistoryOwner } from './entity-history-owner.mjs';
+import { createOutlookGraphReader } from './outlook-graph-reader.mjs';
 import { readBoundEntityHistory } from './entity-history.mjs';
 import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -78,7 +80,21 @@ export class AuthoritativeSourceService {
     this.attentionService = options.attentionService ?? null;
     this.defaults = options;
     this.entityHistory = createEntityHistoryOwner({ config: options.api?.pluginConfig?.entityHistorySource,
-      prepareOriginal: (source, assertCurrent) => prepareEntityHistoryOriginal(this, source, assertCurrent), getOpenLoop: loopId => this.metadata.getOpenLoop?.(loopId) });
+      smsConfig: options.api?.pluginConfig?.smsHistorySource,
+      messengerConfigured: Boolean(options.api?.pluginConfig?.messengerHistorySource),
+      assertReviewTopic: topicId => {
+        if (this.closed) throw sourceError('capability-unavailable', 'The Topic source activation ended.');
+        this.requireTopicService({ topicId });
+      },
+      prepareOriginal: (source, _assertCurrent, options) => prepareEntityHistoryOriginal(this, source, options), getOpenLoop: loopId => this.metadata.getOpenLoop?.(loopId),
+      ...(this.capabilities.sessions.available && options.api?.pluginConfig?.messengerHistorySource && typeof options.historyReader === 'function' ? {
+        prepareMessengerMessages: (input, runtime) => this.readImportedHistory('prepareMessengerMessages', { schemaVersion: 1, ...input }, runtime)
+      } : {}),
+      metadata: this.metadata, outlook: createOutlookGraphReader(options.api?.pluginConfig?.outlookGraphReader) });
+    this.entityReviews = typeof this.attentionService?.ownerEpisodes === 'function' ? createEntityReviewRequests({
+      metadata: this.metadata, attention: this.attentionService, prepareReview: this.entityHistory.prepareReviewPlan,
+      prepareAllocation: this.entityHistory.prepareReviewAllocation
+    }) : null;
     this.coordinator = options.coordinator ?? createMutationCoordinator({ metadata: this.metadata });
     this.topicServices = new Map();
     this.activity = options.activity ?? createActivityService({ metadata: this.metadata });
@@ -307,8 +323,88 @@ export class AuthoritativeSourceService {
   historiesList(input, runtime) { return this.readImportedHistory('list', input, runtime); }
   historiesRead(input, runtime) { return this.readImportedHistory('read', input, runtime); }
   historiesAttachmentRead(input, runtime) { return this.readImportedHistory('attachmentRead', input, runtime); }
-  entityHistoryList(runtime) {
-    return this.entityHistory.list(this.entityHistoryRuntime(runtime));
+  entityIdentityConfirm(input, runtime) {
+    const current = this.entityHistoryRuntime(runtime);
+    if (input?.action === 'recover-review-publication') {
+      if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity review requires the Attention owner.');
+      return this.entityReviews.recoverPublication(input, current);
+    }
+    if (input?.action === 'answer-allocation') {
+      if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity allocation requires the Attention owner.');
+      return this.entityReviews.answerAllocation(input, current);
+    }
+    if (input?.action === 'request-review' || input?.action === 'answer-review') {
+      if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity review requires the Attention owner.');
+      return input.action === 'request-review' ? this.entityReviews.request(input, current) : this.entityReviews.answer(input, current);
+    }
+    return this.entityHistory.confirmIdentity(input, current);
+  }
+  async entityReviewPreview(input, runtime) {
+    const owner = await this.entityHistory.prepareReviewPlan({ schemaVersion: 1, ...input }, this.entityHistoryRuntime(runtime));
+    try {
+      owner.assertCurrent();
+      const pending = runtime.principalId ? this.metadata.getPendingEntityReview(owner.plan.selection, runtime.principalId) : null;
+      owner.assertCurrent();
+      return { plan: owner.plan, members: owner.members, context: owner.context, pending };
+    } finally { owner.close(); }
+  }
+  entityReviewRead(input, runtime) {
+    if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity review requires the Attention owner.');
+    if (typeof input.requestId !== 'string' || !input.requestId.trim() || input.requestId.length > 300) {
+      throw sourceError('invalid-request', 'Select an exact Entity review request.');
+    }
+    return this.entityReviews.read(input.requestId, this.entityHistoryRuntime(runtime));
+  }
+  entityReviewReconcile(input, runtime) {
+    if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity review requires the Attention owner.');
+    return { receipt: this.entityReviews.reconcile(input.originalIntent, this.entityHistoryRuntime(runtime)) };
+  }
+  entityAllocationRead(input, runtime) {
+    if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity allocation requires the Attention owner.');
+    if (typeof input.allocationId !== 'string' || input.allocationId !== input.allocationId.trim()
+      || !input.allocationId || input.allocationId.length > 300) {
+      throw sourceError('invalid-request', 'Select an exact Entity allocation.');
+    }
+    return this.entityReviews.readAllocation(input.allocationId, this.entityHistoryRuntime(runtime));
+  }
+  entityAllocationReconcile(input, runtime) {
+    if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity allocation requires the Attention owner.');
+    return { receipt: this.entityReviews.reconcileAllocation(input.originalIntent, this.entityHistoryRuntime(runtime)) };
+  }
+  entityReviewInbox(input, runtime) {
+    if (!this.entityReviews) throw sourceError('capability-unavailable', 'Entity review requires the Attention owner.');
+    if (input.requestId !== undefined || input.kind !== undefined) {
+      if (typeof input.requestId !== 'string' || !input.requestId.trim() || input.requestId !== input.requestId.trim()
+        || input.requestId.length > 300 || !['preview-merge', 'preview-separation', 'preview-email-sender', 'allocation'].includes(input.kind)) {
+        throw sourceError('invalid-request', 'Select an exact Entity review.');
+      }
+    }
+    return this.entityReviews.inbox(input, this.entityHistoryRuntime(runtime));
+  }
+  entityIdentityLookup(input, runtime) {
+    return this.entityHistory.lookup(input, this.entityHistoryRuntime(runtime));
+  }
+
+  entityHistoryList(runtime, input) {
+    return this.entityHistory.list(this.entityHistoryRuntime(runtime), input);
+  }
+  entityHistoryReadEmail(input, runtime) {
+    return this.entityHistory.readEmail(input, this.entityHistoryRuntime(runtime));
+  }
+  entityHistoryReviewEmail(input, runtime) {
+    return this.entityHistory.reviewEmail(input, this.entityHistoryRuntime(runtime));
+  }
+  entityContactAssignmentReview(input, runtime) {
+    return this.entityHistory.reviewContactAssignment(input, this.entityHistoryRuntime(runtime));
+  }
+  entityHistoryReadMessenger(input, runtime) {
+    return this.entityHistory.readMessenger(input, this.entityHistoryRuntime(runtime));
+  }
+  entityHistoryFiledDocument(input, runtime, review) {
+    return this.entityHistory.filedDocuments[review ? 'review' : 'read'](input, this.entityHistoryRuntime(runtime));
+  }
+  entityHistorySms(input, runtime, list) {
+    return this.entityHistory.sms[list ? 'list' : 'read'](input, this.entityHistoryRuntime(runtime));
   }
   entityHistoryRuntime(runtime) {
     return { ...runtime, assertCurrent: () => {
@@ -339,11 +435,11 @@ export class AuthoritativeSourceService {
     requireCapability(this.capabilities, 'notes');
     this.requireTopicService({ topicId }, { requiredSourceKinds: ['note_folder'] });
   }
-  async prepareNotesRecall(input = {}) {
+  async prepareNotesRecall(input = {}, options) {
     const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');
     this.assertExactNoteReference(input, { read: true });
-    const lease = await service.notes.prepareRecallRead(adapterInput(input));
+    const lease = await service.notes.prepareRecallRead(adapterInput(input), options);
     return Object.freeze({ note: lease.note, close: lease.close, assertCurrent: () => {
       if (this.closed) throw sourceError('capability-unavailable', 'The Note source activation ended.');
       requireCapability(this.capabilities, 'notes');
@@ -435,7 +531,7 @@ export class AuthoritativeSourceService {
       if (method === 'create') assertAcceptedChatNote(this.metadata, input);
       const compact = poolLog && input.poolLogEntry !== undefined;
       return service.notes[method]({ ...adapterInput(input), ...(compact ? { text: verifiedText ?? await poolText() } : {}),
-        ...(poolLog ? { assertPublication: assertPoolTopic } : {}) });
+        ...(poolLog ? { assertPublication: assertPoolTopic } : assertCurrent ? { assertPublication: assertCurrent } : {}) });
     };
     if (!this.coordinator) {
       if (reconcileOnly) throw sourceError('unknown', 'The durable mutation coordinator is unavailable.');
@@ -560,7 +656,11 @@ export class AuthoritativeSourceService {
   }
   async notesCreate(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.create', 'create'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async notesCreateReconcile(input = {}) { return this.noteMutationWithRecovery(input, 'notes.create', 'create', { reconcileOnly: true }); }
-  async notesEdit(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.edit', 'edit'); await this.refreshSearchAfterMutation(input.topicId); return result; }
+  async notesEdit(input = {}, { assertCurrent } = {}) {
+    const result = await this.noteMutationWithRecovery(input, 'notes.edit', 'edit', { assertCurrent });
+    await this.refreshSearchAfterMutation(input.topicId);
+    return result;
+  }
   async notesEditReconcile(input = {}) { return this.noteMutationWithRecovery(input, 'notes.edit', 'edit', { reconcileOnly: true }); }
   async poolLogRestock(input, runtime) {
     const { topicId, referenceId, path, expectedRevision, poolLogEntryId, sourceUrl } = input;

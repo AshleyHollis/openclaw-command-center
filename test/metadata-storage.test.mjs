@@ -47,6 +47,37 @@ function seedMigrationChannel(service) {
   service.setMigrationChannel({ sourceChannelId: 'fictional-channel', topicId: 'fictional-lock-topic', noteFolderReferenceId: 'fictional-folder', sessionReferenceId: 'fictional-session', sessionId: 'fictional-session', phase: 'importing', expectedCount: 1, expectedDigest: 'sha256:' + 'a'.repeat(64) });
 }
 
+test('an anchored migration occurrence and its channel checkpoint commit or roll back together', async () => {
+  await withState(async stateDir => {
+    const service = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
+    seedMigrationChannel(service);
+    const before = service.setMigrationChannel({ ...service.getMigrationChannel('fictional-channel'), expectedCount: 2 });
+    const checkpoint = { ...before, importedCount: 1, nextOrdinal: 1, importedDigest: 'sha256:' + 'b'.repeat(64) };
+    const occurrence = { occurrenceId: 'fictional-occurrence', occurrenceDigest: checkpoint.importedDigest, displayOrder: 9,
+      destinationMessageId: 'fictional-message', destinationAnchor: { sessionId: before.sessionId, entryId: 'fictional-message', activeMessagePosition: 0 } };
+    assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(
+      { ...checkpoint, topicId: 'fictional-other-topic' }, occurrence, before), { code: 'conflict' });
+    assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), before);
+    assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), []);
+    const applied = service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence, before);
+    assert.deepEqual(applied.channel, service.getMigrationChannel(before.sourceChannelId));
+    assert.equal(applied.channel.importedCount, 1);
+    assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), [applied.anchor]);
+    const later = service.commitLegacyDiscordMigrationOccurrence(
+      { ...applied.channel, importedCount: 2, nextOrdinal: 2 }, {
+        ...occurrence, occurrenceId: 'fictional-later-occurrence', displayOrder: 12, destinationMessageId: 'fictional-later-message',
+        destinationAnchor: { ...occurrence.destinationAnchor, entryId: 'fictional-later-message', activeMessagePosition: 1 }
+      }, applied.channel);
+    assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence, before), { code: 'migration-checkpoint-stale' });
+    assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), later.channel);
+    const completed = service.setMigrationChannel({ ...later.channel, phase: 'complete' });
+    assert.throws(() => service.commitLegacyDiscordMigrationOccurrence(checkpoint, occurrence, before), { code: 'migration-checkpoint-stale' });
+    assert.throws(() => service.setMigrationChannel(checkpoint, applied.channel), { code: 'migration-checkpoint-stale' });
+    assert.deepEqual(service.getMigrationChannel(before.sourceChannelId), completed);
+    assert.deepEqual(service.listMigrationOccurrences(before.sourceChannelId), [applied.anchor, later.anchor]);
+  });
+});
+
 for (const kind of ['reader', 'writer']) test(`migration anchor commits after a brief external ${kind} lock without rebinding or replay`, async () => {
   await withState(async (stateDir) => {
     const service = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
@@ -90,7 +121,7 @@ async function withState(run) {
   }
 }
 
-test('creates exactly one schema-9 database and preserves public metadata across reopen', async () => {
+test('creates exactly one schema-10 database and preserves public metadata across reopen', async () => {
   await withState(async (stateDir) => {
     const service = openCommandCenterMetadataService({ stateDir });
     assert.equal(service.getOperatingStatus().mode, 'degraded');
@@ -121,7 +152,7 @@ test('schema inspection exposes only the permitted strict application tables', a
     try {
       const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((row) => row.name);
       assert.deepEqual(tables, [...metadataTableNames, 'schema_migrations'].sort());
-      assert.equal(database.prepare('PRAGMA user_version').get().user_version, 9);
+      assert.equal(database.prepare('PRAGMA user_version').get().user_version, 10);
       assert.ok(database.prepare('SELECT name FROM pragma_table_list WHERE name = ? AND strict = 1').get('topics'));
       assert.equal(database.prepare("SELECT name FROM sqlite_master WHERE sql LIKE '%blob%' OR sql LIKE '%payload%' OR sql LIKE '%transcript%' OR sql LIKE '%schedule_definition%'").get(), undefined);
     } finally {

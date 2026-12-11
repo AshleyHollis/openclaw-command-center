@@ -3,8 +3,9 @@ import { loadIntakeSourceAccount } from './intake-accounting.mjs';
 import { assertAcceptedChatEffect } from './accepted-chat-scope.mjs';
 import { createHash } from 'node:crypto';
 import { normalizeLoop, normalizeObservation } from './contracts.mjs';
+import { prepareEntityHistoryOriginal } from '../sources/entity-originals.mjs';
 
-const sourceKinds = new Set(['chat', 'note', 'email', 'manual']);
+const sourceKinds = new Set(['chat', 'note', 'email', 'manual', 'document']);
 const provenanceKinds = new Set(['explicit', 'inferred', 'idea', 'quoted']);
 const importanceKinds = new Set(['critical', 'high', 'normal', 'low']);
 
@@ -24,7 +25,7 @@ function legacySubject(value) { return `commitment:${stable([value.sourceKind, v
 
 export function normalizeCommitmentCapture(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('capture must be an object');
-  const allowed = ['schemaVersion', 'logicalOperationId', 'sourceKind', 'sourceExternalId', 'sourceVersion', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'topicId', 'title', 'obligationId', 'obligationKind', 'correlationNamespace', 'correlationId', 'provenance', 'confidence', 'occurredAt', 'observedAt', 'historicalBaseline', 'dueAt', 'reviewAt', 'plannedAt', 'importance', 'importanceOrigin', 'effortMinutes', 'contexts', 'dependencies', 'paymentIdentity', 'classification'];
+  const allowed = ['schemaVersion', 'logicalOperationId', 'sourceKind', 'sourceExternalId', 'sourceVersion', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'supportingNote', 'topicId', 'title', 'obligationId', 'obligationKind', 'correlationNamespace', 'correlationId', 'provenance', 'confidence', 'occurredAt', 'observedAt', 'historicalBaseline', 'dueAt', 'reviewAt', 'plannedAt', 'importance', 'importanceOrigin', 'effortMinutes', 'contexts', 'dependencies', 'paymentIdentity', 'classification'];
   const extra = Object.keys(input).find(key => !allowed.includes(key));
   if (extra) fail(`capture contains unsupported field ${extra}`);
   if (input.schemaVersion !== 1 || !sourceKinds.has(input.sourceKind) || !provenanceKinds.has(input.provenance)) fail('capture vocabulary is unsupported');
@@ -35,6 +36,22 @@ export function normalizeCommitmentCapture(input) {
   if ((input.importance === undefined) !== (input.importanceOrigin === undefined)) fail('importance and importanceOrigin must be provided together');
   if ((input.sourceReferenceId === undefined) !== (input.sourcePath === undefined) || input.sourceReferenceVersion !== undefined && input.sourceReferenceId === undefined) fail('sourceReferenceId, sourcePath and sourceReferenceVersion must identify one evidence revision');
   if ((input.correlationNamespace === undefined) !== (input.correlationId === undefined)) fail('correlationNamespace and correlationId must be provided together');
+  if (input.sourceKind === 'document' && (input.sourceExternalId !== input.sourceReferenceId
+    || !input.sourceReferenceId || !input.sourcePath || input.sourceVersion !== input.sourceReferenceVersion
+    || typeof input.sourceVersion !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(input.sourceVersion)
+    || input.correlationId !== undefined)) fail('Document commitments require one exact filed Source Reference and revision');
+  let supportingNote;
+  if (input.supportingNote !== undefined) {
+    const selected = input.supportingNote;
+    if (input.sourceKind !== 'document' || !selected || typeof selected !== 'object' || Array.isArray(selected)
+      || Object.keys(selected).some(key => !['referenceId', 'path', 'observedRevision'].includes(key))
+      || typeof selected.observedRevision !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(selected.observedRevision)) {
+      fail('Select one exact supporting Topic Note for the filed commitment');
+    }
+    supportingNote = Object.freeze({ referenceId: text(selected.referenceId, 'supportingNote.referenceId', 300),
+      path: text(selected.path, 'supportingNote.path', 500), observedRevision: selected.observedRevision });
+    if (supportingNote.referenceId === input.sourceReferenceId) fail('The supporting Note must be a separate source');
+  }
   if (input.paymentIdentity !== undefined && (input.sourceKind !== 'email' || input.obligationKind !== 'payment' || input.provenance !== 'explicit' || input.historicalBaseline === true)) fail('paymentIdentity requires a current explicit email payment obligation');
   const confidence = input.confidence === undefined ? undefined : Number(input.confidence);
   if (confidence !== undefined && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) fail('confidence must be between 0 and 1');
@@ -57,6 +74,7 @@ export function normalizeCommitmentCapture(input) {
     ...(input.sourceReferenceId === undefined ? {} : { sourceReferenceId: text(input.sourceReferenceId, 'sourceReferenceId', 300) }),
     ...(input.sourcePath === undefined ? {} : { sourcePath: text(input.sourcePath, 'sourcePath', 500) }),
     ...(input.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: text(input.sourceReferenceVersion, 'sourceReferenceVersion', 300) }),
+    ...(supportingNote ? { supportingNote } : {}),
     topicId: text(input.topicId, 'topicId', 300),
     title: text(input.title, 'title', 300),
     obligationId: text(input.obligationId, 'obligationId', 300),
@@ -104,7 +122,7 @@ export function planCommitmentCapture(input, existingLoop = null) {
     historicalBaseline: value.historicalBaseline,
     topicId: value.topicId,
     entityRefs: [{ kind: 'obligation', id: value.obligationId }],
-    facts: { ...(value.classification === undefined ? {} : { classification: value.classification }), ...(value.paymentIdentity === undefined ? {} : { paymentIdentity: value.paymentIdentity }), title: value.title, obligationId: value.obligationId, sourceVersion: value.sourceVersion, ...(loopKind === 'payment' ? { obligationKind: 'payment' } : {}), ...(value.correlationId === undefined ? {} : { correlationNamespace: value.correlationNamespace, correlationId: value.correlationId }), provenance: value.provenance, ...(value.confidence === undefined ? {} : { confidence: value.confidence }), ...(value.sourceReferenceId === undefined ? {} : { sourceReferenceId: value.sourceReferenceId, sourcePath: value.sourcePath, ...(value.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: value.sourceReferenceVersion }) }) }
+    facts: { ...(value.classification === undefined ? {} : { classification: value.classification }), ...(value.paymentIdentity === undefined ? {} : { paymentIdentity: value.paymentIdentity }), title: value.title, obligationId: value.obligationId, sourceVersion: value.sourceVersion, ...(value.supportingNote ? { supportingNote: value.supportingNote } : {}), ...(loopKind === 'payment' ? { obligationKind: 'payment' } : {}), ...(value.correlationId === undefined ? {} : { correlationNamespace: value.correlationNamespace, correlationId: value.correlationId }), provenance: value.provenance, ...(value.confidence === undefined ? {} : { confidence: value.confidence }), ...(value.sourceReferenceId === undefined ? {} : { sourceReferenceId: value.sourceReferenceId, sourcePath: value.sourcePath, ...(value.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: value.sourceReferenceVersion }) }) }
   });
   const { digest: _digest, ...observation } = normalizedObservation;
   const stableSubjectId = subject(value);
@@ -145,9 +163,60 @@ export function planCommitmentCapture(input, existingLoop = null) {
 
 export function createCommitmentCaptureService({ metadata, sourceService } = {}) {
   if (!metadata) throw new TypeError('capture requires metadata ownership');
+  function applyCapture(value, assertDocumentCurrent) {
+    const stableSubjectId = subject(value);
+    const loopKind = value.obligationKind === 'payment' ? 'payment' : 'general';
+    const current = metadata.findOpenLoopBySubject(loopKind, stableSubjectId);
+    const otherKind = metadata.findOpenLoopBySubject(loopKind === 'payment' ? 'general' : 'payment', stableSubjectId);
+    const legacy = value.correlationId ? metadata.findCommitmentLoopsByLegacyObligation?.(value.topicId, value.obligationId) ?? [] : [];
+    const distinctLegacy = legacy.filter(loop => loop.loopId !== current?.loopId);
+    const sameSourceLegacy = value.correlationId ? metadata.findOpenLoopBySubject('general', legacySubject(value)) : null;
+    if (otherKind || loopKind === 'payment' && sameSourceLegacy || distinctLegacy.length > 1 || current && distinctLegacy.length || !current && distinctLegacy.length && !sameSourceLegacy) throw new TypeError('capture correlation requires explicit duplicate review');
+    const existing = current ?? sameSourceLegacy ?? null;
+    const planned = planCommitmentCapture(value, existing);
+    if (value.sourceKind === 'chat') assertAcceptedChatEffect(metadata, value, 'capture');
+    return metadata.applyOpenLoopChange({
+      schemaVersion: 1,
+      logicalOperationId: value.logicalOperationId,
+      operationKind: 'commitment.capture.v1',
+      intent: value,
+      expectedRevision: existing?.revision ?? 0,
+      observation: planned.observation,
+      loop: planned.loop,
+      evidenceRoles: { [planned.observation.observationId]: existing ? 'update' : 'origin' },
+      updatedAt: value.observedAt
+    }, assertDocumentCurrent);
+  }
   return Object.freeze({
     async capture(input) {
       const value = normalizeCommitmentCapture(input);
+      if (value.sourceKind === 'document') {
+        const prior = metadata.replayOpenLoopChange({ schemaVersion: 1, logicalOperationId: value.logicalOperationId,
+          operationKind: 'commitment.capture.v1', intent: value });
+        if (prior) return prior;
+        const reference = metadata.getSourceReference(value.sourceReferenceId);
+        if (!sourceService || reference?.sourceKind !== 'document' || reference.topicId !== value.topicId
+          || reference.observedRevision !== value.sourceReferenceVersion) fail('The exact filed document is unavailable');
+        const source = { sourceKind: 'document', topicId: value.topicId, referenceId: value.sourceReferenceId,
+          path: value.sourcePath, observedRevision: value.sourceReferenceVersion };
+        const lease = await prepareEntityHistoryOriginal(sourceService, source, { retainContent: false });
+        let noteLease;
+        try {
+          if (lease.note?.verifiedBytes !== true || lease.note.revision !== source.observedRevision) {
+            fail('The exact filed document is unavailable');
+          }
+          if (value.supportingNote) {
+            const note = { ...value.supportingNote, topicId: value.topicId, sourceKind: 'note' };
+            if (metadata.getSourceReference(note.referenceId)?.sourceKind !== 'note') fail('The exact supporting Topic Note is unavailable');
+            noteLease = await sourceService.prepareNotesRecall(note, { retainContent: false });
+            if (noteLease.note?.revision !== note.observedRevision) fail('The exact supporting Topic Note changed');
+          }
+          return applyCapture(value, () => { lease.assertCurrent(); noteLease?.assertCurrent(); });
+        } finally {
+          noteLease?.close();
+          lease.close();
+        }
+      }
       if (value.sourceKind === 'chat') assertAcceptedChatEffect(metadata, value, 'capture');
       if (value.sourceReferenceId) {
         const reference = metadata.getSourceReference?.(value.sourceReferenceId);
@@ -176,28 +245,7 @@ export function createCommitmentCaptureService({ metadata, sourceService } = {})
         sourceService.requireTopicService({ topicId: value.topicId });
         sourceService.assertExactNoteReference({ schemaVersion: 1, topicId: value.topicId, referenceId: value.sourceReferenceId, path: value.sourcePath, observedRevision: value.sourceReferenceVersion }, { read: true });
       }
-      const stableSubjectId = subject(value);
-      const loopKind = value.obligationKind === 'payment' ? 'payment' : 'general';
-      const current = metadata.findOpenLoopBySubject(loopKind, stableSubjectId);
-      const otherKind = metadata.findOpenLoopBySubject(loopKind === 'payment' ? 'general' : 'payment', stableSubjectId);
-      const legacy = value.correlationId ? metadata.findCommitmentLoopsByLegacyObligation?.(value.topicId, value.obligationId) ?? [] : [];
-      const distinctLegacy = legacy.filter(loop => loop.loopId !== current?.loopId);
-      const sameSourceLegacy = value.correlationId ? metadata.findOpenLoopBySubject('general', legacySubject(value)) : null;
-      if (otherKind || loopKind === 'payment' && sameSourceLegacy || distinctLegacy.length > 1 || current && distinctLegacy.length || !current && distinctLegacy.length && !sameSourceLegacy) throw new TypeError('capture correlation requires explicit duplicate review');
-      const existing = current ?? sameSourceLegacy ?? null;
-      const planned = planCommitmentCapture(value, existing);
-      if (value.sourceKind === 'chat') assertAcceptedChatEffect(metadata, value, 'capture');
-      return metadata.applyOpenLoopChange({
-        schemaVersion: 1,
-        logicalOperationId: value.logicalOperationId,
-        operationKind: 'commitment.capture.v1',
-        intent: value,
-        expectedRevision: existing?.revision ?? 0,
-        observation: planned.observation,
-        loop: planned.loop,
-        evidenceRoles: { [planned.observation.observationId]: existing ? 'update' : 'origin' },
-        updatedAt: value.observedAt
-      });
+      return applyCapture(value);
     }
   });
 }

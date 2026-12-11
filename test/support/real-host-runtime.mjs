@@ -7,7 +7,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
-import { HarnessFailure, redact, stopPinnedHost } from '../../src/host-harness.mjs';
+import { fetchJsonWithDeadline, HarnessFailure, redact, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { assertWebSocketDestination, boundedTrafficEvidence } from '../../src/isolation.mjs';
 import { recordBounded } from '../../src/browser-evidence.mjs';
 import { createGatewayFrameWaiter } from '../../src/acceptance-gateway.mjs';
@@ -266,10 +266,35 @@ export async function requestAuthenticatedGateway({ gatewayUrl, credential, meth
     const response = await waitForFrame((frame) => frame?.type === 'res' && frame.id === requestId, responseTimeoutMs, 'method-response');
     if (!response.ok) {
       const detail = redactBrowserEvidence(response.error?.message ?? 'no bounded detail');
-      throw new Error(`Authenticated ${method} failed: ${response.error?.code ?? 'unknown'} (${detail})`);
+      const code = response.error?.code ?? 'unknown';
+      throw Object.assign(new Error(`Authenticated ${method} failed: ${code} (${detail})`), { code });
     }
     return response.payload;
   } finally { signal?.removeEventListener('abort', abortSocket); socket.close(); }
+}
+
+export async function waitForCommandCenterSourceStatus({ world, host, signal }) {
+  let status;
+  await waitForConsecutiveReadiness(async probeSignal => {
+    try {
+      const response = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential,
+        method: 'command-center.v1.sources.status', params: { schemaVersion: 1 }, signal: probeSignal });
+      status = response?.result ?? response;
+      return true;
+    } catch (error) {
+      if (error.code === 'source-not-ready') return false;
+      throw error;
+    }
+  }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
+  return status;
+}
+
+export function waitForGatewayCoreReady({ world, host, signal }) {
+  return waitForConsecutiveReadiness(async probeSignal => {
+    const readiness = await fetchJsonWithDeadline(`${world.gateway.url}/readyz`, { signal: probeSignal },
+      { label: 'Gateway core readiness', timeoutMs: 10_000 });
+    return readiness.response.ok && readiness.body?.ready === true;
+  }, host.earlyExit, { deadlineMs: 120_000, delayMs: 250, signal });
 }
 
 export async function readAuthenticatedHistory({ gatewayUrl, credential, sessionKey, signal, responseTimeoutMs }) {

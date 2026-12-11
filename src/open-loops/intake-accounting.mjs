@@ -8,6 +8,15 @@ const outcomeKinds = new Set(['obligation', 'decision', 'information', 'no-actio
 const outcomeStatuses = new Set(['applied', 'pending-decision', 'quiet', 'no-action', 'unresolved-topic', 'failed', 'unknown']);
 const provisionalStatuses = new Set(['unresolved-topic', 'failed', 'unknown']);
 const unsettledLoopStates = new Set(['suggested', 'decision-needed', 'uncertain']);
+const completedOutcomeStatus = new Map([
+  ['obligation', 'applied'], ['decision', 'pending-decision'],
+  ['information', 'quiet'], ['no-action', 'no-action']
+]);
+const provisionalOutcomeStatuses = new Set(['unresolved-topic', 'failed', 'unknown']);
+
+export function matchesIntakeOutcomeKind(kind, status) {
+  return completedOutcomeStatus.get(kind) === status || provisionalOutcomeStatuses.has(status);
+}
 
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, canonical(item)]))
@@ -140,7 +149,9 @@ export function planIntakeOutcomeOperation(input) {
 
 export function recordIntakeOutcome(metadata, input) {
   if (!metadata?.commitIntakeAccountingOperation) throw new TypeError('Intake accounting requires metadata ownership.');
-  const operation = planIntakeOutcomeOperation(input);
+  const outcome = normalizeIntakeOutcome(input);
+  if (outcome.sourceKind === 'chat') assertAcceptedChatEffect(metadata, outcome, 'outcome');
+  const operation = planIntakeOutcomeOperation(outcome);
   const committed = metadata.commitIntakeAccountingOperation(operation);
   let durableOutcome;
   try { durableOutcome = JSON.parse(committed.operation.resultIdentity); } catch { fail('conflict', 'The durable intake outcome is unavailable.'); }
@@ -148,6 +159,57 @@ export function recordIntakeOutcome(metadata, input) {
 }
 
 function parsedResult(operation) { try { return JSON.parse(operation?.resultIdentity ?? 'null'); } catch { return null; } }
+
+function readAcceptedEmailOutcome(metadata, { sourceExternalId, sourceVersion, outcomeId }) {
+  const id = stableUuid(`command-center:intake-outcome:email:${sourceExternalId}:${sourceVersion}:${outcomeId}`);
+  const operation = metadata.getOperation(id);
+  const evidence = parsedResult(operation);
+  if (operation?.operationKind !== 'intake-outcome.email.v1' || operation.state !== 'applied' || operation.resultStatus !== evidence?.status
+    || operation.observedRevision !== sourceVersion || evidence?.sourceKind !== 'email' || evidence.sourceExternalId !== sourceExternalId
+    || evidence.sourceVersion !== sourceVersion || evidence.outcomeId !== outcomeId) return null;
+  return evidence;
+}
+
+export function readAcceptedEmailNote(metadata, selector) {
+  const evidence = readAcceptedEmailOutcome(metadata, selector);
+  if (evidence?.kind !== 'information'
+    || evidence.status !== 'quiet' || ![evidence.topicId, evidence.sourceReferenceId, evidence.sourcePath, evidence.sourceReferenceVersion].every(value => typeof value === 'string' && value.trim())) return null;
+  return Object.freeze({ topicId: evidence.topicId, referenceId: evidence.sourceReferenceId, path: evidence.sourcePath,
+    observedRevision: evidence.sourceReferenceVersion });
+}
+
+export function listAcceptedEmailCommitmentOutcomes(metadata, { sourceExternalId, sourceVersion }) {
+  const source = { sourceKind: 'email', sourceExternalId, sourceVersion };
+  const { plan } = readIntakePlan(metadata, source) ?? {};
+  if (!plan) return [];
+  const accepted = new Map(plan.acceptedExtraction.obligations.filter(item => item.provenance === 'explicit')
+    .map(item => [item.obligationId, item.classification]));
+  return plan.outcomes.flatMap(({ outcomeId, kind }) => {
+    if (accepted.get(outcomeId) !== kind || !['obligation', 'decision'].includes(kind)) return [];
+    const result = readAcceptedEmailOutcome(metadata, { ...source, outcomeId });
+    const status = kind === 'obligation' ? 'applied' : 'pending-decision';
+    return result?.kind === kind && result.status === status && result.loopId ? [{ outcomeId, loopId: result.loopId }] : [];
+  });
+}
+
+export function readEntityEmailNote(metadata, item) {
+  const accepted = readAcceptedEmailNote(metadata, item);
+  if (!accepted) return null;
+  const revision = metadata.resolveEmailSupportingNoteRevision?.(item, accepted) ?? accepted.observedRevision;
+  return { accepted, current: { ...accepted, observedRevision: revision } };
+}
+
+export function findAcceptedEmailForNote(metadata, note, { includeSupportingRevisions = false } = {}) {
+  const exact = metadata.findAcceptedEmailNoteOutcomes(note);
+  const candidates = !exact.length && includeSupportingRevisions
+    ? metadata.findAcceptedEmailNoteOutcomes({ ...note, observedRevision: null }) : exact;
+  if (candidates.length !== 1) return null;
+  const { sourceExternalId, sourceVersion, outcomeId } = parsedResult(candidates[0]) ?? {};
+  if (![sourceExternalId, sourceVersion, outcomeId].every(value => typeof value === 'string' && value.trim())) return null;
+  const evidence = { sourceExternalId, sourceVersion, outcomeId, noteRevision: note.observedRevision };
+  const selected = includeSupportingRevisions ? readEntityEmailNote(metadata, evidence)?.current : readAcceptedEmailNote(metadata, evidence);
+  return selected && Object.keys(selected).every(key => selected[key] === note[key]) ? evidence : null;
+}
 
 // Internal preflight for an exact routing decision. The write owner must
 // repeat these checks in the capture transaction and verify the retained Note.
@@ -210,6 +272,9 @@ export function projectIntakeAccounts(metadata, sourceKind, limit) {
     const projected = plan.outcomes.map(expected => {
       const outcome = matching.get(expected.outcomeId);
       if (!outcome) return Object.freeze({ ...expected, status: 'missing' });
+      if (outcome.kind !== expected.kind || !matchesIntakeOutcomeKind(expected.kind, outcome.status)) {
+        return Object.freeze({ ...expected, status: 'unknown', errorCode: 'intake-outcome-kind-mismatch' });
+      }
       const loop = outcome.loopId ? metadata.getOpenLoop?.(outcome.loopId) : null;
       const clarified = outcome.status === 'pending-decision' && loop && !unsettledLoopStates.has(loop.state);
       return Object.freeze({ ...outcome, ...(outcome.status === 'unresolved-topic' ? { revision: digest(outcome) } : {}),

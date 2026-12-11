@@ -52,7 +52,8 @@ for (const boundary of ['verified Topic', 'browse', 'search']) test(`Session rep
         { sessionKey: old.externalSourceId, entry: { sessionId: 'fictional-old-id', archived: true } }
       ];
       const restored = await adapter.list();
-      assert.equal(restored.conversations.find((row) => row.referenceId === old.referenceId).availability, undefined, 'exact restored history after 100 catalog rows is not falsely unavailable');
+      assert.equal(restored.conversations.find((row) => row.referenceId === old.referenceId).availability, 'native-archived', 'the exact restored archive is available after 100 catalog rows');
+      await assert.rejects(adapter.navigate({ referenceId: old.referenceId, nativeChat: true }), { code: 'read-only' });
     } else {
       const snapshot = await readConversationSourceSnapshot({ metadata, topicId, gateway, api: { runtime: { agent: { session: sessionStore } } }, transcriptReader: async ({ sessionKey }) => {
         assert.equal(sessionKey, replacementRow.key, 'never synthesize empty history for a deleted Session');

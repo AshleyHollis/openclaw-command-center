@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { validateBridgeRequest } from '../src/bridge/contracts.mjs';
+import { validateEntityHistoryReadParams } from '../src/bridge/entity-history.mjs';
+import { normalizeEntityAllocationIntent, normalizeEntityReviewIntent, normalizeEntityReviewPublication } from '../src/sources/entity-review-contract.mjs';
 
 async function fixture(run) {
   const server = createServer(async (req, res) => {
@@ -29,7 +31,7 @@ async function fixture(run) {
       const plugin = (await import('/entry.mjs')).default;
       const { mountAttentionPage } = await import('/attention-page.mjs');
       const operations = new Map();
-      const lifetime = new AbortController(); const pages = new Map(); const subscribers = new Set();
+      const lifetime = new AbortController(); const pages = new Map(); const panels = new Map(); const actions = new Map(); const subscribers = new Set();
       window.requests = []; window.opened = []; window.actionMode = 'success'; window.openLoopActionMode = 'success'; window.quickCaptureMode = 'success'; window.dailyMode = 'success'; window.activity = []; window.allOpenLoops = []; window.intakeResult = null; window.intakeCoverage = []; window.briefings = []; window.briefingHistory = []; window.routineOccurrences = [];
       window.openLoops = { total: 0, attentionTotal: 0, highlighted: [], comingUpTotal: 0, comingUp: [], waitingTotal: 0, suggestedTotal: 0, deferredTotal: 0, reconciliationTotal: 0 };
       const action = { actionId: 'reminder.complete', label: 'Reminder Complete', kind: 'mutation', target: { topicId: 'fictional-topic', sourceReferenceId: 'fictional-source' }, parameterSchema: { type: 'object', properties: { expectedConfigRevision: { type: 'string' } }, required: ['expectedConfigRevision'], additionalProperties: false }, sideEffects: ['Disables the exact reminder.'], approvalMode: 'preauthorized', idempotency: { idempotent: true, transientRetryable: true } };
@@ -39,9 +41,71 @@ async function fixture(run) {
         agents: {}, components: {},
         subscribe: (fn) => { subscribers.add(fn); return () => subscribers.delete(fn); },
         navigation: { openPage: (target) => window.opened.push(target) }, sessions: { open: (target) => window.opened.push({ session: target }) },
-        ui: { registerPanel: () => () => {}, registerPage: (page) => { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation: () => () => {} },
+        ui: {
+          registerPanel: panel => { panels.set(panel.id, panel); return () => panels.delete(panel.id); },
+          registerAction: action => { actions.set(action.id, action); return () => actions.delete(action.id); },
+          openPanel(id, props) {
+            window.opened.push({ panel: id, props });
+            const panel = panels.get(id);
+            if (!panel || id !== 'entity-reviews') return;
+            context = { host, props, signal: scope.signal, presented: true };
+            const dock = document.createElement('aside');
+            dock.setAttribute('aria-label', 'Chat panel');
+            dock.style.cssText = 'display:flex;width:365px;max-width:100%';
+            document.querySelector('#mount').append(dock);
+            panel.mount(dock, context);
+          },
+          registerPage: page => { pages.set(page.id, page); return () => pages.delete(page.id); },
+          registerNavigation: () => () => {}
+        },
         request: async (method, params) => {
           window.requests.push({ method, params: structuredClone(params) });
+          if (method.endsWith('entity-history.list')) return { result: { configured: true,
+            entityListTruncated: Boolean(window.entitySearch),
+            entities: structuredClone(params.query ? (params.searchCursor ? window.entitySearch : window.firstEntitySearch) : window.entityCatalogue),
+            ...(params.query && !params.searchCursor ? { nextSearch: { offset: 12, snapshot: 'a'.repeat(64) } } : {}) } };
+          if (method.endsWith('entity-history.read')) return { result: { rows: [], ...(window.resolution ? { resolution: window.resolution } : {}) } };
+          if (method.endsWith('entity-history.email.review') && window.emailReview) return { result: structuredClone(window.emailReview) };
+          if (method.endsWith('open-loops.get') && params.loopId === window.senderReviewWork?.loop.loopId) {
+            return { result: structuredClone(window.senderReviewWork) };
+          }
+          if (method.endsWith('entity-identity.review.preview')) {
+            const digest = 'sha256:' + 'a'.repeat(64);
+            const members = (window.entityReviewMembers ?? window.entityCatalogue)
+              .filter(entity => [params.survivor.entityId, params.absorbed.entityId].includes(entity.entityId));
+            const plan = { selection: structuredClone(params), planDigest: digest, protectedDecisionIds: [], effects: [] };
+            const context = { members, effects: [] };
+            window.latestEntityPreview = { plan, members, context, pending: window.previousRequest ?? null };
+            return { result: structuredClone(window.latestEntityPreview) };
+          }
+          if (method.endsWith('entity-identity.review.inbox')) {
+            return { result: structuredClone(params.requestId ? window.entityReviewCards[params.requestId]
+              : { items: window.pendingEntityReviews ?? [] }) };
+          }
+          if (method.endsWith('entity-identity.confirm') && window.pendingEntityReviews) {
+            if (params.action === 'recover-review-publication') {
+              const card = window.entityReviewCards[params.requestId];
+              card.publication = 'available';
+              return { result: { requestId: params.requestId, requestRevision: params.expectedRevision, publication: 'available' } };
+            }
+            if (params.action === 'request-review') {
+              const receipt = { logicalOperationId: params.logicalOperationId, requestId: 'fictional-request',
+                requestRevision: (params.expectedRequestRevision ?? 0) + 1, planDigest: params.planDigest };
+              const { plan, context } = window.latestEntityPreview;
+              window.entityReviewCards = { [receipt.requestId]: { ...receipt, plan, context, action: 'review-request' } };
+              window.entityAnswer = receipt;
+              if (window.loseEntityResponse) throw new Error('Fictional lost response.');
+              return { result: receipt };
+            }
+            window.entityAnswer = { logicalOperationId: params.logicalOperationId, decision: params.decision,
+              ...(params.candidate ? { candidate: params.candidate } : {}),
+              ...(params.allocationId ? { allocationId: params.allocationId } : { requestId: params.requestId }) };
+            window.pendingEntityReviews = window.pendingEntityReviews.filter(row => row.requestId !== params.requestId);
+            if (window.loseEntityResponse) throw new Error('Fictional lost response.');
+            if (window.waitForMissingEntityResponse) return await new Promise(() => {});
+            return { result: { ...window.entityAnswer } };
+          }
+          if (method.endsWith('entity-identity.review.reconcile')) return { result: { receipt: window.entityAnswer } };
           if (method.endsWith('intake-review.list')) {
             const rows = (window.reviewRows ?? []).filter(row => !params.reason || row.status === params.reason);
             if (window.delayReviewPage) await new Promise(resolve => { window.releaseReviewPage = resolve; });
@@ -208,6 +272,32 @@ async function fixture(run) {
         mount((root, next) => mountAttentionPage(root, next, operations));
       };
       window.mountInbox = () => window.mountRecord(null);
+      window.mountChat = () => {
+        scope?.abort(); view?.dispose(); scope = new AbortController();
+        const root = document.querySelector('#mount');
+        const props = { sessionKey: 'agent:main:fictional-chat', agentId: 'main' };
+        const composer = document.createElement('textarea');
+        composer.setAttribute('aria-label', 'Chat draft');
+        composer.value = 'Fictional unsent draft';
+        const action = actions.get('entity-reviews');
+        if (action.placement !== 'composer') throw new Error('Entity reviews must be available from Chat.');
+        const open = document.createElement('button');
+        open.textContent = action.label;
+        open.hidden = action.resolve(props).hidden;
+        open.onclick = () => void action.run({ ...props, host, signal: scope.signal,
+          composer: { setDraft() { throw new Error('Review changed the Chat draft'); }, send() { throw new Error('Review sent a Chat message'); } } });
+        root.replaceChildren(composer, open);
+        view = { dispose() { root.replaceChildren(); } };
+      };
+      window.mountEntityHistory = () => {
+        scope?.abort(); view?.dispose(); scope = new AbortController();
+        context = { host, props: {}, signal: scope.signal, presented: true };
+        mount(pages.get('entity-history').mount);
+      };
+      window.selectEntityReview = ({ entityReview, entityReviewKind }) => {
+        context = { ...context, props: { entityReview, entityReviewKind } };
+        view.update(context);
+      };
       window.mountRegisteredInbox = ({ reactivate = false } = {}) => {
         scope?.abort(); view?.dispose(); scope = new AbortController();
         if (reactivate) { deactivate(); deactivate = plugin.activate(host); }
@@ -233,15 +323,269 @@ async function fixture(run) {
         };
       };
       window.abortView = () => scope.abort();
-      window.shutdown = () => { scope.abort(); view.dispose(); lifetime.abort(); deactivate(); return { pages: pages.size, subscribers: subscribers.size }; };
+      window.shutdown = () => { scope.abort(); view.dispose(); lifetime.abort(); deactivate();
+        return { pages: pages.size, panels: panels.size, actions: actions.size, subscribers: subscribers.size }; };
       window.mountRecord();
     }, { packagedHost: Boolean(packagedHost) });
     await page.getByRole('heading', { name: 'Fictional one' }).waitFor();
     await run(page);
-    for (const request of await page.evaluate(() => window.requests)) if (!request.method.endsWith('sessions.resolve-native')) validateBridgeRequest(request.method, request.params);
-    assert.deepEqual(await page.evaluate(() => window.shutdown()), { pages: 0, subscribers: 0 });
+    for (const { method, params } of await page.evaluate(() => window.requests)) {
+      if (method.endsWith('entity-identity.confirm')) {
+        if (params.action === 'recover-review-publication') normalizeEntityReviewPublication(params);
+        else (params.action === 'answer-allocation' ? normalizeEntityAllocationIntent : normalizeEntityReviewIntent)(params);
+      } else if (method.includes('entity-identity.') || method.includes('entity-history.')) {
+        validateEntityHistoryReadParams(params, method);
+      } else if (!method.endsWith('sessions.resolve-native')) validateBridgeRequest(method, params);
+    }
+    assert.deepEqual(await page.evaluate(() => window.shutdown()), { pages: 0, panels: 0, actions: 0, subscribers: 0 });
   } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
 }
+
+test('Chat and Attention open the same Entity review without sending a Chat message', () => fixture(async page => {
+  await page.evaluate(() => {
+    const memberA = { entityId: 'fixture-entity-a', label: 'Fictional Cedar', kind: 'person' };
+    const memberB = { entityId: 'fixture-entity-b', label: 'Fictional Rowan', kind: 'person' };
+    window.pendingEntityReviews = [{ requestId: 'fictional-shared-review', kind: 'preview-merge' }];
+    window.entityReviewCards = { 'fictional-shared-review': {
+      action: 'review-request', requestId: 'fictional-shared-review', requestRevision: 7,
+      context: { members: [memberA, memberB], effects: [] },
+      plan: { planDigest: 'sha256:' + 'a'.repeat(64), effects: [], protectedDecisionIds: [],
+        selection: { action: 'preview-merge', survivor: { entityId: memberA.entityId }, absorbed: { entityId: memberB.entityId } } }
+    } };
+    window.mountInbox();
+  });
+  await page.getByText('Entity reviews', { exact: true }).click();
+  await page.getByRole('button', { name: 'Merge review 1' }).click();
+  await page.getByRole('button', { name: 'Reject review' }).waitFor();
+  await page.evaluate(() => window.mountChat());
+  const fetchedChatPanel = () => page.evaluate(() => performance.getEntriesByType('resource')
+    .some(entry => new URL(entry.name).pathname === '/chat-entity-reviews.mjs'));
+  assert.equal(await fetchedChatPanel(), false);
+  await page.getByRole('button', { name: 'Entity reviews', exact: true }).click();
+  const dock = page.getByRole('complementary', { name: 'Chat panel' });
+  const sidePanel = dock.locator('.cc-command-center-page');
+  assert.equal(await sidePanel.evaluate(node => node.clientWidth === node.parentElement.clientWidth), true);
+  assert.equal(await fetchedChatPanel(), true);
+  await dock.getByRole('button', { name: 'Merge review 1' }).click();
+  await dock.getByRole('button', { name: 'Reject review' }).waitFor();
+  await page.evaluate(() => window.setAccess({ canRead: false, canWrite: false }));
+  assert.equal(await dock.getByRole('button', { name: 'Reject review' }).count(), 0);
+  await page.evaluate(() => window.setAccess({ canRead: true, canWrite: true }));
+  await dock.getByRole('button', { name: 'Merge review 1' }).click();
+  await dock.getByRole('button', { name: 'Reject review' }).click();
+  await dock.getByText('Review answer saved.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: 'Chat draft' }).inputValue(), 'Fictional unsent draft');
+  const writes = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.equal(writes.length, 1);
+  assert.deepEqual({ ...writes[0].params, logicalOperationId: null }, { schemaVersion: 1, action: 'answer-review',
+    requestId: 'fictional-shared-review', expectedRevision: 7, planDigest: 'sha256:' + 'a'.repeat(64),
+    decision: 'reject', logicalOperationId: null });
+  await page.evaluate(() => window.mountInbox());
+  await page.getByText('Entity reviews', { exact: true }).click();
+  await page.getByText('No Entity reviews need a decision.', { exact: true }).waitFor();
+}));
+
+test('Entity History previews a selected merge, reconciles its request, and opens that exact Attention card', () => fixture(async page => {
+  await page.setViewportSize({ width: 400, height: 780 });
+  await page.evaluate(() => {
+    window.pendingEntityReviews = [];
+    window.loseEntityResponse = true;
+    window.entityCatalogue = [
+      { entityId: 'first-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2, reviewTopology: { revision: 0, merged: false } },
+      { entityId: 'company-fictional', label: 'Fictional Company', kind: 'company', entityRevision: 1, reviewTopology: { revision: 0, merged: false } }
+    ];
+    const second = { entityId: 'second-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3,
+      reviewTopology: { revision: 2, merged: false } };
+    window.firstEntitySearch = [...window.entityCatalogue,
+      { ...second, entityId: 'merged-fictional', label: 'Fictional merged', reviewTopology: { revision: 1, merged: true } }];
+    window.entitySearch = [second];
+    window.entityReviewMembers = [...window.entityCatalogue, second];
+    window.mountEntityHistory();
+  });
+  await page.getByText('Review a merge', { exact: true }).click();
+  const chooser = page.getByRole('combobox', { name: 'Entity to combine with Fictional Cedar' });
+  assert.deepEqual(await chooser.locator('option').allTextContents(), ['Choose an Entity']);
+  const search = page.getByRole('searchbox', { name: 'Find confirmed Entity to merge', exact: true });
+  await search.fill('Rowan');
+  await search.press('Enter');
+  await page.getByText('No eligible matches on this page.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'More search results', exact: true }).press('Enter');
+  const choose = page.getByRole('button', { name: 'Use Fictional Rowan · ictional', exact: true });
+  await choose.waitFor();
+  assert.equal(await page.getByRole('button', { name: /^Use /u }).count(), 1);
+  await choose.press('Enter');
+  await page.getByRole('button', { name: 'Preview merge', exact: true }).click();
+  await page.getByText('Keep Fictional Cedar as the surviving Entity.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);
+  await page.getByRole('button', { name: 'Send to Attention', exact: true }).click();
+  await page.getByRole('button', { name: 'Check request outcome' }).click();
+  await page.getByText('Review sent to Attention.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Open review in Attention' }).click();
+  const route = await page.evaluate(() => window.opened.at(-1));
+  assert.deepEqual(route, { id: 'attention', params: { entityReview: 'fictional-request', entityReviewKind: 'preview-merge' } });
+  await page.evaluate(() => window.mountInbox());
+  await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
+  await page.evaluate(params => window.selectEntityReview(params), route.params);
+  await page.getByRole('button', { name: 'Approve merge' }).waitFor();
+  const sends = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].params.selection, { schemaVersion: 1, action: 'preview-merge',
+    survivor: { entityId: 'first-fictional', entityRevision: 2, topologyRevision: 0 },
+    absorbed: { entityId: 'second-fictional', entityRevision: 3, topologyRevision: 2 } });
+}));
+
+test('Entity History previews separation of the exact active merge and updates its pending review', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.pendingEntityReviews = [];
+    const absorbed = { entityId: 'absorbed-fictional', label: 'Fictional Rowan', kind: 'person', entityRevision: 3,
+      reviewTopology: { revision: 3, merged: true } };
+    const survivor = { entityId: 'surviving-fictional', label: 'Fictional Cedar', kind: 'person', entityRevision: 2,
+      reviewTopology: { revision: 1, merged: true } };
+    window.entityCatalogue = [absorbed];
+    window.entityReviewMembers = [absorbed, survivor];
+    window.resolution = { mergeId: 'fictional-active-merge', mergeRevision: 1, survivorEntityId: 'surviving-fictional',
+      absorbedEntityId: 'absorbed-fictional', members: {
+        survivor: { entityId: survivor.entityId, entityRevision: survivor.entityRevision, topologyRevision: survivor.reviewTopology.revision },
+        absorbed: { entityId: absorbed.entityId, entityRevision: absorbed.entityRevision, topologyRevision: absorbed.reviewTopology.revision }
+      } };
+    window.previousRequest = { requestId: 'fictional-pending-separation', requestRevision: 5, planDigest: 'sha256:' + 'b'.repeat(64) };
+    window.mountEntityHistory();
+  });
+  await page.getByText('Review separation', { exact: true }).click();
+  await page.getByRole('button', { name: 'Preview separation', exact: true }).click();
+  await page.getByText('Restore separate histories for Fictional Cedar and Fictional Rowan.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Update review in Attention' }).click();
+  await page.getByText('Review sent to Attention.', { exact: true }).waitFor();
+  const send = await page.evaluate(() => window.requests.find(row => row.method.endsWith('entity-identity.confirm')).params);
+  assert.equal(send.expectedRequestId, 'fictional-pending-separation');
+  assert.equal(send.expectedRequestRevision, 5);
+  assert.deepEqual(send.selection, { schemaVersion: 1, action: 'preview-separation', mergeId: 'fictional-active-merge', mergeRevision: 1,
+    survivor: { entityId: 'surviving-fictional', entityRevision: 2, topologyRevision: 1 },
+    absorbed: { entityId: 'absorbed-fictional', entityRevision: 3, topologyRevision: 3 } });
+}));
+
+test('Attention reviews an exact original email and confirms a sender chosen after admission', () => fixture(async page => {
+  await page.evaluate(() => {
+    const entity = { entityId: 'fictional-sender', label: 'Fictional Cedar', kind: 'person', entityRevision: 4,
+      reviewTopology: { revision: 0, merged: false } };
+    const email = { sourceExternalId: 'fictional-email', sourceVersion: 'fictional-v1', outcomeId: 'fictional-note-outcome', noteRevision: 'fictional-note-v1' };
+    const emailNote = { topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'fictional.md', observedRevision: email.noteRevision };
+    const target = { id: 'fictional-sender-slot', role: 'sender', kind: 'source-role', revision: 1 };
+    window.cards = [];
+    window.entityCatalogue = [entity];
+    window.emailReview = { evidence: email, original: { status: 'available', subject: 'Fictional exact original', text: 'Fictional message body',
+      sender: { address: 'sender@example.test' } }, senderSuggestion: { entityId: entity.entityId, entityRevision: entity.entityRevision } };
+    window.pendingEntityReviews = [{ requestId: 'sender-one', kind: 'preview-email-sender' }];
+    const work = { loopId: 'fictional-reply', revision: 3, title: 'Confirm fictional appointment', state: 'confirmed' };
+    window.senderReviewWork = { loop: work, evidence: [{ summary: 'Accepted from the fictional email' }] };
+    window.entityReviewCards = { 'sender-one': { action: 'review-request', requestId: 'sender-one', requestRevision: 2,
+      context: { emailNote, effects: [{ target, type: 'Email' }], commitments: [work] },
+      plan: { selection: { action: 'preview-email-sender', candidate: null, email, workId: work.loopId, workRevision: work.revision },
+        planDigest: 'sha256:' + 'a'.repeat(64), effects: [{ status: 'choose-sender', target, entityId: null }] } } };
+    window.mountInbox();
+  });
+  const panel = page.locator('[data-entity-review-cards]');
+  await panel.getByText('Entity reviews', { exact: true }).click();
+  await panel.getByRole('button', { name: 'Email sender review 1' }).press('Enter');
+  await panel.getByText('Confirm fictional appointment', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Open affected commitment' }).press('Enter');
+  await panel.getByText('Accepted from the fictional email', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.senderReviewWork.loop.revision++;
+    window.senderReviewWork.evidence = [{ summary: 'Fictional replacement evidence' }];
+  });
+  await panel.getByRole('button', { name: 'Open affected commitment' }).press('Enter');
+  await panel.getByText('The exact commitment changed or is unavailable.', { exact: true }).waitFor();
+  assert.equal(await panel.getByText('Fictional replacement evidence', { exact: true }).count(), 0);
+  await page.evaluate(() => { window.senderReviewWork.loop.revision--; });
+  await panel.getByRole('button', { name: 'Open retained email Note' }).press('Enter');
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'topic', params: {
+    topicId: 'fictional-topic', sourceReferenceId: 'fictional-note', sourcePath: 'fictional.md', evidenceSourceVersion: 'fictional-note-v1'
+  } });
+  await panel.getByText('Fictional exact original', { exact: true }).click();
+  await panel.getByText('Fictional message body', { exact: true }).waitFor();
+  await panel.getByText('Suggested from a confirmed email address. Review before linking.', { exact: true }).waitFor();
+  assert.equal(await panel.getByRole('combobox', { name: 'Email sender' }).inputValue(), 'fictional-sender');
+  await panel.getByRole('button', { name: 'Back to Entity reviews' }).press('Enter');
+  await page.evaluate(() => { window.emailReview.original = { status: 'unavailable' }; delete window.emailReview.senderSuggestion; });
+  await panel.getByRole('button', { name: 'Email sender review 1' }).press('Enter');
+  await panel.getByText('The original Outlook email is unavailable.', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Open retained email Note' }).press('Enter');
+  assert.equal(await page.evaluate(() => window.opened.at(-1).params.evidenceSourceVersion), 'fictional-note-v1');
+  await panel.getByRole('combobox', { name: 'Email sender' }).selectOption('fictional-sender');
+  assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('entity-identity.confirm'))), false);
+  await panel.getByRole('button', { name: 'Confirm sender' }).press('Enter');
+  await panel.getByText('Review answer saved.', { exact: true }).waitFor();
+  const write = await page.evaluate(() => window.requests.find(row => row.method.endsWith('entity-identity.confirm')).params);
+  assert.deepEqual(write.candidate, { entityId: 'fictional-sender', entityRevision: 4, topologyRevision: 0 });
+  assert.equal(write.expectedRevision, 2);
+}));
+
+test('Entity review cards recover a lost answer and rebuild an exact pending Attention publication', () => fixture(async page => {
+  await page.setViewportSize({ width: 400, height: 780 });
+  await page.clock.install();
+  await page.evaluate(() => {
+    const members = [{ entityId: 'fictional-person-a', label: 'Fictional Cedar', kind: 'person' },
+      { entityId: 'fictional-person-b', label: 'Fictional Rowan', kind: 'person' }];
+    const target = { id: 'fictional-slot', role: 'recipient', kind: 'source-role', revision: 4 };
+    const context = { members, effects: [{ target, type: 'SMS', date: '2026-12-03' }] };
+    const emailTarget = { ...target, role: 'sender' };
+    window.pendingEntityReviews = [{ requestId: 'merge-one', kind: 'preview-merge' }, { requestId: 'allocation-one', kind: 'allocation' }];
+    window.entityReviewCards = {
+      'merge-one': { action: 'review-request', requestId: 'merge-one', requestRevision: 2, context,
+        plan: { planDigest: 'sha256:' + 'a'.repeat(64), selection: { action: 'preview-merge',
+          survivor: { entityId: members[0].entityId }, absorbed: { entityId: members[1].entityId } },
+          protectedDecisionIds: [], effects: [{ status: 'resolve-to-survivor', target, entityId: members[0].entityId }] } },
+      'allocation-one': { action: 'allocation-review', requestId: 'allocation-one', requestRevision: 3, publication: 'pending',
+        allocationId: 'allocation-one', allocationRevision: 3, context: {
+          members, effects: [{ target: emailTarget, type: 'Email' }], commitments: [{ loopId: 'fictional-reply', title: 'Confirm fictional appointment', state: 'confirmed', dueDate: '2026-12-15' }]
+        },
+        effect: { target: emailTarget, status: 'unresolved', reason: 'missing-identity-evidence', candidateEntityIds: members.map(item => item.entityId) } }
+    };
+    window.waitForMissingEntityResponse = true;
+    window.cards = [];
+    window.intakeCoverage = [{ source: 'Email intake', sourceKind: 'email', status: 'receipt-current', lastSuccessfulAt: '2026-09-21T01:00:00.000Z' }];
+    window.mountInbox();
+  });
+  const panel = page.locator('[data-entity-review-cards]');
+  await panel.getByText('Entity reviews', { exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'No time-sensitive alerts are shown. Check Entity reviews for pending decisions.' }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'No actionable items remain' }).count(), 0);
+  await panel.getByRole('button', { name: 'Merge review 1' }).focus();
+  await page.keyboard.press('Enter');
+  await panel.getByText('Keep Fictional Cedar as the surviving Entity', { exact: false }).waitFor();
+  await panel.getByText('SMS · 2026-12-03 · recipient · Goes to Fictional Cedar', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Approve merge' }).click();
+  await panel.getByText('Submitting the reviewed answer', { exact: false }).waitFor();
+  await page.clock.fastForward(30_000);
+  await panel.getByRole('button', { name: 'Check answer outcome' }).click();
+  await panel.getByText('Review answer saved.', { exact: true }).waitFor();
+  let requests = await page.evaluate(() => window.requests.filter(row => row.method.includes('entity-identity.')));
+  const writes = requests.filter(row => row.method.endsWith('.confirm'));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(requests.find(row => row.method.endsWith('.reconcile')).params.originalIntent, writes[0].params);
+  assert.equal(writes[0].params.expectedRevision, 2);
+  await page.evaluate(() => { window.waitForMissingEntityResponse = false; });
+  await panel.getByRole('button', { name: 'Placement review 1' }).click();
+  await panel.getByText('This review is waiting to be published in Attention.', { exact: true }).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Confirm placement' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')).length), 1);
+  await panel.getByRole('button', { name: 'Recover Attention publication' }).press('Enter');
+  await panel.getByText('The evidence does not establish which Entity this link belongs to.', { exact: true }).waitFor();
+  await panel.getByRole('heading', { name: 'Current commitments from this email' }).waitFor();
+  await panel.getByText('Confirm fictional appointment · 2026-12-15', { exact: true }).waitFor();
+  await panel.getByRole('combobox', { name: 'Choose an Entity' }).selectOption('fictional-person-b');
+  await panel.getByRole('button', { name: 'Confirm placement' }).click();
+  await panel.getByText('Review answer saved.', { exact: true }).waitFor();
+  requests = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('entity-identity.confirm')));
+  assert.deepEqual(requests[1].params, { schemaVersion: 1, action: 'recover-review-publication', kind: 'allocation',
+    requestId: 'allocation-one', expectedRevision: 3 });
+  assert.deepEqual({ ...requests[2].params, logicalOperationId: null }, { schemaVersion: 1, action: 'answer-allocation',
+    requestId: 'allocation-one', expectedRequestRevision: 3, allocationId: 'allocation-one', expectedAllocationRevision: 3,
+    target: { id: 'fictional-slot', role: 'sender', kind: 'source-role', revision: 4 },
+    decision: 'allocate', entityId: 'fictional-person-b', logicalOperationId: null });
+  assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+}));
 
 async function installBillFixture(page) {
   await page.evaluate(() => {
@@ -494,8 +838,8 @@ test('bill source fallback and partial coverage fail honestly without writes', (
   assert.deepEqual((await page.evaluate(() => window.opened)).at(-1), { id: 'topic', params: { topicId: 'topic-fictional-renovation', sourceReferenceId: 'fictional-note', sourcePath: 'Inbox/fictional-bill.md', evidenceSourceVersion: 'fictional-note-v1' } });
   await page.evaluate(() => { window.billActions.rows = []; window.billActions.total = 0; });
   await page.getByRole('button', { name: 'Refresh Dashboard', exact: true }).click();
+  await page.locator('[data-bill-actions]').getByText(/current status is unknown/).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'No actionable items remain' }).count(), 0);
-  assert.match(await page.locator('[data-bill-actions]').innerText(), /current status is unknown/);
 }));
 
 test('bill timeout before acceptance reconciles unknown and retries the immutable original operation', () => fixture(async page => {
@@ -1938,7 +2282,7 @@ test('Attention final removal focuses the empty heading while a newer toolbar ch
     await form.getByRole('button', { name: 'Save action', exact: true }).click();
     if (moveFocus) { await page.waitForFunction(() => typeof window.finishDecide === 'function'); await page.getByRole('button', { name: 'All Topics', exact: true }).focus(); await page.evaluate(() => window.finishDecide()); }
     await page.locator('[data-attention-empty]').waitFor();
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), moveFocus ? 'All Topics' : 'No actionable items remain');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), moveFocus ? 'All Topics' : 'No open-loop actions are shown');
   }
 }));
 

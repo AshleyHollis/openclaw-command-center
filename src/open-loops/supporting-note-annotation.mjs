@@ -31,7 +31,7 @@ function decisionDescription(observation) {
 // This pure transformation never reads or writes a Note. The caller must use
 // the saved target's exact revision with the authoritative Note owner, and
 // must durably retain these desired bytes before dispatching that write.
-export function prepareSupportingNoteAnnotation({ text, loopId, observation } = {}) {
+export function prepareSupportingNoteAnnotation({ text, loopId, observation, filedSource } = {}) {
   if (typeof text !== 'string' || !nonBlank(loopId) || !nonBlank(observation?.observationId)
     || !nonBlank(observation?.facts?.rationale) || !nonBlank(observation?.occurredAt)) {
     throw new TypeError('A supporting Note annotation requires exact Note text and decision evidence.');
@@ -41,7 +41,9 @@ export function prepareSupportingNoteAnnotation({ text, loopId, observation } = 
   const markerPrefix = `<!-- command-center:open-loop:${markerId}:sha256:`;
   const endMarker = `<!-- /command-center:open-loop:${markerId} -->`;
   const rationale = observation.facts.rationale.replace(/\r\n?/gu, '\n').split('\n').map(line => `> ${line}`).join(lineEnding);
-  const body = [decisionDescription(observation), `Recorded ${observation.occurredAt}.`, 'Reason:', rationale, ''].join(lineEnding);
+  const citation = filedSource ? ['Filed source ' + filedSource.referenceId.replace(/[^a-zA-Z0-9._:-]/gu, character => encodeURIComponent(character))
+    + ' at revision ' + filedSource.observedRevision + '.'] : [];
+  const body = [decisionDescription(observation), `Recorded ${observation.occurredAt}.`, ...citation, 'Reason:', rationale, ''].join(lineEnding);
   const startMarker = `${markerPrefix}${hash(body)} -->`;
   const block = `${startMarker}${lineEnding}${body}${endMarker}`;
   const starts = [...text.matchAll(new RegExp(`${markerPrefix}([a-f0-9]{64}) -->`, 'gu'))];
