@@ -1,5 +1,14 @@
 name: OpenClaw Life Linux release prerequisites
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        type: choice
+        required: true
+        default: native-release-prerequisites
+        options:
+          - native-release-prerequisites
+          - native-control-ui-activation
 permissions:
   actions: read
   contents: read
@@ -118,9 +127,9 @@ jobs:
               assert source.count(old) == ordinary_roots, filename
               file.write_text(source.replace(old, new), encoding='utf-8')
           PY
-      - name: Run the existing 14-participant prerequisite matrix
+      - name: Run exact-package native acceptance
         env:
-          COMMAND_CENTER_ACCEPTANCE_SCENARIO: native-release-prerequisites
+          COMMAND_CENTER_ACCEPTANCE_SCENARIO: ${{ inputs.scope }}
           COMMAND_CENTER_SEALED_CANDIDATE: '1'
           COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
           COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
@@ -144,7 +153,12 @@ jobs:
           export COMMAND_CENTER_FIXTURE_IPC_ROOT
           COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
           node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-prerequisites.log"
-          grep -q 'acceptance-prerequisites={' "$RUNNER_TEMP/life-prerequisites.log"
+          if [[ "$COMMAND_CENTER_ACCEPTANCE_SCENARIO" == native-release-prerequisites ]]; then
+            grep -q 'acceptance-prerequisites={' "$RUNNER_TEMP/life-prerequisites.log"
+          else
+            test "$COMMAND_CENTER_ACCEPTANCE_SCENARIO" = native-control-ui-activation
+            grep -Fq 'acceptance-scenario-result={"schemaVersion":1,"outcome":"passed","scenario":"native-control-ui-activation"' "$RUNNER_TEMP/life-prerequisites.log"
+          fi
       - name: Check sealed-build symlink boundaries on Linux
         if: always()
         run: node --test test/build.test.mjs

@@ -224,16 +224,38 @@ async function observeNativePluginApiRefusal({ world, host, signal, topicId, exp
   const refusalMessage = `plugin requires plugin API ${requiredPluginApi}, but this host is ${hostVersion}; skipping `;
   // Rejection may end the Gateway or leave it alive without this plugin. The
   // exact loader diagnostic is mandatory before either outcome is accepted.
+  const observesRefusal = output => ['discovery', 'load'].some(phase => output.includes(refusalMessage + phase));
+  let observed = observesRefusal(host.diagnostics.stdout) || observesRefusal(host.diagnostics.stderr);
+  // Match while the isolated process output is flowing. The retained prefix
+  // and tail are intentionally bounded and may no longer contain this line.
+  const streams = [
+    [host.child.stdout, host.diagnostics.stdoutTail],
+    [host.child.stderr, host.diagnostics.stderrTail],
+  ].map(([stream, retainedTail]) => {
+    let tail = retainedTail?.slice(-1024) ?? '';
+    observed ||= observesRefusal(tail);
+    const inspect = chunk => {
+      const output = tail + chunk;
+      observed ||= observesRefusal(output);
+      tail = output.slice(-1024);
+    };
+    stream.on('data', inspect);
+    return { stream, inspect };
+  });
   try {
     await withDeadline('native plugin API compatibility refusal', async probeSignal => {
-      while (!['discovery', 'load'].some(phase => `${host.diagnostics.stdout}\n${host.diagnostics.stderr}`.includes(`${refusalMessage}${phase}`))) {
+      while (!observed) {
         probeSignal.throwIfAborted(); signal?.throwIfAborted();
-        if (host.child.exitCode !== null || host.child.signalCode !== null) throw new Error('Host exited without the expected plugin API refusal');
+        if (host.child.exitCode !== null || host.child.signalCode !== null) {
+          await host.outputDrained;
+          if (!observed) throw new Error('Host exited without the expected plugin API refusal');
+          break;
+        }
         await new Promise(resolve => setTimeout(resolve, 100));
       }
     }, 30_000, signal);
   } catch (error) {
-    const output = host.diagnostics.stdout + '\n' + host.diagnostics.stderr;
+    const output = [host.diagnostics.stdout, host.diagnostics.stderr, host.diagnostics.stdoutTail, host.diagnostics.stderrTail].join('\n');
     console.log('native-plugin-api-refusal-observation=' + JSON.stringify({
       hostExited: host.child.exitCode !== null || host.child.signalCode !== null,
       pluginNotFound: host.diagnostics.category === 'plugin-not-found',
@@ -244,6 +266,8 @@ async function observeNativePluginApiRefusal({ world, host, signal, topicId, exp
       loadSkipped: output.includes('skipping load'),
     }));
     throw error;
+  } finally {
+    for (const { stream, inspect } of streams) stream.off('data', inspect);
   }
   const exited = new HarnessFailure('plugin-api-host-exit', 'The incompatible plugin prevented Gateway startup');
   const processExit = host.child.exitCode !== null || host.child.signalCode !== null
