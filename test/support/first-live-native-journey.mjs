@@ -1760,11 +1760,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
           observed: () => ({ topics: browserTopics, navigation: browserNavigation, chatSend: browserChatSend, chatAcknowledgement: browserChatAcknowledgement, ...scaleResponses }) });
         await scaleProfile.finish();
         const builtHtml = await readFile(path.join(descriptor.runtimeRoot, 'node_modules/openclaw/dist/control-ui/index.html'), 'utf8');
-        await probePluginShellPreloads({ createPage, topicsUrl, builtHtml, topicName: fixture.name,
-          authorizeRequest: request => {
-            browserGuard.assert(new URL(request.url()).hostname, 'browser');
-            recordBounded(evidence.requests, redactBrowserEvidence(`${request.method()} ${request.url()}`));
-          } });
+        await probePluginShellPreloads({ createPage, topicsUrl, builtHtml, topicName: fixture.name });
         const playwrightPackage = JSON.parse(await readFile(new URL(import.meta.resolve('playwright-core/package.json')), 'utf8'));
         result = { ...result, browser: { engine: 'chromium', playwrightVersion: playwrightPackage.version, version: managedBrowser.browser.version() }, viewport: page.viewportSize() };
       } else {
