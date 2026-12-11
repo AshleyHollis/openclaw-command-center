@@ -36,6 +36,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   let verifiedGeneration = -1;
   let assignments = null;
   let inboxRequest;
+  let catalogUnavailable = false;
   let selectedBinding;
   let assignmentFailures = 0;
   let renderedSnapshot = '';
@@ -231,7 +232,8 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     disclosure.setAttribute('aria-expanded', String(viewState.inboxOpen)); disclosure.setAttribute('aria-controls', body.id);
     disclosure.setAttribute('data-topic-control-key', 'inbox');
     const noResults = assignmentFailures ? 'No verified unassigned conversations' : 'No unassigned conversations';
-    const empty = rows.length ? '' : verified ? noResults : 'Checking unassigned conversations…';
+    const pending = catalogUnavailable ? 'Inbox is unavailable. Refresh the Topic workspace to try again.' : 'Checking unassigned conversations…';
+    const empty = rows.length ? '' : verified ? noResults : pending;
     if (assignmentFailures) {
       const warning = document.createElement('p');
       warning.setAttribute('role', 'status');
@@ -257,13 +259,17 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         const operationKey = `${target.topicId}\u0000${row.key}\u0000${row.sessionId}\u0000${row.updatedAt}`;
         const input = assignmentOperations.get(operationKey) ?? Object.freeze({ schemaVersion: 1, logicalOperationId: crypto.randomUUID(), topicId: target.topicId, expectedTopicRevision: target.revision, sessionKey: row.key, expectedSessionId: row.sessionId, expectedSessionRevision: String(row.updatedAt), expectedMembership: 'unassigned' });
         const { logicalOperationId } = input;
+        const requestAuthority = authorityRevision();
         assignmentOperations.set(operationKey, input);
         try {
           const result = unwrap(await host.request('command-center.v1.sessions.assign-topic', input));
-          if (!active()) return;
           if (!['applied', 'replayed'].includes(result?.status ?? '') || result?.logicalOperationId !== logicalOperationId || result?.referenceId !== `conversation-assignment:${logicalOperationId}` || result?.topicId !== target.topicId || result?.sessionKey !== row.key || result?.sessionId !== row.sessionId) throw new Error('The exact Topic assignment did not return an authoritative receipt.');
+          if (assignmentOperations.get(operationKey) !== input) return;
           assignmentOperations.delete(operationKey);
-          operationStatus.textContent = `Assigned to ${target.name}.`; await load();
+          if (active()) operationStatus.textContent = `Assigned to ${target.name}.`;
+          // The write can settle after Inbox closes or its rows are rebuilt.
+          // Refresh the current mount, while the retired row stays inactive.
+          if (current(generation) && observedAuthority === requestAuthority && authorityRevision() === requestAuthority) await load();
         } catch (error) { if (active()) operationStatus.textContent = host.redact(error?.message || 'Topic assignment outcome is unavailable.'); }
         finally { assigning = false; if (active()) assign.disabled = !host.connection.canWrite || !allTopics().some(topic => topic.topicId === selectedTopicId); }
       })());
@@ -419,7 +425,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         viewState.selection.revealed = true;
       }
     }
-    const inboxSnapshot = viewState.inboxOpen ? { assignments: assignments ? [...assignments] : null, assignmentFailures } : null;
+    const inboxSnapshot = viewState.inboxOpen ? { assignments: assignments ? [...assignments] : null, assignmentFailures, catalogUnavailable } : null;
     const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.availability, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), inbox: inboxSnapshot, more: activeContext.props.nativeSessionsHaveMore === true });
     const renderIdentity = `${generation}:${verifiedGeneration}:${authorityRevision()}:${JSON.stringify(binding)}:${snapshot}`;
     if (renderIdentity === renderedSnapshot) return;
@@ -586,6 +592,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
 
   async function load(initial = false, defer = false) {
     const generationId = ++generation; navigation.cancel(); clearInbox();
+    catalogUnavailable = false;
     if (!defer || !current(generationId)) cancelDeferredRefresh?.();
     if (!host.connection.connected || !host.connection.canRead || (viewState.topicProjection && viewState.topicProjection.authority !== authorityRevision())) {
       viewState.topicProjection = null; topicRows = []; selectedBinding = null; renderedSnapshot = '';
@@ -603,7 +610,8 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       if (defer) await waitForHostPaint();
       if (!current(generationId)) return;
       const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
-      if (!current(generationId) || !listed?.activeGroups) return;
+      if (!current(generationId)) return;
+      if (!['project', 'area', 'resource'].some(category => Array.isArray(listed?.activeGroups?.[category]))) throw new Error('Topics are unavailable.');
       destination = listed;
       const [rows, binding] = await Promise.all([
         Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
@@ -615,7 +623,12 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       render();
       status.textContent = '';
       void loadInbox(generationId);
-    } catch (error) { if (current(generationId)) status.textContent = host.redact(error?.message || 'Topics are unavailable.'); }
+    } catch (error) {
+      if (!current(generationId)) return;
+      catalogUnavailable = true;
+      status.textContent = host.redact(error?.message || 'Topics are unavailable.');
+      if (viewState.inboxOpen) render();
+    }
     finally { if (generationId === generation) projection.removeAttribute('aria-busy'); }
   }
   refresh.addEventListener('click', () => { closeOptions(); creationDialog?.cancel(); void load(); }, { signal });

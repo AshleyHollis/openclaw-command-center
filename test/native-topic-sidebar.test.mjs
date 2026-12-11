@@ -50,6 +50,8 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
           window.calls.push([method, params]);
           if (method.endsWith('sources.status')) return { result: { mode: 'ready' } };
           if (method.endsWith('topics.list')) {
+            if (window.topicCatalogFailure === 'rejected') throw new Error('Fictional Topic catalog request failed.');
+            if (window.topicCatalogFailure === 'incomplete') return { result: { activeGroups: {} } };
             const recovery = window.topicRecovery ? [{ referenceId: window.topicRecovery === 'sessions' ? 'session:fictional' : 'folder:fictional', sourceKind: window.topicRecovery === 'sessions' ? 'session' : 'note_folder', state: 'required' }] : [];
             const topic = { topicId: 'topic-project', name: 'Fictional Project', paraCategory: window.archivedTopic ? 'archive' : 'project', lifecycle: 'active', usable: !window.archivedTopic && !window.topicRecovery, health: window.topicRecovery ? 'source-recovery' : 'ready', recovery, revision: 4 };
             const project = window.topicRecovery || window.archivedTopic ? [] : [topic];
@@ -65,7 +67,11 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
               { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Fictional Reports' },
               { referenceId: 'films-ref', sessionId: 'films-id', isPrimary: false, status: 'open', displayName: 'Fictional Films' }
             ] } };
-            return { result: { topicId: 'topic-project', conversations: [{ referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', displayName: 'Primary Conversation' }, { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Linked Conversation' }] } };
+            return { result: { topicId: 'topic-project', conversations: [
+              { referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', displayName: 'Primary Conversation' },
+              { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Linked Conversation' },
+              ...(window.inboxAssignment ? [{ referenceId: window.inboxAssignment.referenceId, sessionId: window.inboxAssignment.sessionId, isPrimary: false, status: 'open', displayName: 'Assigned third conversation' }] : [])
+            ] } };
           }
           if (method.endsWith('histories.list')) {
             if (window.historyUnavailable) throw new Error('The requested authoritative source capability is unavailable.');
@@ -86,13 +92,22 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
             if (params.sessionKey === 'agent:main:history') return { result: { status: 'protected', sessionKey: params.sessionKey } };
             if (params.sessionKey === 'agent:main:replaced-history') return { result: { status: 'protected-unavailable', sessionKey: params.sessionKey } };
             if (window.bindDeepLink && params.sessionKey === 'agent:main:linked') return { result: { schemaVersion: 1, status: 'bound', sessionKey: params.sessionKey, topicId: 'topic-project', referenceId: 'linked-ref', sessionId: 'linked-id' } };
+            if (window.inboxAssignment?.sessionKey === params.sessionKey) return { result: { ...window.inboxAssignment, status: 'bound' } };
             return { result: { schemaVersion: 1, status: 'unbound', sessionKey: params.sessionKey } };
           }
           if (method.endsWith('sessions.resolve-native')) return { result: { sessionKey: ({
             'other-ref': 'agent:main:other-project', 'linked-ref': 'agent:main:linked',
             'films-ref': 'agent:main:films', 'primary-ref': 'agent:main:primary'
           })[params.referenceId] } };
-          if (method.endsWith('sessions.assign-topic')) return { result: { schemaVersion: 1, status: 'applied', logicalOperationId: params.sessionKey === 'agent:main:inbox' ? 'wrong-operation' : params.logicalOperationId, topicId: 'topic-project', referenceId: `conversation-assignment:${params.logicalOperationId}`, sessionKey: params.sessionKey, sessionId: params.expectedSessionId, topicRevision: 5 } };
+          if (method.endsWith('sessions.assign-topic')) {
+            if (window.loseAssignmentReceipt && params.sessionKey === 'agent:main:inbox') throw new Error('Fictional assignment response was lost.');
+            const result = { schemaVersion: 1, status: 'applied', logicalOperationId: params.sessionKey === 'agent:main:inbox' ? 'wrong-operation' : params.logicalOperationId, topicId: 'topic-project', referenceId: `conversation-assignment:${params.logicalOperationId}`, sessionKey: params.sessionKey, sessionId: params.expectedSessionId, topicRevision: 5 };
+            if (window.holdInboxAssignment && params.sessionKey === 'agent:main:inbox-three') {
+              await new Promise(resolve => { window.releaseInboxAssignment = resolve; });
+              window.inboxAssignment = result;
+            }
+            return { result };
+          }
           throw new Error(`unexpected ${method}`);
         }
       };
@@ -304,6 +319,38 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     const assignment = await page.evaluate(() => window.calls.find(([method]) => method.endsWith('sessions.assign-topic'))[1]);
     assert.deepEqual(assignment, { schemaVersion: 1, logicalOperationId: assignment.logicalOperationId, topicId: 'topic-project', expectedTopicRevision: 4, sessionKey: 'agent:main:inbox', expectedSessionId: 'inbox-id-current', expectedSessionRevision: '20', expectedMembership: 'unassigned' });
     await page.getByText('The exact Topic assignment did not return an authoritative receipt.', { exact: true }).waitFor();
+    const third = page.getByRole('listitem').filter({ hasText: 'Inbox three' });
+    await page.evaluate(() => { window.holdInboxAssignment = true; });
+    await third.getByRole('combobox').selectOption('topic-project');
+    await third.getByRole('button', { name: 'Assign to Topic' }).click();
+    await page.waitForFunction(() => typeof window.releaseInboxAssignment === 'function');
+    await inbox.press('Enter');
+    await inbox.press('Enter');
+    await third.waitFor();
+    await page.evaluate(() => window.releaseInboxAssignment());
+    await third.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Assigned third conversation', exact: true }).waitFor();
+    assert.equal(await page.getByText('Assigned to Fictional Project.', { exact: true }).count(), 0, 'a retired disclosure cannot publish its assignment message');
+    for (const failure of ['rejected', 'incomplete']) {
+      const reads = (await membershipReads()).length;
+      await page.evaluate(value => { window.topicCatalogFailure = value; }, failure);
+      await topicOption('Refresh Topic workspace');
+      await page.getByText('Inbox is unavailable. Refresh the Topic workspace to try again.', { exact: true }).waitFor();
+      assert.equal(await inbox.textContent(), 'Inbox / Unassigned');
+      assert.equal(await page.getByText('Checking unassigned conversations…', { exact: true }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Assign to Topic', exact: true }).count(), 0);
+      assert.equal((await membershipReads()).length, reads, 'a failed catalog cannot admit any Inbox checks');
+    }
+    await page.evaluate(() => { window.topicCatalogFailure = undefined; });
+    await topicOption('Refresh Topic workspace');
+    await page.getByText('Inbox refreshed', { exact: true }).waitFor();
+    await page.evaluate(() => { window.loseAssignmentReceipt = true; });
+    const retried = page.getByRole('listitem').filter({ hasText: 'Inbox refreshed' });
+    await retried.getByRole('combobox').selectOption('topic-project');
+    await retried.getByRole('button', { name: 'Assign to Topic' }).click();
+    await page.getByText('Fictional assignment response was lost.', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.calls.filter(([method, params]) =>
+      method.endsWith('sessions.assign-topic') && params.sessionKey === 'agent:main:inbox').map(([, params]) => params)), [assignment, assignment]);
     await page.evaluate(() => { window.failedMembership = 'agent:main:inbox-two'; });
     await topicOption('Refresh Topic workspace');
     await page.getByText('1 native Conversation membership check is unavailable; only verified unassigned Conversations appear in Inbox.', { exact: true }).waitFor();
