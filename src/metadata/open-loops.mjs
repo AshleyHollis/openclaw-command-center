@@ -22,6 +22,7 @@ const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
 const CHANGE_OPERATION = RECONCILE_OPERATION;
 const CONFIRM_PLAN_OPERATION = 'attention.plan.confirm.v1';
 const STOP_PLAN_REMINDERS_OPERATION = 'attention.plan.reminders-stop.v1';
+const RECORD_PLAN_OUTCOME_OPERATION = 'attention.plan.outcome.v1';
 const reminderStopKey = loopId => `attention-plan-reminders-stop:${loopId}`;
 const evidenceRoles = new Set(['origin', 'update', 'resolution', 'conflict']);
 
@@ -376,6 +377,71 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?').get(reminderStopKey(loopId), CHANGE_OPERATION);
     return row ? freeze(JSON.parse(row.result_json)) : null;
   });
+
+  function attentionOutcomeTarget(db, input, authority) {
+    authority.assertCurrent();
+    const { topicId, referenceId, sessionId } = authority;
+    const { loopId } = input;
+    const card = db.prepare(`SELECT l.*, t.revision AS topic_revision FROM open_loops l JOIN topics t ON t.topic_id = l.topic_id
+      JOIN source_references r ON r.topic_id = t.topic_id JOIN session_state s ON s.reference_id = r.reference_id
+      WHERE l.loop_id = ? AND l.loop_kind = 'general' AND t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+        AND r.reference_id = ? AND r.source_system = 'openclaw' AND r.source_kind = 'session' AND s.session_id = ? AND s.status = 'open'`)
+      .get(loopId, topicId, referenceId, sessionId);
+    const origins = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+      WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId, topicId);
+    const origin = origins.length === 1 ? JSON.parse(origins[0].facts_json) : null;
+    if (!card || origin?.referenceId !== referenceId || origin.sessionId !== sessionId) fail('conflict', 'The exact Attention card or Conversation changed.');
+    return { card, origin };
+  }
+
+  function attentionOutcomeDigest(input, { topicId, referenceId, sessionId, principalId }) {
+    return digest({ operationKind: RECORD_PLAN_OUTCOME_OPERATION, input, topicId, referenceId, sessionId, principalId });
+  }
+
+  service.getAttentionPlanOutcomeReceipt = (input, authority) => inspect(db => {
+    attentionOutcomeTarget(db, input, authority);
+    return operation(db, input.logicalOperationId, CHANGE_OPERATION, attentionOutcomeDigest(input, authority));
+  });
+
+  service.recordAttentionPlanOutcome = (input, authority, poolIntent, { clock = Date.now } = {}) => {
+    const { logicalOperationId, loopId, expectedRevision, expectedTopicRevision, outcome } = input;
+    const { topicId, principalId } = authority;
+    const intentDigest = attentionOutcomeDigest(input, authority);
+    const observedAt = new Date(clock()).toISOString();
+    return mutate(null, db => {
+      const { card, origin } = attentionOutcomeTarget(db, input, authority);
+      const prior = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (prior) return prior;
+      if (card.revision !== expectedRevision || card.topic_revision !== expectedTopicRevision || ['resolved', 'cancelled'].includes(card.state)) {
+        fail('conflict', 'The reviewed card or Topic revision changed.');
+      }
+      if (outcome.reviewAt && outcome.reviewAt <= observedAt || outcome.pool && outcome.pool.entry.at > observedAt) {
+        fail('invalid-request', 'The reported occurrence or review date is outside the allowed time range.');
+      }
+      if (outcome.pool && (!poolIntent || poolIntent.topicId !== topicId || poolIntent.referenceId !== origin.linkedNote?.referenceId ||
+          poolIntent.expectedRevision !== outcome.pool.observedRevision || poolIntent.expectedTopicRevision !== expectedTopicRevision ||
+          digest(poolIntent.poolLogEntry) !== digest(outcome.pool.entry) || typeof authority.assertNoteCurrent !== 'function')) {
+        fail('conflict', 'The prepared Pool Log entry does not match the approved source and outcome.');
+      }
+      authority.assertNoteCurrent?.();
+      const loop = mapLoop(db, card);
+      if (loop.attention?.pendingClarificationId) fail('conflict', 'Resolve the pending clarification before recording an outcome.');
+      const observation = normalizeObservation({ schemaVersion: 1, observationId: `attention-plan-outcome:${logicalOperationId}`,
+        source: { system: 'command-center', kind: 'attention-plan-outcome', externalId: logicalOperationId, version: '1' },
+        type: 'general', occurredAt: outcome.pool?.entry.at ?? observedAt, observedAt, historicalBaseline: false, topicId, entityRefs: [],
+        facts: { kind: outcome.kind, detail: outcome.detail, principalId, ...(outcome.pool ? { poolLogEntryId: outcome.pool.entry.id } : {}) } });
+      storeObservation(db, observation);
+      const state = { done: 'resolved', 'checked-no-action': 'resolved', skipped: 'cancelled', deferred: 'waiting', blocked: 'waiting' }[outcome.kind] ?? loop.state;
+      const next = normalizeLoop({ ...loop, state, revision: loop.revision + 1,
+        ...(outcome.reviewAt ? { reviewAt: outcome.reviewAt } : {}), evidenceObservationIds: [...loop.evidenceObservationIds, observation.observationId] });
+      const changed = storeLoop(db, next, expectedRevision, { [observation.observationId]: ['resolved', 'cancelled'].includes(state) ? 'resolution' : 'update' }, observedAt, true);
+      const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, status: 'outcome-recorded',
+        topicId, loopId, revision: changed.loop.revision, state, outcome: outcome.kind, observedAt, ...(poolIntent ? { poolIntent } : {}) }, observedAt);
+      authority.assertCurrent();
+      authority.assertNoteCurrent?.();
+      return result;
+    });
+  };
 
   // Persist the stop before contacting Cron. Any delayed add observes this fence.
   service.recordAttentionPlanReminderStop = ({ loopId, expectedRevision, logicalOperationId }, authority) => {

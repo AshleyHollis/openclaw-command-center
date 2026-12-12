@@ -49,7 +49,7 @@ export async function withAttentionPlanNotes(steps, { topicId, sources, metadata
       for (const lease of leases.values()) lease.assertCurrent();
     };
     assertNotesCurrent();
-    return await useNotes({ links, assertNotesCurrent });
+    return await useNotes({ links, leases, assertNotesCurrent });
   } catch (error) {
     if (error?.code === 'ENOENT') throw sourceError('source-recovery', 'The linked Note is no longer available.');
     throw error;

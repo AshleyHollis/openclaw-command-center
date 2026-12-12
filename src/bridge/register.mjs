@@ -277,6 +277,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.attention.plan-reminders-stop': (service, params, runtime) => service.attentionPlanRemindersStop(params, runtime),
   'command-center.v1.attention.plan-preview': (service, params, runtime) => service.attentionPlanPreview(params, runtime),
   'command-center.v1.attention.plan-reminder-status': (service, params, runtime) => service.attentionPlanReminderStatus(params, runtime),
+  'command-center.v1.attention.plan-outcome-draft': (service, params, runtime) => service.attentionPlanOutcomeDraft(params, runtime),
+  'command-center.v1.attention.plan-outcome': (service, params, runtime) => service.attentionPlanOutcome(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
   'command-center.v1.attention.get': (service, params) => service.attentionGet(params),
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
@@ -420,11 +422,12 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           };
         }
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders) {
+        const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
           runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
-          if (client.connect.scopes.includes('operator.admin')) {
+          if (!recordPlanOutcome && client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
               if (nativeMethod !== 'cron.get' && nativeMethod !== (stopPlanReminders ? 'cron.update' : 'cron.add')) {
                 throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
@@ -612,7 +615,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const conversationInventory = method === 'command-center.v1.open-loops.list' && params.sessionKey !== undefined;
         const attentionPreview = method === 'command-center.v1.attention.plan-preview';
         const planReminderStatus = method === 'command-center.v1.attention.plan-reminder-status';
-        const conversationRead = conversationInventory || attentionPreview || planReminderStatus;
+        const planOutcomeDraft = method === 'command-center.v1.attention.plan-outcome-draft';
+        const conversationRead = conversationInventory || attentionPreview || planReminderStatus || planOutcomeDraft;
         const requiresCurrentRead = conversationRead || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
           ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
         const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
@@ -627,7 +631,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };
           runtime.readReminderRunChat = (id, runAtMs) => { assertRead(); return gateway.request('cron.history', { id, runAtMs, limit: 20 }); };
         }
-        if (attentionPreview && params.draft === undefined) {
+        if (planOutcomeDraft || attentionPreview && params.draft === undefined) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           runtime.readPlanHistory = async sessionKey => {
             assertRead();
@@ -689,7 +693,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders) runtime.assertCurrent();
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();

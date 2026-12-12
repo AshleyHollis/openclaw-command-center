@@ -357,6 +357,26 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(afterReadback.occurrences.map(row => [row.schedule, row.execution, row.delivery]),
         [['disabled', 'completed', 'posted-in-chat'], ['disabled', 'not-run', 'not-attempted']]);
       console.log(JSON.stringify({ scenario: 'attention-plan-reminder-delivery', nativeTimerRan: true, replyReadInMainChat: true, laterOccurrenceStopped: true }));
+
+      const outcomeCard = applied.steps[0];
+      await chat(source.sessionKey, `[fixture:attention-outcome:${outcomeCard.loopId.slice('open-loop:'.length)}]`, 'Fictional outcome ready.');
+      const outcomeInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: outcomeCard.loopId };
+      const beforeOutcome = await state();
+      const draftOutcome = (await call('command-center.v1.attention.plan-outcome-draft', outcomeInput)).result;
+      assert.equal(draftOutcome.report.kind, 'checked-no-action');
+      assert.deepEqual(await state(), beforeOutcome);
+      const approval = { ...outcomeInput, report: draftOutcome.report, expectedRevision: draftOutcome.revision,
+        expectedTopicRevision: draftOutcome.topicRevision, logicalOperationId: randomUUID() };
+      await assert.rejects(call('command-center.v1.attention.plan-outcome', { ...approval, expectedRevision: draftOutcome.revision + 1 }), /conflict/u);
+      const outcome = (await call('command-center.v1.attention.plan-outcome', approval)).result;
+      assert.equal(outcome.state, 'resolved');
+      assert.equal(outcome.outcome, 'checked-no-action');
+      assert.deepEqual(outcome.poolLog, { status: 'none' });
+      assert.deepEqual((await call('command-center.v1.attention.plan-outcome', approval)).result, outcome);
+      await assert.rejects(call('command-center.v1.attention.plan-outcome', { ...approval, report: { ...approval.report, detail: 'Different report' } }), /conflict/u);
+      assert.deepEqual((await state()).jobs, beforeOutcome.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-checked-no-action-outcome', exactChatDraft: true, explicitApproval: true,
+        staleRevisionRejected: true, exactReplay: true, noSchedulerChange: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

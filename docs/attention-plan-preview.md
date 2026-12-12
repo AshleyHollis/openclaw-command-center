@@ -30,7 +30,7 @@ The preview reads the draft in the current call and has no persistence or extern
 | Review and capture | Attention Inbox, Quick capture, and Open Loops | The signed review shows ready, preserved, blocked and deferred steps and their exact timing. The explicit confirmation returns card and Reminder statuses separately. |
 | Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. Batch revision needs a per-step binding and protection for manual changes and completed history. |
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
-| Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | Chat outcome recording and linked note edits require separate authorized commands and exact readback. |
+| Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | An operator can review and confirm an outcome from the original Conversation. The receipt reports the card decision and any linked Pool Log save separately. |
 
 The existing authenticated Open Loop inventory RPC accepts optional filters for exact
 Topic ID, lifecycle state, linked evidence kind, and a due-instant range. The range
@@ -75,6 +75,20 @@ native schedule state and delivery evidence separately. A completed native run c
 have no confirmed delivery. **Posted in Chat** requires a visible assistant reply
 with native provenance for that exact Cron occurrence. The status check uses the original Conversation and only
 reads the Cron occurrences owned by the card.
+
+Use **Review outcome from Chat** on a confirmed card to load the latest assistant
+proposal for that exact card. The assistant can propose a fenced
+`attention-outcome` JSON object with `loopId` and `report`. The report includes a
+kind and a short account of what happened. Supported kinds are `done`,
+`checked-no-action`, `observed`, `deferred`, `skipped`, and `blocked`.
+Deferred reports include the next review time. The operator reviews the report
+and explicitly confirms it before the card changes.
+
+For a card linked to a Pool Log, the operator can approve an entry for an
+observed check or a treatment already performed. A check with no action has
+no additions. The receipt reports whether the entry was saved after the card
+decision. If the save cannot be verified, retry the same outcome to inspect or
+finish the original entry.
 
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.
 The working source still uses the repository's pinned host build. Any installed qualification

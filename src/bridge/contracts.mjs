@@ -8,6 +8,7 @@ import { validateFilesSyncStatus } from '../sources/files-sync-status.mjs';
 import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sources/scheduler-input.mjs';
 import { parseLexicalQuery } from '../search/query.mjs';
 import { attentionPlanDraftSchema, planNoteSelection } from '../attention/plan-draft-contract.mjs';
+import { attentionOutcomeReport, planOutcomeKinds } from '../attention/plan-outcome-contract.mjs';
 import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters } from '../open-loops/contracts.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
@@ -20,6 +21,7 @@ export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
 export const READ_METHODS = Object.freeze([
   'command-center.v1.attention.plan-preview',
   'command-center.v1.attention.plan-reminder-status',
+  'command-center.v1.attention.plan-outcome-draft',
   'command-center.v1.sessions.creation.inspect',
   'command-center.v1.chat-capture.load',
   'command-center.v1.conversation-plans.messages',
@@ -137,6 +139,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.act',
   'command-center.v1.attention.plan-confirm',
   'command-center.v1.attention.plan-reminders-stop',
+  'command-center.v1.attention.plan-outcome',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.mailbox.record',
@@ -206,6 +209,10 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (method === 'command-center.v1.attention.plan-outcome') {
+    if (field === 'report') return attentionOutcomeReport;
+    if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
+  }
   if (method === 'command-center.v1.attention.plan-confirm' || method === 'command-center.v1.attention.plan-preview') {
     if (field === 'draft') return attentionPlanDraftSchema;
     if (field === 'previewDigest') return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
@@ -284,6 +291,21 @@ const reminderOccurrence = { type: 'object', additionalProperties: false, proper
 }, required: ['at', 'status'] };
 
 function actionResultSchema(method) {
+  if (method === 'command-center.v1.attention.plan-outcome-draft') {
+    const string = { type: 'string' }, revision = { type: 'integer' };
+    return { type: 'object', additionalProperties: false, properties: { schemaVersion: { const: 1 }, topicId: string, loopId: string,
+      revision, topicRevision: revision, report: { ...attentionOutcomeReport, type: ['object', 'null'] }, note: { type: 'object', additionalProperties: false,
+        properties: { name: string, observedRevision: string }, required: ['name', 'observedRevision'] } },
+    required: ['schemaVersion', 'topicId', 'loopId', 'revision', 'topicRevision', 'report'] };
+  }
+  if (method === 'command-center.v1.attention.plan-outcome') {
+    const string = { type: 'string' };
+    const fields = { schemaVersion: { const: 1 }, status: { const: 'outcome-recorded' }, topicId: string, loopId: string,
+      revision: { type: 'integer' }, state: string, outcome: { enum: planOutcomeKinds }, observedAt: string,
+      poolLog: { type: 'object', additionalProperties: false, properties: { status: { enum: ['none', 'applied', 'conflict', 'unknown', 'not-applied'] },
+        revision: string, entryId: string }, required: ['status'] } };
+    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+  }
   if (method.startsWith('command-center.v1.research.')) {
     const fields = { assetIndex: { type: 'integer' }, revision: { type: 'integer' },
       purchaseId: { type: ['string', 'null'] }, quoteRevision: { type: ['string', 'null'] } };
@@ -902,6 +924,8 @@ const required = Object.freeze({
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId'],
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId'],
+  'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],
+  'command-center.v1.attention.plan-outcome': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'report'],
   'command-center.v1.search.query': ['topicId', 'query'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.metadata.write': ['operation', 'value'],
@@ -1052,6 +1076,8 @@ const fields = Object.freeze({
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset'],
+  'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],
+  'command-center.v1.attention.plan-outcome': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'report'],
   'command-center.v1.search.query': ['topicId', 'query', 'limit'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.attention.list': ['topicId', 'limit'],
