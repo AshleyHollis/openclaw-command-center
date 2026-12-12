@@ -46,7 +46,6 @@ function canonical(value) {
   return value;
 }
 const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
-const planStepKey = (topicId, planId, stepId) => digest([topicId, planId, stepId]);
 const attentionPlanTiming = planned => planned?.kind === 'timed' ? { plannedAt: planned.at }
   : planned?.kind === 'all-day' ? { plannedDate: planned.date, plannedTimeZone: planned.timeZone } : {};
 const freeze = value => {
@@ -314,14 +313,22 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
   installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
   installResearchEquipment(service, { mutate, inspect, fail });
 
-  function planRevisionTarget(db, stepKey, { topicId, referenceId, sessionId }) {
-    const card = db.prepare("SELECT * FROM open_loops WHERE loop_id = ? AND topic_id = ? AND loop_kind = 'general'").get(`open-loop:${stepKey}`, topicId);
-    if (!card) return { status: 'no-existing-card' };
-    const source = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
-      WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan' AND o.external_source_id = ?`)
-      .get(card.loop_id, topicId, stepKey);
-    const origin = source && JSON.parse(source.facts_json);
-    if (!origin || origin.referenceId !== referenceId || origin.sessionId !== sessionId) return { status: 'different-conversation' };
+  function planRevisionTarget(db, planId, stepId, { topicId, referenceId, sessionId }) {
+    const stepKey = digest([topicId, referenceId, sessionId, planId, stepId]);
+    const legacyKey = digest([topicId, planId, stepId]);
+    // Retain legacy plan cards only where their recorded origin matches this Conversation.
+    const record = db.prepare(`SELECT l.*, o.facts_json AS plan_origin FROM open_loops l
+      JOIN open_loop_evidence e ON e.loop_id = l.loop_id
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE l.loop_id IN (?, ?) AND l.topic_id = ? AND l.loop_kind = 'general'
+        AND o.topic_id = l.topic_id AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'
+        AND l.loop_id = 'open-loop:' || o.external_source_id
+        AND json_extract(o.facts_json, '$.referenceId') = ? AND json_extract(o.facts_json, '$.sessionId') = ?
+      ORDER BY l.loop_id = ? DESC LIMIT 1`)
+      .get(`open-loop:${stepKey}`, `open-loop:${legacyKey}`, topicId, referenceId, sessionId, `open-loop:${stepKey}`);
+    if (!record) return { status: 'no-existing-card', stepKey };
+    const { plan_origin: originJson, ...card } = record;
+    const origin = JSON.parse(originJson);
     const baseline = db.prepare(`SELECT MAX(json_extract(o.facts_json, '$.planCardRevision')) AS revision
       FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
       WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'`).get(card.loop_id).revision ?? 1;
@@ -335,7 +342,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     return inspect(db => new Map(draft.steps.flatMap(step => {
       if (step?.revise !== true || typeof step.stepId !== 'string') return [];
       const stepId = step.stepId.trim();
-      const { status, revision } = planRevisionTarget(db, planStepKey(binding.topicId, draft.planId.trim(), stepId), binding);
+      const { status, revision } = planRevisionTarget(db, draft.planId.trim(), stepId, binding);
       return [[stepId, { status, ...(revision === undefined ? {} : { revision }) }]];
     })));
   };
@@ -351,7 +358,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     }
     const completed = new Map();
     for (const id of requested) {
-      const target = planRevisionTarget(db, planStepKey(binding.topicId, draft.planId.trim(), id), binding);
+      const target = planRevisionTarget(db, draft.planId.trim(), id, binding);
       if (target.card?.state === 'resolved') completed.set(id, target.revision);
     }
     return completed;
@@ -380,7 +387,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
   }
 
   service.readAttentionPlanRevisionReason = (planId, step, binding) => inspect(db =>
-    planRevisionReason(db, planRevisionTarget(db, planStepKey(binding.topicId, planId, step.stepId), binding), step));
+    planRevisionReason(db, planRevisionTarget(db, planId, step.stepId, binding), step));
 
   function reviseAttentionPlanCard(db, target, step, logicalOperationId, previewDigest, confirmedAt, principalId) {
     const { dueAt: _dueAt, dueDate: _dueDate, dueTimeZone: _dueTimeZone, ...loop } = mapLoop(db, target.card);
@@ -447,7 +454,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const revisionTargets = service.readAttentionPlanRevisionTargets(value.draft, authority);
     const completedDependencies = service.readCompletedAttentionPlanDependencies(value.draft, authority);
     const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), {
-      preservedStepIds: service.readPreservedAttentionPlanSteps(topicId, value.draft), revisionTargets, completedDependencies
+      preservedStepIds: service.readPreservedAttentionPlanSteps(value.draft, authority), revisionTargets, completedDependencies
     });
     if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
     return mutate(null, db => {
@@ -459,11 +466,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         fail('conflict', 'A reviewed plan dependency changed.');
       }
       const steps = preview.steps.map(step => {
-        const stepKey = planStepKey(topicId, preview.planId, step.stepId);
-        const stableSubjectId = `attention-plan:${stepKey}`;
-        const existingLoop = db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId);
+        const target = planRevisionTarget(db, preview.planId, step.stepId, authority);
+        const existingLoop = target.card;
         if (step.revise) {
-          const target = planRevisionTarget(db, stepKey, authority);
           const reviewed = revisionTargets.get(step.stepId);
           if (!reviewed || target.status !== reviewed.status || target.revision !== reviewed.revision) fail('conflict', 'The reviewed plan card changed.');
           if (!existingLoop) return { stepId: step.stepId, status: 'unavailable', reason: target.status };
@@ -478,6 +483,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         if (existingLoop) return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision };
         if (step.readiness !== 'ready-for-review') return { stepId: step.stepId, status: step.readiness,
           dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}) };
+        const { stepKey } = target;
+        const stableSubjectId = `attention-plan:${stepKey}`;
         const note = step.note && authority.noteLinks?.get(step.stepId);
         if (step.note) {
           if (typeof authority.assertNotesCurrent !== 'function' || authority.assertNotesCurrent()?.then) {
@@ -1211,15 +1218,14 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     });
   };
   service.findOpenLoopBySubject = (kind, stableSubjectId) => inspect(db => mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_kind = ? AND stable_subject_id = ?').get(text(kind, 'kind', 80), text(stableSubjectId, 'stableSubjectId', 500))));
-  service.inspectAttentionPlanStep = (topicId, planId, stepId) => service.getOpenLoop(`open-loop:${planStepKey(topicId, planId, stepId)}`);
-  service.readPreservedAttentionPlanSteps = (topicId, draft) => {
+  service.inspectAttentionPlanStep = (planId, stepId, binding) => inspect(db => mapLoop(db, planRevisionTarget(db, planId, stepId, binding).card));
+  service.readPreservedAttentionPlanSteps = (draft, binding) => {
     if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Set();
     const planId = draft.planId.trim();
-    return new Set(draft.steps.flatMap(step => {
+    return inspect(db => new Set(draft.steps.flatMap(step => {
       const stepId = typeof step?.stepId === 'string' ? step.stepId.trim() : '';
-      const loop = stepId && service.inspectAttentionPlanStep(topicId, planId, stepId);
-      return loop?.topicId === topicId ? [stepId] : [];
-    }));
+      return stepId && planRevisionTarget(db, planId, stepId, binding).card ? [stepId] : [];
+    })));
   };
   service.findCommitmentLoopsByLegacyObligation = (topicId, obligationId) => inspect(db => {
     const rows = db.prepare(`SELECT DISTINCT l.* FROM source_observations o

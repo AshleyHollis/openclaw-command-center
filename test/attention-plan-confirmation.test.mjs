@@ -88,6 +88,29 @@ test('rejects changed preview and Session, and rolls back all cards if authority
   assert.equal(metadata.confirmAttentionPlanCards(first, authority, { clock }).steps[0].status, 'created');
 });
 
+test('the same draft identifiers resolve independently in two Conversations in one Topic', async t => {
+  const { metadata } = await fixture(t);
+  const other = { ...authority, referenceId: 'fictional-other-chat', sessionId: 'fictional-other-session' };
+  metadata.createSourceReference({ version: 1, referenceId: other.referenceId, topicId, sourceSystem: 'openclaw',
+    sourceKind: 'session', externalSourceId: 'agent:main:fictional-other' });
+  metadata.setSessionState({ referenceId: other.referenceId, sessionId: other.sessionId, status: 'open', isPrimary: false });
+  const existing = metadata.confirmAttentionPlanCards(command('fictional-first-conversation'), authority, { clock });
+  const inspection = existing.steps[0];
+  assert.deepEqual([...metadata.readPreservedAttentionPlanSteps(draft, authority)], ['inspect', 'call']);
+  assert.deepEqual([...metadata.readPreservedAttentionPlanSteps(draft, other)], []);
+  assert.equal(metadata.inspectAttentionPlanStep(draft.planId, 'inspect', other), null);
+  const revision = structuredClone(draft);
+  revision.steps[0].revise = true;
+  assert.deepEqual(metadata.readAttentionPlanRevisionTargets(revision, other).get('inspect'), { status: 'no-existing-card' });
+
+  const separate = metadata.confirmAttentionPlanCards(command('fictional-second-conversation'), other, { clock });
+  assert.equal(separate.steps[0].status, 'created');
+  assert.notEqual(separate.steps[0].loopId, inspection.loopId);
+  assert.equal(metadata.inspectAttentionPlanStep(draft.planId, 'inspect', authority).loopId, inspection.loopId);
+  assert.equal(metadata.inspectAttentionPlanStep(draft.planId, 'inspect', other).loopId, separate.steps[0].loopId);
+  assert.equal(metadata.listOpenLoops().length, 4);
+});
+
 test('a reviewed organization batch leaves a competing Inbox edit intact and replays each receipt after restart', async t => {
   const instance = await fixture(t);
   const [inspection, appointment] = instance.metadata.confirmAttentionPlanCards(command('fictional-bulk-seed'), authority, { clock }).steps;
@@ -157,7 +180,7 @@ test('revising selected unfinished plan steps keeps concurrent manual edits and 
   function review(logicalOperationId, input = changed) {
     const { metadata } = instance;
     const preview = previewAttentionPlan(input, clock(), {
-      preservedStepIds: metadata.readPreservedAttentionPlanSteps(topicId, input),
+      preservedStepIds: metadata.readPreservedAttentionPlanSteps(input, authority),
       revisionTargets: metadata.readAttentionPlanRevisionTargets(input, authority),
       completedDependencies: metadata.readCompletedAttentionPlanDependencies(input, authority)
     });
@@ -196,7 +219,7 @@ test('only a completed prerequisite in the original Conversation releases a depe
   const [inspection, appointment] = first.steps;
   assert.deepEqual(first.steps.map(item => item.status), ['created', 'created', 'blocked']);
   const basis = () => ({
-    preservedStepIds: metadata.readPreservedAttentionPlanSteps(topicId, draft),
+    preservedStepIds: metadata.readPreservedAttentionPlanSteps(draft, authority),
     completedDependencies: metadata.readCompletedAttentionPlanDependencies(draft, authority)
   });
   const preview = logicalOperationId => ({ ...command(logicalOperationId),
@@ -568,7 +591,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.equal(instance.metadata.listOpenLoops().length, 2);
   const afterFirstOccurrence = Date.parse('2032-02-29T08:00:00Z');
   assert.throws(() => previewAttentionPlan(input, afterFirstOccurrence), { code: 'invalid-request' });
-  const preservedStepIds = instance.metadata.readPreservedAttentionPlanSteps(topicId, input);
+  const preservedStepIds = instance.metadata.readPreservedAttentionPlanSteps(input, authority);
   assert.deepEqual([...preservedStepIds], ['inspect', 'call']);
   assert.equal(previewAttentionPlan(input, afterFirstOccurrence, { preservedStepIds }).previewDigest, accepted.previewDigest);
 });

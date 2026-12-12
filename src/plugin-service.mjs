@@ -1300,7 +1300,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           owners.assertCurrent();
           draft = readAttentionPlanProposal(history, binding);
         }
-        const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft);
+        const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(draft, binding);
         const revisionTargets = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
         const completedDependencies = owners.metadata.readCompletedAttentionPlanDependencies(draft, binding);
         const now = Date.now();
@@ -1311,14 +1311,14 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
           if (links.size) {
             const afterRead = previewAttentionPlan(draft, now, {
-              preservedStepIds: owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft),
+              preservedStepIds: owners.metadata.readPreservedAttentionPlanSteps(draft, binding),
               revisionTargets: owners.metadata.readAttentionPlanRevisionTargets(draft, binding),
               completedDependencies: owners.metadata.readCompletedAttentionPlanDependencies(draft, binding)
             });
             if (afterRead.previewDigest !== preview.previewDigest) throw new SourceServiceError('conflict', 'An Attention card changed while reading the draft.');
           }
           const steps = preview.steps.map(step => {
-            const loop = owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId);
+            const loop = owners.metadata.inspectAttentionPlanStep(preview.planId, step.stepId, binding);
             const series = readAttentionPlanSeries(loop, binding, owners.metadata);
             const revisionReason = step.revise ? owners.metadata.readAttentionPlanRevisionReason(preview.planId, step, binding) : undefined;
             const completed = step.dependsOn.filter(id => completedDependencies.has(id));
@@ -1342,7 +1342,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         try {
           receipt = metadata.getAttentionPlanConfirmationReceipt(command, authority);
           if (!receipt) {
-            const preserved = metadata.readPreservedAttentionPlanSteps(binding.topicId, draft);
+            const preserved = metadata.readPreservedAttentionPlanSteps(draft, binding);
             const newSteps = draft.steps.filter(step => !step.revise && !preserved.has(step.stepId.trim()));
             receipt = await withAttentionPlanNotes(newSteps, owners, async ({ links, assertNotesCurrent }) => {
               if (links.size) { await owners.revalidate(); assertNotesCurrent(); }

@@ -1,4 +1,4 @@
-# Preview an Attention plan from Chat
+# Review and follow through on an Attention plan from Chat
 
 `command_center_preview_attention_plan` is optional. On a compatible installation, allow the
 exact tool name in the intended Chat agent's tool policy. The host must supply current V2
@@ -32,17 +32,18 @@ The preview reads the draft in the current call and has no persistence or extern
   Supply a displayed offset for an ambiguous one-off time. Change a nonexistent local
   time or a daily time that encounters a gap or fold.
 - A draft holds up to 20 steps. A dependency remains blocked in the draft. A deferred
-  step retains the reason. Confirming the draft in chat cannot apply it in this release.
+  step retains the reason. To apply a draft, review and confirm it in the signed
+  Attention controls for the original Conversation.
 
 ## Current compatibility
 
-| Path | Existing owner | Preview scope and remaining work |
-| --- | --- | --- |
-| Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. The receipt opens the exact Note revision and focuses the heading in Markdown Reading view. Scoped agent discovery still needs qualification. |
-| Review and capture | Attention Inbox, Quick capture, and Open Loops | Signed review shows ready, preserved, blocked and deferred steps and their exact timing. Batch organization previews the operator's selection or a draft from the original Topic Conversation. |
-| Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. A signed review can revise selected unfinished Attention cards and preserve manual edits and completed history. |
-| Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
-| Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | An operator can review and confirm an outcome from the original Conversation. The receipt reports the card decision and any linked Pool Log save separately. |
+| Path | Existing owner | Supported workflow | Limit or prerequisite |
+| --- | --- | --- | --- |
+| Topic, Conversation and Notes | Topics, native Sessions and Topic Notes | Page the current Topic's authorized cards and linkable Notes. Review validates the exact Note reference, revision and optional unique top-level heading. | Conversation discovery requires an individual read grant on a host that exposes it. Active public shares suspend discovery. Note bodies stay with the Note owner. |
+| Review and capture | Attention Inbox, Quick capture and Open Loops | Review a plan or a batch organization request, then apply the authorized changes and inspect the per-item receipts. | Applying changes requires Conversation write access and the native permission for the selected action. A batch can contain up to 20 items. |
+| Conversation Plan tracking | Native Workboard and Open Loops | Revise selected unfinished Attention steps while preserving completed history and manual edits. Existing Workboard tracking has its own controls. | A dependent step can be created after its prerequisite completes and the operator confirms the refreshed plan. |
+| Reminders and delivery | Native Reminder and Cron | Schedule one-off or bounded daily reminders, review delivery evidence, reschedule or snooze pending notifications, skip a daily occurrence, and stop a series. | This path supports `main-session` delivery. A daily snooze stays on the reviewed calendar day. The operator confirms that an early stop condition occurred. Use the linked reminder review for verified delivery status. |
+| Completion and observations | Inbox actions, Open Loop decisions and Pool Log | Review and record reported outcomes. A linked Pool Log entry has its own save status and recovery path. | Pool Log entries record validated reports of checks or treatment already performed. Other external actions remain outside this workflow. |
 
 The existing authenticated Open Loop inventory RPC accepts optional filters for exact
 Topic ID, lifecycle state, linked evidence kind, and a due-instant range. The range
