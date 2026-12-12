@@ -276,6 +276,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.attention.plan-confirm': (service, params, runtime) => service.attentionPlanConfirm(params, runtime),
   'command-center.v1.attention.plan-reminders-stop': (service, params, runtime) => service.attentionPlanRemindersStop(params, runtime),
   'command-center.v1.attention.plan-preview': (service, params, runtime) => service.attentionPlanPreview(params, runtime),
+  'command-center.v1.attention.plan-reminder-status': (service, params, runtime) => service.attentionPlanReminderStatus(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
   'command-center.v1.attention.get': (service, params) => service.attentionGet(params),
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
@@ -610,15 +611,21 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         }
         const conversationInventory = method === 'command-center.v1.open-loops.list' && params.sessionKey !== undefined;
         const attentionPreview = method === 'command-center.v1.attention.plan-preview';
-        const requiresCurrentRead = conversationInventory || attentionPreview || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+        const planReminderStatus = method === 'command-center.v1.attention.plan-reminder-status';
+        const conversationRead = conversationInventory || attentionPreview || planReminderStatus;
+        const requiresCurrentRead = conversationRead || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
           ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
         const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
-        const assertRead = conversationInventory || attentionPreview ? () => {
+        const assertRead = conversationRead ? () => {
           currentRead();
           if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
         } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
-        if (conversationInventory || attentionPreview) runtime.readSession = readConversation(assertRead);
+        if (conversationRead) runtime.readSession = readConversation(assertRead);
+        if (planReminderStatus) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };
+        }
         if (attentionPreview && params.draft === undefined) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           runtime.readPlanHistory = async sessionKey => {

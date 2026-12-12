@@ -84,6 +84,8 @@ async function fixture(run, { viewport } = {}) {
                 note: { referenceId: 'note:brief', name: 'brief.md', heading: 'Test result', observedRevision: 'r1' } }] } };
           }
           if (method.endsWith('attention.plan-reminders-stop')) return { result: { status: 'stopped', topicId: topic.topicId, loopId: params.loopId } };
+          if (method.endsWith('attention.plan-reminder-status')) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
+            occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', delivery: 'delivered' }], nextOffset: null } };
           if (method.endsWith('notes.browse')) {
             if (window.notesUnavailable) throw new Error('Notes capability is unavailable.');
             const notes = structuredClone(window.notes);
@@ -217,6 +219,9 @@ test('Attention review stops the exact daily reminder series with a separate own
   await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
   await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
   await page.getByText('2 of 2 notifications scheduled').waitFor();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  await page.getByText('Card status: confirmed', { exact: true }).waitFor();
+  await page.getByText('2032-02-28T07:00:00Z · Schedule: disabled · Delivery: delivered', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminders-stop')).length), 0);
   await page.evaluate(() => window.navigate('topic'));
   await openTopicDetails(page);

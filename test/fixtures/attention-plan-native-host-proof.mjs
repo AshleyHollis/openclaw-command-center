@@ -335,12 +335,25 @@ await withIsolatedWorld(async outer => {
       const afterFirstDelivery = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: deliveryDraft })).result;
       assert.equal(afterFirstDelivery.steps[0].disposition, 'preserve');
       assert.equal(afterFirstDelivery.steps[0].series.loopId, deliveredStep.loopId);
+      const statusMethod = 'command-center.v1.attention.plan-reminder-status';
+      const statusInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: deliveredStep.loopId };
+      const beforeReadback = await state();
+      const readback = (await call(statusMethod, statusInput)).result;
+      assert.equal(readback.cardState, 'confirmed');
+      assert.deepEqual(readback.occurrences.map(row => [row.schedule, row.delivery]), [['disabled', 'delivered'], ['scheduled', 'not-attempted']]);
+      await assert.rejects(call(statusMethod, { ...statusInput, sessionId: 'fictional-replaced' }), /unavailable/u);
+      assert.deepEqual(await state(), beforeReadback);
+      const replay = (await call(confirmMethod, deliveryCommand)).result.steps[0];
+      assert.deepEqual(replay.reminder, deliveredStep.reminder);
+      assert.deepEqual(await state(), beforeReadback);
       const deliveryStop = (await call(stopMethod, { ...stopInput, loopId: deliveredStep.loopId, expectedRevision: deliveredStep.revision,
         logicalOperationId: randomUUID() })).result;
       assert.equal(deliveryStop.status, 'stopped');
       const unused = (await state()).jobs.find(item => item.id === secondJob.jobId);
       assert.equal(unused.enabled, false);
       assert.equal(Number.isFinite(unused.state?.lastRunAtMs), false);
+      const afterReadback = (await call(statusMethod, statusInput)).result;
+      assert.deepEqual(afterReadback.occurrences.map(row => [row.schedule, row.delivery]), [['disabled', 'delivered'], ['disabled', 'not-attempted']]);
       console.log(JSON.stringify({ scenario: 'attention-plan-reminder-delivery', nativeTimerRan: true, replyReadInMainChat: true, laterOccurrenceStopped: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);

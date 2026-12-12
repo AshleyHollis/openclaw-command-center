@@ -26,7 +26,7 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanSeries, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
 import { readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
@@ -1219,7 +1219,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           const steps = preview.steps.map(step => {
             const loop = owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId);
             const series = readAttentionPlanSeries(loop, binding, owners.metadata);
-            return { ...reviewPlanStep(step, loop), ...(series ? { series } : {}) };
+            return { ...reviewPlanStep(step, loop), ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
           });
           return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
             topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };
@@ -1250,6 +1250,14 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
           nativeRequest: runtime.reminderRequest, assertCurrent: links.size ? assertNotesCurrent : assertCurrent });
       }));
+    },
+    attentionPlanReminderStatus(input, runtime = {}) {
+      if (typeof runtime.readReminderJob !== 'function') throw new SourceServiceError('capability-unavailable', 'The native Reminder reader is unavailable.');
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const result = await readAttentionPlanReminderStatus(input, binding, { ...owners, readJob: runtime.readReminderJob });
+        await owners.revalidate();
+        return result;
+      });
     },
     attentionPlanRemindersStop(input, runtime = {}) {
       if (typeof runtime.reminderRequest !== 'function') throw new SourceServiceError('unauthenticated', 'Current native Reminder administrator authority is required.');

@@ -33,6 +33,62 @@ export function readAttentionPlanSeries(loop, binding, metadata) {
   return { loopId: loop.loopId, revision: loop.revision, stopRecorded };
 }
 
+function acceptedBinding(metadata, topicId, { jobId, referenceId }) {
+  const created = metadata.getOperation(jobId);
+  const reference = metadata.getSourceReference(referenceId);
+  return created?.operationKind === 'reminders.create' && created.state === 'applied' && created.resultIdentity === jobId &&
+    reference?.topicId === topicId && reference.sourceSystem === 'scheduler' && reference.sourceKind === 'reminder_schedule' && reference.externalSourceId === jobId;
+}
+
+function matchesOccurrence(job, occurrence, expected) {
+  return job?.id === occurrence.jobId && job.schedule?.kind === 'at' && Date.parse(job.schedule.at) === Date.parse(occurrence.at) &&
+    job.sessionTarget === expected.sessionTarget && job.payload?.kind === expected.payload.kind && job.payload.text === expected.payload.text;
+}
+
+export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, { metadata, readJob, assertCurrent, clock = Date.now }) {
+  assertCurrent();
+  const loop = metadata.getOpenLoop(loopId);
+  if (loop?.topicId !== binding.topicId) throw sourceError('unavailable', 'The selected card is unavailable.');
+  const [origin, other] = planOrigins(metadata, loop);
+  const facts = origin?.facts;
+  if (!facts || other || facts.referenceId !== binding.referenceId || facts.sessionId !== binding.sessionId) {
+    throw sourceError('unavailable', 'The selected card is unavailable.');
+  }
+  const planned = facts.plannedReminder;
+  const occurrences = planned?.channel === 'main-session' ? planReminderOccurrences(loopId, planned) : [];
+  const rows = [];
+  for (const occurrence of occurrences.slice(offset, offset + 20)) {
+    assertCurrent();
+    const row = { at: occurrence.at, schedule: 'unknown', delivery: 'unknown' };
+    if (!metadata.getOperation(occurrence.jobId)) {
+      row.schedule = 'not-scheduled'; row.delivery = 'not-attempted';
+    } else if (acceptedBinding(metadata, loop.topicId, occurrence)) {
+      try {
+        const result = await readJob(occurrence.jobId);
+        assertCurrent();
+        const job = result?.job ?? result;
+        if (job?.id === occurrence.jobId) {
+          if (!matchesOccurrence(job, occurrence, declaration(loop, occurrence, facts))) row.schedule = 'changed';
+          else {
+            row.schedule = job.enabled === true ? 'scheduled' : job.enabled === false ? 'disabled' : 'unknown';
+            const state = job.state ?? {};
+            const lastRun = state.lastRunAtMs ?? job.lastRunAtMs;
+            const delivered = state.lastDeliveryStatus ?? job.lastDeliveryStatus;
+            const lastDelivered = state.lastDelivered ?? job.lastDelivered;
+            if (Number.isFinite(lastRun) && lastRun >= Date.parse(occurrence.at) && lastRun <= clock()) {
+              if (delivered === 'delivered' || delivered === undefined && lastDelivered === true) row.delivery = 'delivered';
+              if (delivered === 'not-delivered' || delivered === undefined && lastDelivered === false) row.delivery = 'not-delivered';
+            } else if (lastRun == null && state.runningAtMs == null && Date.parse(occurrence.at) > clock()) row.delivery = 'not-attempted';
+          }
+        }
+      } catch { assertCurrent(); }
+    }
+    rows.push(row);
+  }
+  return { schemaVersion: 1, loopId, topicId: loop.topicId, cardState: loop.state, occurrences: rows,
+    nextOffset: offset + rows.length < occurrences.length ? offset + rows.length : null };
+}
+
 export function planReminderOccurrences(loopId, reminder) {
   const instants = reminder.kind === 'once' ? [reminder.at] : reminder.occurrences;
   if (!Array.isArray(instants) || !instants.length || instants.length > 90 ||
@@ -119,9 +175,17 @@ export async function applyAttentionPlanReminders(receipt, owners) {
               commit();
               return nativeRequest(method, params, commit, options);
             } }, assertCardCurrent);
-            const result = await adapter.createBound(boundIntent(loop, occurrence, origin));
-            if (result.status !== 'applied' || result.value?.job?.id !== jobId || result.value?.sourceReference?.referenceId !== occurrence.referenceId) {
-              throw sourceError('unknown', 'The native Reminder receipt is unavailable.');
+            const intent = boundIntent(loop, occurrence, origin);
+            if (metadata.getOperation(jobId)?.state === 'applied') {
+              if (!acceptedBinding(metadata, loop.topicId, occurrence)) throw sourceError('conflict', 'The accepted Reminder binding changed.');
+              const result = await nativeRequest('cron.get', { id: jobId }, assertCardCurrent);
+              assertCardCurrent();
+              if (!matchesOccurrence(result?.job ?? result, occurrence, intent.declaration)) throw sourceError('conflict', 'The native Reminder configuration changed.');
+            } else {
+              const result = await adapter.createBound(intent);
+              if (result.status !== 'applied' || result.value?.job?.id !== jobId || result.value?.sourceReference?.referenceId !== occurrence.referenceId) {
+                throw sourceError('unknown', 'The native Reminder receipt is unavailable.');
+              }
             }
             occurrences.push({ status: 'scheduled', ...occurrence });
           } catch (error) { occurrences.push({ status: outcomeOf(error), at, reason: 'native-reminder-effect-unconfirmed' }); }
