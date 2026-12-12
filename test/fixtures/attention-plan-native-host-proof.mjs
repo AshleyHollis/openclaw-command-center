@@ -8,7 +8,6 @@ import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
 import { verifyPluginArtifact } from '../../src/plugin-artifact.mjs';
 import { readAttentionControlUiBuildId } from '../support/attention-startup-readiness.mjs';
-import { seedNativeExistingTopic } from '../support/first-live-native-journey.mjs';
 import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
@@ -178,10 +177,18 @@ await withIsolatedWorld(async outer => {
 
       // Bind a real native Session to one Topic and keep a second Topic's
       // fictional obligation outside the scoped RPC result.
-      const source = await seedNativeExistingTopic({ world, host: { earlyExit: stopped } });
+      const sessionKey = 'agent:main:fictional-attention-linked-topic';
+      const created = await call('sessions.create', { agentId: 'main', key: sessionKey, label: 'Fictional linked Topic' });
+      assert.equal(created?.key, sessionKey);
+      assert.ok(created.sessionId);
+      const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: created.sessionId };
+      const referenceId = 'fictional-linked-attention-session';
       const otherTopicId = 'fictional-unrelated-attention-topic';
-      const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath) });
+      const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { sessions: true } });
       try {
+        metadata.createTopic({ topicId: source.topicId, paraCategory: 'project', lifecycle: 'active' });
+        metadata.createSourceReference({ version: 1, referenceId, topicId: source.topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: source.sessionKey });
+        metadata.setSessionState({ referenceId, sessionId: source.sessionId, status: 'open', isPrimary: true });
         metadata.createTopic({ topicId: otherTopicId, paraCategory: 'project', lifecycle: 'active' });
         for (const [topicId, label] of [[source.topicId, 'linked'], [otherTopicId, 'unrelated']]) {
           metadata.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId: `fictional-attention-inventory-${label}`, message: {
