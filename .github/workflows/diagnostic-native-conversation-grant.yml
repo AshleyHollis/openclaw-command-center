@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      HOST_COMMIT: 51b0e606fffadc7c96a77c85b448cdf73377893e
-      COMMAND_CENTER_SOURCE_COMMIT: a2d3eb0df91b88e846c781a7fb328470249bfa37
+      HOST_COMMIT: b83ad1d2ccf31e219c880d396a436031aa7b5c80
+      COMMAND_CENTER_SOURCE_COMMIT: 447bd6ce397259d2d44389df426934d1f0836fa3
       TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
