@@ -60,6 +60,9 @@ jobs:
             --mount "type=bind,src=$node_binary,dst=/fixture-node,readonly" \
             --env HOST_COMMIT --env TMPDIR=/tmp --workdir /tmp \
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
-              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" trusted-proxy
-              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" token
+              signed_status=0
+              token_status=0
+              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" trusted-proxy || signed_status=$?
+              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" token || token_status=$?
+              test "$signed_status" -eq 0 && test "$token_status" -eq 0
             '

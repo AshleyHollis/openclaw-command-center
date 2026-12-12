@@ -64,6 +64,7 @@ await withIsolatedWorld(async world => {
     } };`.trim());
   const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
   let child, stopped, output = '';
+  const nativeDiagnostics = [];
   try {
     await writeFile(world.manifest.configPath, JSON.stringify({
       gateway: {
@@ -85,7 +86,7 @@ await withIsolatedWorld(async world => {
     }), { mode: 0o600 });
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT)$/iu.test(key)));
     Object.assign(env, world.environment, {
-      HOME: world.root, USERPROFILE: world.root, OPENCLAW_CONFIG_PATH: world.manifest.configPath,
+      HOME: world.root, OPENCLAW_HOME: world.root, USERPROFILE: world.root, OPENCLAW_CONFIG_PATH: world.manifest.configPath,
       OPENCLAW_STATE_DIR: path.dirname(world.manifest.configPath), TMPDIR: world.tempRoot, TEMP: world.tempRoot, TMP: world.tempRoot,
       OPENCLAW_NO_RESPAWN: '1', OPENCLAW_DISABLE_BONJOUR: '1', COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1'
     });
@@ -97,7 +98,14 @@ await withIsolatedWorld(async world => {
       child.once('error', resolve);
       child.once('close', code => resolve(new Error(`Synthetic Gateway exited with code ${code}`)));
     });
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output = (output + bytes).slice(-2200); });
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => {
+      const chunk = bytes.toString();
+      output = (output + chunk).slice(-1000);
+      for (const line of chunk.split(/\r?\n/u)) {
+        if (/error|warn|refus|denied|\[plugin|\[agent.?\]/iu.test(line)) nativeDiagnostics.push(line.slice(0, 320));
+      }
+      if (nativeDiagnostics.length > 24) nativeDiagnostics.splice(0, nativeDiagnostics.length - 24);
+    });
     await waitForConsecutiveReadiness(async signal => (await fetch(`${world.gateway.url}/readyz`, { signal })).ok,
       stopped, { required: 1, deadlineMs: 120_000, delayMs: 300 });
     const deviceIdentity = createGatewayDeviceIdentity();
@@ -115,6 +123,14 @@ await withIsolatedWorld(async world => {
           assert.equal(result.status, 'ok', JSON.stringify(result));
           return true;
         }, stopped, { required: 1, deadlineMs: 70_000, delayMs: 250 });
+        const history = await request('chat.history', { sessionKey: key, limit: 6 }, 10_000);
+        for (const item of history.messages ?? []) {
+          if (item.role === 'assistant') nativeDiagnostics.push(JSON.stringify({
+            stopReason: item.stopReason,
+            errorMessage: typeof item.errorMessage === 'string' ? item.errorMessage.slice(0, 320) : undefined,
+            contentKinds: Array.isArray(item.content) ? item.content.map(part => part.type) : typeof item.content
+          }));
+        }
       }
     });
     await send(sessionKey);
@@ -127,7 +143,10 @@ await withIsolatedWorld(async world => {
     console.log(JSON.stringify({ scenario: 'synthetic-direct-native-chat-conversation-grant', authMode, version, commit,
       proved: model.attentionDiscoveryResults[1] }));
   } catch (error) {
-    throw new Error(`Synthetic native Chat grant probe failed. Gateway tail: ${output}`, { cause: error });
+    const provider = model.requests.map(({ action, tools }) => ({ action, probeOffered: tools.includes(tool) }));
+    const diagnostics = [...nativeDiagnostics, output].join('\n').replaceAll(world.gatewayCredential, '[fictional credential]')
+      .replaceAll(world.root, '[fixture]').replace(/oc-br-[a-f0-9]{32,64}/giu, '[fixture broker]');
+    throw new Error(`Synthetic native Chat grant probe failed (${authMode}). Provider observations: ${JSON.stringify(provider)}.\n${diagnostics}`, { cause: error });
   } finally {
     if (child) child.kill();
     try { await stopped; } finally { await model.close(); }
