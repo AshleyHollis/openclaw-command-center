@@ -58,25 +58,31 @@ test('the activated inventory derives its Topic from SQLite and rejects a Note c
     due: { kind: 'none' }, reminder: { kind: 'none' }
   }] };
   const now = Date.parse('2032-02-27T00:00:00Z');
-  function createCard(topicId, sessionKey, sessionId) {
-    const referenceId = `${topicId}-session`;
-    metadata.createTopic({ topicId, name: 'Fictional Topic', paraCategory: 'project', lifecycle: 'active' });
+  function createCard(topicId, sessionKey, sessionId, planId = draft.planId) {
+    const referenceId = `${sessionId}-session`;
+    const isPrimary = !metadata.getTopic(topicId);
+    if (isPrimary) metadata.createTopic({ topicId, name: 'Fictional Topic', paraCategory: 'project', lifecycle: 'active' });
     metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: sessionKey });
-    metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary: true });
+    metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary });
+    const plan = { ...draft, planId };
     const receipt = metadata.confirmAttentionPlanCards({
-      logicalOperationId: `${topicId}-approval`, draft, previewDigest: previewAttentionPlan(draft, now).previewDigest
+      logicalOperationId: `${sessionId}-approval`, draft: plan, previewDigest: previewAttentionPlan(plan, now).previewDigest
     }, { topicId, referenceId, sessionId, principalId: identity.profileId, expectedTopicRevision: 0, assertCurrent() {} }, { clock: () => now });
     return receipt.steps[0].loopId;
   }
   const ownCard = createCard('fixture-topic', identity.sessionKey, identity.sessionId);
   createCard('other-topic', 'agent:main:other', 'other-incarnation');
+  const otherSession = { profileId: 'another-signed-fixture', sessionKey: 'agent:main:same-topic-other', sessionId: 'same-topic-other-incarnation' };
+  const otherCard = createCard('fixture-topic', otherSession.sessionKey, otherSession.sessionId, 'another-fictional-plan');
   const create = attentionDiscoveryToolFactory({ discover: (input, authority) => service.attentionDiscover(input, authority) });
   const result = await create(context(() => identity)).execute('call', { kind: 'cards' });
   assert.equal(result.details.topic.topicId, 'fixture-topic');
   assert.deepEqual(result.details.cards.map(({ loopId, plan }) => ({ loopId, plan })), [
     { loopId: ownCard, plan: { planId: draft.planId, stepId: draft.steps[0].stepId } }
   ]);
-  assert.equal(metadata.listOpenLoops().length, 2);
+  const otherResult = await create(context(() => otherSession)).execute('call', { kind: 'cards' });
+  assert.deepEqual(otherResult.details.cards.map(card => card.loopId), [otherCard]);
+  assert.equal(metadata.listOpenLoops().length, 3);
   const stale = create(context(() => ({ ...identity, sessionId: 'other-incarnation' })));
   await assert.rejects(stale.execute('call', { kind: 'cards' }), { code: 'unavailable' });
 

@@ -5,7 +5,7 @@ export async function readConversationOpenLoopInventory({ sessionKey, sessionId,
   { readPage, ...authority }) {
   if (filters?.topicId !== undefined) throw sourceError('invalid-request', 'Conversation inventory derives its Topic.');
   return withAdmittedAttentionConversation({ sessionKey, sessionId }, authority, binding =>
-    readPage({ ...page, filters: { ...filters, topicId: binding.topicId } }));
+    readPage({ ...page, filters: { ...filters, topicId: binding.topicId } }, binding));
 }
 
 export async function withAdmittedAttentionConversation({ sessionKey, sessionId }, { assertCurrent, readSession, resolveBinding }, useBinding) {

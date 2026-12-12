@@ -1259,7 +1259,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           });
           return { schemaVersion: 1, topic: scope, notes, nextOffset: notePage.nextOffset };
         }
-        const page = metadata.listOpenLoopsPage({ offset, limit, filters: { ...filters, topicId: scope.topicId } });
+        const page = metadata.listOpenLoopsPage({ offset, limit, filters: { ...filters, topicId: scope.topicId }, conversation: binding });
         const cards = page.loops.map(loop => {
           const { loopId, revision, title, state, dueAt, dueDate, dueTimeZone } = loop;
           const originId = loop.evidenceObservationIds.find(id => id.startsWith('attention-plan-observation:'));
@@ -1564,12 +1564,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return readConversationOpenLoopInventory({ ...page, sessionKey: input.sessionKey, sessionId: input.sessionId }, {
         assertCurrent, readSession: runtime.readSession,
         resolveBinding: input => sources.resolveAdmittedSessionTopic(input),
-        readPage: input => {
+        readPage: (input, conversation) => {
           const topic = metadata.getTopic(input.filters.topicId);
           if (!topic || topic.lifecycle !== 'active' || topic.paraCategory === 'archive') {
             throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
           }
-          return { ...metadata.listOpenLoopsPage(input), topic: { topicId: topic.topicId, revision: topic.revision } };
+          return { ...metadata.listOpenLoopsPage({ ...input, conversation }), topic: { topicId: topic.topicId, revision: topic.revision } };
         }
       });
     },

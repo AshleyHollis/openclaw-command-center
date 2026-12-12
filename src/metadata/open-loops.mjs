@@ -26,6 +26,15 @@ const STOP_PLAN_REMINDERS_OPERATION = 'attention.plan.reminders-stop.v1';
 const RECORD_PLAN_OUTCOME_OPERATION = 'attention.plan.outcome.v1';
 const ORGANIZE_BATCH_OPERATION = 'attention.organize.batch.v1';
 const organizationFields = ['action', 'importance', 'plannedAt', 'reviewAt', 'effortMinutes', 'contexts', 'dependencies'];
+// Generic Topic cards have no plan origin. A plan card belongs to one exact
+// Conversation, including when more than one Conversation is linked to a Topic.
+const conversationCardPredicate = `(
+  SELECT CASE WHEN COUNT(*) = 0 THEN 1
+    WHEN COUNT(*) = 1 AND MAX(json_extract(o.facts_json, '$.referenceId') = ?
+      AND json_extract(o.facts_json, '$.sessionId') = ?) = 1 THEN 1 ELSE 0 END
+  FROM open_loop_evidence e JOIN source_observations o USING (observation_id)
+  WHERE e.loop_id = inventory.loop_id AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'
+)`;
 const reminderStopKey = loopId => `attention-plan-reminders-stop:${loopId}`;
 const reminderRescheduleKey = operationId => `attention-plan-reminder-reschedule:${operationId}`;
 const terminalCardStates = new Set(['resolved', 'cancelled']);
@@ -946,14 +955,12 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
 
   function prepareOrganizationBatchItem(db, item, batch, at) {
     const { loopId, expectedRevision } = item;
-    const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ? AND topic_id = ?').get(loopId, batch.scope.topicId));
+    const loop = mapLoop(db, db.prepare(`SELECT * FROM open_loops inventory WHERE loop_id = ? AND topic_id = ? AND ${conversationCardPredicate}`)
+      .get(loopId, batch.scope.topicId, batch.scope.referenceId, batch.scope.sessionId));
     if (!loop) return { loopId, status: 'unavailable' };
     const origins = db.prepare(`SELECT o.facts_json FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
       WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId);
     const origin = origins.length === 1 ? JSON.parse(origins[0].facts_json) : undefined;
-    if (origins.length && (origin?.referenceId !== batch.scope.referenceId || origin.sessionId !== batch.scope.sessionId)) {
-      return { loopId, status: 'unavailable' };
-    }
     if (loop.revision !== expectedRevision) return { loopId, status: 'conflict' };
     if ((batch.request.action === 'reopen') !== terminalCardStates.has(loop.state)) {
       return { loopId, status: 'unsupported-action' };
@@ -1236,7 +1243,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         nextCursor: rows.length > limit ? items.at(-1).loopId : null });
     });
   };
-  service.listOpenLoopsPage = ({ offset = 0, limit = 50, cursor, filters = {} } = {}) => {
+  service.listOpenLoopsPage = ({ offset = 0, limit = 50, cursor, filters = {}, conversation } = {}) => {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor !== undefined && (typeof cursor !== 'string' || cursor.trim() === '')) fail('open-loop-intent-invalid');
     const { topicId, state, sourceKind, dueFrom, dueBefore } = normalizeLoopInventoryFilters(filters);
     const predicates = [];
@@ -1251,6 +1258,11 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       if (value === undefined) continue;
       predicates.push(clause);
       bindings.push(value);
+    }
+    if (conversation) {
+      if (!topicId || topicId !== conversation.topicId) fail('open-loop-intent-invalid', 'Conversation inventory requires its exact Topic.');
+      predicates.push(conversationCardPredicate);
+      bindings.push(text(conversation.referenceId, 'referenceId'), text(conversation.sessionId, 'sessionId'));
     }
     const where = clauses => clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     return inspect(db => {
