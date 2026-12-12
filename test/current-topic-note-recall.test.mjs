@@ -148,6 +148,8 @@ test('plan links bind the exact Topic Note and heading and refuse a file changed
     await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
       () => assert.fail('Ambiguous heading reached review.')), { code: 'conflict' });
     await rm(original);
+    assert.deepEqual(metadata.getAttentionPlanConfirmationReceipt(confirmation, authority), receipt);
+    assert.deepEqual(metadata.confirmAttentionPlanCards(confirmation, authority), receipt);
     await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
       () => assert.fail('Deleted Note reached review.')), error => ['not-found', 'source-recovery'].includes(error.code));
   }, { count: 1, withProjection: false });
