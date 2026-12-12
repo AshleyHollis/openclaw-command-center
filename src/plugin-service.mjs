@@ -26,7 +26,7 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
 import { readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
@@ -1312,6 +1312,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         const result = await readAttentionPlanReminderStatus(input, binding, { ...owners, readJob: runtime.readReminderJob, readRunChat: runtime.readReminderRunChat });
         await owners.revalidate();
         return result;
+      });
+    },
+    attentionPlanReminderReschedule(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        return await rescheduleAttentionPlanReminder(input, binding, { ...owners,
+          coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
       });
     },
     attentionPlanRemindersStop(input, runtime = {}) {

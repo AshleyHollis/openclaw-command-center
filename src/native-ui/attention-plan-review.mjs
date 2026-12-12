@@ -34,7 +34,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const locked = busy || Boolean(attempt && !finished);
     load.disabled = locked || !readable(); editor.disabled = locked; update.disabled = locked || !readable();
     confirm.hidden = !reviewed || finished;
-    confirm.disabled = busy || !writable() || !reviewed?.steps.some(step => step.disposition === 'create');
+    confirm.disabled = busy || !writable() || !reviewed?.steps.some(step => ['create', 'revise'].includes(step.disposition));
     confirm.textContent = attempt && !finished ? 'Retry same confirmation' : 'Confirm cards and reminders';
   };
   const unsubscribe = host.subscribe(syncControls);
@@ -99,7 +99,9 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         summary.textContent = `Card status: ${result.cardState}${result.occurrences.length ? '' : '. No native reminder occurrences.'}`;
         if (start === 0) rows.replaceChildren();
         for (const row of result.occurrences) {
-          rows.append(el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`));
+          const occurrence = el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`);
+          if (row.reschedule && writable()) addReminderReschedule(occurrence, row, identity, loopId);
+          rows.append(occurrence);
         }
         offset = result.nextOffset;
         next.hidden = offset === null;
@@ -109,6 +111,55 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     check.onclick = () => void loadPage(0);
     next.onclick = () => void loadPage(offset);
     item.append(check, summary, rows, next);
+  }
+  function addReminderReschedule(item, row, identity, loopId) {
+    const section = el('details');
+    const label = el('label', 'New notification time (UTC)');
+    const time = el('input'); time.type = 'datetime-local'; label.append(time);
+    const save = button('Confirm notification time');
+    const status = el('p'); status.setAttribute('role', 'status');
+    section.append(el('summary', 'Reschedule notification'), label, save, status);
+    item.append(section);
+    const key = JSON.stringify(['reschedule', topicId, identity.sessionId, loopId]);
+    let pending = attempts.get(key);
+    function showPending() {
+      time.disabled = Boolean(pending);
+      save.textContent = pending ? 'Retry same reschedule' : 'Confirm notification time';
+    }
+    time.value = new Date(pending?.at ?? row.at).toISOString().slice(0, 16);
+    section.open = Boolean(pending);
+    showPending();
+    save.onclick = async () => {
+      if (!writable() || save.disabled) return;
+      if (!pending) {
+        const epoch = Date.parse(`${time.value}Z`);
+        if (!Number.isFinite(epoch) || epoch <= Date.now()) { status.textContent = 'Choose a future notification time in UTC.'; return; }
+        pending = { ...identity, ...row.reschedule, loopId, logicalOperationId: crypto.randomUUID(), at: new Date(epoch).toISOString() };
+        attempts.set(key, pending);
+      }
+      showPending(); save.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-reminder-reschedule', pending);
+        if (!readable() || !item.isConnected) return;
+        if (result?.loopId !== loopId || result.topicId !== topicId || result.at !== pending.at) throw new Error('The Reminder receipt is unavailable.');
+        if (result.status !== 'rescheduled') {
+          status.textContent = 'The change is unconfirmed. Retry the same reschedule.';
+          save.disabled = false;
+          return;
+        }
+        attempts.delete(key);
+        status.textContent = `Notification rescheduled to ${result.at}.`;
+      } catch (error) {
+        if (!readable()) return;
+        if (['conflict', 'invalid-request'].includes(error?.code)) {
+          attempts.delete(key);
+          status.textContent = 'Check the current Reminder status before trying again.';
+        } else {
+          status.textContent = 'The change is unconfirmed. Retry the same reschedule.';
+          save.disabled = false;
+        }
+      }
+    };
   }
   function addOutcomeControl(item, loopId, identity) {
     const open = button('Review outcome from Chat');

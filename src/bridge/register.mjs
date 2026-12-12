@@ -277,6 +277,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.attention.plan-reminders-stop': (service, params, runtime) => service.attentionPlanRemindersStop(params, runtime),
   'command-center.v1.attention.plan-preview': (service, params, runtime) => service.attentionPlanPreview(params, runtime),
   'command-center.v1.attention.plan-reminder-status': (service, params, runtime) => service.attentionPlanReminderStatus(params, runtime),
+  'command-center.v1.attention.plan-reminder-reschedule': (service, params, runtime) => service.attentionPlanReminderReschedule(params, runtime),
   'command-center.v1.attention.plan-outcome-draft': (service, params, runtime) => service.attentionPlanOutcomeDraft(params, runtime),
   'command-center.v1.attention.plan-outcome': (service, params, runtime) => service.attentionPlanOutcome(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
@@ -422,14 +423,15 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           };
         }
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
+        const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
         const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome) {
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || recordPlanOutcome) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
           runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
           if (!recordPlanOutcome && client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
-              if (nativeMethod !== 'cron.get' && nativeMethod !== (stopPlanReminders ? 'cron.update' : 'cron.add')) {
+              if (nativeMethod !== 'cron.get' && nativeMethod !== (stopPlanReminders || reschedulePlanReminder ? 'cron.update' : 'cron.add')) {
                 throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
               }
               const guard = () => { authority.assertCurrent(); assertCardCurrent(); };

@@ -392,6 +392,28 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual((await state()).jobs, beforeRevision.jobs);
       console.log(JSON.stringify({ scenario: 'attention-plan-selected-revision', signedReviewNoWrites: true, sameCard: true,
         exactReplay: true, nativeReminderUnchanged: true }));
+
+      const renewalStatusInput = { ...reviewRequest, loopId: scheduled.steps[0].loopId };
+      const renewalStatus = (await call(statusMethod, renewalStatusInput)).result;
+      const oldNotification = renewalStatus.occurrences[0];
+      assert.equal(oldNotification.at, '2032-02-29T07:00:00Z');
+      const newNotification = '2032-02-29T07:30:00.000Z';
+      const rescheduleMethod = 'command-center.v1.attention.plan-reminder-reschedule';
+      const rescheduleInput = { ...renewalStatusInput, ...oldNotification.reschedule, logicalOperationId: randomUUID(), at: newNotification };
+      const beforeReschedule = await state();
+      const rescheduled = (await call(rescheduleMethod, rescheduleInput)).result;
+      assert.equal(rescheduled.status, 'rescheduled');
+      assert.deepEqual((await call(rescheduleMethod, rescheduleInput)).result, rescheduled);
+      const newStatus = (await call(statusMethod, renewalStatusInput)).result;
+      assert.equal(newStatus.occurrences[0].at, newNotification);
+      assert.equal(newStatus.occurrences[0].schedule, 'scheduled');
+      const afterReschedule = await state();
+      const unchangedJobs = rows => rows.jobs.filter(job => job.id !== reminder.jobId);
+      assert.deepEqual(afterReschedule.loops, beforeReschedule.loops);
+      assert.deepEqual(unchangedJobs(afterReschedule), unchangedJobs(beforeReschedule));
+      assert.equal(afterReschedule.jobs.find(job => job.id === reminder.jobId).schedule.at, newNotification);
+      console.log(JSON.stringify({ scenario: 'attention-renewal-reminder-reschedule', exactNativeJob: true, dueDateUnchanged: true,
+        noOtherChanges: true, exactReplay: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

@@ -84,6 +84,11 @@ have no confirmed delivery. **Posted in Chat** requires a visible assistant repl
 with native provenance for that exact Cron occurrence. The status check uses the original Conversation and only
 reads the Cron occurrences owned by the card.
 
+For a pending one-off notification, open **Reschedule notification** within
+**Check reminder status**. Review the new UTC time and confirm it. The existing
+Reminder keeps its native job ID, and the card keeps its due date. If the save
+is unconfirmed, retry the same reschedule.
+
 Use **Review outcome from Chat** on a confirmed card to load the latest assistant
 proposal for that exact card. The assistant can propose a fenced
 `attention-outcome` JSON object with `loopId` and `report`. The report includes a

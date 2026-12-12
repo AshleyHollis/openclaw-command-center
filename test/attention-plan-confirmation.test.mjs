@@ -9,7 +9,7 @@ import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { normalizeAttentionOutcome } from '../src/open-loops/attention-plan-outcome.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
@@ -200,6 +200,57 @@ test('unsupported channels, elapsed times, and revoked caller authority cannot s
     'native-reminder-admin-authority-required');
   const revoked = { ...options, assertCurrent() { throw sourceError('unauthenticated', 'Fictional authority revoked.'); } };
   assert.equal((await applyAttentionPlanReminders(elapsed, revoked)).steps[1].reminder.status, 'unavailable');
+});
+
+test('a one-off renewal notification reschedules the same Cron job and recovers a lost response independently of the due date', async t => {
+  const instance = await fixture(t);
+  const input = structuredClone(draft);
+  input.steps[1].reminder = { ...input.steps[1].reminder, time: '10:30', channel: 'main-session' };
+  const receipt = instance.metadata.confirmAttentionPlanCards(command('fictional-renewal-notification', input), authority, { clock });
+  const { loopId } = receipt.steps[1];
+  let job, hidden = false, updates = 0;
+  const nativeRequest = async (method, params, guard) => {
+    guard();
+    if (method === 'cron.add') {
+      assert.equal(job, undefined);
+      return job = { ...structuredClone(params), configRevision: 'fictional-original-config' };
+    }
+    assert.equal(params.id, job.id);
+    if (method === 'cron.get') {
+      if (hidden) throw sourceError('timeout', 'Fictional read unavailable after write.');
+      return structuredClone(job);
+    }
+    assert.equal(method, 'cron.update');
+    assert.equal(params.expectedConfigRevision, job.configRevision);
+    ++updates;
+    job = { ...job, ...structuredClone(params.patch), configRevision: 'fictional-changed-config' };
+    hidden = true;
+    throw sourceError('timeout', 'Fictional update response lost.');
+  };
+  const owners = () => ({ metadata: instance.metadata, assertCurrent: authority.assertCurrent, clock, nativeRequest,
+    coordinator: new AuthoritativeSourceService({ metadata: instance.metadata }).coordinator });
+  await applyAttentionPlanReminders(receipt, owners());
+  const status = () => readAttentionPlanReminderStatus({ loopId }, authority, { ...owners(), readJob: id => nativeRequest('cron.get', { id }, authority.assertCurrent) });
+  const [before] = (await status()).occurrences;
+  assert.equal(before.at, '2032-02-29T00:30:00Z');
+  const card = instance.metadata.getOpenLoop(loopId);
+  const change = { ...before.reschedule, loopId, logicalOperationId: 'e94b84ce-8715-481e-b66f-a1eb8d993a5a', at: '2032-02-29T01:15:00.000Z' };
+  await assert.rejects(rescheduleAttentionPlanReminder({ ...change, expectedRevision: card.revision + 1 }, authority, owners()), { code: 'conflict' });
+  await assert.rejects(rescheduleAttentionPlanReminder(change, { ...authority, sessionId: 'fictional-foreign-session' }, owners()), { code: 'unavailable' });
+  assert.equal(updates, 0);
+  assert.equal((await rescheduleAttentionPlanReminder(change, authority, owners())).status, 'unknown');
+  hidden = false;
+  instance.restart();
+  const recovered = await rescheduleAttentionPlanReminder(change, authority, owners());
+  assert.equal(recovered.status, 'rescheduled');
+  assert.deepEqual(await rescheduleAttentionPlanReminder(change, authority, owners()), recovered);
+  assert.equal(updates, 1);
+  assert.deepEqual(instance.metadata.getOpenLoop(loopId), card);
+  const [after] = (await status()).occurrences;
+  assert.equal(after.at, change.at);
+  assert.equal(after.schedule, 'scheduled');
+  job = { ...job, schedule: { kind: 'at', at: '2032-02-29T02:45:00.000Z' }, configRevision: 'fictional-out-of-band' };
+  assert.equal((await status()).occurrences[0].schedule, 'changed');
 });
 
 test('a bounded Brisbane reminder series recovers one occurrence at a time and stops exactly its own jobs', async t => {

@@ -68,11 +68,13 @@ async function fixture(run, { viewport } = {}) {
             const draft = params.draft ?? window.attentionDraft;
             const previewDigest = `sha256:${(params.draft ? 'e' : 'd').repeat(64)}`;
             return { result: { status: 'draft-preview', topic: { topicId: topic.topicId, revision: topic.revision }, planId: draft.planId, previewDigest, draft, notes: [],
-              steps: draft.steps.map(step => ({ ...step, disposition: window.seriesConfirmed ? 'preserve' : 'create', dependsOn: [], planned: 'None', due: 'None', notification: 'None',
+              steps: draft.steps.map(step => ({ ...step, disposition: step.revise ? 'revise' : window.seriesConfirmed ? 'preserve' : 'create', dependsOn: [], planned: 'None', due: 'None', notification: 'None',
                 ...(window.seriesConfirmed ? { series: { loopId: 'fictional-series-card', revision: 1, stopRecorded: false } } : {}) })) } };
           }
           if (method.endsWith('attention.plan-confirm')) {
             if (window.loseAttentionAck) { window.loseAttentionAck = false; throw new Error('Fictional response lost'); }
+            if (params.draft.steps[0].revise) return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+              steps: [{ stepId: params.draft.steps[0].stepId, status: 'revised', revision: 2 }] } };
             if (window.seriesAcceptance) {
               window.seriesConfirmed = true;
               return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
@@ -84,6 +86,14 @@ async function fixture(run, { viewport } = {}) {
                 note: { referenceId: 'note:brief', name: 'brief.md', heading: 'Test result', observedRevision: 'r1' } }] } };
           }
           if (method.endsWith('attention.plan-reminders-stop')) return { result: { status: 'stopped', topicId: topic.topicId, loopId: params.loopId } };
+          if (method.endsWith('attention.plan-reminder-status') && window.rescheduleAcceptance) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
+            occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'scheduled', execution: 'not-run', delivery: 'not-attempted',
+              reschedule: { expectedConfigRevision: 'fictional-config', expectedRevision: 1, expectedTopicRevision: topic.revision } }], nextOffset: null } };
+          if (method.endsWith('attention.plan-reminder-reschedule')) {
+            const status = window.loseRescheduleAck ? 'unknown' : 'rescheduled';
+            window.loseRescheduleAck = false;
+            return { result: { status, topicId: topic.topicId, loopId: params.loopId, at: params.at } };
+          }
           if (method.endsWith('attention.plan-reminder-status')) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
           if (method.endsWith('attention.plan-outcome-draft')) return { result: { topicId: topic.topicId, loopId: params.loopId,
@@ -241,6 +251,48 @@ test('Attention review stops the exact daily reminder series with a separate own
   assert.equal(request.loopId, 'fictional-series-card');
   assert.equal(request.expectedRevision, 1);
   assert.equal('draft' in request, false);
+}));
+
+test('Attention review can confirm a selected revision when no new cards are requested', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.attentionDraft = { planId: 'fictional-maintenance', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Revised fictional maintenance', completionCondition: 'Report the observed condition.',
+        revise: true, due: { kind: 'none' }, reminder: { kind: 'none' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Revise existing card', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByText('Revised fictional maintenance · Existing card revised', { exact: true }).waitFor();
+}));
+
+test('Attention reminder reschedule confirms a notification edit and retries the same request', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.rescheduleAcceptance = true;
+    window.loseRescheduleAck = true;
+    window.attentionDraft = { planId: 'fictional-renewal', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional renewal', completionCondition: 'Read the fictional renewal notice.', due: { kind: 'none' },
+        reminder: { kind: 'once', date: '2032-02-28', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  await page.getByText('Reschedule notification', { exact: true }).click();
+  await page.getByLabel('New notification time (UTC)').fill('2032-02-28T07:45');
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-reschedule')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await page.getByRole('button', { name: 'Confirm notification time' }).click();
+  await page.getByRole('button', { name: 'Retry same reschedule' }).click();
+  await page.getByText('Notification rescheduled to 2032-02-28T07:45:00.000Z.').waitFor();
+  const submitted = await requests();
+  assert.equal(submitted.length, 2);
+  assert.deepEqual(submitted[0], submitted[1]);
+  assert.equal(submitted[0].expectedConfigRevision, 'fictional-config');
+  assert.equal('dueAt' in submitted[0], false);
 }));
 
 test('Attention outcome review confirms explicitly and retries an unverified Pool Log save with the same report', () => fixture(async page => {
