@@ -27,6 +27,8 @@ import { createReminderServiceCronTransport } from './open-loops/service-cron-tr
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { applyAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
+import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
@@ -458,6 +460,20 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     }
   }
   const reminderSummary = (status, plan) => Object.freeze({ status, action: plan.action, referenceId: plan.referenceId, ...(plan.reason ? { reason: plan.reason } : {}) });
+  function withCurrentAttentionConversation({ sessionKey, sessionId }, runtime, useConversation) {
+    requireOperational();
+    const metadata = metadataService, sources = sourceService;
+    const assertCurrent = () => {
+      requireOperational();
+      if (!metadata || !sources || stopPromise || metadataService !== metadata || sourceService !== sources ||
+          typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+        throw new SourceServiceError('unauthenticated', 'Current signed plan authority is required.');
+      }
+    };
+    return withAdmittedAttentionConversation({ sessionKey, sessionId }, {
+      assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
+    }, binding => useConversation(binding, { metadata, sources, assertCurrent, topicId: binding.topicId }));
+  }
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
     // The owner checks expectedRevision again at the actual SQLite commit.
@@ -1158,26 +1174,27 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
-    async attentionPlanConfirm(input, runtime = {}) {
-      requireOperational();
-      const metadata = metadataService, sources = sourceService;
-      const assertCurrent = () => {
-        requireOperational();
-        if (!metadata || !sources || stopPromise || metadataService !== metadata || sourceService !== sources ||
-            typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
-          throw new SourceServiceError('unauthenticated', 'Current signed plan confirmation authority is required.');
-        }
-      };
-      const { sessionKey, sessionId, draft, previewDigest, logicalOperationId, expectedTopicRevision } = input;
-      return withAdmittedAttentionConversation({ sessionKey, sessionId }, {
-        assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
-      }, binding => {
+    attentionPlanPreview(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, (_binding, owners) => {
+        const preview = previewAttentionPlan(input.draft, Date.now());
+        return withAttentionPlanNotes(preview.steps, owners, ({ links }) => {
+          const topic = owners.metadata.getTopic(owners.topicId);
+          if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
+          return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest,
+            topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };
+        });
+      });
+    },
+    attentionPlanConfirm(input, runtime = {}) {
+      const { draft, previewDigest, logicalOperationId, expectedTopicRevision } = input;
+      return withCurrentAttentionConversation(input, runtime, (binding, owners) => withAttentionPlanNotes(draft.steps, owners, async ({ links, assertNotesCurrent }) => {
+        const { metadata, sources, assertCurrent } = owners;
         sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
         let receipt;
         try {
           receipt = metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
             principalId: runtime.principalId, topicId: binding.topicId, referenceId: binding.referenceId,
-            sessionId: binding.sessionId, expectedTopicRevision, assertCurrent
+            sessionId: binding.sessionId, expectedTopicRevision, assertCurrent, assertNotesCurrent, noteLinks: links
           });
         } catch (error) {
           if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict'].includes(error.code)) {
@@ -1189,8 +1206,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           throw error;
         }
         return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
-          nativeRequest: runtime.reminderRequest, assertCurrent });
-      });
+          nativeRequest: runtime.reminderRequest, assertCurrent: links.size ? assertNotesCurrent : assertCurrent });
+      }));
     },
     openLoopsList(input = {}, runtime = {}) {
       requireOperational();

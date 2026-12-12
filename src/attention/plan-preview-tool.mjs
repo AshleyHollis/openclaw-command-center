@@ -2,7 +2,7 @@ import { resolveBillActionLocalTime } from '../native-ui/bill-action-time.mjs';
 import { digest } from './contracts.mjs';
 import { localFinanceDate } from '../metadata/finance-bills.mjs';
 import { assertNoUnexpectedKeys, sourceError } from '../sources/errors.mjs';
-import { attentionPlanDraftSchema, date, maxSteps, offset, stableId, step, text, time } from './plan-draft-contract.mjs';
+import { attentionPlanDraftSchema, date, maxSteps, offset, planNoteSelection, stableId, step, text, time } from './plan-draft-contract.mjs';
 
 const dayMs = 86_400_000;
 const maxReminderDays = 90;
@@ -98,6 +98,14 @@ function reminderPreview(value, timeZone, now) {
   }
 }
 
+export function noteSelection(value) {
+  const fields = planNoteSelection.properties;
+  assertNoUnexpectedKeys(value, Object.keys(fields), 'linked Note');
+  return { referenceId: readText(value.referenceId, fields.referenceId, 'Note reference'),
+    observedRevision: readText(value.observedRevision, fields.observedRevision, 'Note revision'),
+    ...(value.heading === undefined ? {} : { heading: readText(value.heading, fields.heading, 'Note heading') }) };
+}
+
 export function previewAttentionPlan(input, now) {
   assertNoUnexpectedKeys(input, Object.keys(attentionPlanDraftSchema.properties), 'plan preview');
   const planId = readText(input.planId, stableId, 'plan ID');
@@ -122,6 +130,7 @@ export function previewAttentionPlan(input, now) {
         stepId, title: readText(item.title, text(300), 'title'), completionCondition: readText(item.completionCondition, text(500), 'completion condition'),
         dependsOn: dependencies, due: taskTimePreview(item.due, 'due date', timeZone, now, localToday), reminder: reminderPreview(item.reminder, timeZone, now),
         ...(item.planned === undefined ? {} : { planned: taskTimePreview(item.planned, 'planned date', timeZone, now, localToday) }),
+        ...(item.note === undefined ? {} : { note: noteSelection(item.note) }),
         ...(item.deferReason === undefined ? {} : { deferReason: readText(item.deferReason, text(300), 'deferral reason') }),
         readiness: item.deferReason !== undefined ? 'deferred' : dependencies.length ? 'blocked' : 'ready-for-review'
       });

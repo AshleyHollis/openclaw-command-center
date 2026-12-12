@@ -20,10 +20,13 @@ const reminder = { oneOf: [
   choice('once', { date, time, offset, channel: text(100) }, ['date', 'time', 'channel']),
   choice('daily', { from: date, through: date, time, channel: text(100), stopWhen: text(300) }, ['from', 'through', 'time', 'channel'])
 ] };
+export const planNoteSelection = object({ referenceId: text(300),
+  observedRevision: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' }, heading: text(200)
+}, ['referenceId', 'observedRevision']);
 export const step = object({
   stepId: stableId, title: text(300), completionCondition: text(500),
   dependsOn: { type: 'array', items: stableId, maxItems: maxSteps - 1 }, deferReason: text(300),
-  planned: taskTime, due: taskTime, reminder
+  planned: taskTime, due: taskTime, reminder, note: planNoteSelection
 }, ['stepId', 'title', 'completionCondition', 'due', 'reminder']);
 export const attentionPlanDraftSchema = object({
   planId: stableId, timeZone: text(80),

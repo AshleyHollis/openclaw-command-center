@@ -7,7 +7,7 @@ import { sourceError } from '../sources/errors.mjs';
 import { validateFilesSyncStatus } from '../sources/files-sync-status.mjs';
 import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sources/scheduler-input.mjs';
 import { parseLexicalQuery } from '../search/query.mjs';
-import { attentionPlanDraftSchema } from '../attention/plan-draft-contract.mjs';
+import { attentionPlanDraftSchema, planNoteSelection } from '../attention/plan-draft-contract.mjs';
 import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters } from '../open-loops/contracts.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
@@ -18,6 +18,7 @@ export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
 });
 
 export const READ_METHODS = Object.freeze([
+  'command-center.v1.attention.plan-preview',
   'command-center.v1.sessions.creation.inspect',
   'command-center.v1.chat-capture.load',
   'command-center.v1.conversation-plans.messages',
@@ -202,7 +203,7 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
-  if (method === 'command-center.v1.attention.plan-confirm') {
+  if (method === 'command-center.v1.attention.plan-confirm' || method === 'command-center.v1.attention.plan-preview') {
     if (field === 'draft') return attentionPlanDraftSchema;
     if (field === 'previewDigest') return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
   }
@@ -270,6 +271,10 @@ function parameterSchema(field, method) {
   if (field === 'expectedEpisodeRevision' || field === 'expectedMigrationRevision') return Object.freeze({ type: 'integer', minimum: 1 });
   return Object.freeze({ type: 'string' });
 }
+
+const reviewedPlanNote = { type: 'object', additionalProperties: false,
+  properties: { ...planNoteSelection.properties, kind: { const: 'note' }, name: { type: 'string' } },
+  required: ['kind', 'referenceId', 'observedRevision', 'name'] };
 
 function actionResultSchema(method) {
   if (method.startsWith('command-center.v1.research.')) {
@@ -487,6 +492,15 @@ function actionResultSchema(method) {
   }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
+  if (method === 'command-center.v1.attention.plan-preview') {
+    const string = { type: 'string' };
+    const fields = { schemaVersion: { const: 1 }, status: { const: 'draft-preview' }, planId: string,
+      previewDigest: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },
+      topic: { type: 'object', additionalProperties: false, properties: { topicId: string, revision: { type: 'integer', minimum: 0 } }, required: ['topicId', 'revision'] },
+      notes: { type: 'array', items: { type: 'object', additionalProperties: false,
+        properties: { stepId: string, note: reviewedPlanNote }, required: ['stepId', 'note'] } } };
+    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+  }
   if (method === 'command-center.v1.attention.plan-confirm') {
     const string = { type: 'string' }, revision = { type: 'integer', minimum: 0 };
     const reminder = { type: 'object', additionalProperties: false, properties: {
@@ -495,7 +509,7 @@ function actionResultSchema(method) {
     }, required: ['status'] };
     const step = { type: 'object', additionalProperties: false, properties: {
       stepId: string, status: { enum: ['created', 'preserved', 'blocked', 'deferred'] }, loopId: string, revision,
-      reason: string, dependsOn: { type: 'array', items: string }, reminder
+      reason: string, dependsOn: { type: 'array', items: string }, reminder, note: reviewedPlanNote
     }, required: ['stepId', 'status'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'cards-recorded' }, planId: string,
       topicId: string, confirmedAt: string, steps: { type: 'array', items: step } };
@@ -853,6 +867,7 @@ const required = Object.freeze({
   'command-center.v1.analysis.run': ['topicId', 'input'],
   'command-center.v1.attention.act': ['topicId', 'sourceReferenceId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'actionId'],
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
+  'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
   'command-center.v1.search.query': ['topicId', 'query'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.metadata.write': ['operation', 'value'],
@@ -1000,6 +1015,7 @@ const fields = Object.freeze({
   'command-center.v1.analysis.run': ['topicId', 'input', 'logicalOperationId'],
   'command-center.v1.attention.act': ['topicId', 'sourceCapabilityId', 'stableSubjectId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'sourceReferenceId', 'actionId', 'input', 'approvalId', 'logicalOperationId'],
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
+  'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
   'command-center.v1.search.query': ['topicId', 'query', 'limit'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.attention.list': ['topicId', 'limit'],
