@@ -81,10 +81,16 @@ const deployedSchemaNineRelease = Object.freeze({
   host: Object.freeze({ range: '=2026.9.8', commit: '26a9c0faa4124e53ae2eab34291d68a7245f630c' }),
   pluginApi: Object.freeze({ package: 'openclaw', range: '=2026.9.8' })
 });
+const predecessorSchemaNineRelease = Object.freeze({
+  ...historicalSchemaNineRelease,
+  host: Object.freeze({ range: '=2026.12.8', commit: '696644d128f8a4a712741458cf6954105de15126' }),
+  pluginApi: Object.freeze({ package: 'openclaw', range: '=2026.12.8' })
+});
 const committedHistoricalFamilies = Object.freeze([
   { release: historicalSchemaNineRelease, commits: historicalSchemaNineHostCommits },
   { release: installedSchemaNineRelease, commits: [installedSchemaNineRelease.host.commit] },
-  { release: deployedSchemaNineRelease, commits: [deployedSchemaNineRelease.host.commit] }
+  { release: deployedSchemaNineRelease, commits: [deployedSchemaNineRelease.host.commit] },
+  { release: predecessorSchemaNineRelease, commits: [predecessorSchemaNineRelease.host.commit] }
 ]);
 
 const currentRelease = Object.freeze({
