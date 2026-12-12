@@ -8,7 +8,7 @@ import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
-import { applyAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
@@ -140,6 +140,71 @@ test('unsupported channels, elapsed times, and revoked caller authority cannot s
     'native-reminder-admin-authority-required');
   const revoked = { ...options, assertCurrent() { throw sourceError('unauthenticated', 'Fictional authority revoked.'); } };
   assert.equal((await applyAttentionPlanReminders(elapsed, revoked)).steps[1].reminder.status, 'unavailable');
+});
+
+test('a bounded Brisbane reminder series recovers one occurrence at a time and stops exactly its own jobs', async t => {
+  const instance = await fixture(t);
+  const input = structuredClone(draft);
+  input.planId = 'fictional-brisy-daily';
+  input.steps[1].reminder = { kind: 'daily', from: '2032-02-28', through: '2032-03-02', time: '17:00',
+    channel: 'main-session', stopWhen: 'When the owner confirms manual dosing has ended' };
+  const accepted = command('fictional-accepted-daily', input);
+  const receipt = instance.metadata.confirmAttentionPlanCards(accepted, authority, { clock });
+  const jobs = new Map();
+  let lostCreation = true, lostStop = true, additions = 0, updates = 0, hidden;
+  const nativeRequest = async (method, params, assertCommitCurrent) => {
+    assertCommitCurrent();
+    if (method === 'cron.get') {
+      if (params.id === hidden) throw sourceError('timeout', 'Fictional readback unavailable.');
+      return structuredClone(jobs.get(params.id));
+    }
+    if (method === 'cron.add') {
+      assert.equal(jobs.has(params.id), false);
+      const job = { ...structuredClone(params), configRevision: `created-${++additions}` };
+      jobs.set(job.id, job);
+      if (lostCreation && additions === 2) { lostCreation = false; hidden = job.id; throw sourceError('timeout', 'Fictional add response lost.'); }
+      return job;
+    }
+    assert.equal(method, 'cron.update');
+    const prior = jobs.get(params.id);
+    assert.equal(params.expectedConfigRevision, prior.configRevision);
+    const job = { ...prior, ...structuredClone(params.patch), configRevision: `stopped-${++updates}` };
+    jobs.set(job.id, job);
+    if (lostStop && updates === 2) { lostStop = false; hidden = job.id; throw sourceError('timeout', 'Fictional stop response lost.'); }
+    return job;
+  };
+  const owners = () => ({ metadata: instance.metadata, coordinator: new AuthoritativeSourceService({ metadata: instance.metadata }).coordinator,
+    assertCurrent: authority.assertCurrent, nativeRequest, clock });
+  let result = await applyAttentionPlanReminders(receipt, owners());
+  assert.equal(result.steps[1].reminder.status, 'partial');
+  assert.deepEqual(result.steps[1].reminder.occurrences.map(row => row.status), ['scheduled', 'unknown', 'scheduled', 'scheduled']);
+  instance.restart(); hidden = undefined;
+  result = await applyAttentionPlanReminders(receipt, owners());
+  assert.equal(result.steps[1].reminder.status, 'scheduled');
+  const occurrences = result.steps[1].reminder.occurrences;
+  assert.deepEqual(occurrences.map(row => row.at), ['2032-02-28T07:00:00Z', '2032-02-29T07:00:00Z', '2032-03-01T07:00:00Z', '2032-03-02T07:00:00Z']);
+  assert.equal(additions, 4);
+  const loopId = receipt.steps[1].loopId;
+  const stopInput = { loopId, expectedRevision: receipt.steps[1].revision, logicalOperationId: 'fictional-owner-stop' };
+  assert.throws(() => instance.metadata.recordAttentionPlanReminderStop({ ...stopInput, expectedRevision: 999 }, authority), { code: 'conflict' });
+  const stop = instance.metadata.recordAttentionPlanReminderStop(stopInput, authority);
+  assert.equal((await stopAttentionPlanReminders(stop, owners())).status, 'partial');
+  instance.restart(); hidden = undefined;
+  const retired = await stopAttentionPlanReminders(instance.metadata.recordAttentionPlanReminderStop(stopInput, authority), owners());
+  assert.equal(retired.status, 'stopped');
+  assert.equal(updates, 4);
+  assert.equal([...jobs.values()].every(job => job.enabled === false), true);
+  assert.equal(instance.metadata.getOpenLoop(loopId).revision, stopInput.expectedRevision);
+  assert.equal((await applyAttentionPlanReminders(receipt, owners())).steps[1].reminder.status, 'not-applied');
+  const proof = { sourceReference: instance.metadata.getSourceReference(occurrences[0].referenceId), job: jobs.get(occurrences[0].jobId) };
+  assert.equal(isAttentionPlanReminder(proof, instance.metadata), true);
+  assert.equal(isAttentionPlanReminder({ ...proof, job: { ...proof.job, id: 'fictional-other-id' } }, instance.metadata), false);
+  assert.equal(instance.metadata.listOpenLoops().length, 2);
+  const afterFirstOccurrence = Date.parse('2032-02-29T08:00:00Z');
+  assert.throws(() => previewAttentionPlan(input, afterFirstOccurrence), { code: 'invalid-request' });
+  const preservedStepIds = instance.metadata.readPreservedAttentionPlanSteps(topicId, input);
+  assert.deepEqual([...preservedStepIds], ['inspect', 'call']);
+  assert.equal(previewAttentionPlan(input, afterFirstOccurrence, { preservedStepIds }).previewDigest, accepted.previewDigest);
 });
 
 test('an interrupted writer publishes neither cards nor a confirmation receipt', async t => {

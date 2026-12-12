@@ -26,7 +26,7 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
-import { applyAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanSeries, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
 import { readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
@@ -629,7 +629,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       ? createOpenLoopReminderCoordinator({ api, gateway: runtime.gateway, metadata: metadataService })
       : openLoopReminders;
     const { followUpIntent, supportingNoteTarget: _supportingNoteTarget, ...publicResult } = result;
-    if (!reminderCoordinator) return Object.freeze(publicResult);
+    if (!reminderCoordinator || isAttentionPlanCard(result.loop, metadataService)) return Object.freeze(publicResult);
     if (result.followUpIntent) {
       return reminderCoordinator.reconcileAccepted({ loop: result.loop, followUpIntent })
         .then(receipt => Object.freeze({ ...publicResult, reminder: reminderSummary(receipt.status, receipt.plan) }));
@@ -1210,12 +1210,17 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           owners.assertCurrent();
           draft = readAttentionPlanProposal(history, binding);
         }
-        const preview = previewAttentionPlan(draft, Date.now());
-        return withAttentionPlanNotes(preview.steps, owners, async ({ links, assertNotesCurrent }) => {
+        const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft);
+        const preview = previewAttentionPlan(draft, Date.now(), { preservedStepIds });
+        return withAttentionPlanNotes(preview.steps.filter(step => !preservedStepIds.has(step.stepId)), owners, async ({ links, assertNotesCurrent }) => {
           if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
           const topic = owners.metadata.getTopic(owners.topicId);
           if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
-          const steps = preview.steps.map(step => reviewPlanStep(step, owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId)));
+          const steps = preview.steps.map(step => {
+            const loop = owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId);
+            const series = readAttentionPlanSeries(loop, binding, owners.metadata);
+            return { ...reviewPlanStep(step, loop), ...(series ? { series } : {}) };
+          });
           return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
             topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };
         });
@@ -1245,6 +1250,22 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
           nativeRequest: runtime.reminderRequest, assertCurrent: links.size ? assertNotesCurrent : assertCurrent });
       }));
+    },
+    attentionPlanRemindersStop(input, runtime = {}) {
+      if (typeof runtime.reminderRequest !== 'function') throw new SourceServiceError('unauthenticated', 'Current native Reminder administrator authority is required.');
+      return withCurrentAttentionConversation(input, runtime, (binding, { metadata, sources, assertCurrent }) => {
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        let stop;
+        try {
+          stop = metadata.recordAttentionPlanReminderStop({ loopId: input.loopId, expectedRevision: input.expectedRevision,
+            logicalOperationId: input.logicalOperationId }, { ...binding, principalId: runtime.principalId, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'conflict'].includes(error.code)) throw new SourceServiceError(error.code, error.message);
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This stop ID belongs to another reviewed intent.');
+          throw error;
+        }
+        return stopAttentionPlanReminders(stop, { metadata, coordinator: sources.coordinator, nativeRequest: runtime.reminderRequest, assertCurrent });
+      });
     },
     openLoopsList(input = {}, runtime = {}) {
       requireOperational();
