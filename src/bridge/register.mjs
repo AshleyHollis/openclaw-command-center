@@ -273,6 +273,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.analysis.read': (service, params) => service.analysisRead(params),
   'command-center.v1.analysis.run': (service, params) => service.analysisRun(params),
   'command-center.v1.attention.act': async (service, params, runtime) => { const result = await service.attentionAct(params, runtime); if (FIRST_LIVE_FEATURES.notifications) await service.notificationReconcile?.(runtime); return result; },
+  'command-center.v1.attention.plan-confirm': (service, params, runtime) => service.attentionPlanConfirm(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
   'command-center.v1.attention.get': (service, params) => service.attentionGet(params),
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
@@ -400,6 +401,34 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           };
           assertCurrent();
           return { ...authority, assertCurrent };
+        }
+        function readConversation(assertCurrent) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          return async key => {
+            assertCurrent();
+            if (!client.connect.scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'Current Conversation read authority is required.');
+            }
+            const response = await gateway.request('sessions.describe', {
+              key, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false
+            });
+            assertCurrent();
+            return response?.session ?? null;
+          };
+        }
+        if (method === 'command-center.v1.attention.plan-confirm') {
+          const authority = captureLifeAuthority();
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
+          runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
+          if (client.connect.scopes.includes('operator.admin')) {
+            runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
+              if (!['cron.get', 'cron.add'].includes(nativeMethod)) throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
+              const guard = () => { authority.assertCurrent(); assertCardCurrent(); };
+              guard();
+              return createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
+                sessionMutationAuthorization, sessionMutationCommitGuard: guard }).request(nativeMethod, nativeParams, options);
+            };
+          }
         }
         function readLifeKnowledge(gateway, authority) {
           const assertKnowledgeCurrent = () => {
@@ -583,9 +612,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
         } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
-        if (conversationInventory && typeof api.runtime?.gateway?.withSessionFacts === 'function') {
-          runtime.withSessionFacts = (selection, read) => api.runtime.gateway.withSessionFacts(selection, read);
-        }
+        if (conversationInventory) runtime.readSession = readConversation(assertRead);
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
@@ -639,6 +666,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
+        if (method === 'command-center.v1.attention.plan-confirm') runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();

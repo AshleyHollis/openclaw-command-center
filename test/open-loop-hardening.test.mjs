@@ -187,12 +187,12 @@ test('Conversation inventory reads only the exact authorized Topic in the existi
     }
     const fact = { key: sessionKey, sessionId, archived: false };
     const binding = { status: 'bound', sessionKey, sessionId, topicId };
-    let visible = [fact], currentBinding = binding, active = true, bindingReads = 0, pageReads = 0;
+    let visible = fact, currentBinding = binding, active = true, bindingReads = 0, pageReads = 0;
     const owners = {
       assertCurrent() { if (!active) throw new Error('Original request expired'); },
-      async withSessionFacts(selection, read) {
-        assert.deepEqual(selection, { sessionKeys: [sessionKey] });
-        return read({ sessions: visible });
+      async readSession(key) {
+        assert.equal(key, sessionKey);
+        return visible;
       },
       async resolveBinding() { bindingReads += 1; return currentBinding; },
       readPage(input) { pageReads += 1; return service.listOpenLoopsPage(input); }
@@ -202,12 +202,12 @@ test('Conversation inventory reads only the exact authorized Topic in the existi
     const result = await readConversationOpenLoopInventory(request, owners);
     assert.equal(result.total, 1);
     assert.deepEqual(result.loops.map(loop => loop.topicId), [topicId]);
-    for (const selection of [[], [{ ...fact, sessionId: 'fictional-different-incarnation' }], [{ ...fact, archived: true }], [fact, fact]]) {
+    for (const selection of [null, { ...fact, sessionId: 'fictional-different-incarnation' }, { ...fact, archived: true }, { ...fact, key: 'agent:main:other' }]) {
       visible = selection;
       await assert.rejects(readConversationOpenLoopInventory(request, owners), { code: 'unavailable' });
     }
     assert.equal(bindingReads, 1, 'Invisible or ambiguous Sessions cannot reach the Topic owner');
-    visible = [fact];
+    visible = fact;
     await assert.rejects(readConversationOpenLoopInventory({ ...request, filters: { topicId: otherTopic } }, owners), { code: 'invalid-request' });
     currentBinding = { ...binding, sessionId: 'fictional-rebound' };
     await assert.rejects(readConversationOpenLoopInventory(request, owners), { code: 'unavailable' });

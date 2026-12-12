@@ -26,7 +26,8 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
-import { readConversationOpenLoopInventory } from './open-loops/conversation-inventory.mjs';
+import { applyAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
@@ -1157,6 +1158,40 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
+    async attentionPlanConfirm(input, runtime = {}) {
+      requireOperational();
+      const metadata = metadataService, sources = sourceService;
+      const assertCurrent = () => {
+        requireOperational();
+        if (!metadata || !sources || stopPromise || metadataService !== metadata || sourceService !== sources ||
+            typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+          throw new SourceServiceError('unauthenticated', 'Current signed plan confirmation authority is required.');
+        }
+      };
+      const { sessionKey, sessionId, draft, previewDigest, logicalOperationId, expectedTopicRevision } = input;
+      return withAdmittedAttentionConversation({ sessionKey, sessionId }, {
+        assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
+      }, binding => {
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        let receipt;
+        try {
+          receipt = metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
+            principalId: runtime.principalId, topicId: binding.topicId, referenceId: binding.referenceId,
+            sessionId: binding.sessionId, expectedTopicRevision, assertCurrent
+          });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict'].includes(error.code)) {
+            throw new SourceServiceError(error.code, error.message);
+          }
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') {
+            throw new SourceServiceError('conflict', 'This confirmation was already recorded for different reviewed intent.');
+          }
+          throw error;
+        }
+        return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
+          nativeRequest: runtime.reminderRequest, assertCurrent });
+      });
+    },
     openLoopsList(input = {}, runtime = {}) {
       requireOperational();
       const offset = Number.isInteger(input.offset) ? input.offset : 0;
@@ -1172,8 +1207,15 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         }
       };
       return readConversationOpenLoopInventory({ ...page, sessionKey: input.sessionKey, sessionId: input.sessionId }, {
-        assertCurrent, withSessionFacts: runtime.withSessionFacts,
-        resolveBinding: input => sources.sessionTopicContext(input), readPage: input => metadata.listOpenLoopsPage(input)
+        assertCurrent, readSession: runtime.readSession,
+        resolveBinding: input => sources.resolveAdmittedSessionTopic(input),
+        readPage: input => {
+          const topic = metadata.getTopic(input.filters.topicId);
+          if (!topic || topic.lifecycle !== 'active' || topic.paraCategory === 'archive') {
+            throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
+          }
+          return { ...metadata.listOpenLoopsPage(input), topic: { topicId: topic.topicId, revision: topic.revision } };
+        }
       });
     },
     openLoopsGet(input = {}) {

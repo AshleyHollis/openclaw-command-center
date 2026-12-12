@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
+import { registerBridgeMethods } from '../src/bridge/register.mjs';
+import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { applyAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { sourceError } from '../src/sources/errors.mjs';
+import { AuthoritativeSourceService } from '../src/sources/service.mjs';
+
+const clock = () => Date.parse('2032-02-27T00:00:00Z');
+const topicId = 'fictional-maintenance';
+const referenceId = 'fictional-maintenance-chat';
+const sessionId = 'fictional-current-session';
+const draft = { planId: 'fictional-maintenance-plan', timeZone: 'Australia/Brisbane', steps: [
+  { stepId: 'inspect', title: 'Inspect the equipment', completionCondition: 'Record the observed condition.',
+    due: { kind: 'all-day', date: '2032-02-29' }, reminder: { kind: 'none' } },
+  { stepId: 'call', title: 'Call the fictional repairer', completionCondition: 'Record their response.',
+    planned: { kind: 'timed', date: '2032-02-29', time: '11:00' }, due: { kind: 'timed', date: '2032-02-29', time: '12:00' },
+    reminder: { kind: 'once', date: '2032-02-29', time: '10:00', channel: 'Fictional Inbox' } },
+  { stepId: 'parts', title: 'Review spare parts', completionCondition: 'Record the decision.', dependsOn: ['inspect'],
+    due: { kind: 'none' }, reminder: { kind: 'none' } }
+] };
+const command = (logicalOperationId, input = draft) => ({ logicalOperationId, draft: input, previewDigest: previewAttentionPlan(input, clock()).previewDigest });
+const authority = { principalId: 'fictional-operator', topicId, referenceId, sessionId, expectedTopicRevision: 0, assertCurrent() {} };
+
+async function fixture(t) {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'cc-plan-confirmation-'));
+  const capabilities = { sessions: true, scheduler: true };
+  let metadata = openCommandCenterMetadataService({ stateDir, capabilities });
+  t.after(async () => { metadata.close(); await rm(stateDir, { recursive: true, force: true }); });
+  metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
+  metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: 'agent:main:fictional-maintenance' });
+  metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary: true });
+  return {
+    stateDir,
+    get metadata() { return metadata; },
+    restart() { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities }); }
+  };
+}
+
+test('one confirmation records the ready cards atomically and replays the exact receipt after restart', async t => {
+  const instance = await fixture(t);
+  const first = command('fictional-confirmation');
+  const receipt = instance.metadata.confirmAttentionPlanCards(first, authority, { clock });
+  assert.deepEqual(receipt.steps.map(step => step.status), ['created', 'created', 'blocked']);
+  assert.equal(receipt.steps[1].reminder.status, 'unavailable');
+  const inspect = instance.metadata.getOpenLoop(receipt.steps[0].loopId);
+  assert.equal(inspect.dueDate, '2032-02-29');
+  assert.equal(inspect.dueTimeZone, draft.timeZone);
+  const call = instance.metadata.getOpenLoop(receipt.steps[1].loopId);
+  assert.equal(call.dueAt, '2032-02-29T02:00:00Z');
+  assert.equal(call.attention.plannedAt, '2032-02-29T01:00:00Z');
+  const facts = instance.metadata.getOpenLoopObservation(call.evidenceObservationIds[0]).facts;
+  assert.equal(facts.completionCondition, draft.steps[1].completionCondition);
+  assert.equal(facts.plannedReminder.channel, draft.steps[1].reminder.channel);
+  assert.equal(facts.plannedReminder.at, '2032-02-29T00:00:00Z');
+  assert.deepEqual(receipt.steps[2].dependsOn, ['inspect']);
+  instance.restart();
+  assert.deepEqual(instance.metadata.confirmAttentionPlanCards(first, authority, { clock: () => Date.parse('2032-03-10') }), receipt);
+  assert.equal(instance.metadata.listOpenLoops().length, 2);
+  const edited = structuredClone(draft);
+  edited.steps[0].title = 'An edited draft';
+  assert.throws(() => instance.metadata.confirmAttentionPlanCards(command(first.logicalOperationId, edited), authority, { clock }), { code: 'open-loop-intent-mismatch' });
+  const newConfirmation = instance.metadata.confirmAttentionPlanCards(command('fictional-other-confirmation', edited), authority, { clock });
+  assert.deepEqual(newConfirmation.steps.map(step => step.status), ['preserved', 'preserved', 'blocked']);
+  assert.deepEqual(instance.metadata.getOpenLoop(inspect.loopId), inspect);
+});
+
+test('rejects changed preview and Session, and rolls back all cards if authority expires at commit', async t => {
+  const { metadata } = await fixture(t);
+  const first = command('fictional-rolled-back');
+  assert.throws(() => metadata.confirmAttentionPlanCards({ ...first, previewDigest: `sha256:${'0'.repeat(64)}` }, authority, { clock }), { code: 'conflict' });
+  assert.throws(() => metadata.confirmAttentionPlanCards(first, { ...authority, sessionId: 'fictional-replaced' }, { clock }), { code: 'conflict' });
+  let checks = 0;
+  assert.throws(() => metadata.confirmAttentionPlanCards(first, {
+    ...authority, assertCurrent() { if (++checks === 4) throw new Error('Fictional authority expired'); }
+  }, { clock }), /Fictional authority expired/u);
+  assert.deepEqual(metadata.listOpenLoops(), []);
+  assert.equal(metadata.confirmAttentionPlanCards(first, authority, { clock }).steps[0].status, 'created');
+});
+
+test('a committed reminder with a lost response recovers after restart without creating another job', async t => {
+  const instance = await fixture(t);
+  const input = structuredClone(draft);
+  input.steps[1].reminder = { ...input.steps[1].reminder, time: '10:30', channel: 'main-session' };
+  const request = command('fictional-reminder-confirmation', input);
+  const receipt = instance.metadata.confirmAttentionPlanCards(request, authority, { clock });
+  const calls = [];
+  let job, canRead = false;
+  const schedule = () => applyAttentionPlanReminders(receipt, {
+    metadata: instance.metadata, coordinator: new AuthoritativeSourceService({ metadata: instance.metadata }).coordinator,
+    assertCurrent: authority.assertCurrent, clock,
+    async nativeRequest(method, params, assertCommitCurrent) {
+      calls.push(method);
+      assertCommitCurrent();
+      if (method === 'cron.get') {
+        if (!canRead) throw sourceError('unknown', 'Fictional Cron is temporarily unreachable.');
+        assert.equal(params.id, job.id);
+        return structuredClone(job);
+      }
+      assert.equal(method, 'cron.add');
+      assert.equal(job, undefined);
+      job = { ...structuredClone(params), configRevision: 'fictional-config-revision' };
+      throw sourceError('timeout', 'Fictional Cron response lost after commit.');
+    }
+  });
+  assert.equal((await schedule()).steps[1].reminder.status, 'unknown');
+  assert.deepEqual(calls, ['cron.add', 'cron.get']);
+  instance.restart();
+  canRead = true;
+  assert.deepEqual(instance.metadata.confirmAttentionPlanCards(request, authority, { clock }), receipt);
+  const recovered = await schedule();
+  assert.equal(recovered.steps[1].reminder.status, 'scheduled');
+  assert.equal(recovered.steps[1].reminder.jobId, job.id);
+  assert.equal(recovered.steps[2].status, 'blocked');
+  assert.deepEqual(job.schedule, { kind: 'at', at: '2032-02-29T00:30:00.000Z' });
+  assert.deepEqual(await schedule(), recovered);
+  assert.deepEqual(calls, ['cron.add', 'cron.get', 'cron.get', 'cron.get']);
+  assert.equal(instance.metadata.getOperation(job.id).resultIdentity, job.id);
+  assert.equal(instance.metadata.listOpenLoops().length, 2);
+});
+
+test('unsupported channels, elapsed times, and revoked caller authority cannot schedule a job', async t => {
+  const { metadata } = await fixture(t);
+  const rejected = metadata.confirmAttentionPlanCards(command('fictional-unsupported-reminder'), authority, { clock });
+  const options = { metadata, coordinator: new AuthoritativeSourceService({ metadata }).coordinator,
+    assertCurrent: authority.assertCurrent, clock, nativeRequest: () => assert.fail('Cron must not be called') };
+  assert.equal((await applyAttentionPlanReminders(rejected, options)).steps[1].reminder.reason, 'unsupported-delivery-channel');
+  const input = structuredClone(draft);
+  input.planId = 'fictional-elapsed-reminder-plan';
+  input.steps[1].reminder.channel = 'main-session';
+  const elapsed = metadata.confirmAttentionPlanCards(command('fictional-elapsed-reminder', input), authority, { clock });
+  assert.equal((await applyAttentionPlanReminders(elapsed, { ...options, clock: () => Date.parse('2032-02-29T00:00:00Z') })).steps[1].reminder.status, 'not-applied');
+  assert.equal((await applyAttentionPlanReminders(elapsed, { ...options, nativeRequest: undefined })).steps[1].reminder.reason,
+    'native-reminder-admin-authority-required');
+  const revoked = { ...options, assertCurrent() { throw sourceError('unauthenticated', 'Fictional authority revoked.'); } };
+  assert.equal((await applyAttentionPlanReminders(elapsed, revoked)).steps[1].reminder.status, 'unavailable');
+});
+
+test('an interrupted writer publishes neither cards nor a confirmation receipt', async t => {
+  const instance = await fixture(t);
+  const first = command('fictional-interrupted');
+  const serviceUrl = new URL('../src/metadata/service.mjs', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { openCommandCenterMetadataService } from ${JSON.stringify(serviceUrl)};
+    const { stateDir, first, authority, now } = JSON.parse(process.argv[1]);
+    const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true } });
+    let checks = 0;
+    metadata.confirmAttentionPlanCards(first, { ...authority,
+      assertCurrent() { if (++checks === 4) process.exit(91); }
+    }, { clock: () => now });
+  `, JSON.stringify({ stateDir: instance.stateDir, first, authority, now: clock() })],
+  { encoding: 'utf8', timeout: 20_000, windowsHide: true });
+  assert.equal(child.status, 91, child.stderr);
+  instance.restart();
+  assert.deepEqual(instance.metadata.listOpenLoops(), []);
+  const receipt = instance.metadata.confirmAttentionPlanCards(first, authority, { clock });
+  assert.deepEqual(receipt.steps.map(step => step.status), ['created', 'created', 'blocked']);
+});
+
+test('confirmation RPC requires current signed operator write authority and closed reviewed input', async () => {
+  const methods = new Map();
+  let runtime;
+  registerBridgeMethods({
+    registerGatewayMethod: (name, handler) => methods.set(name, handler)
+  }, {
+    async attentionPlanConfirm(request, authority) {
+      runtime = authority;
+      runtime.assertCurrent();
+      const session = await runtime.readSession(request.sessionKey);
+      assert.equal(session.sessionId, request.sessionId);
+      return { schemaVersion: 1, status: 'cards-recorded', planId: draft.planId, topicId, confirmedAt: new Date(clock()).toISOString(),
+        steps: [{ stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none', privateField: 'withheld' } }] };
+    }
+  });
+  const method = 'command-center.v1.attention.plan-confirm';
+  assert.equal(BRIDGE_CONTRACTS[method].scope, 'operator.write');
+  const params = { schemaVersion: 1, ...command('a771227c-b3dd-48ca-aae4-c574b7644d70'),
+    sessionKey: 'agent:main:fictional-confirmation', sessionId, expectedTopicRevision: 0 };
+  validateBridgeRequest(method, params);
+  for (const forged of [{ ...params, topicId }, { ...params, principalId: 'forged-owner' }, { ...params, expectedTopicRevision: undefined }]) {
+    assert.throws(() => validateBridgeRequest(method, forged), { code: 'invalid-request' });
+  }
+  const client = { authenticatedUserProfile: { profileId: 'fictional-native-operator' },
+    connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
+  let current = true, reply;
+  const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
+    getGatewayMethodRegistry: () => ({ getHandler(method) {
+      assert.equal(method, 'sessions.describe');
+      return native => {
+        assert.equal(native.client, client);
+        native.respond(true, { session: { key: native.params.key, sessionId } });
+      };
+    } }) };
+  const request = { req: { id: 'fictional-confirmation' }, params, context, hasCurrentClientAuthority: () => current,
+    respond: (ok, result, error) => { reply = { ok, result, error }; } };
+  await methods.get(method)(request);
+  assert.equal(reply.error.code, 'unauthenticated');
+  await methods.get(method)({ ...request, client });
+  assert.equal(reply.error.code, 'unauthenticated');
+  assert.equal(runtime, undefined);
+  client.connect.scopes = ['operator.write'];
+  await methods.get(method)({ ...request, client });
+  assert.equal(reply.error.code, 'unauthenticated');
+  client.connect.scopes = ['operator.read', 'operator.write'];
+  await methods.get(method)({ ...request, client });
+  assert.equal(reply.ok, true, JSON.stringify(reply.error));
+  assert.deepEqual(reply.result.result.steps[0], { stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none' } });
+  assert.equal(runtime.principalId, client.authenticatedUserProfile.profileId);
+  current = false;
+  assert.throws(() => runtime.assertCurrent(), { code: 'unauthenticated' });
+});
+
+test('the Topic owner checks the exact admitted Session without using a service Session catalog', async t => {
+  const { metadata } = await fixture(t);
+  const source = new AuthoritativeSourceService({ metadata, capabilities: { sessions: false } });
+  const admitted = { sessionKey: 'agent:main:fictional-maintenance', sessionId };
+  assert.deepEqual(source.resolveAdmittedSessionTopic(admitted), { ...admitted, status: 'bound', topicId, referenceId });
+  assert.throws(() => source.resolveAdmittedSessionTopic({ ...admitted, sessionId: 'fictional-stale-session' }), { code: 'unavailable' });
+  metadata.updateTopic({ topicId, expectedRevision: 0, paraCategory: 'archive' });
+  assert.throws(() => source.resolveAdmittedSessionTopic(admitted), { code: 'unavailable' });
+});

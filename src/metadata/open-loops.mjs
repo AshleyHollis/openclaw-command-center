@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { previewAttentionPlan } from '../attention/plan-preview-tool.mjs';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { normalizeLoop, normalizeLoopInventoryFilters, normalizeObservation } from '../open-loops/contracts.mjs';
 import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
@@ -18,6 +19,7 @@ const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
 // Atomic owner commands use the existing reconcile receipt family so schema 9
 // remains byte-compatible; operationKind is part of the canonical root intent.
 const CHANGE_OPERATION = RECONCILE_OPERATION;
+const CONFIRM_PLAN_OPERATION = 'attention.plan.confirm.v1';
 const evidenceRoles = new Set(['origin', 'update', 'resolution', 'conflict']);
 
 function canonical(value) {
@@ -278,6 +280,84 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
 
   installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
   installResearchEquipment(service, { mutate, inspect, fail });
+
+  // A signed confirmation adapter supplies this authority. The model-facing
+  // preview has no access to the command or to the operation journal.
+  service.confirmAttentionPlanCards = (input, authority, { clock = Date.now } = {}) => {
+    const value = closed(input, ['logicalOperationId', 'previewDigest', 'draft']);
+    const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId');
+    if (typeof value.previewDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(value.previewDigest)) fail('invalid-request', 'The exact preview digest is required.');
+    if (typeof authority?.assertCurrent !== 'function') fail('unauthenticated', 'Current plan confirmation authority is required.');
+    const principalId = text(authority.principalId, 'principalId');
+    const topicId = text(authority.topicId, 'topicId');
+    const sessionId = text(authority.sessionId, 'sessionId');
+    const referenceId = text(authority.referenceId, 'referenceId');
+    const expectedTopicRevision = authority.expectedTopicRevision;
+    if (!Number.isSafeInteger(expectedTopicRevision) || expectedTopicRevision < 0) fail('invalid-request', 'The original Topic revision is required.');
+    const assertCurrent = () => {
+      if (authority.assertCurrent()?.then) fail('unauthenticated', 'Plan confirmation authority must be synchronous.');
+    };
+    const assertBinding = db => {
+      const retained = db.prepare(`SELECT t.revision FROM topics t
+        JOIN source_references r ON r.topic_id = t.topic_id
+        JOIN session_state s ON s.reference_id = r.reference_id
+        WHERE t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+          AND r.reference_id = ? AND r.source_system = 'openclaw' AND r.source_kind = 'session'
+          AND s.session_id = ? AND s.status = 'open'`).get(topicId, referenceId, sessionId);
+      if (retained?.revision !== expectedTopicRevision) fail('conflict', 'The original Topic or Conversation binding changed.');
+    };
+    const intentDigest = digest({ operationKind: CONFIRM_PLAN_OPERATION, principalId, topicId, sessionId, referenceId, expectedTopicRevision, previewDigest: value.previewDigest, draft: canonical(value.draft) });
+    assertCurrent();
+    const existing = inspect(db => {
+      assertBinding(db);
+      return operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+    });
+    assertCurrent();
+    if (existing) return existing;
+    const confirmedAt = new Date(clock()).toISOString();
+    const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt));
+    if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
+    return mutate(null, db => {
+      assertCurrent();
+      assertBinding(db);
+      const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (replay) return replay;
+      const steps = preview.steps.map(step => {
+        const stepKey = digest([topicId, preview.planId, step.stepId]);
+        const stableSubjectId = `attention-plan:${stepKey}`;
+        const existingLoop = db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId);
+        if (existingLoop) return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision };
+        if (step.readiness !== 'ready-for-review') return { stepId: step.stepId, status: step.readiness,
+          dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}) };
+        const observation = normalizeObservation({
+          schemaVersion: 1, observationId: `attention-plan-observation:${stepKey}`,
+          source: { system: 'command-center', kind: 'attention-plan', externalId: stepKey, version: value.previewDigest },
+          type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId, entityRefs: [],
+          facts: { planId: preview.planId, stepId: step.stepId, referenceId, sessionId, completionCondition: step.completionCondition,
+            ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder }),
+            ...(step.planned ? { planned: step.planned } : {}),
+            ...(step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}) }
+        });
+        storeObservation(db, observation);
+        const loop = normalizeLoop({
+          schemaVersion: 1, loopId: `open-loop:${stepKey}`, kind: 'general', stableSubjectId,
+          title: step.title, topicId, state: 'confirmed', revision: 1,
+          ...(step.due.kind === 'timed' ? { dueAt: step.due.at } : step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}),
+          attention: { actions: ['Open source', 'Plan', 'Start', 'Complete'], activated: false, currentEvidence: true, provenance: 'explicit',
+            ...(step.planned?.kind === 'timed' ? { plannedAt: step.planned.at } : {}) },
+          evidenceObservationIds: [observation.observationId]
+        });
+        const { loop: applied } = storeLoop(db, loop, 0, {}, confirmedAt);
+        return { stepId: step.stepId, status: 'created', loopId: applied.loopId, revision: applied.revision,
+          reminder: step.reminder.kind === 'none' ? { status: 'none' } : { status: 'unavailable', reason: 'native-plan-reminder-not-connected' } };
+      });
+      const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, {
+        schemaVersion: 1, status: 'cards-recorded', planId: preview.planId, topicId, confirmedAt, steps
+      }, confirmedAt);
+      assertCurrent();
+      return result;
+    });
+  };
 
   service.applyOpenLoopChange = (input, intakeFence) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);

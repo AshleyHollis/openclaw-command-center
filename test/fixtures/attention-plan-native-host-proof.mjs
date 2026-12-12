@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { previewAttentionPlan } from '../../src/attention/plan-preview-tool.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
@@ -21,6 +22,7 @@ assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must m
 const probeId = 'fictional-attention-authority';
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
+const fixtureSessionKey = 'agent:main:fictional-attention-preview';
 
 async function installProbe(world, config) {
   const directory = path.join(world.root, probeId);
@@ -153,7 +155,8 @@ await withIsolatedWorld(async outer => {
           }
         });
       }
-      await chat('agent:main:fictional-attention-preview', 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
+      const sessionKey = fixtureSessionKey;
+      await chat(sessionKey, 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
       assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
       assert.equal(model.attentionPlanResults.length, 1);
       const preview = model.attentionPlanResults[0];
@@ -175,13 +178,16 @@ await withIsolatedWorld(async outer => {
       assert.equal(chatTool?.invocationCurrent, true);
       console.log(JSON.stringify({ scenario: 'attention-authority-probe', gatewayHandler, chatTool }));
 
-      // Bind a real native Session to one Topic and keep a second Topic's
-      // fictional obligation outside the scoped RPC result.
-      const sessionKey = 'agent:main:fictional-attention-linked-topic';
-      const created = await call('sessions.create', { agentId: 'main', key: sessionKey, label: 'Fictional linked Topic' });
-      assert.equal(created?.key, sessionKey);
-      assert.ok(created.sessionId);
-      const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: created.sessionId };
+      // Bind the exact Conversation that already admitted and settled a Chat
+      // turn. A newly reserved draft Session may be absent from visible facts.
+      const listing = await call('sessions.list', { agentId: 'main' });
+      const active = listing.sessions.filter(session => session.key === sessionKey);
+      assert.equal(active.length, 1, 'Expected the settled Chat Conversation in the native Session inventory');
+      assert.ok(active[0].sessionId);
+      const described = await call('sessions.describe', { key: sessionKey, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+      assert.equal(described.session?.key, sessionKey);
+      assert.equal(described.session?.sessionId, active[0].sessionId);
+      const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: active[0].sessionId };
       const referenceId = 'fictional-linked-attention-session';
       const otherTopicId = 'fictional-unrelated-attention-topic';
       const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { sessions: true } });
@@ -208,11 +214,42 @@ await withIsolatedWorld(async outer => {
       const scoped = (await call(inventoryMethod, inventory)).result;
       assert.equal(scoped.total, 1);
       assert.deepEqual(scoped.loops.map(loop => loop.topicId), [source.topicId]);
+      assert.deepEqual(scoped.topic, { topicId: source.topicId, revision: 0 });
       await assert.rejects(call(inventoryMethod, { ...inventory, sessionId: 'fictional-replaced' }), /unavailable/u);
       await assert.rejects(call(inventoryMethod, { ...inventory, filters: { topicId: otherTopicId } }), /invalid-request/u);
       assert.deepEqual(await state(), beforeInventory);
       console.log(JSON.stringify({ scenario: 'attention-conversation-inventory', exactLinkedTopicOnly: true,
         replacedSessionRejected: true, forgedTopicRejected: true, ownerStateUnchanged: true }));
+      const confirmMethod = 'command-center.v1.attention.plan-confirm';
+      const confirmed = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId,
+        expectedTopicRevision: scoped.topic.revision, logicalOperationId: randomUUID(), previewDigest: preview.previewDigest, draft: plan };
+      await assert.rejects(call(confirmMethod, { ...confirmed, previewDigest: `sha256:${'0'.repeat(64)}` }), /conflict/u);
+      assert.deepEqual(await state(), beforeInventory);
+      const applied = (await call(confirmMethod, confirmed)).result;
+      assert.deepEqual(applied.steps.map(step => step.status), ['created', 'blocked', 'deferred']);
+      assert.deepEqual((await call(confirmMethod, confirmed)).result, applied);
+      const afterConfirm = await state();
+      assert.equal(afterConfirm.loops.length, beforeInventory.loops.length + 1);
+      assert.deepEqual(afterConfirm.jobs, beforeInventory.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-plan-confirmation', signedCardReceipt: true,
+        changedPreviewRejected: true, blockedDependenciesPreserved: true, duplicateFreeReplay: true }));
+      const timedDraft = { planId: 'fictional-pool-notification', timeZone: plan.timeZone, steps: [{
+        ...plan.steps[0], reminder: { kind: 'once', date: '2032-02-29', time: '17:00', channel: 'main-session' }
+      }] };
+      const timed = { ...confirmed, draft: timedDraft, previewDigest: previewAttentionPlan(timedDraft, Date.now()).previewDigest,
+        logicalOperationId: randomUUID() };
+      const scheduled = (await call(confirmMethod, timed)).result;
+      const reminder = scheduled.steps[0].reminder;
+      assert.equal(reminder.status, 'scheduled', JSON.stringify(reminder));
+      assert.equal(reminder.at, '2032-02-29T07:00:00Z');
+      assert.deepEqual((await call(confirmMethod, timed)).result, scheduled);
+      const afterReminder = await state();
+      assert.equal(afterReminder.loops.length, afterConfirm.loops.length + 1);
+      assert.equal(afterReminder.jobs.length, afterConfirm.jobs.length + 1);
+      const job = afterReminder.jobs.find(item => item.id === reminder.jobId);
+      assert.deepEqual(job.schedule, { kind: 'at', at: '2032-02-29T07:00:00.000Z' });
+      assert.equal(job.sessionTarget, 'main');
+      console.log(JSON.stringify({ scenario: 'attention-plan-one-off-reminder', exactCronJob: true, duplicateFreeReplay: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));
