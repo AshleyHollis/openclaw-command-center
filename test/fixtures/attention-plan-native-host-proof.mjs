@@ -111,6 +111,7 @@ await withIsolatedWorld(async outer => {
       if (profileProbe) {
         config.gateway.trustedProxies = ['127.0.0.1/32', '::1/128'];
         config.gateway.auth = { mode: 'trusted-proxy', trustedProxy: { userHeader: proxyUserHeader, allowLoopback: true, allowUsers: [proxyUser] } };
+        config.gateway.controlUi.allowedOrigins = [world.gateway.url];
       }
       config.discovery = { mdns: { mode: 'off' } };
       config.agents.defaults.workspace = world.paths.session;
@@ -142,7 +143,9 @@ await withIsolatedWorld(async outer => {
       await waitForConsecutiveReadiness(async signal => (await fetch(`${world.gateway.url}/readyz`, { signal })).ok,
         stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
       const controlUiBuildId = await readAttentionControlUiBuildId({ world }, profileProbe ? {
-        fetchImpl: (url, options) => fetch(url, { ...options, headers: { ...options.headers, ...fixtureProxyHeaders } })
+        fetchImpl: (url, options) => fetch(url, { ...options, headers: {
+          ...options.headers, ...fixtureProxyHeaders, origin: world.gateway.url, 'sec-fetch-site': 'same-origin'
+        } })
       } : {});
       const deviceIdentity = createGatewayDeviceIdentity();
       const call = (method, params, options) => requestAuthenticatedGateway({
