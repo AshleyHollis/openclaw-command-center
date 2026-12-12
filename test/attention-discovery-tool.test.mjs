@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { attentionDiscoveryToolFactory } from '../src/attention/discovery-tool.mjs';
+import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { createMetadataService } from '../src/plugin-service.mjs';
 
 const identity = { profileId: 'signed-fixture', sessionKey: 'agent:main:fixture', sessionId: 'fixture-incarnation' };
 const context = readCurrentConversationIdentity => ({ runtimeContext: { readCurrentConversationIdentity } });
@@ -37,4 +42,41 @@ test('discovery discards loaded content if the profile or Session changes', asyn
     await assert.rejects(create(context(() => current)).execute('call', { kind: 'notes' }),
       { code: 'unauthenticated' });
   }
+});
+
+test('the activated inventory derives its Topic from SQLite and excludes a same-named card in another Topic', async t => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'cc-attention-discovery-'));
+  const service = createMetadataService({ runtime: {
+    state: { resolveStateDir: () => stateDir },
+    agent: { session: { listSessionEntries: async () => assert.fail('Discovery must use the admitted Session, not a service catalog.') } }
+  }, pluginConfig: {}, logger: {} });
+  t.after(async () => { await service.stop(); await rm(stateDir, { recursive: true, force: true }); });
+  await service.start();
+  const { metadata } = service.getTopicMaintenanceOwners();
+  const draft = { planId: 'fixture-plan', timeZone: 'Australia/Brisbane', steps: [{
+    stepId: 'inspect', title: 'Inspect equipment', completionCondition: 'Record the condition.',
+    due: { kind: 'none' }, reminder: { kind: 'none' }
+  }] };
+  const now = Date.parse('2032-02-27T00:00:00Z');
+  function createCard(topicId, sessionKey, sessionId) {
+    const referenceId = `${topicId}-session`;
+    metadata.createTopic({ topicId, name: 'Fictional Topic', paraCategory: 'project', lifecycle: 'active' });
+    metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: sessionKey });
+    metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary: true });
+    const receipt = metadata.confirmAttentionPlanCards({
+      logicalOperationId: `${topicId}-approval`, draft, previewDigest: previewAttentionPlan(draft, now).previewDigest
+    }, { topicId, referenceId, sessionId, principalId: identity.profileId, expectedTopicRevision: 0, assertCurrent() {} }, { clock: () => now });
+    return receipt.steps[0].loopId;
+  }
+  const ownCard = createCard('fixture-topic', identity.sessionKey, identity.sessionId);
+  createCard('other-topic', 'agent:main:other', 'other-incarnation');
+  const create = attentionDiscoveryToolFactory({ discover: (input, authority) => service.attentionDiscover(input, authority) });
+  const result = await create(context(() => identity)).execute('call', { kind: 'cards' });
+  assert.equal(result.details.topic.topicId, 'fixture-topic');
+  assert.deepEqual(result.details.cards.map(({ loopId, plan }) => ({ loopId, plan })), [
+    { loopId: ownCard, plan: { planId: draft.planId, stepId: draft.steps[0].stepId } }
+  ]);
+  assert.equal(metadata.listOpenLoops().length, 2);
+  const stale = create(context(() => ({ ...identity, sessionId: 'other-incarnation' })));
+  await assert.rejects(stale.execute('call', { kind: 'cards' }), { code: 'unavailable' });
 });
