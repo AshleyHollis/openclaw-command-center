@@ -44,7 +44,7 @@ test('discovery discards loaded content if the profile or Session changes', asyn
   }
 });
 
-test('the activated inventory derives its Topic from SQLite and excludes a same-named card in another Topic', async t => {
+test('the activated inventory derives its Topic from SQLite and rejects a Note changed during discovery', async t => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'cc-attention-discovery-'));
   const service = createMetadataService({ runtime: {
     state: { resolveStateDir: () => stateDir },
@@ -79,4 +79,23 @@ test('the activated inventory derives its Topic from SQLite and excludes a same-
   assert.equal(metadata.listOpenLoops().length, 2);
   const stale = create(context(() => ({ ...identity, sessionId: 'other-incarnation' })));
   await assert.rejects(stale.execute('call', { kind: 'cards' }), { code: 'unavailable' });
+
+  const source = { version: 1, referenceId: 'fixture-note', topicId: 'fixture-topic',
+    sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: 'fixture-note-locator' };
+  metadata.createSourceReference(source);
+  const sourceService = service.sourceService;
+  sourceService.notesBrowse = async () => ({
+    notes: [{ sourceReference: source, revision: 'read-revision', path: 'Fixture Note.md' }], nextOffset: null
+  });
+  const tool = create(context(() => identity));
+  const notePage = await tool.execute('call', { kind: 'notes' });
+  assert.deepEqual(notePage.details.notes, [{ referenceId: source.referenceId, observedRevision: 'read-revision', name: 'Fixture Note.md' }]);
+
+  const resolveBinding = sourceService.resolveAdmittedSessionTopic.bind(sourceService);
+  let bindings = 0;
+  sourceService.resolveAdmittedSessionTopic = input => {
+    if (++bindings === 2) metadata.observeSourceReference({ referenceId: source.referenceId, observedRevision: 'later-revision' });
+    return resolveBinding(input);
+  };
+  await assert.rejects(tool.execute('call', { kind: 'notes' }), { code: 'conflict' });
 });

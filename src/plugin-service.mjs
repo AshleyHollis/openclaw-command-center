@@ -1238,35 +1238,40 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         const { metadata, sources } = owners;
         const topic = metadata.getTopic(binding.topicId);
         const scope = { topicId: binding.topicId, revision: topic.revision, name: topic.name };
-        let data;
-        if (kind === 'notes') {
-          const page = await sources.notesBrowse({ topicId: scope.topicId, offset, limit, observe: false });
-          const notes = page.notes.flatMap(note => {
-            const { referenceId } = note.sourceReference;
-            const retained = metadata.getSourceReference(referenceId);
-            if (retained?.topicId !== scope.topicId || retained.sourceSystem !== 'obsidian' || retained.sourceKind !== 'note') return [];
-            return [{ referenceId, observedRevision: note.revision, name: note.path.split('/').at(-1) }];
-          });
-          data = { notes, nextOffset: page.nextOffset };
-        } else {
-          const page = metadata.listOpenLoopsPage({ offset, limit, filters: { ...filters, topicId: scope.topicId } });
-          const cards = page.loops.map(loop => {
-            const { loopId, revision, title, state, dueAt, dueDate, dueTimeZone } = loop;
-            const originId = loop.evidenceObservationIds.find(id => id.startsWith('attention-plan-observation:'));
-            const origin = originId && metadata.getOpenLoopObservation(originId);
-            const plan = origin?.source?.system === 'command-center' && origin.source.kind === 'attention-plan' &&
-              origin.topicId === scope.topicId && origin.facts.referenceId === binding.referenceId && origin.facts.sessionId === sessionId
-              ? { planId: origin.facts.planId, stepId: origin.facts.stepId }
-              : undefined;
-            return { loopId, revision, title, state, dueAt, dueDate, dueTimeZone, plan };
-          });
-          data = { cards, nextOffset: page.nextOffset };
-        }
+        const notePage = kind === 'notes'
+          ? await sources.notesBrowse({ topicId: scope.topicId, offset, limit, observe: false })
+          : null;
+        const observedBefore = notePage && new Map(notePage.notes.map(({ sourceReference: { referenceId } }) =>
+          [referenceId, metadata.getSourceReference(referenceId)?.observedRevision]));
         await owners.revalidate();
         if (metadata.getTopic(scope.topicId)?.revision !== scope.revision) {
           throw new SourceServiceError('conflict', 'The Conversation Topic changed during discovery.');
         }
-        return { schemaVersion: 1, topic: scope, ...data };
+        if (notePage) {
+          const notes = notePage.notes.flatMap(note => {
+            const { referenceId } = note.sourceReference;
+            const retained = metadata.getSourceReference(referenceId);
+            if (retained?.topicId !== scope.topicId || retained.sourceSystem !== 'obsidian' || retained.sourceKind !== 'note' ||
+                retained.externalSourceId !== note.sourceReference.externalSourceId) return [];
+            if (retained.observedRevision !== observedBefore.get(referenceId) && retained.observedRevision !== note.revision) {
+              throw new SourceServiceError('conflict', 'A Note was updated during discovery. Refresh the inventory.');
+            }
+            return [{ referenceId, observedRevision: note.revision, name: note.path.split('/').at(-1) }];
+          });
+          return { schemaVersion: 1, topic: scope, notes, nextOffset: notePage.nextOffset };
+        }
+        const page = metadata.listOpenLoopsPage({ offset, limit, filters: { ...filters, topicId: scope.topicId } });
+        const cards = page.loops.map(loop => {
+          const { loopId, revision, title, state, dueAt, dueDate, dueTimeZone } = loop;
+          const originId = loop.evidenceObservationIds.find(id => id.startsWith('attention-plan-observation:'));
+          const origin = originId && metadata.getOpenLoopObservation(originId);
+          const plan = origin?.source?.system === 'command-center' && origin.source.kind === 'attention-plan' &&
+            origin.topicId === scope.topicId && origin.facts.referenceId === binding.referenceId && origin.facts.sessionId === sessionId
+            ? { planId: origin.facts.planId, stepId: origin.facts.stepId }
+            : undefined;
+          return { loopId, revision, title, state, dueAt, dueDate, dueTimeZone, plan };
+        });
+        return { schemaVersion: 1, topic: scope, cards, nextOffset: page.nextOffset };
       });
     },
     attentionPlanPreview(input, runtime = {}) {
