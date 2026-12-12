@@ -520,7 +520,7 @@ function actionResultSchema(method) {
     const row = { type: 'object', additionalProperties: false, properties: { at: string,
       schedule: { enum: ['scheduled', 'disabled', 'changed', 'not-scheduled', 'unknown'] },
       execution: { enum: ['completed', 'failed', 'skipped', 'not-run', 'unknown'] },
-      delivery: { enum: ['delivered', 'not-delivered', 'not-attempted', 'unknown'] }
+      delivery: { enum: ['delivered', 'posted-in-chat', 'not-delivered', 'not-attempted', 'unknown'] }
     }, required: ['at', 'schedule', 'execution', 'delivery'] };
     const fields = { schemaVersion: { const: 1 }, loopId: string, topicId: string, cardState: string,
       occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };

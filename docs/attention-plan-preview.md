@@ -72,7 +72,8 @@ confirmation receipt or reopen the original draft review. This records the stop 
 The operator confirms the condition, and the stop keeps the card and any earlier jobs
 or delivery history. Use **Check reminder status** to see the card state, the latest
 native schedule state and delivery evidence separately. A completed native run can
-have no confirmed delivery. The status check uses the original Conversation and only
+have no confirmed delivery. **Posted in Chat** requires a visible assistant reply
+with native provenance for that exact Cron occurrence. The status check uses the original Conversation and only
 reads the Cron occurrences owned by the card.
 
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.

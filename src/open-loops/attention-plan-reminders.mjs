@@ -45,7 +45,7 @@ function matchesOccurrence(job, occurrence, expected) {
     job.sessionTarget === expected.sessionTarget && job.payload?.kind === expected.payload.kind && job.payload.text === expected.payload.text;
 }
 
-export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, { metadata, readJob, assertCurrent, clock = Date.now }) {
+export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, { metadata, readJob, readRunChat, assertCurrent, clock = Date.now }) {
   assertCurrent();
   const loop = metadata.getOpenLoop(loopId);
   if (loop?.topicId !== binding.topicId) throw sourceError('unavailable', 'The selected card is unavailable.');
@@ -82,6 +82,16 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
               if (runStatus === 'skipped') row.execution = 'skipped';
               if (delivered === 'delivered' || delivered === undefined && lastDelivered === true) row.delivery = 'delivered';
               if (delivered === 'not-delivered' || delivered === undefined && lastDelivered === false) row.delivery = 'not-delivered';
+              if (row.delivery === 'unknown' && row.execution === 'completed' && readRunChat) {
+                const transcript = await readRunChat(occurrence.jobId, lastRun);
+                assertCurrent();
+                const runId = `cron:${occurrence.jobId}:${lastRun}`;
+                const posted = transcript?.messages?.some(message => message.role === 'assistant' &&
+                  message.openclawAutomation?.kind === 'cron' && message.openclawAutomation.jobId === occurrence.jobId &&
+                  message.openclawAutomation.runId === runId && (typeof message.content === 'string' ? message.content.trim() :
+                    Array.isArray(message.content) && message.content.some(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim())));
+                if (posted) row.delivery = 'posted-in-chat';
+              }
             } else if (lastRun == null && state.runningAtMs == null && Date.parse(occurrence.at) > clock()) {
               row.execution = 'not-run'; row.delivery = 'not-attempted';
             }

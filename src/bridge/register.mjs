@@ -625,6 +625,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (planReminderStatus) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };
+          runtime.readReminderRunChat = (id, runAtMs) => { assertRead(); return gateway.request('cron.history', { id, runAtMs, limit: 20 }); };
         }
         if (attentionPreview && params.draft === undefined) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });

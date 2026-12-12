@@ -200,6 +200,15 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
     ['disabled', 'delivered'], ['disabled', 'not-delivered'], ['unknown', 'unknown'], ['scheduled', 'not-attempted']
   ]);
   assert.deepEqual(status.occurrences.map(row => row.execution), ['completed', 'completed', 'unknown', 'not-run']);
+  jobs.get(second.jobId).state.lastDeliveryStatus = 'not-requested';
+  const runAt = Date.parse(second.at);
+  const checkPost = runId => readAttentionPlanReminderStatus({ loopId }, authority, { ...readOnly, readRunChat(id, at) {
+    assert.equal(id, second.jobId); assert.equal(at, runAt);
+    return { messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Fictional reminder reply' }],
+      openclawAutomation: { kind: 'cron', jobId: id, runId } }] };
+  } });
+  assert.equal((await checkPost('fictional-unrelated-run')).occurrences[1].delivery, 'unknown');
+  assert.equal((await checkPost(`cron:${second.jobId}:${runAt}`)).occurrences[1].delivery, 'posted-in-chat');
   await assert.rejects(readAttentionPlanReminderStatus({ loopId }, { ...authority, sessionId: 'unrelated-incarnation' }, {
     ...readOnly, readJob() { assert.fail('A different Conversation must not reach Cron'); }
   }), { code: 'unavailable' });

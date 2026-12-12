@@ -341,15 +341,7 @@ await withIsolatedWorld(async outer => {
       const readback = (await call(statusMethod, statusInput)).result;
       assert.equal(readback.cardState, 'confirmed');
       assert.deepEqual(readback.occurrences.map(row => [row.schedule, row.execution, row.delivery]),
-        [['disabled', 'completed', 'unknown'], ['scheduled', 'not-run', 'not-attempted']]);
-      const historyWitness = (await call('cron.runs', { id: firstJob.jobId, limit: 1 })).entries?.[0];
-      assert.equal(historyWitness?.jobId, firstJob.jobId);
-      if (historyWitness.runId) {
-        const runHistory = await call('cron.history', { id: firstJob.jobId, runId: historyWitness.runId, limit: 10 }).catch(() => null);
-        const witness = runHistory?.messages?.find(message => message.role === 'assistant' && JSON.stringify(message.content).includes(delivery.reply));
-        console.log(JSON.stringify({ scenario: 'attention-native-delivery-witness', runDelivery: historyWitness.deliveryStatus,
-          exactHistoryAvailable: Boolean(runHistory), replyVisibleInRunHistory: Boolean(witness), messageFields: Object.keys(witness ?? {}).sort() }));
-      }
+        [['disabled', 'completed', 'posted-in-chat'], ['scheduled', 'not-run', 'not-attempted']]);
       await assert.rejects(call(statusMethod, { ...statusInput, sessionId: 'fictional-replaced' }), /unavailable/u);
       assert.deepEqual(await state(), beforeReadback);
       const replay = (await call(confirmMethod, deliveryCommand)).result.steps[0];
@@ -363,7 +355,7 @@ await withIsolatedWorld(async outer => {
       assert.equal(Number.isFinite(unused.state?.lastRunAtMs), false);
       const afterReadback = (await call(statusMethod, statusInput)).result;
       assert.deepEqual(afterReadback.occurrences.map(row => [row.schedule, row.execution, row.delivery]),
-        [['disabled', 'completed', 'unknown'], ['disabled', 'not-run', 'not-attempted']]);
+        [['disabled', 'completed', 'posted-in-chat'], ['disabled', 'not-run', 'not-attempted']]);
       console.log(JSON.stringify({ scenario: 'attention-plan-reminder-delivery', nativeTimerRan: true, replyReadInMainChat: true, laterOccurrenceStopped: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);

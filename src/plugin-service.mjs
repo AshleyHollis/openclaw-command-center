@@ -1254,7 +1254,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     attentionPlanReminderStatus(input, runtime = {}) {
       if (typeof runtime.readReminderJob !== 'function') throw new SourceServiceError('capability-unavailable', 'The native Reminder reader is unavailable.');
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
-        const result = await readAttentionPlanReminderStatus(input, binding, { ...owners, readJob: runtime.readReminderJob });
+        const result = await readAttentionPlanReminderStatus(input, binding, { ...owners, readJob: runtime.readReminderJob, readRunChat: runtime.readReminderRunChat });
         await owners.revalidate();
         return result;
       });
