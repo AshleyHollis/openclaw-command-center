@@ -29,8 +29,9 @@ const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/b
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
 assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must match the repository host pin');
 const probeId = 'fictional-attention-authority';
-assert.ok(mode === undefined || mode === 'profile-probe', 'Use the normal fixture or the profile probe');
-const profileProbe = mode === 'profile-probe';
+assert.ok(mode === undefined || ['profile-probe', 'profile-read-grant'].includes(mode), 'Use the normal fixture or a profile probe');
+const profileProbe = mode !== undefined;
+const expectReadGrant = mode === 'profile-read-grant';
 const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
 const profileScopes = ['operator.read', 'operator.write'];
@@ -58,6 +59,7 @@ async function installProbe(world, config) {
       const scope = getPluginRuntimeGatewayRequestScope();
       const authority = scope?.client && scope.readRequestAuthority?.(scope.client);
       authority?.assertCurrent();
+      const conversation = context?.runtimeContext?.readCurrentConversationIdentity?.();
       return {
         requestClient: Boolean(scope?.client),
         requestAuthority: Boolean(authority),
@@ -66,6 +68,8 @@ async function installProbe(world, config) {
         attachedProfile: Boolean(scope?.client?.authenticatedUserProfile?.profileId),
         matchingAttribution: Boolean(context?.requesterProfile?.id && context.requesterProfile.id === scope?.client?.authenticatedUserProfile?.profileId),
         toolOperator: Boolean(context?.authenticatedOperator?.profileId),
+        exactConversationRead: Boolean(conversation?.profileId && conversation.profileId === context.requesterProfile?.id &&
+          conversation.sessionKey === context.sessionKey && conversation.sessionId === context.sessionId),
         operatorRead: authority?.scopes?.includes('operator.read') === true,
         operatorWrite: authority?.scopes?.includes('operator.write') === true
       };
@@ -196,6 +200,8 @@ await withIsolatedWorld(async outer => {
         assert.equal(model.attentionAuthorityResults.length, 1);
         const chatTool = model.attentionAuthorityResults[0];
         assert.equal(chatTool?.invocationCurrent, true);
+        assert.equal(chatTool?.exactConversationRead, expectReadGrant,
+          'The native SDK must provide the expected exact Conversation read grant for this isolated host build');
         console.log(JSON.stringify({ scenario: 'attention-individual-profile-probe', gatewayHandler, chatTool }));
         return;
       }
