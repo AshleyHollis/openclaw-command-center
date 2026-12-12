@@ -66,6 +66,32 @@ function calendarDate(value, label) {
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) fail(`${label} must be a valid calendar date`);
   return result;
 }
+
+export const LOOP_INVENTORY_FIELDS = Object.freeze(['topicId', 'state', 'sourceKind', 'dueFrom', 'dueBefore']);
+
+export function normalizeLoopInventoryFilters(value) {
+  const filters = object(value, 'Open-loop inventory filters');
+  closed(filters, LOOP_INVENTORY_FIELDS, 'Open-loop inventory filters');
+  const result = {};
+  for (const key of ['topicId', 'sourceKind']) {
+    if (filters[key] !== undefined) result[key] = text(filters[key], key, key === 'topicId' ? 300 : 80);
+  }
+  if (filters.state !== undefined) {
+    if (!LOOP_STATES.includes(filters.state)) fail('state is unsupported');
+    result.state = filters.state;
+  }
+  for (const key of ['dueFrom', 'dueBefore']) {
+    if (filters[key] === undefined) continue;
+    const instant = timestamp(filters[key], key);
+    calendarDate(instant.slice(0, 10), key);
+    if (instant.slice(11, 13) === '24') fail(`${key} must be an RFC 3339 instant`);
+    result[key] = instant;
+  }
+  if (result.dueFrom && result.dueBefore && Date.parse(result.dueFrom) >= Date.parse(result.dueBefore)) {
+    fail('dueBefore must be later than dueFrom');
+  }
+  return Object.freeze(result);
+}
 function timeZone(value, label) {
   const result = text(value, label, 100);
   try { new Intl.DateTimeFormat('en-US', { timeZone: result }).format(); } catch { fail(`${label} must be a valid IANA timezone`); }

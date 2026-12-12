@@ -26,6 +26,7 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
+import { readConversationOpenLoopInventory } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
@@ -1156,11 +1157,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
-    openLoopsList(input = {}) {
+    openLoopsList(input = {}, runtime = {}) {
       requireOperational();
       const offset = Number.isInteger(input.offset) ? input.offset : 0;
       const limit = Number.isInteger(input.limit) ? input.limit : 50;
-      return metadataService.listOpenLoopsPage({ offset, limit, ...(input.cursor === undefined ? {} : { cursor: input.cursor }) });
+      const page = { offset, limit, cursor: input.cursor, filters: input.filters };
+      if (input.sessionKey === undefined && input.sessionId === undefined) return metadataService.listOpenLoopsPage(page);
+      const metadata = metadataService, sources = sourceService;
+      const assertCurrent = () => {
+        requireOperational();
+        if (!metadata || !sources || stopPromise || metadataService !== metadata || sourceService !== sources ||
+            typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+          throw new SourceServiceError('unauthenticated', 'Current Conversation inventory authority is required.');
+        }
+      };
+      return readConversationOpenLoopInventory({ ...page, sessionKey: input.sessionKey, sessionId: input.sessionId }, {
+        assertCurrent, withSessionFacts: runtime.withSessionFacts,
+        resolveBinding: input => sources.sessionTopicContext(input), readPage: input => metadata.listOpenLoopsPage(input)
+      });
     },
     openLoopsGet(input = {}) {
       requireOperational();

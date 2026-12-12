@@ -7,6 +7,7 @@ import { sourceError } from '../sources/errors.mjs';
 import { validateFilesSyncStatus } from '../sources/files-sync-status.mjs';
 import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sources/scheduler-input.mjs';
 import { parseLexicalQuery } from '../search/query.mjs';
+import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters } from '../open-loops/contracts.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
 export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
@@ -199,6 +200,12 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (field === 'filters' && method === 'command-center.v1.open-loops.list') {
+    return Object.freeze({ type: 'object', additionalProperties: false,
+      properties: Object.freeze(Object.fromEntries(LOOP_INVENTORY_FIELDS.map(name => [
+        name, name === 'state' ? { type: 'string', enum: LOOP_STATES } : { type: 'string', minLength: 1 }
+      ]))) });
+  }
   if (field === 'policyIndex') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'checkOn') return Object.freeze({ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
   if (field === 'sha256' || field === 'reviewDigest') return Object.freeze({ type: 'string', pattern: '^[a-f0-9]{64}$' });
@@ -983,7 +990,7 @@ const fields = Object.freeze({
   'command-center.v1.pool-log.edit': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
   'command-center.v1.pool-log.edit.reconcile': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
   'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
-  'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor'],
+  'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor', 'filters', 'sessionKey', 'sessionId'],
   'command-center.v1.open-loops.get': ['loopId'],
   'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title'],
   'command-center.v1.open-loops.intake-selected': ['authorization', 'baselineThrough', 'selections', 'logicalOperationId'],
@@ -1041,6 +1048,14 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     throw sourceError('invalid-request', 'Bill read requires one exact loop or private alert record.');
   }
   if (method === 'command-center.v1.search.query') parseLexicalQuery(params.query);
+  if (method === 'command-center.v1.open-loops.list' && params.filters !== undefined) {
+    try { normalizeLoopInventoryFilters(params.filters); }
+    catch (error) { throw sourceError('invalid-request', error.message); }
+  }
+  if (method === 'command-center.v1.open-loops.list' && (params.sessionKey !== undefined || params.sessionId !== undefined) &&
+      (!params.sessionKey || !params.sessionId || params.filters?.topicId !== undefined)) {
+    throw sourceError('invalid-request', 'Conversation inventory requires both Session identities and derives its Topic.');
+  }
   for (const [key, schema] of Object.entries(contract.paramsSchema.properties)) {
     if (params[key] === undefined) continue;
     const expected = schema.type;
