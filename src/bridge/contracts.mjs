@@ -526,7 +526,7 @@ function actionResultSchema(method) {
     const series = { type: 'object', additionalProperties: false,
       properties: { loopId: string, revision: { type: 'integer' }, stopRecorded: { type: 'boolean' } }, required: ['loopId', 'revision', 'stopRecorded'] };
     const step = { type: 'object', additionalProperties: false, properties: { stepId: string, title: string,
-      completionCondition: string, disposition: { enum: ['create', 'preserve', 'blocked', 'deferred'] }, reason: string,
+      completionCondition: string, disposition: { enum: ['create', 'revise', 'preserve', 'blocked', 'deferred', 'unavailable'] }, reason: string,
       dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string, series, loopId: string
     }, required: ['stepId', 'title', 'completionCondition', 'disposition', 'dependsOn', 'planned', 'due', 'notification'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'draft-preview' }, planId: string,
@@ -556,7 +556,7 @@ function actionResultSchema(method) {
       occurrences: { type: 'array', items: reminderOccurrence }
     }, required: ['status'] };
     const step = { type: 'object', additionalProperties: false, properties: {
-      stepId: string, status: { enum: ['created', 'preserved', 'blocked', 'deferred'] }, loopId: string, revision,
+      stepId: string, status: { enum: ['created', 'revised', 'preserved', 'blocked', 'deferred', 'unavailable'] }, loopId: string, revision,
       reason: string, dependsOn: { type: 'array', items: string }, reminder, note: reviewedPlanNote
     }, required: ['stepId', 'status'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'cards-recorded' }, planId: string,

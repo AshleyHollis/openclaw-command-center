@@ -90,8 +90,10 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const attention = JSON.parse(row.attention_json);
     const dateTiming = row.due_at === null ? db.prepare(`SELECT json_extract(o.facts_json, '$.dueDate') AS due_date, json_extract(o.facts_json, '$.dueTimeZone') AS due_time_zone
       FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
-      WHERE e.loop_id = ? AND json_type(o.facts_json, '$.dueDate') = 'text' AND json_type(o.facts_json, '$.dueTimeZone') = 'text'
-      ORDER BY e.linked_at DESC, e.observation_id DESC LIMIT 1`).get(row.loop_id) : null;
+      WHERE e.loop_id = ? AND (
+        (json_type(o.facts_json, '$.dueDate') = 'text' AND json_type(o.facts_json, '$.dueTimeZone') = 'text')
+        OR (o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'))
+      ORDER BY e.linked_at DESC, json_extract(o.facts_json, '$.planCardRevision') DESC, e.observation_id DESC LIMIT 1`).get(row.loop_id) : null;
     return freeze({
       schemaVersion: 1,
       loopId: row.loop_id,
@@ -286,6 +288,72 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
   installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
   installResearchEquipment(service, { mutate, inspect, fail });
 
+  function planRevisionTarget(db, stepKey, { topicId, referenceId, sessionId }) {
+    const card = db.prepare("SELECT * FROM open_loops WHERE loop_id = ? AND topic_id = ? AND loop_kind = 'general'").get(`open-loop:${stepKey}`, topicId);
+    if (!card) return { status: 'no-existing-card' };
+    const source = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+      WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan' AND o.external_source_id = ?`)
+      .get(card.loop_id, topicId, stepKey);
+    const origin = source && JSON.parse(source.facts_json);
+    if (!origin || origin.referenceId !== referenceId || origin.sessionId !== sessionId) return { status: 'different-conversation' };
+    const baseline = db.prepare(`SELECT MAX(json_extract(o.facts_json, '$.planCardRevision')) AS revision
+      FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'`).get(card.loop_id).revision ?? 1;
+    const status = ['resolved', 'cancelled'].includes(card.state) ? 'finished'
+      : card.revision === baseline && card.state === 'confirmed' ? 'available' : 'changed-outside-plan';
+    return { status, revision: card.revision, card, origin };
+  }
+
+  service.readAttentionPlanRevisionTargets = (draft, binding) => {
+    if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Map();
+    return inspect(db => new Map(draft.steps.flatMap(step => {
+      if (step?.revise !== true || typeof step.stepId !== 'string') return [];
+      const stepId = step.stepId.trim();
+      const { status, revision } = planRevisionTarget(db, planStepKey(binding.topicId, draft.planId.trim(), stepId), binding);
+      return [[stepId, { status, ...(revision === undefined ? {} : { revision }) }]];
+    })));
+  };
+
+  function planRevisionReason(db, target, step) {
+    const { card, origin, status } = target;
+    if (status !== 'available') return status;
+    if (step.readiness !== 'ready-for-review') return step.readiness;
+    if (digest(step.reminder) !== digest(origin.plannedReminder ?? { kind: 'none' })) return 'reminder-change-requires-review';
+    if (step.note && (step.note.referenceId !== origin.linkedNote?.referenceId || step.note.heading !== origin.linkedNote.heading)) return 'different-linked-note';
+    const loop = mapLoop(db, card);
+    const previousRevision = db.prepare(`SELECT o.facts_json AS facts FROM open_loop_evidence e
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'
+      ORDER BY json_extract(o.facts_json, '$.planCardRevision') DESC LIMIT 1`).get(loop.loopId);
+    const previous = previousRevision ? JSON.parse(previousRevision.facts) : origin;
+    const dueUnchanged = step.due.kind === 'timed' ? Date.parse(loop.dueAt) === Date.parse(step.due.at)
+      : step.due.kind === 'all-day' ? loop.dueDate === step.due.date && loop.dueTimeZone === step.due.timeZone
+        : loop.dueAt === undefined && loop.dueDate === undefined;
+    if (step.title === loop.title && step.completionCondition === previous.completionCondition && dueUnchanged &&
+        digest(previous.planned ?? { kind: 'none' }) === digest(step.planned ?? { kind: 'none' })) return 'unchanged';
+  }
+
+  service.readAttentionPlanRevisionReason = (planId, step, binding) => inspect(db =>
+    planRevisionReason(db, planRevisionTarget(db, planStepKey(binding.topicId, planId, step.stepId), binding), step));
+
+  function reviseAttentionPlanCard(db, target, step, logicalOperationId, previewDigest, confirmedAt, principalId) {
+    const { dueAt: _dueAt, dueDate: _dueDate, dueTimeZone: _dueTimeZone, ...loop } = mapLoop(db, target.card);
+    const { plannedAt: _plannedAt, ...attention } = loop.attention ?? {};
+    const revision = loop.revision + 1;
+    const dateTiming = step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {};
+    const observation = normalizeObservation({ schemaVersion: 1,
+      observationId: `attention-plan-revision:${digest([logicalOperationId, loop.loopId])}`,
+      source: { system: 'command-center', kind: 'attention-plan-revision', externalId: loop.loopId, version: previewDigest },
+      type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId: loop.topicId, entityRefs: [],
+      facts: { planCardRevision: revision, principalId, completionCondition: step.completionCondition, planned: step.planned ?? { kind: 'none' }, ...dateTiming } });
+    storeObservation(db, observation);
+    const next = normalizeLoop({ ...loop, title: step.title, revision, ...dateTiming,
+      ...(step.due.kind === 'timed' ? { dueAt: step.due.at } : {}),
+      attention: { ...attention, ...(step.planned?.kind === 'timed' ? { plannedAt: step.planned.at } : {}) },
+      evidenceObservationIds: [...loop.evidenceObservationIds, observation.observationId] });
+    return storeLoop(db, next, target.revision, { [observation.observationId]: 'update' }, confirmedAt).loop;
+  }
+
   // A signed confirmation adapter supplies this authority. The model-facing
   // preview has no access to the command or to the operation journal.
   service.confirmAttentionPlanCards = (input, authority, { clock = Date.now } = {}) => {
@@ -324,7 +392,10 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     assertCurrent();
     if (existing) return existing;
     const confirmedAt = new Date(clock()).toISOString();
-    const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), { preservedStepIds: service.readPreservedAttentionPlanSteps(topicId, value.draft) });
+    const revisionTargets = service.readAttentionPlanRevisionTargets(value.draft, authority);
+    const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), {
+      preservedStepIds: service.readPreservedAttentionPlanSteps(topicId, value.draft), revisionTargets
+    });
     if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
     return mutate(null, db => {
       assertCurrent();
@@ -339,6 +410,19 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         const stepKey = planStepKey(topicId, preview.planId, step.stepId);
         const stableSubjectId = `attention-plan:${stepKey}`;
         const existingLoop = db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId);
+        if (step.revise) {
+          const target = planRevisionTarget(db, stepKey, authority);
+          const reviewed = revisionTargets.get(step.stepId);
+          if (!reviewed || target.status !== reviewed.status || target.revision !== reviewed.revision) fail('conflict', 'The reviewed plan card changed.');
+          if (!existingLoop) return { stepId: step.stepId, status: 'unavailable', reason: target.status };
+          const reason = planRevisionReason(db, target, step);
+          if (!reason) {
+            const revised = reviseAttentionPlanCard(db, target, step, logicalOperationId, value.previewDigest, confirmedAt, principalId);
+            return { stepId: step.stepId, status: 'revised', loopId: revised.loopId, revision: revised.revision };
+          }
+          return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision,
+            reason };
+        }
         if (existingLoop) return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision };
         if (step.readiness !== 'ready-for-review') return { stepId: step.stepId, status: step.readiness,
           dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}) };

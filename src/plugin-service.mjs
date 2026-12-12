@@ -135,14 +135,15 @@ function formatPlanTime(time) {
   return `${time.localDateTime.replace('T', ' ')} (${time.timeZone}, UTC${time.offset})`;
 }
 
-function reviewPlanStep(step, current) {
+function reviewPlanStep(step, current, revisionReason) {
   const reminder = step.reminder;
   const notification = reminder.kind === 'daily'
     ? `${reminder.occurrenceCount} daily, ${formatPlanTime(reminder.first)} through ${formatPlanTime(reminder.last)} · ${reminder.channel}${reminder.stopWhen ? ` · Stop when ${reminder.stopWhen}` : ''}`
     : reminder.kind === 'once' ? `${formatPlanTime(reminder)} · ${reminder.channel}` : 'None';
   return { stepId: step.stepId, title: step.title, completionCondition: step.completionCondition,
-    disposition: current ? 'preserve' : step.readiness === 'ready-for-review' ? 'create' : step.readiness,
-    dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}),
+    disposition: step.revise ? current ? revisionReason ? 'preserve' : 'revise' : 'unavailable'
+      : current ? 'preserve' : step.readiness === 'ready-for-review' ? 'create' : step.readiness,
+    dependsOn: step.dependsOn, ...(step.deferReason || revisionReason ? { reason: step.deferReason ?? revisionReason } : {}),
     planned: formatPlanTime(step.planned), due: formatPlanTime(step.due), notification };
 }
 
@@ -1212,15 +1213,23 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           draft = readAttentionPlanProposal(history, binding);
         }
         const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft);
-        const preview = previewAttentionPlan(draft, Date.now(), { preservedStepIds });
+        const revisionTargets = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
+        const preview = previewAttentionPlan(draft, Date.now(), { preservedStepIds, revisionTargets });
         return withAttentionPlanNotes(preview.steps.filter(step => !preservedStepIds.has(step.stepId)), owners, async ({ links, assertNotesCurrent }) => {
           if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
           const topic = owners.metadata.getTopic(owners.topicId);
           if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
+          if (links.size && revisionTargets.size) {
+            const afterRead = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
+            if (JSON.stringify([...afterRead]) !== JSON.stringify([...revisionTargets])) {
+              throw new SourceServiceError('conflict', 'An Attention card changed while reading the draft.');
+            }
+          }
           const steps = preview.steps.map(step => {
             const loop = owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId);
             const series = readAttentionPlanSeries(loop, binding, owners.metadata);
-            return { ...reviewPlanStep(step, loop), ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
+            const revisionReason = step.revise ? owners.metadata.readAttentionPlanRevisionReason(preview.planId, step, binding) : undefined;
+            return { ...reviewPlanStep(step, loop, revisionReason), ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
           });
           return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
             topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };

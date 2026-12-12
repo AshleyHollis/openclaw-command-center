@@ -1,4 +1,10 @@
-const dispositions = { create: 'New card', preserve: 'Keep existing card', blocked: 'Blocked', deferred: 'Deferred' };
+const dispositions = { create: 'New card', revise: 'Revise existing card', preserve: 'Keep existing card', blocked: 'Blocked',
+  deferred: 'Deferred', unavailable: 'No existing card to revise' };
+const revisionReasons = { 'no-existing-card': 'No existing card to revise.', 'different-conversation': 'This card belongs to another Conversation.',
+  finished: 'Keep the completed or skipped history.', 'changed-outside-plan': 'Keep the changes already made to this card.',
+  'reminder-change-requires-review': 'Review the linked Reminder separately to change the notification.',
+  'different-linked-note': 'Keep the original linked Note.', unchanged: 'The selected fields are unchanged.',
+  blocked: 'A dependency is still blocked.', deferred: 'This step is deferred.' };
 const reminderStatuses = { scheduled: 'Scheduled', unavailable: 'Unavailable', unknown: 'Outcome unknown',
   conflict: 'Needs review', 'not-applied': 'Unscheduled', partial: 'Partially scheduled' };
 
@@ -39,7 +45,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     preview.replaceChildren(...result.steps.map(step => {
       const row = el('li'); row.append(el('h4', step.title), el('p', dispositions[step.disposition]), el('p', `Complete when ${step.completionCondition}`));
       if (step.dependsOn.length) row.append(el('p', `Depends on ${step.dependsOn.map(id => titles.get(id) ?? id).join(', ')}`));
-      if (step.reason) row.append(el('p', step.reason));
+      if (step.reason) row.append(el('p', revisionReasons[step.reason] ?? step.reason));
       const times = el('dl');
       for (const [name, value] of [['Planned', step.planned], ['Due', step.due], ['Proposed notification', step.notification]]) times.append(el('dt', name), el('dd', value));
       row.append(times);
@@ -202,7 +208,8 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       if (result?.status !== 'cards-recorded' || result.topicId !== topicId || result.planId !== reviewed.planId) throw new Error('The confirmation receipt is unavailable.');
       const titles = new Map(reviewed.steps.map(step => [step.stepId, step.title]));
       receipt.replaceChildren(...result.steps.map(step => {
-        const labels = { created: 'Card saved', preserved: 'Existing card kept', blocked: 'Blocked', deferred: 'Deferred' };
+        const labels = { created: 'Card saved', revised: 'Existing card revised', preserved: 'Existing card kept', blocked: 'Blocked',
+          deferred: 'Deferred', unavailable: 'No existing card to revise' };
         const reminder = reminderStatuses[step.reminder?.status];
         const item = el('li', `${titles.get(step.stepId) ?? step.stepId} · ${labels[step.status]}${reminder ? ` · Reminder ${reminder.toLowerCase()}` : ''}`);
         if (step.loopId) {
