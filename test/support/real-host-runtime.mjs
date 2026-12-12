@@ -209,7 +209,7 @@ export function isGatewayStartupPending(error) {
   return error instanceof GatewayConnectFailure && error.startupPending === true;
 }
 
-export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId, afterResponse }) {
+export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId, afterResponse, fixtureProxyHeaders }) {
   const requestSite = new Error(`Authenticated Gateway request site: ${method}`);
   signal ??= acceptanceSignalContext.getStore();
   signal?.throwIfAborted();
@@ -217,7 +217,7 @@ export async function requestAuthenticatedGateway({ gatewayUrl, credential, meth
   if (controlUi) assert.ok(typeof controlUiBuildId === 'string' && controlUiBuildId.trim());
   if (controlUi) assert.ok(deviceIdentity, 'Control UI preparation requires a signed device identity');
   const socket = controlUi
-    ? new WebSocket(gatewayUrl.replace(/^http/u, 'ws'), { headers: { Origin: new URL(gatewayUrl).origin } })
+    ? new WebSocket(gatewayUrl.replace(/^http/u, 'ws'), { headers: { Origin: new URL(gatewayUrl).origin, ...fixtureProxyHeaders } })
     : new WebSocket(gatewayUrl.replace(/^http/u, 'ws'));
   const waitForFrame = createGatewayFrameWaiter(socket, { method, signal, requestSite });
   const abortSocket = () => socket.close();
