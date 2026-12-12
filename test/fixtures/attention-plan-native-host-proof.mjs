@@ -50,19 +50,7 @@ async function installProbe(world, config) {
       };
     }
     export default { id: '${probeId}', register(api) {
-      api.registerGatewayMethod('${probeMethod}', async ({ params, respond }) => {
-        if (params?.inspectSession !== true) { respond(true, describe()); return; }
-        try {
-          const facts = await api.runtime.gateway.withSessionFacts({ sessionKeys: ['${fixtureSessionKey}'] }, async ({ sessions }) => ({
-            selected: sessions.length === 1 && sessions[0].key === '${fixtureSessionKey}',
-            sessionIdPresent: typeof sessions[0]?.sessionId === 'string',
-            active: sessions[0]?.archived === false && !sessions[0]?.unavailable
-          }));
-          respond(true, facts);
-        } catch {
-          respond(true, { lookupFailed: true });
-        }
-      }, { scope: 'operator.read' });
+      api.registerGatewayMethod('${probeMethod}', ({ respond }) => respond(true, describe()), { scope: 'operator.read' });
       api.registerTool({ contextVersion: 2, create: context => ({
         name: '${probeTool}', description: 'Fictional isolated test of host-provided invocation authority.',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
@@ -196,8 +184,9 @@ await withIsolatedWorld(async outer => {
       const active = listing.sessions.filter(session => session.key === sessionKey);
       assert.equal(active.length, 1, 'Expected the settled Chat Conversation in the native Session inventory');
       assert.ok(active[0].sessionId);
-      const facts = await call(probeMethod, { inspectSession: true });
-      assert.deepEqual(facts, { selected: true, sessionIdPresent: true, active: true });
+      const described = await call('sessions.describe', { key: sessionKey, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+      assert.equal(described.session?.key, sessionKey);
+      assert.equal(described.session?.sessionId, active[0].sessionId);
       const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: active[0].sessionId };
       const referenceId = 'fictional-linked-attention-session';
       const otherTopicId = 'fictional-unrelated-attention-topic';

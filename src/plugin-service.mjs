@@ -1170,7 +1170,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       };
       const { sessionKey, sessionId, draft, previewDigest, logicalOperationId, expectedTopicRevision } = input;
       return withAdmittedAttentionConversation({ sessionKey, sessionId }, {
-        assertCurrent, withSessionFacts: runtime.withSessionFacts, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
+        assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
       }, binding => {
         sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
         const receipt = metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
@@ -1196,7 +1196,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         }
       };
       return readConversationOpenLoopInventory({ ...page, sessionKey: input.sessionKey, sessionId: input.sessionId }, {
-        assertCurrent, withSessionFacts: runtime.withSessionFacts,
+        assertCurrent, readSession: runtime.readSession,
         resolveBinding: input => sources.resolveAdmittedSessionTopic(input),
         readPage: input => {
           const topic = metadata.getTopic(input.filters.topicId);

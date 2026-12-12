@@ -402,11 +402,24 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           assertCurrent();
           return { ...authority, assertCurrent };
         }
+        function readConversation(assertCurrent) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          return async key => {
+            assertCurrent();
+            if (!client.connect.scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'Current Conversation read authority is required.');
+            }
+            const response = await gateway.request('sessions.describe', {
+              key, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false
+            });
+            assertCurrent();
+            return response?.session ?? null;
+          };
+        }
         if (method === 'command-center.v1.attention.plan-confirm') {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
-          if (typeof nativeGateway?.withSessionFacts !== 'function') throw new SourceServiceError('capability-unavailable', 'Caller-scoped Conversation lookup is unavailable.', { capability: 'caller-scoped-session-facts' });
-          runtime = { ...authority, withSessionFacts: (selection, read) => nativeGateway.withSessionFacts(selection, read) };
+          runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
           if (client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
               if (!['cron.get', 'cron.add'].includes(nativeMethod)) throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
@@ -599,9 +612,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
         } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
-        if (conversationInventory && typeof api.runtime?.gateway?.withSessionFacts === 'function') {
-          runtime.withSessionFacts = (selection, read) => api.runtime.gateway.withSessionFacts(selection, read);
-        }
+        if (conversationInventory) runtime.readSession = readConversation(assertRead);
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }

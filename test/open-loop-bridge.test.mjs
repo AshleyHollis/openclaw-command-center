@@ -41,21 +41,17 @@ test('native Open Loop inventory validates exact filters and forwards the closed
   }
 });
 
-test('Conversation inventory RPC retains signed read authority and the host Session selector', async () => {
+test('Conversation inventory RPC describes only the selected Session using the original signed caller', async () => {
   const methods = new Map();
-  const selector = async (selection, read) => {
-    assert.deepEqual(selection, { sessionKeys: ['agent:main:fictional-chat'] });
-    return read({ sessions: [] });
-  };
   let ownerRuntime;
   registerBridgeMethods({
-    registerGatewayMethod: (name, handler) => methods.set(name, handler), runtime: { gateway: { withSessionFacts: selector } }
+    registerGatewayMethod: (name, handler) => methods.set(name, handler)
   }, {
     async openLoopsList(input, runtime) {
       ownerRuntime = runtime;
       runtime.assertCurrent();
       assert.equal(input.sessionId, 'fictional-session');
-      await runtime.withSessionFacts({ sessionKeys: [input.sessionKey] }, async snapshot => snapshot);
+      assert.equal(await runtime.readSession(input.sessionKey), null);
       return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false };
     }
   });
@@ -66,7 +62,15 @@ test('Conversation inventory RPC retains signed read authority and the host Sess
   let current = true, response;
   const client = { connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
   const handler = methods.get(name);
-  const request = { req: { id: 'fictional-inventory' }, params, context: { authenticated: true },
+  const request = { req: { id: 'fictional-inventory' }, params, context: { authenticated: true,
+    getGatewayMethodRegistry: () => ({ getHandler(method) {
+      assert.equal(method, 'sessions.describe');
+      return native => {
+        assert.equal(native.client, client);
+        assert.deepEqual(native.params, { key: params.sessionKey, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+        native.respond(true, { session: null });
+      };
+    } }) },
     hasCurrentClientAuthority: () => current, respond: (ok, result, error) => { response = { ok, result, error }; } };
   await handler(request);
   assert.equal(response.ok, false);

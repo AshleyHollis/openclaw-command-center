@@ -167,12 +167,13 @@ test('confirmation RPC requires current signed operator write authority and clos
   const methods = new Map();
   let runtime;
   registerBridgeMethods({
-    registerGatewayMethod: (name, handler) => methods.set(name, handler),
-    runtime: { gateway: { withSessionFacts() {} } }
+    registerGatewayMethod: (name, handler) => methods.set(name, handler)
   }, {
-    attentionPlanConfirm(_request, authority) {
+    async attentionPlanConfirm(request, authority) {
       runtime = authority;
       runtime.assertCurrent();
+      const session = await runtime.readSession(request.sessionKey);
+      assert.equal(session.sessionId, request.sessionId);
       return { status: 'cards-recorded', steps: [] };
     }
   });
@@ -187,7 +188,14 @@ test('confirmation RPC requires current signed operator write authority and clos
   const client = { authenticatedUserProfile: { profileId: 'fictional-native-operator' },
     connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
   let current = true, reply;
-  const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []) };
+  const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
+    getGatewayMethodRegistry: () => ({ getHandler(method) {
+      assert.equal(method, 'sessions.describe');
+      return native => {
+        assert.equal(native.client, client);
+        native.respond(true, { session: { key: native.params.key, sessionId } });
+      };
+    } }) };
   const request = { req: { id: 'fictional-confirmation' }, params, context, hasCurrentClientAuthority: () => current,
     respond: (ok, result, error) => { reply = { ok, result, error }; } };
   await methods.get(method)(request);
@@ -196,6 +204,9 @@ test('confirmation RPC requires current signed operator write authority and clos
   assert.equal(reply.error.code, 'unauthenticated');
   assert.equal(runtime, undefined);
   client.connect.scopes = ['operator.write'];
+  await methods.get(method)({ ...request, client });
+  assert.equal(reply.error.code, 'unauthenticated');
+  client.connect.scopes = ['operator.read', 'operator.write'];
   await methods.get(method)({ ...request, client });
   assert.equal(reply.ok, true, JSON.stringify(reply.error));
   assert.equal(runtime.principalId, client.authenticatedUserProfile.profileId);
