@@ -922,6 +922,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(cardId));
       if (!loop) fail('not-found', 'The exact open loop is unavailable.');
       if (loop.revision !== expectedRevision) fail('open-loop-stale-revision', 'The open loop changed. Refresh before organizing it.');
+      if (request.action === 'reopen' && !terminalCardStates.has(loop.state)) {
+        fail('open-loop-intent-invalid', 'Only resolved or cancelled open loops can be reopened.');
+      }
       let next;
       try { next = planOrganizationChange(loop, { schemaVersion: 1, ...request, updatedAt: at }); }
       catch (error) { fail('open-loop-intent-invalid', error.message); }

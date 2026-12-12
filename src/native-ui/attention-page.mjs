@@ -973,6 +973,24 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }, { signal }); disclosure.append(form); row.append(disclosure);
   }
 
+  function appendReopenControl(row, card, pending) {
+    if (!writable() || card.kind !== 'general' || !['resolved', 'cancelled'].includes(card.state)) return;
+    const reopen = element('button', 'Reopen task'); reopen.type = 'button';
+    reopen.addEventListener('click', async () => {
+      if (!current(pending) || !writable() || reopen.disabled) return;
+      reopen.disabled = true;
+      try {
+        await submitOpenLoopOperation({ key: `organize:${card.loopId}:reopen`, method: 'command-center.v1.open-loops.organize',
+          params: { action: 'reopen' }, card, pending, success: 'Task reopened.' });
+      } catch (error) {
+        if (current(pending)) report(error?.message || 'The reopen outcome is unknown. Retry the same action.');
+      } finally {
+        if (current(pending)) reopen.disabled = false;
+      }
+    }, { signal });
+    row.append(reopen);
+  }
+
   function renderOpenLoops(openLoops, pending, targets = {}) {
     if (!openLoops || typeof openLoops !== 'object' || !Number.isSafeInteger(openLoops.total)) return;
     if (nonBlank(targets.topicId)) {
@@ -1000,7 +1018,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const planning = card.planning ?? {};
         row.append(element('p', [reason, planning.importance ? `${planning.importance} importance` : null, planning.effortMinutes ? `${planning.effortMinutes} min` : null, planning.contexts?.length ? planning.contexts.join(', ') : null].filter(Boolean).join(' · ')));
         if (card.clarificationPending) row.append(element('p', card.clarificationStatus === 'review-required' ? 'Clarification needs your review' : card.clarificationStatus === 'processing-failed' ? 'Clarification processing failed · review available' : card.clarificationStatus === 'proposal-saved' ? 'Interpretation saved · applying pending' : 'Clarification saved · interpretation pending'));
-        if (!writable() || ['resolved', 'cancelled'].includes(card.state)) { parent.append(row); return; }
+        if (!writable() || ['resolved', 'cancelled'].includes(card.state)) {
+          appendReopenControl(row, card, pending);
+          parent.append(row); return;
+        }
         const form = element('form'); const actionLabel = element('label', 'Action '); const action = element('select');
         const choices = [['plan', 'Plan time'], ['set-priority', 'Set priority'], ['start', 'Start'], ['wait', 'Waiting / blocked'], ['review-later', 'Review later'], ['someday', 'Move to Someday'], ['keep', 'Keep available'], ['drop', 'Drop']];
         if (card.kind === 'general') choices.splice(3, 0, ['complete', 'Complete']);
@@ -1304,6 +1325,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           row.append(evidence);
           appendDecisionControls(row, loop, pending);
           appendClarificationControls(row, loop, pending);
+          appendReopenControl(row, loop, pending);
           inventoryRows.append(row);
         }
         offset = page.nextOffset ?? offset + page.loops.length;

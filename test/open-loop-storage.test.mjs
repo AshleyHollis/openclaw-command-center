@@ -92,6 +92,8 @@ test('organization receipts replay the exact reviewed action after reopening the
       loop: paymentLoop(), updatedAt: at });
     const intent = { logicalOperationId: 'organize-verified-action', loopId: 'loop-electricity', expectedRevision: 1,
       actorId: 'fictional-operator', organization: { action: 'plan', plannedAt: '2026-09-20T00:00:00.000Z' }, updatedAt: at };
+    assert.throws(() => service.organizeOpenLoop({ ...intent, organization: { action: 'reopen' } }),
+      { code: 'open-loop-intent-invalid' });
     const applied = service.organizeOpenLoop(intent);
     assert.equal(applied.loop.revision, 2);
     assert.equal(applied.loop.paymentState, 'unpaid');

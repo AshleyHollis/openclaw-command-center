@@ -1847,6 +1847,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       if (result.disposition === 'duplicate' && metadataService.getOpenLoop(loopId)?.revision !== result.loop.revision) {
         throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
       }
+      if (action === 'reopen' && isAttentionPlanCard(result.loop, metadataService)) return result;
       return reconcileOpenLoopReminder(result, logicalOperationId, runtime);
     },
     openLoopsRenovationRequirement(input = {}, runtime = {}) {

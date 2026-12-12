@@ -804,6 +804,19 @@ await withIsolatedWorld(async outer => {
       assert.equal(discarded.loop.state, 'cancelled');
       assert.equal(discarded.reminder.status, 'stopped');
       assert.equal((await call(statusMethod, repairInput)).result.occurrences[0].schedule, 'disabled');
+      const beforeReopen = await state();
+      await assert.rejects(organizeHome(savedFirst, { action: 'reopen' }), /conflict/u);
+      const reopenAction = { action: 'reopen', logicalOperationId: randomUUID() };
+      const reopened = await organizeHome(discarded.loop, reopenAction);
+      assert.equal(reopened.loop.loopId, discarded.loop.loopId);
+      assert.equal(reopened.loop.state, 'confirmed');
+      assert.deepEqual(reopened.loop.evidenceObservationIds, discarded.loop.evidenceObservationIds);
+      assert.deepEqual(await organizeHome(discarded.loop, reopenAction), { ...reopened, disposition: 'duplicate' });
+      await assert.rejects(organizeHome(reopened.loop, { action: 'reopen' }), /invalid-request/u);
+      assert.equal((await call(statusMethod, repairInput)).result.occurrences[0].schedule, 'disabled');
+      assert.deepEqual((await state()).jobs, beforeReopen.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-inbox-reopen', sameCard: true, evidencePreserved: true,
+        staleAndAlreadyOpenRejected: true, exactReplay: true, acceptedReminderStopPreserved: true }));
 
       const openingBytes = Buffer.from('# Fictional Pool Log\n\n```pool-log\n```\n');
       const { folder, notePath, referenceId: noteId, observedRevision: noteRevision } =
