@@ -132,14 +132,16 @@ test('fictional reminder provider rejects only the selected reminder event', asy
   const model = await startFictionalOpenAiModel({ attentionDelivery });
   try {
     model.failReminder('fictional-selected-card');
+    const selected = { role: 'user', content: `${attentionDelivery.eventText} Card ID fictional-selected-card.` };
     const unrelated = { role: 'user', content: `${attentionDelivery.eventText} Card ID fictional-other-card.` };
-    assert.match(await completion(model, [unrelated], []), /Fictional notice delivered/u);
+    const runtime = { role: 'user', content: '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nFictional runtime context.\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>' };
+    assert.match(await completion(model, [selected, unrelated, runtime], []), /Fictional notice delivered/u);
+    await completion(model, [selected, { role: 'user', content: 'A later unrelated message.' }, runtime], []);
+    assert.notEqual(model.requests.at(-1).action, 'attention-reminder-delivery');
     assert.deepEqual(model.rejectedReminders, []);
     const response = await fetch(`${model.baseUrl}/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'fixture-model', messages: [
-        { role: 'user', content: `${attentionDelivery.eventText} Card ID fictional-selected-card.` }
-      ] })
+      body: JSON.stringify({ model: 'fixture-model', messages: [selected, runtime] })
     });
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error.message, 'Fictional reminder provider failure.');

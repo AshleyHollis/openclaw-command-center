@@ -212,8 +212,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // production tool selection remains entirely host/model owned.
     const noNoteFixtureTurn = JSON.stringify(latestUserMessage(messages)?.content ?? '').includes('[fixture:no-note]');
     const serializedMessages = JSON.stringify(messages);
-    if (attentionDelivery && serializedMessages.includes(attentionDelivery.eventText)) {
-      const rejected = [...reminderFailures].find(loopId => serializedMessages.includes(`Card ID ${loopId}.`));
+    const reminderEvent = attentionDelivery ? currentUserText(messages) : '';
+    const isAttentionReminder = attentionDelivery && reminderEvent.includes(attentionDelivery.eventText);
+    if (isAttentionReminder) {
+      const rejected = [...reminderFailures].find(loopId => reminderEvent.includes(`Card ID ${loopId}.`));
       if (rejected) {
         rejectedReminders.push(rejected);
         response.writeHead(400, { 'content-type': 'application/json' });
@@ -270,7 +272,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       action = 'attention-outcome';
       const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
       frames = textCompletion({ id, model, text: `Fictional outcome ready.\n\n\`\`\`attention-outcome\n${JSON.stringify(draft)}\n\`\`\`` });
-    } else if (attentionDelivery && serializedMessages.includes(attentionDelivery.eventText)) {
+    } else if (isAttentionReminder) {
       action = 'attention-reminder-delivery';
       frames = textCompletion({ id, model, text: attentionDelivery.reply });
     } else if (attentionAuthorityProbe && completedCurrentTool && completedToolAction === attentionAuthorityProbe) {
