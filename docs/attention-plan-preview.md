@@ -8,8 +8,11 @@ To disable preview, remove the tool from the agent policy.
 On a host that supplies individual Conversation read authority,
 `command_center_discover_attention` can list existing cards or linkable Notes
 in the current Topic. Allow the exact tool name in the agent policy. Ask
-from the signed-in Topic Conversation. Card results support state, source kind,
-and due-time filters. Note results include the exact reference and current
+in a direct turn in the signed-in Topic Conversation. The tool is omitted when
+the native host cannot supply the current Conversation grant, including
+shared-token sessions without an individually verified operator and queued
+follow-ups. Card results support state, source kind, and due-time filters.
+Note results include the exact reference and current
 revision for review. For verified notification and delivery status, use the
 card's reminder review in Attention.
 
@@ -48,7 +51,7 @@ operator policy as the existing inventory. A signed native request can instead s
 both the Conversation key and its current Session ID. OpenClaw must admit the Session
 read for that caller. Command Center then derives the exact linked Topic and pages
 only that Topic's rows. In this mode the request cannot supply a Topic filter.
-Chat tool lookup still needs caller-bound admission.
+The Chat tool uses the read authority granted to the signed-in Conversation.
 
 For signed review, call `command-center.v1.attention.plan-preview` with the exact
 Conversation key and current Session ID. Without a draft, it loads the latest
@@ -127,7 +130,19 @@ no additions. The receipt reports whether the entry was saved after the card
 decision. If the save cannot be verified, retry the same outcome to inspect or
 finish the original entry.
 
-This change adds no data migration or backfill. Disabling the tool requires no cleanup.
-The working source still uses the repository's pinned host build. Any installed qualification
-requires the target Gateway's exact host package and receipt, followed by the applicable
-[release checks](agents/release-policy.md).
+## Enablement and rollback
+
+Enable the approved Command Center build on OpenClaw Life. OpenClaw Code uses
+native workflows. Qualify the target Gateway's exact host package and receipt
+through the [release checks](agents/release-policy.md). Verify the intended
+sign-in path and tool availability with synthetic data before enabling discovery.
+
+Remove the corresponding tool name from the agent policy to disable Chat preview
+or discovery. Use the original Conversation's **Check reminder status** and
+**Stop daily reminders** to reconcile or retire notifications the operator
+previously approved. A tool-policy change has no effect on existing Cron jobs.
+
+The release requires no migration or backfill. Before cutover, retain the
+previous immutable build and rehearse its restore. During rollback, use the
+installed release owner's stopped rollback procedure. After restore, check
+existing card and native reminder receipts before retrying an uncertain operation.
