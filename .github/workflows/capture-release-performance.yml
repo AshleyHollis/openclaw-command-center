@@ -1,146 +1,357 @@
-name: Life checkpoint Btrfs rehearsal
-on: workflow_dispatch
+name: Life same-runner scale comparison
+'on': workflow_dispatch
 permissions:
   actions: read
   contents: read
 jobs:
-  rehearse:
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: cfb90911dd7e39fce7280e146985266ad73e0e02
-          persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: AshleyHollis/openclaw
-          ref: 899f902f72a848b853296942cd528bdd01c34fdf
-          path: _openclaw-source
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24.22.1
-      - name: Fetch the already sealed draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 48986040235 --name command-center-candidate-cfb90911dd7e39fce7280e146985266ad73e0e02 --dir "$RUNNER_TEMP/life-artifact"
-      - name: Prepare pinned host and browser
-        run: |
-          set -euo pipefail
-          node scripts/fetch-pinned-openclaw.mjs
-          archive_digest=$(sha256sum openclaw-current.tgz | cut -d ' ' -f1)
-          test "$archive_digest" = 534cc24405c88c7f6244daccf1a3e4721aad6c2b79436fea4cd6c6c1d54fea9d
-          printf 'COMMAND_CENTER_NATIVE_PACKAGE_SHA256=%s\n' "$archive_digest" >> "$GITHUB_ENV"
-          npm ci --ignore-scripts --no-audit --no-fund
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/life-browser" npx --no-install playwright install --with-deps chromium
-          printf 'PLAYWRIGHT_BROWSERS_PATH=%s/life-browser\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/life-host/runtime"
-          cp -a _openclaw-source "$RUNNER_TEMP/life-host/checkout"
-          cp -a node_modules "$RUNNER_TEMP/life-host/runtime/"
-          mv openclaw-current.tgz "$RUNNER_TEMP/life-host/"
-          node --input-type=module <<'NODE'
-          import { existsSync } from 'node:fs';
-          import path from 'node:path';
-          import { pathToFileURL } from 'node:url';
-          const packageRoot = path.join(process.env.RUNNER_TEMP, 'life-host/runtime/node_modules/openclaw');
-          if (existsSync(path.join(packageRoot, '.openclaw-lifecycle-pending'))) {
-            const entry = pathToFileURL(path.join(packageRoot, 'dist/infra/package-lifecycle.js'));
-            const { completePendingPackageLifecycle } = await import(entry);
-            await completePendingPackageLifecycle({ packageRoot });
-          }
-          NODE
-          chmod -R a-w "$RUNNER_TEMP/life-host/runtime"
-      - name: Verify package and materialize host descriptor
-        run: |
-          set -euo pipefail
-          git -C "$RUNNER_TEMP/life-host/checkout" archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$RUNNER_TEMP/life-host-source-sha256"
-          node --input-type=module <<'NODE'
-          import { createHash } from 'node:crypto';
-          import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-          import path from 'node:path';
-          import { verifyPluginArtifact } from './src/plugin-artifact.mjs';
-          import { readBuiltReceipt } from './src/build.mjs';
-          import { packagedHostDigest } from './src/packaged-host-integrity.mjs';
-          import { parseHostDescriptor, pinnedHost, verifyHost } from './src/host-harness.mjs';
-          const artifacts = path.join(process.env.RUNNER_TEMP, 'life-artifact');
-          const expectedReceipt = JSON.parse(await readFile(path.join(artifacts, 'receipt.json'), 'utf8'));
-          if (expectedReceipt.sourceCommit !== 'cfb90911dd7e39fce7280e146985266ad73e0e02' ||
-              expectedReceipt.archive.sha256 !== '41c21adfcd3028483fae7bc0025dcf40c8e15ba6f1799aa542bdd64aca974a10') throw new Error('Unexpected Command Center release candidate');
-          const verificationRoot = await mkdtemp(path.join(process.env.RUNNER_TEMP, 'life-package-private-'));
-          const unpacked = path.join(verificationRoot, 'verified-life-package');
-          await verifyPluginArtifact({ archivePath: path.join(artifacts, 'command-center.tgz'), expectedReceipt, destinationDirectory: unpacked });
-          await appendFile(process.env.GITHUB_ENV, 'LIFE_EXTRACTED_CANDIDATE_ROOT=' + unpacked + '\n');
-          await cp(path.join(unpacked, 'dist'), 'dist', { recursive: true, force: false, errorOnExist: true });
-          if ((await readBuiltReceipt()).digest !== expectedReceipt.buildDigest) throw new Error('Installed package digest differs');
-          const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
-          const checkout = path.join(process.env.RUNNER_TEMP, 'life-host/checkout');
-          const runtimeRoot = path.join(process.env.RUNNER_TEMP, 'life-host/runtime');
-          const executable = 'node_modules/openclaw/openclaw.mjs';
-          const integrity = {
-            sourceDigest: 'sha256:' + (await readFile(path.join(process.env.RUNNER_TEMP, 'life-host-source-sha256'), 'utf8')).trim(),
-            executableDigest: digest(await readFile(path.join(runtimeRoot, executable))),
-            contractDigest: digest(Buffer.from(JSON.stringify(JSON.parse(await readFile('src/runtime-capability.json', 'utf8'))))),
-            packageDigest: pinnedHost.packageDigest,
-            runtimeDigest: await packagedHostDigest(runtimeRoot)
-          };
-          const descriptor = { schemaVersion: 2, commit: pinnedHost.commit, checkout, runtimeRoot, integrity, command: { executable, args: pinnedHost.args } };
-          await writeFile(path.join(process.env.RUNNER_TEMP, 'life-host/receipt.json'), JSON.stringify({ schemaVersion: 2, commit: pinnedHost.commit, ...integrity }), { flag: 'wx', mode: 0o400 });
-          await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
-          await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
-          NODE
-      - name: Point the test launcher at the verified package
-        run: |
-          set -euo pipefail
-          test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
-          case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$RUNNER_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
-          python3 - <<'PY'
-          from pathlib import Path
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: 24.22.1
+    - name: predecessor isolated scratch
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+      run: |
+        set -euo pipefail
+        mkdir "$PAIR_TEMP"
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        ref: fc5708bd85263e78f96feb5bddd25c5e421646ba
+        persist-credentials: false
+        path: predecessor
+      name: predecessor source checkout
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        repository: AshleyHollis/openclaw
+        ref: 696644d128f8a4a712741458cf6954105de15126
+        path: predecessor/_openclaw-source
+        persist-credentials: false
+      name: predecessor native host checkout
+    - name: predecessor Fetch the already sealed draft
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+      run: gh run download 48806093239 --name command-center-candidate-fc5708bd85263e78f96feb5bddd25c5e421646ba --dir "$PAIR_TEMP/life-artifact"
+      working-directory: predecessor
+    - name: predecessor Prepare pinned host and browser
+      run: |
+        set -euo pipefail
+        node scripts/fetch-pinned-openclaw.mjs
+        archive_digest=$(sha256sum openclaw-current.tgz | cut -d ' ' -f1)
+        test "$archive_digest" = 96529864a24f9b56f1f96f69894657017e10f1bf612581c590acb841442b8822
+        printf 'COMMAND_CENTER_NATIVE_PACKAGE_SHA256=%s\n' "$archive_digest" >> "$GITHUB_ENV"
+        npm ci --ignore-scripts --no-audit --no-fund
+        PLAYWRIGHT_BROWSERS_PATH="$PAIR_TEMP/life-browser" npx --no-install playwright install --with-deps chromium
+        printf 'PLAYWRIGHT_BROWSERS_PATH=%s/life-browser\n' "$PAIR_TEMP" >> "$GITHUB_ENV"
+        mkdir -p "$PAIR_TEMP/life-host/runtime"
+        cp -a _openclaw-source "$PAIR_TEMP/life-host/checkout"
+        cp -a node_modules "$PAIR_TEMP/life-host/runtime/"
+        mv openclaw-current.tgz "$PAIR_TEMP/life-host/"
+        node --input-type=module <<'NODE'
+        import { existsSync } from 'node:fs';
+        import path from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        const packageRoot = path.join(process.env.PAIR_TEMP, 'life-host/runtime/node_modules/openclaw');
+        if (existsSync(path.join(packageRoot, '.openclaw-lifecycle-pending'))) {
+          const entry = pathToFileURL(path.join(packageRoot, 'dist/infra/package-lifecycle.js'));
+          const { completePendingPackageLifecycle } = await import(entry);
+          await completePendingPackageLifecycle({ packageRoot });
+        }
+        NODE
+        chmod -R a-w "$PAIR_TEMP/life-host/runtime"
+      working-directory: predecessor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+    - name: predecessor Verify package and materialize host descriptor
+      run: |
+        set -euo pipefail
+        git -C "$PAIR_TEMP/life-host/checkout" archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$PAIR_TEMP/life-host-source-sha256"
+        node --input-type=module <<'NODE'
+        import { createHash } from 'node:crypto';
+        import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+        import path from 'node:path';
+        import { verifyPluginArtifact } from './src/plugin-artifact.mjs';
+        import { readBuiltReceipt } from './src/build.mjs';
+        import { packagedHostDigest } from './src/packaged-host-integrity.mjs';
+        import { parseHostDescriptor, pinnedHost, verifyHost } from './src/host-harness.mjs';
+        const artifacts = path.join(process.env.PAIR_TEMP, 'life-artifact');
+        const expectedReceipt = JSON.parse(await readFile(path.join(artifacts, 'receipt.json'), 'utf8'));
+        if (expectedReceipt.sourceCommit !== 'fc5708bd85263e78f96feb5bddd25c5e421646ba' ||
+            expectedReceipt.archive.sha256 !== '417600eed145737bb8b6aa6652ea26324ab394dc9e390e534dfb3403bcc35358') throw new Error('Unexpected Command Center release candidate');
+        const verificationRoot = await mkdtemp(path.join(process.env.PAIR_TEMP, 'life-package-private-'));
+        const unpacked = path.join(verificationRoot, 'verified-life-package');
+        await verifyPluginArtifact({ archivePath: path.join(artifacts, 'command-center.tgz'), expectedReceipt, destinationDirectory: unpacked });
+        await appendFile(process.env.GITHUB_ENV, 'LIFE_EXTRACTED_CANDIDATE_ROOT=' + unpacked + '\n');
+        await cp(path.join(unpacked, 'dist'), 'dist', { recursive: true, force: false, errorOnExist: true });
+        if ((await readBuiltReceipt()).digest !== expectedReceipt.buildDigest) throw new Error('Installed package digest differs');
+        const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+        const checkout = path.join(process.env.PAIR_TEMP, 'life-host/checkout');
+        const runtimeRoot = path.join(process.env.PAIR_TEMP, 'life-host/runtime');
+        const executable = 'node_modules/openclaw/openclaw.mjs';
+        const integrity = {
+          sourceDigest: 'sha256:' + (await readFile(path.join(process.env.PAIR_TEMP, 'life-host-source-sha256'), 'utf8')).trim(),
+          executableDigest: digest(await readFile(path.join(runtimeRoot, executable))),
+          contractDigest: digest(Buffer.from(JSON.stringify(JSON.parse(await readFile('src/runtime-capability.json', 'utf8'))))),
+          packageDigest: pinnedHost.packageDigest,
+          runtimeDigest: await packagedHostDigest(runtimeRoot)
+        };
+        const descriptor = { schemaVersion: 2, commit: pinnedHost.commit, checkout, runtimeRoot, integrity, command: { executable, args: pinnedHost.args } };
+        await writeFile(path.join(process.env.PAIR_TEMP, 'life-host/receipt.json'), JSON.stringify({ schemaVersion: 2, commit: pinnedHost.commit, ...integrity }), { flag: 'wx', mode: 0o400 });
+        await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
+        await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
+        NODE
+      working-directory: predecessor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+    - name: predecessor Point the test launcher at the verified package
+      run: |
+        set -euo pipefail
+        test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
+        case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$PAIR_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
+        python3 - <<'PY'
+        from pathlib import Path
 
-          file = Path('test/support/first-live-native-journey.mjs')
-          source = file.read_text(encoding='utf-8')
-          start = source.index('export async function exerciseNativeJourney(')
-          prefix, journey = source[:start], source[start:]
-          old = '{ candidateRoot: process.cwd() }'
-          assert journey.count(old) == 1
-          journey = journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }')
-          file.write_text(prefix + journey, encoding='utf-8')
-          PY
-          node --check test/support/first-live-native-journey.mjs
-      - name: Read roster identities through the upstream session-route contract
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
-          git show FETCH_HEAD:test/support/first-live-native-scale.mjs > test/support/first-live-native-scale.mjs
-          node --check test/support/first-live-native-scale.mjs
-      - name: Run full synthetic scale and check the immutable budget
-        env:
-          COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
-          COMMAND_CENTER_SEALED_CANDIDATE: '1'
-          COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
-          COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/_openclaw-source
-        run: |
-          set -euo pipefail
-          if ! command -v mkfs.btrfs >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y btrfs-progs
-          fi
-          image="$RUNNER_TEMP/life-fixture.btrfs"
-          mountpoint=/life-fixture
-          test ! -e "$mountpoint"
-          truncate -s 4G "$image"
-          mkfs.btrfs -q "$image"
-          sudo install -d "$mountpoint"
-          sudo mount -o loop "$image" "$mountpoint"
-          trap 'sudo umount "$mountpoint"' EXIT
-          sudo chown "$(id -u):$(id -g)" "$mountpoint"
-          test "$(findmnt -no FSTYPE --target "$mountpoint")" = btrfs
-          export TMPDIR="$mountpoint"
-          export COMMAND_CENTER_FIXTURE_IPC_ROOT
-          COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
-          node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$RUNNER_TEMP/life-scale.log"
-          node scripts/validate-scale-qualification-log.mjs "$RUNNER_TEMP/life-scale.log"
-      - name: Check sealed-build symlink boundaries on Linux
-        if: always()
-        run: node --test test/build.test.mjs
+        file = Path('test/support/first-live-native-journey.mjs')
+        source = file.read_text(encoding='utf-8')
+        start = source.index('export async function exerciseNativeJourney(')
+        prefix, journey = source[:start], source[start:]
+        old = '{ candidateRoot: process.cwd() }'
+        assert journey.count(old) == 1
+        journey = journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }')
+        file.write_text(prefix + journey, encoding='utf-8')
+        PY
+        node --check test/support/first-live-native-journey.mjs
+      working-directory: predecessor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+    - name: predecessor Read roster identities through the upstream session-route contract
+      run: |
+        set -euo pipefail
+        git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
+        git show FETCH_HEAD:test/support/first-live-native-scale.mjs > test/support/first-live-native-scale.mjs
+        node --check test/support/first-live-native-scale.mjs
+      working-directory: predecessor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+    - name: predecessor unchanged synthetic scale fixture
+      env:
+        COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
+        COMMAND_CENTER_SEALED_CANDIDATE: '1'
+        COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
+        COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/predecessor/_openclaw-source
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+      run: |
+        set -euo pipefail
+        if ! command -v mkfs.btrfs >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y btrfs-progs
+        fi
+        image="$PAIR_TEMP/life-fixture.btrfs"
+        mountpoint=/life-fixture-predecessor
+        test ! -e "$mountpoint"
+        truncate -s 4G "$image"
+        mkfs.btrfs -q "$image"
+        sudo install -d "$mountpoint"
+        sudo mount -o loop "$image" "$mountpoint"
+        trap 'sudo umount "$mountpoint"' EXIT
+        sudo chown "$(id -u):$(id -g)" "$mountpoint"
+        test "$(findmnt -no FSTYPE --target "$mountpoint")" = btrfs
+        export TMPDIR="$mountpoint"
+        export COMMAND_CENTER_FIXTURE_IPC_ROOT
+        COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
+        node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$PAIR_TEMP/life-scale.log"
+      working-directory: predecessor
+    - name: predecessor original budget verdict
+      id: predecessor_budget
+      working-directory: predecessor
+      continue-on-error: true
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+      run: |
+        node scripts/validate-scale-qualification-log.mjs "$PAIR_TEMP/life-scale.log"
+    - name: predecessor Check sealed-build symlink boundaries on Linux
+      if: always()
+      run: node --test test/build.test.mjs
+      working-directory: predecessor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-predecessor
+    - name: successor isolated scratch
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+      run: |
+        set -euo pipefail
+        mkdir "$PAIR_TEMP"
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        ref: cfb90911dd7e39fce7280e146985266ad73e0e02
+        persist-credentials: false
+        path: successor
+      name: successor source checkout
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        repository: AshleyHollis/openclaw
+        ref: 899f902f72a848b853296942cd528bdd01c34fdf
+        path: successor/_openclaw-source
+        persist-credentials: false
+      name: successor native host checkout
+    - name: successor Fetch the already sealed draft
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+      run: gh run download 48986040235 --name command-center-candidate-cfb90911dd7e39fce7280e146985266ad73e0e02 --dir "$PAIR_TEMP/life-artifact"
+      working-directory: successor
+    - name: successor Prepare pinned host and browser
+      run: |
+        set -euo pipefail
+        node scripts/fetch-pinned-openclaw.mjs
+        archive_digest=$(sha256sum openclaw-current.tgz | cut -d ' ' -f1)
+        test "$archive_digest" = 534cc24405c88c7f6244daccf1a3e4721aad6c2b79436fea4cd6c6c1d54fea9d
+        printf 'COMMAND_CENTER_NATIVE_PACKAGE_SHA256=%s\n' "$archive_digest" >> "$GITHUB_ENV"
+        npm ci --ignore-scripts --no-audit --no-fund
+        PLAYWRIGHT_BROWSERS_PATH="$PAIR_TEMP/life-browser" npx --no-install playwright install --with-deps chromium
+        printf 'PLAYWRIGHT_BROWSERS_PATH=%s/life-browser\n' "$PAIR_TEMP" >> "$GITHUB_ENV"
+        mkdir -p "$PAIR_TEMP/life-host/runtime"
+        cp -a _openclaw-source "$PAIR_TEMP/life-host/checkout"
+        cp -a node_modules "$PAIR_TEMP/life-host/runtime/"
+        mv openclaw-current.tgz "$PAIR_TEMP/life-host/"
+        node --input-type=module <<'NODE'
+        import { existsSync } from 'node:fs';
+        import path from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        const packageRoot = path.join(process.env.PAIR_TEMP, 'life-host/runtime/node_modules/openclaw');
+        if (existsSync(path.join(packageRoot, '.openclaw-lifecycle-pending'))) {
+          const entry = pathToFileURL(path.join(packageRoot, 'dist/infra/package-lifecycle.js'));
+          const { completePendingPackageLifecycle } = await import(entry);
+          await completePendingPackageLifecycle({ packageRoot });
+        }
+        NODE
+        chmod -R a-w "$PAIR_TEMP/life-host/runtime"
+      working-directory: successor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+    - name: successor Verify package and materialize host descriptor
+      run: |
+        set -euo pipefail
+        git -C "$PAIR_TEMP/life-host/checkout" archive --format=tar HEAD | sha256sum | cut -d ' ' -f1 > "$PAIR_TEMP/life-host-source-sha256"
+        node --input-type=module <<'NODE'
+        import { createHash } from 'node:crypto';
+        import { appendFile, cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+        import path from 'node:path';
+        import { verifyPluginArtifact } from './src/plugin-artifact.mjs';
+        import { readBuiltReceipt } from './src/build.mjs';
+        import { packagedHostDigest } from './src/packaged-host-integrity.mjs';
+        import { parseHostDescriptor, pinnedHost, verifyHost } from './src/host-harness.mjs';
+        const artifacts = path.join(process.env.PAIR_TEMP, 'life-artifact');
+        const expectedReceipt = JSON.parse(await readFile(path.join(artifacts, 'receipt.json'), 'utf8'));
+        if (expectedReceipt.sourceCommit !== 'cfb90911dd7e39fce7280e146985266ad73e0e02' ||
+            expectedReceipt.archive.sha256 !== '41c21adfcd3028483fae7bc0025dcf40c8e15ba6f1799aa542bdd64aca974a10') throw new Error('Unexpected Command Center release candidate');
+        const verificationRoot = await mkdtemp(path.join(process.env.PAIR_TEMP, 'life-package-private-'));
+        const unpacked = path.join(verificationRoot, 'verified-life-package');
+        await verifyPluginArtifact({ archivePath: path.join(artifacts, 'command-center.tgz'), expectedReceipt, destinationDirectory: unpacked });
+        await appendFile(process.env.GITHUB_ENV, 'LIFE_EXTRACTED_CANDIDATE_ROOT=' + unpacked + '\n');
+        await cp(path.join(unpacked, 'dist'), 'dist', { recursive: true, force: false, errorOnExist: true });
+        if ((await readBuiltReceipt()).digest !== expectedReceipt.buildDigest) throw new Error('Installed package digest differs');
+        const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+        const checkout = path.join(process.env.PAIR_TEMP, 'life-host/checkout');
+        const runtimeRoot = path.join(process.env.PAIR_TEMP, 'life-host/runtime');
+        const executable = 'node_modules/openclaw/openclaw.mjs';
+        const integrity = {
+          sourceDigest: 'sha256:' + (await readFile(path.join(process.env.PAIR_TEMP, 'life-host-source-sha256'), 'utf8')).trim(),
+          executableDigest: digest(await readFile(path.join(runtimeRoot, executable))),
+          contractDigest: digest(Buffer.from(JSON.stringify(JSON.parse(await readFile('src/runtime-capability.json', 'utf8'))))),
+          packageDigest: pinnedHost.packageDigest,
+          runtimeDigest: await packagedHostDigest(runtimeRoot)
+        };
+        const descriptor = { schemaVersion: 2, commit: pinnedHost.commit, checkout, runtimeRoot, integrity, command: { executable, args: pinnedHost.args } };
+        await writeFile(path.join(process.env.PAIR_TEMP, 'life-host/receipt.json'), JSON.stringify({ schemaVersion: 2, commit: pinnedHost.commit, ...integrity }), { flag: 'wx', mode: 0o400 });
+        await verifyHost(parseHostDescriptor(JSON.stringify(descriptor)));
+        await appendFile(process.env.GITHUB_ENV, 'COMMAND_CENTER_ISOLATED_HOST=' + JSON.stringify(descriptor) + '\n');
+        NODE
+      working-directory: successor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+    - name: successor Point the test launcher at the verified package
+      run: |
+        set -euo pipefail
+        test -d "$LIFE_EXTRACTED_CANDIDATE_ROOT"
+        case "$LIFE_EXTRACTED_CANDIDATE_ROOT" in "$PAIR_TEMP"/life-package-private-*/verified-life-package) ;; *) exit 1;; esac
+        python3 - <<'PY'
+        from pathlib import Path
+
+        file = Path('test/support/first-live-native-journey.mjs')
+        source = file.read_text(encoding='utf-8')
+        start = source.index('export async function exerciseNativeJourney(')
+        prefix, journey = source[:start], source[start:]
+        old = '{ candidateRoot: process.cwd() }'
+        assert journey.count(old) == 1
+        journey = journey.replace(old, '{ candidateRoot: process.env.LIFE_EXTRACTED_CANDIDATE_ROOT }')
+        file.write_text(prefix + journey, encoding='utf-8')
+        PY
+        node --check test/support/first-live-native-journey.mjs
+      working-directory: successor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+    - name: successor Read roster identities through the upstream session-route contract
+      run: |
+        set -euo pipefail
+        git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_WORKFLOW_SHA"
+        git show FETCH_HEAD:test/support/first-live-native-scale.mjs > test/support/first-live-native-scale.mjs
+        node --check test/support/first-live-native-scale.mjs
+      working-directory: successor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+    - name: successor unchanged synthetic scale fixture
+      env:
+        COMMAND_CENTER_ACCEPTANCE_SCENARIO: scale-performance
+        COMMAND_CENTER_SEALED_CANDIDATE: '1'
+        COMMAND_CENTER_RELEASE_MAX_CONCURRENCY: '1'
+        COMMAND_CENTER_CONTROLLER_SOURCE_ROOT: ${{ github.workspace }}/successor/_openclaw-source
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+      run: |
+        set -euo pipefail
+        if ! command -v mkfs.btrfs >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y btrfs-progs
+        fi
+        image="$PAIR_TEMP/life-fixture.btrfs"
+        mountpoint=/life-fixture-successor
+        test ! -e "$mountpoint"
+        truncate -s 4G "$image"
+        mkfs.btrfs -q "$image"
+        sudo install -d "$mountpoint"
+        sudo mount -o loop "$image" "$mountpoint"
+        trap 'sudo umount "$mountpoint"' EXIT
+        sudo chown "$(id -u):$(id -g)" "$mountpoint"
+        test "$(findmnt -no FSTYPE --target "$mountpoint")" = btrfs
+        export TMPDIR="$mountpoint"
+        export COMMAND_CENTER_FIXTURE_IPC_ROOT
+        COMMAND_CENTER_FIXTURE_IPC_ROOT=$(mktemp -d /tmp/life.XXXXXXXX)
+        node --test --test-isolation=none --test-reporter=tap test/real-host.acceptance.test.mjs | tee "$PAIR_TEMP/life-scale.log"
+      working-directory: successor
+    - name: successor original budget verdict
+      id: successor_budget
+      working-directory: successor
+      continue-on-error: true
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+      run: |
+        node scripts/validate-scale-qualification-log.mjs "$PAIR_TEMP/life-scale.log"
+    - name: successor Check sealed-build symlink boundaries on Linux
+      if: always()
+      run: node --test test/build.test.mjs
+      working-directory: successor
+      env:
+        PAIR_TEMP: ${{ runner.temp }}/life-comparison-successor
+    - name: Preserve both unchanged budget verdicts
+      if: always()
+      env:
+        PREDECESSOR_BUDGET: ${{ steps.predecessor_budget.outcome }}
+        SUCCESSOR_BUDGET: ${{ steps.successor_budget.outcome }}
+      run: |
+        printf "Predecessor budget %s\nSuccessor budget %s\n" "$PREDECESSOR_BUDGET" "$SUCCESSOR_BUDGET"
+        test "$PREDECESSOR_BUDGET" = success && test "$SUCCESSOR_BUDGET" = success
