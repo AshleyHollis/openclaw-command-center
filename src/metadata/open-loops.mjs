@@ -35,6 +35,8 @@ function canonical(value) {
 }
 const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 const planStepKey = (topicId, planId, stepId) => digest([topicId, planId, stepId]);
+const attentionPlanTiming = planned => planned?.kind === 'timed' ? { plannedAt: planned.at }
+  : planned?.kind === 'all-day' ? { plannedDate: planned.date, plannedTimeZone: planned.timeZone } : {};
 const freeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
   return value;
@@ -370,7 +372,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
 
   function reviseAttentionPlanCard(db, target, step, logicalOperationId, previewDigest, confirmedAt, principalId) {
     const { dueAt: _dueAt, dueDate: _dueDate, dueTimeZone: _dueTimeZone, ...loop } = mapLoop(db, target.card);
-    const { plannedAt: _plannedAt, ...attention } = loop.attention ?? {};
+    const { plannedAt: _plannedAt, plannedDate: _plannedDate, plannedTimeZone: _plannedTimeZone, ...attention } = loop.attention ?? {};
     const revision = loop.revision + 1;
     const dateTiming = step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {};
     const observation = normalizeObservation({ schemaVersion: 1,
@@ -381,7 +383,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     storeObservation(db, observation);
     const next = normalizeLoop({ ...loop, title: step.title, revision, ...dateTiming,
       ...(step.due.kind === 'timed' ? { dueAt: step.due.at } : {}),
-      attention: { ...attention, ...(step.planned?.kind === 'timed' ? { plannedAt: step.planned.at } : {}) },
+      attention: { ...attention, ...attentionPlanTiming(step.planned) },
       evidenceObservationIds: [...loop.evidenceObservationIds, observation.observationId] });
     return storeLoop(db, next, target.revision, { [observation.observationId]: 'update' }, confirmedAt).loop;
   }
@@ -487,7 +489,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           title: step.title, topicId, state: 'confirmed', revision: 1,
           ...(step.due.kind === 'timed' ? { dueAt: step.due.at } : step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}),
           attention: { actions: ['Open source', 'Plan', 'Start', 'Complete'], activated: false, currentEvidence: true, provenance: 'explicit',
-            ...(step.planned?.kind === 'timed' ? { plannedAt: step.planned.at } : {}) },
+            ...attentionPlanTiming(step.planned) },
           evidenceObservationIds: [observation.observationId]
         });
         const { loop: applied } = storeLoop(db, loop, 0, {}, confirmedAt);
