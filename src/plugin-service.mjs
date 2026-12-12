@@ -1173,10 +1173,21 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
       }, binding => {
         sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
-        const receipt = metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
-          principalId: runtime.principalId, topicId: binding.topicId, referenceId: binding.referenceId,
-          sessionId: binding.sessionId, expectedTopicRevision, assertCurrent
-        });
+        let receipt;
+        try {
+          receipt = metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
+            principalId: runtime.principalId, topicId: binding.topicId, referenceId: binding.referenceId,
+            sessionId: binding.sessionId, expectedTopicRevision, assertCurrent
+          });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict'].includes(error.code)) {
+            throw new SourceServiceError(error.code, error.message);
+          }
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') {
+            throw new SourceServiceError('conflict', 'This confirmation was already recorded for different reviewed intent.');
+          }
+          throw error;
+        }
         return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
           nativeRequest: runtime.reminderRequest, assertCurrent });
       });
