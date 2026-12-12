@@ -111,6 +111,25 @@ test('the same draft identifiers resolve independently in two Conversations in o
   assert.equal(metadata.listOpenLoops().length, 4);
 });
 
+test('a card-only approval remains card-only after gaining scheduler authority', async t => {
+  const { metadata } = await fixture(t);
+  const timed = structuredClone(draft);
+  timed.steps[1].reminder.channel = 'main-session';
+  const cardOnly = { ...authority, canScheduleReminder: false };
+  const writer = { ...authority, canScheduleReminder: true };
+  const reviewed = previewAttentionPlan(timed, clock(), { canScheduleReminder: false });
+  const request = { logicalOperationId: 'fictional-card-only', draft: timed, previewDigest: reviewed.previewDigest };
+  assert.throws(() => metadata.confirmAttentionPlanCards(request, writer, { clock }), { code: 'conflict' });
+  assert.deepEqual(metadata.listOpenLoops(), []);
+  const accepted = metadata.confirmAttentionPlanCards(request, cardOnly, { clock });
+  assert.equal(accepted.reminderPublicationAllowed, false);
+  const replay = metadata.confirmAttentionPlanCards(request, writer, { clock });
+  assert.deepEqual(replay, accepted);
+  const readback = await applyAttentionPlanReminders(replay, { metadata, assertCurrent() {}, clock,
+    nativeRequest() { assert.fail('The card-only receipt cannot publish a Reminder.'); } });
+  assert.deepEqual(readback.steps[1].reminder, { status: 'unavailable', reason: 'notification-requires-fresh-approval' });
+});
+
 test('a reviewed organization batch leaves a competing Inbox edit intact and replays each receipt after restart', async t => {
   const instance = await fixture(t);
   const [inspection, appointment] = instance.metadata.confirmAttentionPlanCards(command('fictional-bulk-seed'), authority, { clock }).steps;

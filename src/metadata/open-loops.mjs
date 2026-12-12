@@ -454,7 +454,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const revisionTargets = service.readAttentionPlanRevisionTargets(value.draft, authority);
     const completedDependencies = service.readCompletedAttentionPlanDependencies(value.draft, authority);
     const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), {
-      preservedStepIds: service.readPreservedAttentionPlanSteps(value.draft, authority), revisionTargets, completedDependencies
+      preservedStepIds: service.readPreservedAttentionPlanSteps(value.draft, authority), revisionTargets, completedDependencies,
+      canScheduleReminder: authority.canScheduleReminder
     });
     if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
     return mutate(null, db => {
@@ -518,7 +519,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           reminder: step.reminder.kind === 'none' ? { status: 'none' } : { status: 'unavailable', reason: 'native-plan-reminder-not-connected' } };
       });
       const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, {
-        schemaVersion: 1, status: 'cards-recorded', planId: preview.planId, topicId, confirmedAt, steps
+        schemaVersion: 1, status: 'cards-recorded', planId: preview.planId, topicId, confirmedAt, steps,
+        ...(preview.reminderPublicationAllowed === false ? { reminderPublicationAllowed: false } : {})
       }, confirmedAt);
       assertCurrent();
       if (steps.some(step => step.status === 'created' && step.note)) authority.assertNotesCurrent();

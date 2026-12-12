@@ -108,7 +108,7 @@ export function noteSelection(value) {
     ...(value.heading === undefined ? {} : { heading: readText(value.heading, fields.heading, 'Note heading') }) };
 }
 
-export function previewAttentionPlan(input, now, { preservedStepIds, revisionTargets, completedDependencies } = {}) {
+export function previewAttentionPlan(input, now, { preservedStepIds, revisionTargets, completedDependencies, canScheduleReminder } = {}) {
   assertNoUnexpectedKeys(input, Object.keys(attentionPlanDraftSchema.properties), 'plan preview');
   const planId = readText(input.planId, stableId, 'plan ID');
   const timeZone = readText(input.timeZone, text(80), 'timezone');
@@ -165,8 +165,11 @@ export function previewAttentionPlan(input, now, { preservedStepIds, revisionTar
   const draft = { planId, timeZone, steps: [...steps.values()] };
   const targets = draft.steps.filter(item => item.revise).map(item => [item.stepId, revisionTargets?.get(item.stepId) ?? null]);
   const dependencies = [...(completedDependencies ?? [])].sort(([left], [right]) => left.localeCompare(right));
-  const basis = { ...draft, ...(targets.length ? { targets } : {}), ...(dependencies.length ? { completedDependencies: dependencies } : {}) };
-  return { schemaVersion: 1, status: 'draft-preview', ...draft, previewDigest: digest(basis), nativeState: 'unchecked',
+  const cardOnly = canScheduleReminder === false && draft.steps.some(step =>
+    step.reminder.kind !== 'none' && !attentionPlanReminderUnavailable(step.reminder));
+  const scheduling = cardOnly ? { reminderPublicationAllowed: false } : {};
+  const basis = { ...draft, ...(targets.length ? { targets } : {}), ...(dependencies.length ? { completedDependencies: dependencies } : {}), ...scheduling };
+  return { schemaVersion: 1, status: 'draft-preview', ...draft, ...scheduling, previewDigest: digest(basis), nativeState: 'unchecked',
     commit: { availability: 'unavailable', reason: 'native-plan-confirmation-unavailable' } };
 }
 

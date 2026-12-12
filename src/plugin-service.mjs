@@ -144,7 +144,7 @@ function reviewPlanStep(step, current, revisionReason, canScheduleReminder) {
   if (current) notification = 'Keep current notification settings.';
   else if (reminder.kind !== 'none') {
     if (unavailable === 'unsupported-delivery-channel') notification += ' · Choose Main Chat or None.';
-    else if (unavailable) notification += ' · Scheduling requires an administrator with native Reminder access.';
+    else if (unavailable) notification += ' · Card only in this review. Scheduling requires an administrator with native Reminder access.';
     if (step.readiness !== 'ready-for-review') notification += ' · Held with this step.';
   }
   return { stepId: step.stepId, title: step.title, completionCondition: step.completionCondition,
@@ -1317,7 +1317,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         const revisionTargets = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
         const completedDependencies = owners.metadata.readCompletedAttentionPlanDependencies(draft, binding);
         const now = Date.now();
-        const preview = previewAttentionPlan(draft, now, { preservedStepIds, revisionTargets, completedDependencies });
+        const preview = previewAttentionPlan(draft, now, { preservedStepIds, revisionTargets, completedDependencies, canScheduleReminder: runtime.canScheduleReminder });
         return withAttentionPlanNotes(preview.steps.filter(step => !preservedStepIds.has(step.stepId)), owners, async ({ links, assertNotesCurrent }) => {
           if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
           const topic = owners.metadata.getTopic(owners.topicId);
@@ -1326,7 +1326,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
             const afterRead = previewAttentionPlan(draft, now, {
               preservedStepIds: owners.metadata.readPreservedAttentionPlanSteps(draft, binding),
               revisionTargets: owners.metadata.readAttentionPlanRevisionTargets(draft, binding),
-              completedDependencies: owners.metadata.readCompletedAttentionPlanDependencies(draft, binding)
+              completedDependencies: owners.metadata.readCompletedAttentionPlanDependencies(draft, binding),
+              canScheduleReminder: runtime.canScheduleReminder
             });
             if (afterRead.previewDigest !== preview.previewDigest) throw new SourceServiceError('conflict', 'An Attention card changed while reading the draft.');
           }
@@ -1348,7 +1349,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
         const { metadata, sources, assertCurrent } = owners;
         sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
-        const authority = { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent };
+        const authority = { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent, canScheduleReminder: runtime.canScheduleReminder };
         const command = { logicalOperationId, previewDigest, draft };
         const assertReminderCurrent = attentionReminderPublicationGuard(binding, expectedTopicRevision, owners);
         let receipt;

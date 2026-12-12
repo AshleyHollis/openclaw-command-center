@@ -436,6 +436,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         };
         const canReadConversation = () => client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin' ||
           sessionAccess?.mode === 'read' && sessionAccessAuthority && ['operator.sessions.read', 'operator.sessions.write'].includes(scope));
+        const canScheduleReminder = () => client.connect.scopes.includes('operator.admin') &&
+          typeof context.getGatewayMethodRegistry?.()?.getHandler?.('cron.add') === 'function';
         function captureLifeAuthority() {
           const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
@@ -466,6 +468,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             return response?.session ?? null;
           };
         }
+        const confirmPlan = method === 'command-center.v1.attention.plan-confirm';
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
         const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
         const skipPlanReminder = method === 'command-center.v1.attention.plan-reminder-skip';
@@ -478,11 +481,12 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           'command-center.v1.open-loops.organize', 'command-center.v1.open-loops.clarify'].includes(method);
         const inboxReminderAction = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
           method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || skipPlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
+        if (confirmPlan || stopPlanReminders || reschedulePlanReminder || skipPlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
             inboxReminderAction && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
           runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
+          if (confirmPlan) runtime.canScheduleReminder = canScheduleReminder();
           if (client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
               const writeMethod = method === 'command-center.v1.attention.plan-confirm' || repairPlanReminder ? 'cron.add' : 'cron.update';
@@ -700,8 +704,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           runtime = { ...authority, assertCurrent() { authority.assertCurrent(); assertRead(); } };
         }
         if (conversationRead) runtime.readSession = readConversation(assertRead);
-        if (attentionPreview) runtime.canScheduleReminder = client.connect.scopes.includes('operator.admin') &&
-          typeof context.getGatewayMethodRegistry?.()?.getHandler?.('cron.add') === 'function';
+        if (attentionPreview) runtime.canScheduleReminder = canScheduleReminder();
         if (planReminderStatus) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };

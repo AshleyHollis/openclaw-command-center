@@ -139,6 +139,10 @@ reopening the page, use **Check reminder status** and **Retry pending
 notifications**. The retry uses the exact approved occurrences and native job
 IDs.
 
+When the review shows **Card only**, confirmation saves the card and retains the
+proposed times. A scheduler administrator can review those exact times under
+**Check reminder status** and approve them with **Retry pending notifications**.
+
 For a pending one-off notification, open **Reschedule notification** within
 **Check reminder status**. Review the new UTC time and confirm it. The existing
 Reminder keeps its native job ID, and the card keeps its due date. If the save

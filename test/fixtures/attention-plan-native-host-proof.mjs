@@ -957,12 +957,23 @@ await withIsolatedWorld(async outer => {
         otherJobsUnchanged: true, lateRescheduleRecovered: true, replaySafe: true }));
 
       const repairDraft = { ...timedDraft, planId: 'fictional-pending-notification' };
-      const repairConfirmation = { ...timed, draft: repairDraft, previewDigest: previewAttentionPlan(repairDraft, Date.now()).previewDigest,
-        logicalOperationId: randomUUID() };
       const withoutScheduler = ['operator.read', 'operator.write'];
+      const cardOnlyReview = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: repairDraft },
+        { scopes: withoutScheduler })).result;
+      const repairConfirmation = { ...timed, draft: repairDraft, previewDigest: cardOnlyReview.previewDigest,
+        logicalOperationId: randomUUID() };
+      const beforeCardOnly = await state();
+      await assert.rejects(call(confirmMethod, repairConfirmation), /conflict/u);
+      assert.deepEqual(await state(), beforeCardOnly);
       const savedFirst = (await call(confirmMethod, repairConfirmation, { scopes: withoutScheduler })).result.steps[0];
       assert.equal(savedFirst.status, 'created');
       assert.equal(savedFirst.reminder.status, 'unavailable');
+      const afterCardOnly = await state();
+      const replayedCard = (await call(confirmMethod, repairConfirmation)).result.steps[0];
+      assert.equal(replayedCard.loopId, savedFirst.loopId);
+      assert.equal(replayedCard.reminder.reason, 'notification-requires-fresh-approval');
+      assert.deepEqual(replayedCard.reminder, savedFirst.reminder);
+      assert.deepEqual(await state(), afterCardOnly);
       const repairInput = { ...reviewRequest, loopId: savedFirst.loopId };
       const pendingRepair = (await call(statusMethod, repairInput)).result;
       assert.equal(pendingRepair.occurrences[0].schedule, 'not-scheduled');

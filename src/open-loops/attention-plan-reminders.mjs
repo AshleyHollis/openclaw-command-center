@@ -421,8 +421,9 @@ export async function applyAttentionPlanReminders(receipt, owners) {
       const origin = readPlanReminderOrigin(metadata, loop);
       if (origin.planId !== receipt.planId || origin.stepId !== step.stepId) throw sourceError('unknown', 'The accepted Reminder belongs to another plan step.');
       const planned = origin.plannedReminder;
-      const unavailable = attentionPlanReminderUnavailable(planned, !!nativeRequest);
+      const unavailable = attentionPlanReminderUnavailable(planned, receipt.reminderPublicationAllowed === false ? undefined : !!nativeRequest);
       if (unavailable) reminder = { status: 'unavailable', reason: unavailable };
+      else if (receipt.reminderPublicationAllowed === false) reminder = { status: 'unavailable', reason: 'notification-requires-fresh-approval' };
       else {
         const occurrences = [];
         for (const occurrence of planReminderOccurrences(loop.loopId, planned)) {
