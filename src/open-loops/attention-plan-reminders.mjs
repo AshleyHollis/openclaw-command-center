@@ -62,7 +62,9 @@ function savedOneOffTime(metadata, job, occurrence, expected) {
   return matchesOccurrence(job, occurrence, expected) ? occurrence.at : witnessedOneOffTime(metadata, job, occurrence, expected);
 }
 
-export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, { metadata, readJob, readRunChat, assertCurrent, clock = Date.now }) {
+export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, {
+  metadata, readJob, readRunChat, assertCurrent, revalidate = assertCurrent, clock = Date.now
+}) {
   assertCurrent();
   const loop = metadata.getOpenLoop(loopId);
   if (loop?.topicId !== binding.topicId) throw sourceError('unavailable', 'The selected card is unavailable.');
@@ -74,6 +76,7 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
   const planned = facts.plannedReminder;
   const occurrences = planned?.channel === 'main-session' ? planReminderOccurrences(loopId, planned) : [];
   const topicRevision = metadata.getTopic(loop.topicId)?.revision;
+  const stopped = Boolean(metadata.getAttentionPlanReminderStop(loopId));
   const rows = [];
   for (const occurrence of occurrences.slice(offset, offset + 20)) {
     assertCurrent();
@@ -127,7 +130,13 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
     }
     rows.push(row);
   }
-  const stopped = metadata.getAttentionPlanReminderStop(loopId);
+  await revalidate();
+  assertCurrent();
+  if (metadata.getOpenLoop(loopId)?.revision !== loop.revision ||
+      metadata.getTopic(loop.topicId)?.revision !== topicRevision ||
+      Boolean(metadata.getAttentionPlanReminderStop(loopId)) !== stopped) {
+    throw sourceError('conflict', 'The Attention card or Reminder changed during readback. Refresh its status.');
+  }
   const canRepair = loop.state === 'confirmed' && !stopped &&
     rows.some(row => ['not-scheduled', 'unknown'].includes(row.schedule) && Date.parse(row.at) > clock()) &&
     Number.isSafeInteger(topicRevision);

@@ -452,6 +452,14 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   jobs.set(second.jobId, originalSecond);
   const stopInput = { loopId, expectedRevision: receipt.steps[1].revision, logicalOperationId: 'fictional-owner-stop' };
   assert.throws(() => instance.metadata.recordAttentionPlanReminderStop({ ...stopInput, expectedRevision: 999 }, authority), { code: 'conflict' });
+  await assert.rejects(readAttentionPlanReminderStatus({ loopId }, authority, {
+    ...readOnly,
+    async revalidate() {
+      await Promise.resolve();
+      instance.metadata.recordAttentionPlanReminderStop(stopInput, authority);
+    }
+  }), { code: 'conflict' });
+  assert.equal(instance.metadata.getOpenLoop(loopId).revision, stopInput.expectedRevision);
   const stop = instance.metadata.recordAttentionPlanReminderStop(stopInput, authority);
   assert.equal((await stopAttentionPlanReminders(stop, owners())).status, 'partial');
   instance.restart(); hidden = undefined;
