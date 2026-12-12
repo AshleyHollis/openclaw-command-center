@@ -1331,7 +1331,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           ...(report.pool ? { pool: { observedRevision: report.pool.observedRevision, at: report.pool.entry.at, kind: report.pool.entry.kind,
             additions: report.pool.entry.additions, ...(report.pool.entry.readings ? { readings: report.pool.entry.readings } : {}) } } : {}) };
         return { schemaVersion: 1, topicId: binding.topicId, loopId: loop.loopId, revision: loop.revision, topicRevision: topic.revision,
-          ...(observedRevision ? { note: { name: note.name, observedRevision } } : {}), ...(recovery ? { recovery } : {}), report: editable };
+          ...(observedRevision ? { note: { name: note.name, observedRevision } } : {}), ...(recovery ? { noteRecovery: recovery } : {}), report: editable };
       });
     },
     attentionPlanOutcomeNoteRecovery(input, runtime = {}) {

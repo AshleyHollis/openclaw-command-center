@@ -625,7 +625,7 @@ await withIsolatedWorld(async outer => {
       } finally { recoveryMetadata.close(); }
       const outcomeBeforeRecovery = (await call(recordOutcome, original)).result;
       assert.equal(outcomeBeforeRecovery.poolLog.status, 'conflict');
-      const reviewedRecovery = (await call('command-center.v1.attention.plan-outcome-draft', { ...reviewRequest, loopId: original.loopId })).result.recovery;
+      const reviewedRecovery = (await call('command-center.v1.attention.plan-outcome-draft', { ...reviewRequest, loopId: original.loopId })).result.noteRecovery;
       assert.equal(reviewedRecovery.originalId, original.logicalOperationId);
       assert.equal(reviewedRecovery.observedRevision, freshRevision);
       const { entry: _entry, ...basis } = reviewedRecovery;

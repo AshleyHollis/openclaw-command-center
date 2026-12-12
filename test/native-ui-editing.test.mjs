@@ -98,7 +98,7 @@ async function fixture(run, { viewport } = {}) {
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
           if (method.endsWith('attention.plan-outcome-draft')) return { result: { topicId: topic.topicId, loopId: params.loopId,
             revision: 1, topicRevision: topic.revision, note: { name: 'Fictional Pool Log' },
-            ...(window.poolRecovery ? { recovery: window.poolRecovery } : {}),
+            ...(window.poolRecovery ? { noteRecovery: window.poolRecovery } : {}),
             report: { kind: 'checked-no-action', detail: 'Fictional readings were in range.' } } };
           if (method.endsWith('attention.plan-outcome-note-recovery')) return { result: {
             status: 'outcome-recorded', topicId: topic.topicId, loopId: params.loopId, state: 'resolved', poolLog: { status: 'applied' }

@@ -314,7 +314,7 @@ function actionResultSchema(method) {
         type: 'object', additionalProperties: false, properties: entry, required: ['at', 'kind', 'additions']
       } }, required: ['originalId', 'supersedes', 'observedRevision', 'expectedRevision', 'expectedTopicRevision', 'entry'] };
     return { type: 'object', additionalProperties: false, properties: { schemaVersion: { const: 1 }, topicId: string, loopId: string,
-      revision, topicRevision: revision, report: { ...attentionOutcomeReport, type: ['object', 'null'] }, recovery, note: { type: 'object', additionalProperties: false,
+      revision, topicRevision: revision, report: { ...attentionOutcomeReport, type: ['object', 'null'] }, noteRecovery: recovery, note: { type: 'object', additionalProperties: false,
         properties: { name: string, observedRevision: string }, required: ['name', 'observedRevision'] } },
     required: ['schemaVersion', 'topicId', 'loopId', 'revision', 'topicRevision', 'report'] };
   }
