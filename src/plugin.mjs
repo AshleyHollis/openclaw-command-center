@@ -2,7 +2,7 @@ import { readPublishedSessionRows } from './sources/service.mjs';
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
 import { registerEntityHistoryBridge } from './bridge/entity-history.mjs';
 import { registerBridgeMethods, registerNativeSessionNavigation } from './bridge/register.mjs';
-import { hasWorkspaceReadAccess } from './bridge/read-authority.mjs';
+import { readWorkspaceAuthority } from './bridge/read-authority.mjs';
 import { createRequestScopedConversationRuntime, createRequestScopedOperatorAuthority } from './bridge/gateway-method-dispatch.mjs';
 import { pluginConfigSchema } from './plugin-config.mjs';
 import { createAttentionActionHandler } from './attention/http-route.mjs';
@@ -238,7 +238,8 @@ export default definePluginEntry({
     const registerWorkspaceRoute = ({ handler, ...route }) => api.registerHttpRoute({
       ...route,
       async handler(req, res) {
-        if (await hasWorkspaceReadAccess()) return handler(req, res);
+        const authority = await readWorkspaceAuthority();
+        if (authority) return handler(req, res, authority);
         res.statusCode = 403;
         res.end('This role can access Command Center through an authorized Conversation.');
         return true;

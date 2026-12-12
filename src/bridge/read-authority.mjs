@@ -3,19 +3,26 @@ import { SourceServiceError } from '../sources/errors.mjs';
 export function workspaceReadAllowed(authority, legacyClient) {
   if (!authority) return false;
   authority.assertCurrent();
+  if (!authority.scopes.some(scope => ['operator.read', 'operator.write', 'operator.admin'].includes(scope))) return false;
   if (typeof authority.requiresSessionReadTarget === 'boolean') return !authority.requiresSessionReadTarget;
   // The pinned predecessor attests a system owner separately from display attribution.
-  return !authority.personProfileId && authority.scopes.some(scope => ['operator.read', 'operator.write', 'operator.admin'].includes(scope)) &&
-    legacyClient?.connect?.role === 'operator' && legacyClient.internal?.operatorRoleActor?.kind === 'system' &&
+  return !authority.personProfileId && legacyClient?.connect?.role === 'operator' && legacyClient.internal?.operatorRoleActor?.kind === 'system' &&
     !legacyClient.internal.syntheticClient;
 }
 
-export async function hasWorkspaceReadAccess() {
+export async function readWorkspaceAuthority() {
   const { getGatewayRequestAuthorityV1 } = await import('openclaw/plugin-sdk/gateway-request-authority');
   const authority = getGatewayRequestAuthorityV1();
-  if (!authority || typeof authority.requiresSessionReadTarget === 'boolean') return workspaceReadAllowed(authority);
-  const { getPluginRuntimeGatewayRequestScope } = await import('openclaw/plugin-sdk/plugin-runtime');
-  return workspaceReadAllowed(authority, getPluginRuntimeGatewayRequestScope()?.client);
+  let legacyClient;
+  if (authority && typeof authority.requiresSessionReadTarget !== 'boolean') {
+    const { getPluginRuntimeGatewayRequestScope } = await import('openclaw/plugin-sdk/plugin-runtime');
+    legacyClient = getPluginRuntimeGatewayRequestScope()?.client;
+  }
+  if (workspaceReadAllowed(authority, legacyClient)) return authority;
+}
+
+export async function hasWorkspaceReadAccess() {
+  return !!await readWorkspaceAuthority();
 }
 
 export async function assertWorkspaceAccess() {

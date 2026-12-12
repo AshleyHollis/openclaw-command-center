@@ -17,14 +17,29 @@ function send(res, status, value, maxResponseBytes = MAX_BODY) {
 }
 async function readBody(req) { return (await readBoundedJson(req, MAX_BODY)).body; }
 export function createDashboardReadHttpHandler(service) {
-  return async (req, res) => {
+  return async (req, res, authority) => {
     if (req.method !== 'GET') { send(res, 405, { schemaVersion: 1, status: 'error', code: 'method-not-allowed' }); return true; }
     try {
       const url = new URL(req.url ?? '/', 'http://command-center.invalid');
       const allowed = new Set(['activityOffset', 'activityLimit']);
       if ([...url.searchParams.keys()].some((field) => !allowed.has(field) || field === 'now' || field === 'currentTime')) throw new Error('closed dashboard query required');
-      const runtime = { gateway: Object.freeze({ request: createRequestScopedGatewayRequest() }) };
+      const request = createRequestScopedGatewayRequest();
+      const runtime = { gateway: Object.freeze({ request }) };
+      if (authority) {
+        const assertCurrent = () => authority.assertCurrent();
+        assertCurrent();
+        runtime.assertCurrent = assertCurrent;
+        runtime.principalId = authority.personProfileId;
+        runtime.nativeRequest = async (method, params) => {
+          if (method !== 'workboard.cards.list') throw new Error('Dashboard requires an exact native Workboard read.');
+          assertCurrent();
+          const result = await request(method, params);
+          assertCurrent();
+          return result;
+        };
+      }
       const result = await service.dashboard.get({ schemaVersion: 1, activityOffset: Number(url.searchParams.get('activityOffset') ?? 0), activityLimit: Number(url.searchParams.get('activityLimit') ?? 50) }, runtime);
+      runtime.assertCurrent?.();
       send(res, 200, { schemaVersion: 1, status: 'applied', result }, MAX_DASHBOARD_RESPONSE_BYTES);
     } catch { send(res, 400, { schemaVersion: 1, status: 'error', code: 'invalid-request', message: 'Dashboard read failed.' }); }
     return true;
