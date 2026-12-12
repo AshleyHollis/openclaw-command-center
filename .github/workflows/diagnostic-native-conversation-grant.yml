@@ -1,0 +1,65 @@
+name: Isolated native Chat diagnostic
+
+on:
+  push:
+    branches: [diagnostics/attention-signed-chat-proof]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnostic-attention-signed-chat-proof
+  cancel-in-progress: true
+
+jobs:
+  native-chat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HOST_COMMIT: f87ae461ca43aba7ac42dff02b330811a12e5939
+      TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: app
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AshleyHollis/openclaw
+          ref: ${{ env.HOST_COMMIT }}
+          persist-credentials: false
+          path: host
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.1
+      - name: Build the exact review host
+        working-directory: host
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HOST_COMMIT"
+          npm install --global --ignore-scripts pnpm@12.15.0
+          pnpm install --frozen-lockfile
+          pnpm build:runtime
+      - name: Install the fictional fixture's pinned dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          node scripts/fetch-pinned-openclaw.mjs
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify signed and token Chat through a fictional Gateway
+        run: |
+          set -euo pipefail
+          docker pull "$TOOLCHAIN"
+          node_binary="$(readlink -f "$(command -v node)")"
+          docker run --rm --init --network none --read-only \
+            --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+            --cpus 2 --memory 8g --pids-limit 256 \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/app,dst=/fixture,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/host,dst=/host,readonly" \
+            --mount "type=bind,src=$node_binary,dst=/fixture-node,readonly" \
+            --env HOST_COMMIT --env TMPDIR=/tmp --workdir /tmp \
+            --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
+              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" trusted-proxy
+              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" token
+            '
