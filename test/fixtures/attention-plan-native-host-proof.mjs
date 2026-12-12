@@ -534,6 +534,66 @@ await withIsolatedWorld(async outer => {
       console.log(JSON.stringify({ scenario: 'attention-plan-selected-revision', signedReviewNoWrites: true, sameCard: true,
         exactReplay: true, nativeReminderUnchanged: true }));
 
+      const homeStep = (stepId, title) => ({ stepId, title, completionCondition: 'Record the fictional inspection result.',
+        due: { kind: 'none' }, reminder: { kind: 'none' } });
+      const homeDraft = { planId: 'fictional-home-maintenance', timeZone: 'America/New_York', steps: [
+        { ...homeStep('inspect-unit', 'Inspect the fictional heating unit'), due: { kind: 'timed', date: '2032-11-07', time: '01:30' } },
+        { ...homeStep('check-filter', 'Check the fictional filter'), planned: { kind: 'all-day', date: '2032-11-08' } },
+        homeStep('clear-vent', 'Clear the fictional vent'),
+        { ...homeStep('plan-service', 'Plan fictional servicing after inspection'), dependsOn: ['inspect-unit'] }
+      ] };
+      const reviewHome = async draft => (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft })).result;
+      const approveHome = (draft, review) => ({ ...confirmed, draft, previewDigest: review.previewDigest, logicalOperationId: randomUUID() });
+      const organizeHome = async (step, action) => (await call('command-center.v1.open-loops.organize', { schemaVersion: 1,
+        loopId: step.loopId, expectedRevision: step.revision, logicalOperationId: randomUUID(), ...action })).result;
+      const beforeHome = await state();
+      await assert.rejects(reviewHome(homeDraft), /invalid-request/u);
+      homeDraft.steps[0].due.offset = '-05:00';
+      const initialHomeReview = await reviewHome(homeDraft);
+      assert.deepEqual(initialHomeReview.steps.map(step => step.disposition), ['create', 'create', 'create', 'blocked']);
+      assert.deepEqual(await state(), beforeHome);
+      const home = (await call(confirmMethod, approveHome(homeDraft, initialHomeReview))).result;
+      const [inspection, filter, vent, dependent] = home.steps;
+      assert.deepEqual(home.steps.map(step => step.status), ['created', 'created', 'created', 'blocked']);
+      assert.equal(dependent.loopId, undefined);
+      const initialCards = (await state()).loops;
+      assert.equal(initialCards.find(card => card.loopId === inspection.loopId).dueAt, '2032-11-07T06:30:00Z');
+      assert.equal(initialCards.find(card => card.loopId === filter.loopId).attention.plannedDate, '2032-11-08');
+
+      const changedHome = structuredClone(homeDraft);
+      changedHome.steps[0].revise = true;
+      changedHome.steps[0].title = 'Chat revision of the fictional inspection';
+      changedHome.steps[1].revise = true;
+      changedHome.steps[1].planned.date = '2032-11-10';
+      changedHome.steps[2].revise = true;
+      changedHome.steps[2].title = 'Chat revision of the fictional vent';
+      const staleHome = approveHome(changedHome, await reviewHome(changedHome));
+      const manualTime = '2032-11-09T15:00:00Z';
+      const manual = await organizeHome(inspection, { action: 'plan', plannedAt: manualTime });
+      const completed = await organizeHome(vent, { action: 'complete' });
+      assert.equal(Date.parse(manual.loop.attention.plannedAt), Date.parse(manualTime));
+      assert.equal(completed.loop.state, 'resolved');
+      const afterInbox = await state();
+      await assert.rejects(call(confirmMethod, staleHome), /conflict/u);
+      assert.deepEqual(await state(), afterInbox);
+      const currentHomeReview = await reviewHome(changedHome);
+      assert.deepEqual(await state(), afterInbox);
+      const homeChange = approveHome(changedHome, currentHomeReview);
+      const revisedHome = (await call(confirmMethod, homeChange)).result;
+      assert.deepEqual(revisedHome.steps.map(step => step.status), ['preserved', 'revised', 'preserved', 'blocked']);
+      assert.equal(revisedHome.steps[0].reason, 'changed-outside-plan');
+      assert.equal(revisedHome.steps[2].reason, 'finished');
+      assert.equal(revisedHome.steps[1].loopId, filter.loopId);
+      const afterHome = await state();
+      assert.deepEqual(afterHome.loops.find(card => card.loopId === inspection.loopId), afterInbox.loops.find(card => card.loopId === inspection.loopId));
+      assert.deepEqual(afterHome.loops.find(card => card.loopId === vent.loopId), afterInbox.loops.find(card => card.loopId === vent.loopId));
+      assert.equal(afterHome.loops.find(card => card.loopId === filter.loopId).attention.plannedDate, '2032-11-10');
+      assert.deepEqual(afterHome.jobs, beforeHome.jobs);
+      assert.deepEqual((await call(confirmMethod, homeChange)).result, revisedHome);
+      assert.deepEqual(await state(), afterHome);
+      console.log(JSON.stringify({ scenario: 'attention-home-maintenance', blockedDependencyPreserved: true,
+        inboxEditAndCompletedHistoryPreserved: true, onlySelectedUnfinishedCardRevised: true, dstFoldAndAllDayVerified: true }));
+
       const renewalStatusInput = { ...reviewRequest, loopId: scheduled.steps[0].loopId };
       const renewalStatus = (await call(statusMethod, renewalStatusInput)).result;
       const oldNotification = renewalStatus.occurrences[0];
