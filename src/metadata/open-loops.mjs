@@ -24,6 +24,8 @@ const CHANGE_OPERATION = RECONCILE_OPERATION;
 const CONFIRM_PLAN_OPERATION = 'attention.plan.confirm.v1';
 const STOP_PLAN_REMINDERS_OPERATION = 'attention.plan.reminders-stop.v1';
 const RECORD_PLAN_OUTCOME_OPERATION = 'attention.plan.outcome.v1';
+const ORGANIZE_BATCH_OPERATION = 'attention.organize.batch.v1';
+const organizationFields = ['action', 'importance', 'plannedAt', 'reviewAt', 'effortMinutes', 'contexts', 'dependencies'];
 const reminderStopKey = loopId => `attention-plan-reminders-stop:${loopId}`;
 const reminderRescheduleKey = operationId => `attention-plan-reminder-reschedule:${operationId}`;
 const terminalCardStates = new Set(['resolved', 'cancelled']);
@@ -389,6 +391,16 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     return storeLoop(db, next, target.revision, { [observation.observationId]: 'update' }, confirmedAt).loop;
   }
 
+  function assertAttentionConversationBinding(db, { topicId, referenceId, sessionId, expectedTopicRevision }) {
+    const retained = db.prepare(`SELECT t.revision FROM topics t
+      JOIN source_references r ON r.topic_id = t.topic_id
+      JOIN session_state s ON s.reference_id = r.reference_id
+      WHERE t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+        AND r.reference_id = ? AND r.source_system = 'openclaw' AND r.source_kind = 'session'
+        AND s.session_id = ? AND s.status = 'open'`).get(topicId, referenceId, sessionId);
+    if (retained?.revision !== expectedTopicRevision) fail('conflict', 'The original Topic or Conversation binding changed.');
+  }
+
   // A signed confirmation adapter supplies this authority. The model-facing
   // preview has no access to the command or to the operation journal.
   function preparePlanConfirmation(input, authority) {
@@ -405,15 +417,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const assertCurrent = () => {
       if (authority.assertCurrent()?.then) fail('unauthenticated', 'Plan confirmation authority must be synchronous.');
     };
-    const assertBinding = db => {
-      const retained = db.prepare(`SELECT t.revision FROM topics t
-        JOIN source_references r ON r.topic_id = t.topic_id
-        JOIN session_state s ON s.reference_id = r.reference_id
-        WHERE t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
-          AND r.reference_id = ? AND r.source_system = 'openclaw' AND r.source_kind = 'session'
-          AND s.session_id = ? AND s.status = 'open'`).get(topicId, referenceId, sessionId);
-      if (retained?.revision !== expectedTopicRevision) fail('conflict', 'The original Topic or Conversation binding changed.');
-    };
+    const assertBinding = db => assertAttentionConversationBinding(db, { topicId, referenceId, sessionId, expectedTopicRevision });
     const intentDigest = digest({ operationKind: CONFIRM_PLAN_OPERATION, principalId, topicId, sessionId, referenceId, expectedTopicRevision, previewDigest: value.previewDigest, draft: canonical(value.draft) });
     return { value, logicalOperationId, principalId, topicId, sessionId, referenceId, assertCurrent, assertBinding, intentDigest };
   }
@@ -900,7 +904,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const cardId = text(loopId, 'loopId');
     const actor = text(actorId, 'actorId');
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) fail('open-loop-intent-invalid', 'The reviewed open loop revision is required.');
-    const request = closed(organization, ['action', 'importance', 'plannedAt', 'reviewAt', 'effortMinutes', 'contexts', 'dependencies']);
+    const request = closed(organization, organizationFields);
     const intentDigest = digest({ schemaVersion: 1, operationKind: 'open-loop.organize.v1', cardId, expectedRevision, actor, request });
     const at = now(updatedAt);
     return mutate(null, db => {
@@ -914,6 +918,98 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       catch (error) { fail('open-loop-intent-invalid', error.message); }
       const changed = storeLoop(db, next, expectedRevision, {}, at);
       return receipt(db, id, RECONCILE_OPERATION, intentDigest, { schemaVersion: 1, ...changed }, at);
+    });
+  };
+
+  function prepareOrganizationBatch({ selection, organization }, authority) {
+    if (typeof authority?.assertCurrent !== 'function') fail('unauthenticated', 'Current signed organization authority is required.');
+    const { expectedTopicRevision } = authority;
+    if (!Number.isSafeInteger(expectedTopicRevision) || expectedTopicRevision < 0) fail('invalid-request', 'The reviewed Topic revision is required.');
+    const scope = { topicId: text(authority.topicId, 'topicId'), referenceId: text(authority.referenceId, 'referenceId'),
+      sessionId: text(authority.sessionId, 'sessionId'), principalId: text(authority.principalId, 'principalId'), expectedTopicRevision };
+    if (!Array.isArray(selection) || selection.length === 0 || selection.length > 20) {
+      fail('invalid-request', 'Select between one and twenty cards to organize.');
+    }
+    const selected = Array.from(selection, item => {
+      const { loopId, expectedRevision } = closed(item, ['loopId', 'expectedRevision']);
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) fail('invalid-request', 'Each card needs its reviewed revision.');
+      return { loopId: text(loopId, 'loopId'), expectedRevision };
+    });
+    if (new Set(selected.map(item => item.loopId)).size !== selected.length) fail('invalid-request', 'Select each card only once.');
+    const request = closed(organization, ['action', 'importance', 'plannedAt', 'reviewAt']);
+    for (const [action, field] of [['plan', 'plannedAt'], ['set-priority', 'importance'], ['review-later', 'reviewAt']]) {
+      if ((request.action === action) !== (request[field] !== undefined)) fail('invalid-request', 'Supply the requested action value only.');
+    }
+    const intentDigest = digest({ operationKind: ORGANIZE_BATCH_OPERATION, scope, selected, request });
+    return { scope, selected, request, intentDigest };
+  }
+
+  function prepareOrganizationBatchItem(db, item, batch, at) {
+    const { loopId, expectedRevision } = item;
+    const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ? AND topic_id = ?').get(loopId, batch.scope.topicId));
+    if (!loop) return { loopId, status: 'unavailable' };
+    const origins = db.prepare(`SELECT o.facts_json FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId);
+    const origin = origins.length === 1 ? JSON.parse(origins[0].facts_json) : undefined;
+    if (origins.length && (origin?.referenceId !== batch.scope.referenceId || origin.sessionId !== batch.scope.sessionId)) {
+      return { loopId, status: 'unavailable' };
+    }
+    if (loop.revision !== expectedRevision) return { loopId, status: 'conflict' };
+    if ((batch.request.action === 'reopen') !== terminalCardStates.has(loop.state)) {
+      return { loopId, status: 'unsupported-action' };
+    }
+    let next;
+    try { next = planOrganizationChange(loop, { schemaVersion: 1, ...batch.request, updatedAt: at }); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      return { loopId, status: 'unsupported-action' };
+    }
+    const reminderEffect = !origin ? 'reconcile' : origin.plannedReminder?.channel === 'main-session' &&
+      !terminalCardStates.has(loop.state) && terminalCardStates.has(next.state) ? 'stop' : 'unchanged';
+    return { loopId, status: 'ready', loop, next, reminderEffect };
+  }
+
+  service.previewAttentionOrganization = (input, authority, { clock = Date.now } = {}) => {
+    const batch = prepareOrganizationBatch(closed(input, ['selection', 'organization']), authority);
+    if (authority.assertCurrent()?.then) fail('unauthenticated', 'Organization authority must be synchronous.');
+    const at = new Date(clock()).toISOString();
+    return inspect(db => {
+      assertAttentionConversationBinding(db, batch.scope);
+      const items = batch.selected.map(item => {
+        const { loop, next, ...row } = prepareOrganizationBatchItem(db, item, batch, at);
+        if (!next) return row;
+        return { ...row, title: loop.title, expectedRevision: loop.revision, currentState: loop.state, nextState: next.state };
+      });
+      return freeze({ schemaVersion: 1, organization: { ...batch.request }, items,
+        ...(items.every(item => item.status === 'ready') ? { previewDigest: `sha256:${batch.intentDigest}` } : {}) });
+    });
+  };
+
+  service.confirmAttentionOrganization = (input, authority, { clock = Date.now } = {}) => {
+    const { logicalOperationId, previewDigest, ...review } = closed(input, ['logicalOperationId', 'previewDigest', 'selection', 'organization']);
+    const id = text(logicalOperationId, 'logicalOperationId');
+    const batch = prepareOrganizationBatch(review, authority);
+    if (previewDigest !== `sha256:${batch.intentDigest}`) fail('conflict', 'The batch differs from the reviewed organization actions.');
+    const at = new Date(clock()).toISOString();
+    return mutate(null, db => {
+      if (authority.assertCurrent()?.then) fail('unauthenticated', 'Organization authority must be synchronous.');
+      assertAttentionConversationBinding(db, batch.scope);
+      const replay = operation(db, id, CHANGE_OPERATION, batch.intentDigest);
+      if (replay) return replay;
+      const items = batch.selected.map(item => {
+        const { next, loop: _loop, ...row } = prepareOrganizationBatchItem(db, item, batch, at);
+        if (!next) return row;
+        let saved;
+        try { saved = storeLoop(db, next, item.expectedRevision, {}, at); }
+        catch (error) {
+          if (!['open-loop-clarification-pending', 'open-loop-follow-up-pending'].includes(error?.code)) throw error;
+          return { loopId: item.loopId, status: 'blocked', reason: error.code };
+        }
+        return { loopId: item.loopId, status: 'applied', loop: saved.loop };
+      });
+      const result = receipt(db, id, CHANGE_OPERATION, batch.intentDigest, { schemaVersion: 1, confirmedAt: at, items }, at);
+      if (authority.assertCurrent()?.then) fail('unauthenticated', 'Organization authority must be synchronous.');
+      return result;
     });
   };
 

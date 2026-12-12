@@ -181,6 +181,8 @@ export default definePluginEntry({
         if (property === 'attentionPlanOutcome') return (input, runtime) => service.attentionPlanOutcome(input, runtime);
         if (property === 'attentionPlanOutcomeNoteRecovery') return (input, runtime) => service.attentionPlanOutcomeNoteRecovery(input, runtime);
         if (property === 'attentionPlanPreview') return (input, runtime) => service.attentionPlanPreview(input, runtime);
+        if (property === 'attentionOrganizationPreview') return (input, runtime) => service.attentionOrganizationPreview(input, runtime);
+        if (property === 'attentionOrganizationConfirm') return (input, runtime) => service.attentionOrganizationConfirm(input, runtime);
         if (property === 'openLoopsList') return (input, runtime) => service.openLoopsList(input, runtime);
         if (property === 'openLoopsGet') return (input) => service.openLoopsGet(input);
         if (property === 'openLoopsCapture') return (input) => service.openLoopsCapture(input);

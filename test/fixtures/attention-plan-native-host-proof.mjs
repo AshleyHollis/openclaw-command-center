@@ -221,7 +221,8 @@ await withIsolatedWorld(async outer => {
         const gatewayHandler = await call(probeMethod, {});
         assert.equal(gatewayHandler.attachedProfile, true, 'The synthetic signed request must have an attached native profile');
         await chat(fixtureSessionKey, 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
-        await chat('agent:main:fictional-attention-authority', 'Inspect the fictional invocation context.', 'Fictional Attention authority probe finished.');
+        const authoritySessionKey = expectReadGrant ? fixtureSessionKey : 'agent:main:fictional-attention-authority';
+        await chat(authoritySessionKey, 'Inspect the fictional invocation context.', 'Fictional Attention authority probe finished.');
         assert.equal(model.attentionAuthorityResults.length, 1);
         const chatTool = model.attentionAuthorityResults[0];
         assert.equal(chatTool?.invocationCurrent, true);
@@ -295,8 +296,16 @@ await withIsolatedWorld(async outer => {
           assert.deepEqual(await readFile(note.notePath), contents);
           assert.deepEqual(await readFile(otherNote.notePath), contents);
           assert.deepEqual(snapshot(), before);
+          const share = { sessionKey: fixtureSessionKey, expectedSessionId: session.sessionId, enabled: true };
+          assert.equal((await call('session.publicShare.set', share)).ok, true);
+          const beforePublicChat = model.attentionDiscoveryResults.length;
+          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention tool unavailable.');
+          assert.equal(model.requests.at(-1).tools.includes('command_center_discover_attention'), false);
+          assert.equal(model.attentionDiscoveryResults.length, beforePublicChat);
+          await call('session.publicShare.set', { ...share, enabled: false });
           console.log(JSON.stringify({ scenario: 'attention-signed-chat-discovery', exactCurrentCard: true,
-            exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, isolatedAcrossSignedProfiles: true, ownerStateUnchanged: true }));
+            exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, isolatedAcrossSignedProfiles: true,
+            publicTranscriptDiscoveryDenied: true, ownerStateUnchanged: true }));
         }
         return;
       }
@@ -663,6 +672,27 @@ await withIsolatedWorld(async outer => {
       console.log(JSON.stringify({ scenario: 'attention-home-maintenance', blockedDependencyPreserved: true,
         inboxEditAndCompletedHistoryPreserved: true, onlySelectedUnfinishedCardRevised: true, dstFoldAndAllDayVerified: true,
         inboxEditReplayMatchedExactReceipt: true }));
+
+      const bulkReview = { ...reviewRequest, expectedTopicRevision: confirmed.expectedTopicRevision,
+        selection: [inspection, filter].map(({ loopId }) => ({
+          loopId, expectedRevision: afterHome.loops.find(card => card.loopId === loopId).revision
+        })), organization: { action: 'set-priority', importance: 'high' } };
+      const bulkPreview = (await call('command-center.v1.attention.organization-preview', bulkReview)).result;
+      assert.deepEqual(bulkPreview.items.map(item => [item.status, item.reminderEffect]), [['ready', 'unchanged'], ['ready', 'unchanged']]);
+      assert.deepEqual(await state(), afterHome);
+      const manualPriority = await organizeHome({ loopId: inspection.loopId, revision: bulkReview.selection[0].expectedRevision },
+        { action: 'set-priority', importance: 'low' });
+      const bulkConfirm = { ...bulkReview, previewDigest: bulkPreview.previewDigest, logicalOperationId: randomUUID() };
+      const bulkMethod = 'command-center.v1.attention.organization-confirm';
+      const bulk = (await call(bulkMethod, bulkConfirm)).result;
+      assert.deepEqual(bulk.items.map(item => [item.loopId, item.status]), [[inspection.loopId, 'conflict'], [filter.loopId, 'applied']]);
+      assert.deepEqual((await call(bulkMethod, bulkConfirm)).result, bulk);
+      const afterBulk = await state();
+      assert.equal(afterBulk.loops.find(card => card.loopId === inspection.loopId).attention.importance, manualPriority.loop.attention.importance);
+      assert.equal(afterBulk.loops.find(card => card.loopId === filter.loopId).attention.importance, 'high');
+      assert.deepEqual(afterBulk.jobs, afterHome.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-bulk-organization', readOnlyPreview: true,
+        competingInboxEditPreserved: true, exactPerItemReplay: true, existingRemindersUnchanged: true }));
 
       const renewalStatusInput = { ...reviewRequest, loopId: scheduled.steps[0].loopId };
       const renewalStatus = (await call(statusMethod, renewalStatusInput)).result;

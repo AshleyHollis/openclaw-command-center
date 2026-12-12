@@ -88,6 +88,66 @@ test('rejects changed preview and Session, and rolls back all cards if authority
   assert.equal(metadata.confirmAttentionPlanCards(first, authority, { clock }).steps[0].status, 'created');
 });
 
+test('a reviewed organization batch leaves a competing Inbox edit intact and replays each receipt after restart', async t => {
+  const instance = await fixture(t);
+  const [inspection, appointment] = instance.metadata.confirmAttentionPlanCards(command('fictional-bulk-seed'), authority, { clock }).steps;
+  const selection = [inspection, appointment].map(({ loopId, revision }) => ({ loopId, expectedRevision: revision }));
+  const request = { selection, organization: { action: 'plan', plannedAt: '2032-02-28T05:00:00Z' } };
+  const before = instance.metadata.listOpenLoops();
+  const preview = instance.metadata.previewAttentionOrganization(request, authority, { clock });
+  assert.deepEqual(preview.items.map(item => item.status), ['ready', 'ready']);
+  assert.deepEqual(instance.metadata.listOpenLoops(), before);
+  const unavailable = instance.metadata.previewAttentionOrganization({
+    ...request, selection: [{ loopId: 'another-fictional-scope', expectedRevision: 1 }]
+  }, authority, { clock });
+  assert.deepEqual(unavailable.items, [{ loopId: 'another-fictional-scope', status: 'unavailable' }]);
+  assert.equal(unavailable.previewDigest, undefined);
+  const otherReference = 'fictional-same-topic-other-chat';
+  instance.metadata.createSourceReference({ version: 1, referenceId: otherReference, topicId, sourceSystem: 'openclaw',
+    sourceKind: 'session', externalSourceId: 'agent:main:fictional-same-topic-other' });
+  instance.metadata.setSessionState({ referenceId: otherReference, sessionId: 'fictional-other-session', status: 'open', isPrimary: false });
+  const sameTopicOtherChat = instance.metadata.previewAttentionOrganization(request, {
+    ...authority, referenceId: otherReference, sessionId: 'fictional-other-session'
+  }, { clock });
+  assert.deepEqual(sameTopicOtherChat.items, selection.map(({ loopId }) => ({ loopId, status: 'unavailable' })));
+  assert.equal(sameTopicOtherChat.previewDigest, undefined);
+  assert.throws(() => instance.metadata.previewAttentionOrganization({ ...request, selection: [...selection, selection[0]] },
+    authority, { clock }), { code: 'invalid-request' });
+  assert.throws(() => instance.metadata.previewAttentionOrganization({
+    ...request, selection: Array.from({ length: 21 }, (_, index) => ({ loopId: `fictional-${index}`, expectedRevision: 1 }))
+  }, authority, { clock }), { code: 'invalid-request' });
+
+  const confirmation = { ...request, logicalOperationId: 'fictional-reviewed-bulk', previewDigest: preview.previewDigest };
+  assert.throws(() => instance.metadata.confirmAttentionOrganization(confirmation, { ...authority, principalId: 'another-fictional-operator' },
+    { clock }), { code: 'conflict' });
+  assert.throws(() => instance.metadata.confirmAttentionOrganization(confirmation, { ...authority, sessionId: 'another-incarnation' },
+    { clock }), { code: 'conflict' });
+  let checks = 0;
+  assert.throws(() => instance.metadata.confirmAttentionOrganization(confirmation, {
+    ...authority, assertCurrent() { if (++checks === 2) throw new Error('Fictional authority expired'); }
+  }, { clock }), /Fictional authority expired/u);
+  assert.deepEqual(instance.metadata.listOpenLoops(), before);
+
+  const inboxEdit = instance.metadata.organizeOpenLoop({ ...selection[1], actorId: authority.principalId,
+    logicalOperationId: 'fictional-competing-inbox-edit', organization: { action: 'set-priority', importance: 'high' } });
+  const saved = instance.metadata.confirmAttentionOrganization(confirmation, authority, { clock });
+  assert.deepEqual(saved.items.map(item => [item.loopId, item.status]), [[inspection.loopId, 'applied'], [appointment.loopId, 'conflict']]);
+  assert.equal(Date.parse(saved.items[0].loop.attention.plannedAt), Date.parse(request.organization.plannedAt));
+  assert.equal(saved.items[0].loop.dueDate, '2032-02-29');
+  assert.deepEqual(instance.metadata.getOpenLoop(appointment.loopId), inboxEdit.loop);
+  instance.restart();
+  assert.deepEqual(instance.metadata.confirmAttentionOrganization(confirmation, authority), saved);
+  const changed = { ...request, organization: { action: 'keep' } };
+  assert.throws(() => instance.metadata.confirmAttentionOrganization({ ...confirmation, ...changed }, authority), { code: 'conflict' });
+
+  const current = selection.map(({ loopId }) => ({ loopId, expectedRevision: instance.metadata.getOpenLoop(loopId).revision }));
+  const fresh = { selection: current, organization: { action: 'wait' } };
+  const another = instance.metadata.previewAttentionOrganization(fresh, authority, { clock });
+  assert.throws(() => instance.metadata.confirmAttentionOrganization({
+    ...fresh, previewDigest: another.previewDigest, logicalOperationId: confirmation.logicalOperationId
+  }, authority, { clock }), { code: 'open-loop-intent-mismatch' });
+});
+
 test('revising selected unfinished plan steps keeps concurrent manual edits and existing history', async t => {
   const instance = await fixture(t);
   const [inspection, appointment] = instance.metadata.confirmAttentionPlanCards(command('fictional-maintenance-initial'), authority, { clock }).steps;

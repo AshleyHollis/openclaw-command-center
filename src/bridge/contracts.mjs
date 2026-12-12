@@ -12,6 +12,13 @@ import { attentionOutcomeReport, planOutcomeKinds } from '../attention/plan-outc
 import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters } from '../open-loops/contracts.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
+const organizationActions = ['plan', 'keep', 'review-later', 'someday', 'drop', 'start', 'wait', 'reopen', 'complete', 'set-priority'];
+const organizationActionSchema = { type: 'object', additionalProperties: false, properties: {
+  action: { type: 'string', enum: organizationActions },
+  importance: { type: 'string', enum: ['critical', 'high', 'normal', 'low'] },
+  plannedAt: { type: 'string', format: 'date-time' }, reviewAt: { type: 'string', format: 'date-time' }
+}, required: ['action'] };
+
 export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
   'command-center.v1.sessions.creation.inspect': 'sessionsCreationInspect',
   'command-center.v1.sessions.creation.reconcile': 'sessionsCreationReconcile',
@@ -20,6 +27,7 @@ export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
 
 export const READ_METHODS = Object.freeze([
   'command-center.v1.attention.plan-preview',
+  'command-center.v1.attention.organization-preview',
   'command-center.v1.attention.plan-reminder-status',
   'command-center.v1.attention.plan-outcome-draft',
   'command-center.v1.sessions.creation.inspect',
@@ -138,6 +146,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.metadata.write',
   'command-center.v1.attention.act',
   'command-center.v1.attention.plan-confirm',
+  'command-center.v1.attention.organization-confirm',
   'command-center.v1.attention.plan-reminders-stop',
   'command-center.v1.attention.plan-reminder-reschedule',
   'command-center.v1.attention.plan-reminder-repair',
@@ -228,6 +237,15 @@ function parameterSchema(field, method) {
     if (field === 'report') return attentionOutcomeReport;
     if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
   }
+  if (method.startsWith('command-center.v1.attention.organization-')) {
+    if (field === 'selection') return { type: 'array', minItems: 1, maxItems: 20, items: {
+      type: 'object', additionalProperties: false,
+      properties: { loopId: { type: 'string', minLength: 1, maxLength: 300 }, expectedRevision: { type: 'integer', minimum: 1 } },
+      required: ['loopId', 'expectedRevision']
+    } };
+    if (field === 'organization') return organizationActionSchema;
+    if (field === 'previewDigest') return { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' };
+  }
   if (method === 'command-center.v1.attention.plan-confirm' || method === 'command-center.v1.attention.plan-preview') {
     if (field === 'draft') return attentionPlanDraftSchema;
     if (field === 'previewDigest') return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
@@ -279,7 +297,7 @@ function parameterSchema(field, method) {
   if (field === 'captureKind') return Object.freeze({ type: 'string', enum: ['task', 'idea'] });
   if (field === 'paymentState') return Object.freeze({ type: 'string', enum: ['partially-paid', 'payment-pending', 'paid', 'disputed', 'cancelled', 'uncertain'] });
   if (field === 'outcome') return Object.freeze({ type: 'string', enum: ['clear', 'ambiguous'] });
-  if (field === 'action' && method.endsWith('.open-loops.organize')) return Object.freeze({ type: 'string', enum: ['plan', 'keep', 'review-later', 'someday', 'drop', 'start', 'wait', 'reopen', 'complete', 'set-priority'] });
+  if (field === 'action' && method.endsWith('.open-loops.organize')) return Object.freeze({ type: 'string', enum: organizationActions });
   if (field === 'action' && method.endsWith('.routines.decide')) return Object.freeze({ type: 'string', enum: ['complete', 'defer'] });
   if (field === 'read') return Object.freeze({ type: 'boolean' });
   if (field === 'importance') return Object.freeze({ type: 'string', enum: ['critical', 'high', 'normal', 'low'] });
@@ -542,6 +560,23 @@ function actionResultSchema(method) {
   }
   if (method === 'command-center.v1.briefings.set-read') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, editionId: { type: 'string' }, read: { type: 'boolean' }, sequence: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'editionId', 'read', 'sequence', 'decidedAt'] });
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
+  if (method.startsWith('command-center.v1.attention.organization-')) {
+    const preview = method.endsWith('organization-preview');
+    const string = { type: 'string' };
+    const state = { type: 'string', enum: LOOP_STATES };
+    const revision = { type: 'integer', minimum: 1 };
+    const item = { type: 'object', additionalProperties: false, properties: {
+      loopId: string, status: { enum: ['ready', 'applied', 'conflict', 'unavailable', 'unsupported-action', 'blocked'] },
+      reminderEffect: { enum: ['unchanged', 'stop', 'reconcile'] }, reason: string,
+      ...(preview
+        ? { title: string, expectedRevision: revision, currentState: state, nextState: state }
+        : { revision, state, reminderStatus: string })
+    }, required: ['loopId', 'status'] };
+    const properties = { schemaVersion: { const: 1 }, items: { type: 'array', maxItems: 20, items: item },
+      ...(preview ? { organization: organizationActionSchema, previewDigest: string } : { confirmedAt: string }) };
+    return { type: 'object', additionalProperties: false, properties,
+      required: ['schemaVersion', 'items', preview ? 'organization' : 'confirmedAt'] };
+  }
   if (method === 'command-center.v1.attention.plan-preview') {
     const string = { type: 'string' };
     const series = { type: 'object', additionalProperties: false,
@@ -962,6 +997,8 @@ const required = Object.freeze({
   'command-center.v1.analysis.run': ['topicId', 'input'],
   'command-center.v1.attention.act': ['topicId', 'sourceReferenceId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'actionId'],
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
+  'command-center.v1.attention.organization-preview': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization'],
+  'command-center.v1.attention.organization-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization', 'previewDigest'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
   'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
@@ -1117,6 +1154,8 @@ const fields = Object.freeze({
   'command-center.v1.analysis.run': ['topicId', 'input', 'logicalOperationId'],
   'command-center.v1.attention.act': ['topicId', 'sourceCapabilityId', 'stableSubjectId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'sourceReferenceId', 'actionId', 'input', 'approvalId', 'logicalOperationId'],
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
+  'command-center.v1.attention.organization-preview': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization'],
+  'command-center.v1.attention.organization-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization', 'previewDigest'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
   'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],

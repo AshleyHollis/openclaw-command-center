@@ -1352,6 +1352,73 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         }) };
       });
     },
+    attentionOrganizationPreview(input, runtime = {}) {
+      const { selection, organization, expectedTopicRevision } = input;
+      return withCurrentAttentionConversation(input, runtime, (binding, { metadata, assertCurrent }) => {
+        try {
+          return metadata.previewAttentionOrganization({ selection, organization },
+            { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict', 'open-loop-intent-invalid'].includes(error.code)) {
+            throw new SourceServiceError(error.code === 'open-loop-intent-invalid' ? 'invalid-request' : error.code, error.message);
+          }
+          throw error;
+        }
+      });
+    },
+    attentionOrganizationConfirm(input, runtime = {}) {
+      const { selection, organization, expectedTopicRevision, previewDigest, logicalOperationId } = input;
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        let recorded;
+        try {
+          recorded = metadata.confirmAttentionOrganization({ selection, organization, previewDigest, logicalOperationId },
+            { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError) {
+            if (error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This organization batch ID belongs to different reviewed work.');
+            if (['invalid-request', 'unauthenticated', 'conflict', 'open-loop-intent-invalid'].includes(error.code)) {
+              throw new SourceServiceError(error.code === 'open-loop-intent-invalid' ? 'invalid-request' : error.code, error.message);
+            }
+          }
+          throw error;
+        }
+        await owners.revalidate();
+        const guard = attentionReminderPublicationGuard(binding, expectedTopicRevision, owners);
+        const items = [];
+        for (const { loop, ...item } of recorded.items) {
+          guard();
+          if (!loop) { items.push(item); continue; }
+          const card = { ...item, revision: loop.revision, state: loop.state };
+          if (metadata.getOpenLoop(loop.loopId)?.revision !== loop.revision) {
+            items.push({ ...card, reminderStatus: 'superseded' });
+            continue;
+          }
+          if (item.reminderEffect === 'unchanged') { items.push(card); continue; }
+          const assertCardCurrent = () => {
+            guard();
+            if (metadata.getOpenLoop(loop.loopId)?.revision !== loop.revision) {
+              throw new SourceServiceError('conflict', 'The card changed before Reminder reconciliation.');
+            }
+          };
+          const gateway = runtime.organizationReminderGateway?.(assertCardCurrent);
+          if (item.reminderEffect === 'reconcile' && !gateway) {
+            items.push({ ...card, reminderStatus: 'unavailable' });
+            continue;
+          }
+          try {
+            const result = await reconcileOpenLoopReminder({ loop }, `attention-batch:${logicalOperationId}:${loop.loopId}`,
+              { ...runtime, gateway, assertCurrent: assertCardCurrent });
+            items.push({ ...card, reminderStatus: result.reminder?.status ?? 'none' });
+          } catch (error) {
+            items.push({ ...card, reminderStatus: ['conflict', 'not-applied', 'unknown'].includes(error?.code) ? error.code : 'unknown' });
+          }
+        }
+        guard();
+        return { schemaVersion: 1, confirmedAt: recorded.confirmedAt, items };
+      });
+    },
     attentionPlanOutcomeDraft(input, runtime = {}) {
       if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {

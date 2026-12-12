@@ -274,6 +274,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.analysis.run': (service, params) => service.analysisRun(params),
   'command-center.v1.attention.act': async (service, params, runtime) => { const result = await service.attentionAct(params, runtime); if (FIRST_LIVE_FEATURES.notifications) await service.notificationReconcile?.(runtime); return result; },
   'command-center.v1.attention.plan-confirm': (service, params, runtime) => service.attentionPlanConfirm(params, runtime),
+  'command-center.v1.attention.organization-preview': (service, params, runtime) => service.attentionOrganizationPreview(params, runtime),
+  'command-center.v1.attention.organization-confirm': (service, params, runtime) => service.attentionOrganizationConfirm(params, runtime),
   'command-center.v1.attention.plan-reminders-stop': (service, params, runtime) => service.attentionPlanRemindersStop(params, runtime),
   'command-center.v1.attention.plan-preview': (service, params, runtime) => service.attentionPlanPreview(params, runtime),
   'command-center.v1.attention.plan-reminder-status': (service, params, runtime) => service.attentionPlanReminderStatus(params, runtime),
@@ -429,9 +431,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const repairPlanReminder = method === 'command-center.v1.attention.plan-reminder-repair';
         const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
         const recoverPlanOutcomeNote = method === 'command-center.v1.attention.plan-outcome-note-recovery';
+        const organizationPreview = method === 'command-center.v1.attention.organization-preview';
+        const organizationConfirm = method === 'command-center.v1.attention.organization-confirm';
         const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
           method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote ||
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
             inboxDecision && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
@@ -446,6 +450,17 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
               guard();
               return createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
                 sessionMutationAuthorization, sessionMutationCommitGuard: guard }).request(nativeMethod, nativeParams, options);
+            };
+            if (organizationConfirm) runtime.organizationReminderGateway = assertCurrent => {
+              const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
+                sessionMutationAuthorization, sessionMutationCommitGuard: assertCurrent });
+              return { request(nativeMethod, nativeParams, options) {
+                assertCurrent();
+                if (!['cron.get', 'cron.list', 'cron.add', 'cron.update'].includes(nativeMethod)) {
+                  throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
+                }
+                return gateway.request(nativeMethod, nativeParams, options);
+              } };
             };
           }
         }
@@ -707,7 +722,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome) runtime.assertCurrent();
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome || organizationPreview || organizationConfirm) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();
