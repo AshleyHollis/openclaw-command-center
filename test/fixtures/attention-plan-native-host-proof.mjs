@@ -3,18 +3,23 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { previewAttentionPlan } from '../../src/attention/plan-preview-tool.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
+import { readPoolLog } from '../../src/native-ui/pool-log-format.mjs';
 import { verifyPluginArtifact } from '../../src/plugin-artifact.mjs';
+import { enrollNoteFolderIdentity, setHostFilesystemIdentityReader } from '../../src/sources/note-folder-identity.mjs';
+import { revisionForBytes } from '../../src/sources/reference.mjs';
 import { readAttentionControlUiBuildId } from '../support/attention-startup-readiness.mjs';
 import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
 assert.equal(process.platform, 'linux', 'The sealed artifact admission and Gateway fixture require Linux');
-const [artifact, runtime] = process.argv.slice(2);
-assert.ok(artifact && path.isAbsolute(artifact) && runtime && path.isAbsolute(runtime), 'Supply absolute candidate and isolated host directories');
+const [artifact, runtime, tmpRoot] = process.argv.slice(2);
+assert.ok([artifact, runtime, tmpRoot].every(directory => directory && path.isAbsolute(directory)),
+  'Supply absolute candidate, isolated host and disposable Btrfs directories');
 const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.json'), 'utf8'));
 const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
@@ -414,6 +419,67 @@ await withIsolatedWorld(async outer => {
       assert.equal(afterReschedule.jobs.find(job => job.id === reminder.jobId).schedule.at, newNotification);
       console.log(JSON.stringify({ scenario: 'attention-renewal-reminder-reschedule', exactNativeJob: true, dueDateUnchanged: true,
         noOtherChanges: true, exactReplay: true }));
+
+      const folder = path.join(world.paths.vault, 'fictional-pool');
+      const notePath = path.join(folder, 'Pool Log.md');
+      const openingBytes = Buffer.from('# Fictional Pool Log\n\n```pool-log\n```\n');
+      const noteRevision = revisionForBytes(openingBytes);
+      const folderId = 'fictional-pool-folder';
+      const noteId = 'fictional-pool-log';
+      const fixtureSdk = await import(pathToFileURL(path.join(runtime, 'dist/plugin-sdk/file-access-runtime.js')).href);
+      const releaseFolderOwner = setHostFilesystemIdentityReader(fixtureSdk.readDurableFilesystemIdentity);
+      await mkdir(folder);
+      await writeFile(notePath, openingBytes, { mode: 0o600 });
+      const noteMetadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { notes: true, sessions: true } });
+      try {
+        const folderRevision = await enrollNoteFolderIdentity(folder);
+        noteMetadata.createSourceReference({ version: 1, referenceId: folderId, topicId: source.topicId, sourceSystem: 'obsidian',
+          sourceKind: 'note_folder', externalSourceId: folder });
+        noteMetadata.setSourceLocator({ referenceId: folderId, locator: folder, observedRevision: folderRevision, ownership: 'external' });
+        noteMetadata.createSourceReference({ version: 1, referenceId: noteId, topicId: source.topicId, sourceSystem: 'obsidian',
+          sourceKind: 'note', externalSourceId: notePath, observedRevision: noteRevision });
+      } finally { noteMetadata.close(); releaseFolderOwner(); }
+      const linkedNote = { referenceId: noteId, observedRevision: noteRevision, heading: 'Fictional Pool Log' };
+      const linkedPlan = { planId: 'fictional-linked-pool-log', timeZone: plan.timeZone, steps: [
+        { ...plan.steps[0], note: linkedNote },
+        { ...plan.steps[0], stepId: 'treatment-report', title: 'Record a treatment already reported by the fictional owner', note: linkedNote },
+        { ...plan.steps[0], stepId: 'salt', title: 'Review fictional salt decision', dependsOn: ['check'], note: linkedNote }
+      ] };
+      const previewMethod = 'command-center.v1.attention.plan-preview';
+      const reviewedPool = (await call(previewMethod, { ...reviewRequest, draft: linkedPlan })).result;
+      assert.deepEqual(reviewedPool.steps.map(step => step.disposition), ['create', 'create', 'blocked']);
+      assert.equal(reviewedPool.notes[0].note.heading, linkedNote.heading);
+      const acceptedPool = (await call(confirmMethod, { ...reviewRequest, draft: linkedPlan, previewDigest: reviewedPool.previewDigest,
+        expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID() })).result;
+      assert.deepEqual(acceptedPool.steps.map(step => step.status), ['created', 'created', 'blocked']);
+      assert.deepEqual(await readFile(notePath), openingBytes);
+      const [checkCard, treatmentCard] = acceptedPool.steps;
+      const recordOutcome = 'command-center.v1.attention.plan-outcome';
+      const poolCommand = (card, report) => ({ ...reviewRequest, loopId: card.loopId, expectedRevision: card.revision,
+        expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID(), report });
+      const at = new Date(Date.now() - 1_000).toISOString();
+      const checkOnly = poolCommand(checkCard, { kind: 'checked-no-action', detail: 'The fictional owner observed no action was needed.',
+        pool: { observedRevision: noteRevision, at, kind: 'check', additions: [] } });
+      const checked = (await call(recordOutcome, checkOnly)).result;
+      assert.equal(checked.state, 'resolved');
+      assert.equal(checked.poolLog.status, 'applied');
+      assert.deepEqual((await call(recordOutcome, checkOnly)).result, checked);
+      const checkBytes = await readFile(notePath);
+      assert.deepEqual(readPoolLog(checkBytes.toString()).entries.map(entry => entry.additions), [[]]);
+      const treatment = poolCommand(treatmentCard, { kind: 'done', detail: 'The fictional owner explicitly reported a treatment already performed.',
+        pool: { observedRevision: noteRevision, at, kind: 'treatment', additions: [{ product: 'Fictional treatment', amount: 1.25, unit: 'mL' }] } });
+      await assert.rejects(call(recordOutcome, treatment), /conflict/u);
+      assert.deepEqual(await readFile(notePath), checkBytes);
+      treatment.report.pool.observedRevision = checked.poolLog.revision;
+      const treated = (await call(recordOutcome, treatment)).result;
+      assert.equal(treated.state, 'resolved');
+      assert.equal(treated.poolLog.status, 'applied');
+      assert.deepEqual((await call(recordOutcome, treatment)).result, treated);
+      const entries = readPoolLog((await readFile(notePath)).toString()).entries;
+      assert.deepEqual(entries.map(entry => entry.id).sort(), [checked.poolLog.entryId, treated.poolLog.entryId].sort());
+      assert.equal(entries.find(entry => entry.id === treated.poolLog.entryId).additions[0].product, 'Fictional treatment');
+      console.log(JSON.stringify({ scenario: 'attention-linked-pool-log', exactNoteAndHeading: true, checkWithoutAddition: true, reportedTreatmentOnly: true,
+        staleNoteRejected: true, blockedSalt: true, duplicateFreeReplay: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));
@@ -422,5 +488,5 @@ await withIsolatedWorld(async outer => {
       child?.kill();
       try { await stopped; } finally { await model.close(); }
     }
-  }, { candidateRoot });
+  }, { candidateRoot, tmpRoot });
 });
