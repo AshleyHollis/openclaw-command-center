@@ -34,6 +34,7 @@ const profileProbe = mode !== undefined;
 const expectReadGrant = mode === 'profile-read-grant';
 const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
+const otherProxyUser = 'fictional-other-profile-operator';
 const profileScopes = ['operator.read', 'operator.write'];
 const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser, 'x-forwarded-for': '192.0.2.10' } : undefined;
 const buildIdentityPath = path.join(tmpRoot, 'attention-fixture-ui-build');
@@ -144,7 +145,7 @@ await withIsolatedWorld(async outer => {
       if (profileProbe) {
         config.gateway.trustedProxies = ['127.0.0.1/32', '::1/128'];
         config.gateway.auth = { mode: 'trusted-proxy', trustedProxy: {
-          userHeader: proxyUserHeader, allowLoopback: true, allowUsers: [proxyUser],
+          userHeader: proxyUserHeader, allowLoopback: true, allowUsers: expectReadGrant ? [proxyUser, otherProxyUser] : [proxyUser],
           deviceAutoApprove: { enabled: true, scopes: profileScopes }
         } };
         config.gateway.controlUi.allowedOrigins = [world.gateway.url];
@@ -198,8 +199,8 @@ await withIsolatedWorld(async outer => {
           return { operations: metadata.listOperations(), loops: metadata.listOpenLoops(), plans: metadata.listConversationPlans(), jobs: cron.jobs };
         } finally { metadata.close(); }
       };
-      async function chat(sessionKey, message, reply) {
-        return call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message }, {
+      async function chat(sessionKey, message, reply, requestAs = call) {
+        return requestAs('chat.send', { sessionKey, idempotencyKey: randomUUID(), message }, {
           signal: AbortSignal.timeout(80_000),
           // Keep the connection that admitted the run alive through settlement.
           async afterResponse(accepted, request) {
@@ -230,19 +231,32 @@ await withIsolatedWorld(async outer => {
           'Discovery must only appear in the signed-in Chat catalog when the exact host grant is available');
         console.log(JSON.stringify({ scenario: 'attention-individual-profile-probe', gatewayHandler, chatTool }));
         if (expectReadGrant) {
-          const { session } = await call('sessions.describe', { key: fixtureSessionKey,
+          const otherDevice = createGatewayDeviceIdentity();
+          const callAsOther = (method, params, options) => requestAuthenticatedGateway({
+            gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
+            deviceIdentity: otherDevice, controlUiBuildId, scopes: profileScopes,
+            fixtureProxyHeaders: { [proxyUserHeader]: otherProxyUser, 'x-forwarded-for': '192.0.2.11' }
+          });
+          const otherKey = 'agent:main:fictional-other-discovery';
+          await chat(otherKey, 'Open a separate fictional Conversation.', 'Fictional Attention tool unavailable.', callAsOther);
+          const describe = (key, requestAs) => requestAs('sessions.describe', { key,
             includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+          const [{ session }, { session: otherSession }] = await Promise.all([
+            describe(fixtureSessionKey, call), describe(otherKey, callAsOther)
+          ]);
           assert.equal(session.key, fixtureSessionKey);
+          assert.equal(otherSession.key, otherKey);
+          assert.notEqual(session.sessionId, otherSession.sessionId);
           const stateDir = path.dirname(world.manifest.configPath);
           const topicId = 'fictional-discovery-topic';
           const otherTopicId = 'fictional-discovery-other-topic';
           const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true, notes: true } });
           const fixedClock = () => Date.parse('2032-02-28T00:00:00Z');
           const draft = { ...plan, planId: 'fictional-discovery-plan', steps: [plan.steps[0]] };
-          let cardId;
+          const cardIds = new Map();
           try {
-            for (const [id, sessionKey, sessionId] of [[topicId, session.key, session.sessionId],
-              [otherTopicId, 'agent:main:fictional-other-discovery', 'fictional-other-discovery-id']]) {
+            for (const [id, sessionKey, sessionId, principalId] of [[topicId, session.key, session.sessionId, proxyUser],
+              [otherTopicId, otherSession.key, otherSession.sessionId, otherProxyUser]]) {
               const referenceId = `${id}-session`;
               metadata.createTopic({ topicId: id, name: 'Fictional pool', paraCategory: 'project', lifecycle: 'active' });
               metadata.createSourceReference({ version: 1, referenceId, topicId: id, sourceSystem: 'openclaw',
@@ -250,33 +264,39 @@ await withIsolatedWorld(async outer => {
               metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary: true });
               const receipt = metadata.confirmAttentionPlanCards({ logicalOperationId: `${id}-review`, draft,
                 previewDigest: previewAttentionPlan(draft, fixedClock()).previewDigest },
-              { topicId: id, referenceId, sessionId, principalId: proxyUser, expectedTopicRevision: 0, assertCurrent() {} }, { clock: fixedClock });
-              if (id === topicId) cardId = receipt.steps[0].loopId;
+              { topicId: id, referenceId, sessionId, principalId, expectedTopicRevision: 0, assertCurrent() {} }, { clock: fixedClock });
+              cardIds.set(id, receipt.steps[0].loopId);
             }
           } finally { metadata.close(); }
           const contents = Buffer.from('# Fictional Pool Log\nBODY_MUST_NOT_BE_DISCLOSED\n');
           const note = await enrollFixtureNote(world, topicId, 'fictional-discovery-note', contents);
-          await enrollFixtureNote(world, otherTopicId, 'fictional-other-discovery-note', contents);
+          const otherNote = await enrollFixtureNote(world, otherTopicId, 'fictional-other-discovery-note', contents);
           const snapshot = () => {
             const reader = openCommandCenterMetadataService({ stateDir, readOnly: true });
             try { return { operations: reader.listOperations(), cards: reader.listOpenLoops(), references: reader.listSourceReferences() }; }
             finally { reader.close(); }
           };
           const before = snapshot();
-          await chat(fixtureSessionKey, '[fixture:attention-discovery:cards]', 'Fictional Attention discovery finished.');
-          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.');
-          assert.equal(model.attentionDiscoveryResults.length, 2);
-          const [cards, notes] = model.attentionDiscoveryResults;
-          assert.equal(cards.topic.topicId, topicId);
-          assert.deepEqual(cards.cards.map(card => ({ loopId: card.loopId, plan: card.plan })), [
-            { loopId: cardId, plan: { planId: draft.planId, stepId: draft.steps[0].stepId } }
-          ]);
-          assert.equal(notes.topic.topicId, topicId);
-          assert.deepEqual(notes.notes, [{ referenceId: note.referenceId, observedRevision: note.observedRevision, name: 'Pool Log.md' }]);
+          for (const [id, key, source, requestAs] of [
+            [topicId, fixtureSessionKey, note, call], [otherTopicId, otherKey, otherNote, callAsOther]
+          ]) {
+            const start = model.attentionDiscoveryResults.length;
+            await chat(key, '[fixture:attention-discovery:cards]', 'Fictional Attention discovery finished.', requestAs);
+            await chat(key, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.', requestAs);
+            const [cards, notes] = model.attentionDiscoveryResults.slice(start);
+            assert.equal(model.attentionDiscoveryResults.length, start + 2);
+            assert.equal(cards.topic.topicId, id);
+            assert.deepEqual(cards.cards.map(card => ({ loopId: card.loopId, plan: card.plan })), [
+              { loopId: cardIds.get(id), plan: { planId: draft.planId, stepId: draft.steps[0].stepId } }
+            ]);
+            assert.equal(notes.topic.topicId, id);
+            assert.deepEqual(notes.notes, [{ referenceId: source.referenceId, observedRevision: source.observedRevision, name: 'Pool Log.md' }]);
+          }
           assert.deepEqual(await readFile(note.notePath), contents);
+          assert.deepEqual(await readFile(otherNote.notePath), contents);
           assert.deepEqual(snapshot(), before);
           console.log(JSON.stringify({ scenario: 'attention-signed-chat-discovery', exactCurrentCard: true,
-            exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, ownerStateUnchanged: true }));
+            exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, isolatedAcrossSignedProfiles: true, ownerStateUnchanged: true }));
         }
         return;
       }
