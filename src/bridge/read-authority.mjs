@@ -14,7 +14,7 @@ export async function assertWorkspaceAccess() {
 
 // The native host supplies these connection facts, never request params. Keep
 // its captured respond path, which independently fences host auth generations.
-export function captureOperatorReadAuthority({ client, context, signal }) {
+export function captureOperatorReadAuthority({ client, context, signal, scopedSession = false }) {
   const refused = () => { throw new SourceServiceError('unauthenticated', 'The authenticated read is no longer current.'); };
   if (!client || typeof client.connId !== 'string' || !client.connId || !client.connect || !context) refused();
   const connect = client.connect;
@@ -26,7 +26,8 @@ export function captureOperatorReadAuthority({ client, context, signal }) {
   const assertCurrent = () => {
     if (client.connect !== connect || client.connId !== connId || client.connectionSignal !== connectionSignal || identity() !== original ||
         client.invalidated === true || signal?.aborted || connectionSignal?.aborted || context.authenticated === false || context.isConnectionActive?.(connId) === false ||
-        connect.role !== 'operator' || !Array.isArray(connect.scopes) || !connect.scopes.some(scope => ['operator.read', 'operator.write', 'operator.admin'].includes(scope)) ||
+        connect.role !== 'operator' || !Array.isArray(connect.scopes) || !connect.scopes.some(scope => ['operator.read', 'operator.write', 'operator.admin'].includes(scope) ||
+          scopedSession && ['operator.sessions.read', 'operator.sessions.write'].includes(scope)) ||
         (client.authenticatedUserProfile !== undefined && (typeof client.authenticatedUserProfile?.profileId !== 'string' || !client.authenticatedUserProfile.profileId.trim()))) refused();
   };
   assertCurrent();

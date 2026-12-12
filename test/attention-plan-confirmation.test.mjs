@@ -621,7 +621,7 @@ test('confirmation RPC requires current signed operator write authority and clos
   const methods = new Map();
   let runtime;
   registerBridgeMethods({
-    registerGatewayMethod: (name, handler) => methods.set(name, handler)
+    registerGatewayMethod: (name, handler, registration) => methods.set(name, { handler, registration })
   }, {
     async attentionPlanConfirm(request, authority) {
       runtime = authority;
@@ -634,6 +634,8 @@ test('confirmation RPC requires current signed operator write authority and clos
     }
   });
   const method = 'command-center.v1.attention.plan-confirm';
+  const { handler, registration } = methods.get(method);
+  assert.deepEqual(registration.sessionAccess, { mode: 'write' });
   assert.equal(BRIDGE_CONTRACTS[method].scope, 'operator.write');
   const params = { schemaVersion: 1, ...command('a771227c-b3dd-48ca-aae4-c574b7644d70'),
     sessionKey: 'agent:main:fictional-confirmation', sessionId, expectedTopicRevision: 0 };
@@ -643,41 +645,83 @@ test('confirmation RPC requires current signed operator write authority and clos
   }
   const client = { authenticatedUserProfile: { profileId: 'fictional-native-operator' },
     connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
-  let current = true, reply, sharing = {}, confirmed = 0;
+  let current = true, grantCurrent = true, reply, confirmed = 0;
+  const sessionAccessAuthority = {
+    target: { sessionKey: params.sessionKey, sessionId },
+    assertCurrent() {
+      if (!grantCurrent) throw sourceError('unauthenticated', 'The native management grant changed.');
+    }
+  };
   const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
     getGatewayMethodRegistry: () => ({ getHandler(method) {
       assert.equal(method, 'sessions.describe');
       return native => {
         assert.equal(native.client, client);
-        native.respond(true, { session: { key: native.params.key, sessionId, ...sharing } });
+        native.respond(true, { session: { key: native.params.key, sessionId, sendDisabledReason: 'Fictional native send policy denial' } });
       };
     } }) };
   const request = { req: { id: 'fictional-confirmation' }, params, context, hasCurrentClientAuthority: () => current,
     respond: (ok, result, error) => { reply = { ok, result, error }; } };
-  await methods.get(method)(request);
+  await handler(request);
   assert.equal(reply.error.code, 'unauthenticated');
-  await methods.get(method)({ ...request, client });
+  await handler({ ...request, client });
   assert.equal(reply.error.code, 'unauthenticated');
   assert.equal(runtime, undefined);
   client.connect.scopes = ['operator.write'];
-  await methods.get(method)({ ...request, client });
+  await handler({ ...request, client, sessionAccessAuthority });
   assert.equal(reply.error.code, 'unauthenticated');
   client.connect.scopes = ['operator.read', 'operator.write'];
-  for (const restriction of [{ invitedAccess: 'read' }, { invitedAccess: 'suggest' }, { invitedAccess: 'send' },
-    { sharingRole: 'viewer' }, { sendDisabledReason: 'Fictional native send policy denial' }]) {
-    sharing = restriction;
-    await methods.get(method)({ ...request, client });
-    assert.equal(reply.error.code, 'unauthenticated');
-    assert.equal(confirmed, 0);
-  }
-  sharing = { sharingRole: 'member', sendDisabledReason: null };
-  await methods.get(method)({ ...request, client });
+  await handler({ ...request, client });
+  assert.equal(reply.error.code, 'unauthenticated');
+  await handler({ ...request, client, sessionAccessAuthority: { ...sessionAccessAuthority, target: { sessionKey: params.sessionKey, sessionId: 'other-session' } } });
+  assert.equal(reply.error.code, 'unauthenticated');
+  assert.equal(confirmed, 0);
+  await handler({ ...request, client, sessionAccessAuthority });
   assert.equal(reply.ok, true, JSON.stringify(reply.error));
   assert.equal(confirmed, 1);
   assert.deepEqual(reply.result.result.steps[0], { stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none' } });
   assert.equal(runtime.principalId, client.authenticatedUserProfile.profileId);
+  grantCurrent = false;
+  assert.throws(() => runtime.assertCurrent(), { code: 'unauthenticated' });
+  grantCurrent = true;
   current = false;
   assert.throws(() => runtime.assertCurrent(), { code: 'unauthenticated' });
+});
+
+test('a Session-only reader can preview a plan only on the admitted native target', async () => {
+  const method = 'command-center.v1.attention.plan-preview';
+  const sessionKey = 'agent:main:fictional-session-read';
+  let registration, handler, loads = 0;
+  registerBridgeMethods({
+    runtime: { gateway: { sessionReadMethodAdmissionVersion: 1 } },
+    registerGatewayMethod(name, callback, options) {
+      if (name === method) { handler = callback; registration = options; }
+    }
+  }, {
+    async attentionPlanPreview({ sessionKey: key }, runtime) {
+      assert.equal((await runtime.readSession(key)).sessionId, sessionId);
+      loads += 1;
+      return { schemaVersion: 1, status: 'draft-preview', planId: draft.planId, previewDigest: command('fictional-plan').previewDigest,
+        draft, steps: [], topic: { topicId, revision: 0 }, notes: [] };
+    }
+  });
+  assert.deepEqual(registration, { scope: 'operator.read', sessionAccess: { mode: 'read' } });
+  const client = { connId: 'fictional-reader', authenticatedUserProfile: { profileId: 'fictional-reader' },
+    connect: { role: 'operator', scopes: ['operator.sessions.read'] } };
+  const context = { authenticated: true, getGatewayMethodRegistry: () => ({ getHandler: () => native => {
+    native.respond(true, { session: { key: native.params.key, sessionId } });
+  } }) };
+  let reply;
+  const request = { req: { id: 'fictional-read' }, params: { schemaVersion: 1, sessionKey, sessionId, draft }, client, context,
+    respond: (ok, result, error) => { reply = { ok, result, error }; } };
+  await handler(request);
+  assert.equal(reply.error.code, 'unauthenticated');
+  await handler({ ...request, sessionAccessAuthority: { target: { sessionKey: 'agent:main:wrong', sessionId }, assertCurrent() {} } });
+  assert.equal(reply.error.code, 'unauthenticated');
+  assert.equal(loads, 0);
+  await handler({ ...request, sessionAccessAuthority: { target: { sessionKey, sessionId }, assertCurrent() {} } });
+  assert.equal(reply.ok, true, JSON.stringify(reply.error));
+  assert.equal(loads, 1);
 });
 
 test('the Topic owner checks the exact admitted Session without using a service Session catalog', async t => {

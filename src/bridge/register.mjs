@@ -370,17 +370,24 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
   if (!api?.registerGatewayMethod) throw new TypeError('registerGatewayMethod is required');
   if (!service) throw new TypeError('authoritative source service is required');
   const registered = [];
+  const nativeSessionRead = api.runtime?.gateway?.sessionReadMethodAdmissionVersion === 1;
   const handlerService = Object.prototype.hasOwnProperty.call(service ?? {}, 'source') && service?.topics
     ? new Proxy(service.source, { get(target, property) { return property === 'topics' ? service.topics : target[property]; } })
     : service;
   for (const method of [...READ_METHODS, ...WRITE_METHODS]) {
     const contract = BRIDGE_CONTRACTS[method];
     const handler = handlerMap[method];
-    api.registerGatewayMethod(method, async ({ req, params, client, context, respond, isWebchatConnect, sessionMutationAuthorization, sessionMutationCommitGuard, hasCurrentClientAuthority, signal }) => {
+    const scopedAttention = sessionScopedAttentionMethods.has(method);
+    const scopedWrite = scopedAttention && WRITE_METHODS.includes(method);
+    const optionalSessionRead = method === 'command-center.v1.open-loops.list';
+    const sessionAccess = scopedWrite ? { mode: 'write' }
+      : nativeSessionRead && (scopedAttention || optionalSessionRead) ? { mode: 'read', ...(optionalSessionRead ? { optional: true } : {}) }
+        : undefined;
+    api.registerGatewayMethod(method, async ({ req, params, client, context, respond, isWebchatConnect, sessionAccessAuthority, sessionMutationAuthorization, sessionMutationCommitGuard, hasCurrentClientAuthority, signal }) => {
       const requestId = req?.id ?? null;
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
-        if (!sessionScopedAttentionMethods.has(method) &&
+        if (!scopedAttention &&
             !(method === 'command-center.v1.open-loops.list' && params?.sessionKey && params.sessionId)) {
           await assertWorkspaceAccess();
         }
@@ -412,15 +419,26 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
         const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') || intakeResumeMethods.has(method) ? authenticatedOperatorId : null;
         let runtime = {};
+        const assertSessionCurrent = key => {
+          if (!sessionAccess || sessionAccess.optional && params.sessionKey === undefined) return;
+          const target = sessionAccessAuthority?.target;
+          if (target?.sessionKey !== key || target?.sessionId !== params.sessionId || typeof sessionAccessAuthority?.assertCurrent !== 'function') {
+            throw new SourceServiceError('unauthenticated', 'The exact native Conversation grant is unavailable.');
+          }
+          sessionAccessAuthority.assertCurrent();
+        };
+        const canReadConversation = () => client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin' ||
+          sessionAccess?.mode === 'read' && sessionAccessAuthority && ['operator.sessions.read', 'operator.sessions.write'].includes(scope));
         function captureLifeAuthority() {
           const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {
             authority.assertCurrent();
-            if (!client.connect.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
+            if (!(needed === 'operator.read' && canReadConversation()) && !client.connect.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
               throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Life workflow.');
             }
             sessionMutationCommitGuard?.();
+            assertSessionCurrent(params.sessionKey);
             if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated Life request is no longer current.');
           };
           assertCurrent();
@@ -430,7 +448,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           return async key => {
             assertCurrent();
-            if (!client.connect.scopes.some(scope => scope === 'operator.read' || scope === 'operator.admin')) {
+            assertSessionCurrent(key);
+            if (!canReadConversation()) {
               throw new SourceServiceError('unauthenticated', 'Current Conversation read authority is required.');
             }
             const response = await gateway.request('sessions.describe', {
@@ -440,7 +459,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             const session = response?.session;
             // Invited participation is scoped by the native owner. An invitation
             // to read, suggest or send is not full Conversation write authority.
-            if (write && session && (session.invitedAccess || session.sharingRole === 'viewer' || session.sendDisabledReason)) {
+            if (write && !scopedWrite && session && (session.invitedAccess || session.sharingRole === 'viewer' || session.sendDisabledReason)) {
               throw new SourceServiceError('unauthenticated', 'Current native Conversation write authority is required.');
             }
             return session ?? null;
@@ -667,9 +686,11 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const conversationRead = conversationInventory || attentionPreview || planReminderStatus || planOutcomeDraft;
         const requiresCurrentRead = conversationRead || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
           ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
-        const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal,
+          scopedSession: sessionAccess?.mode === 'read' && !!sessionAccessAuthority }) : null;
         const assertRead = conversationRead ? () => {
           currentRead();
+          assertSessionCurrent(params.sessionKey);
           if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
         } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
@@ -762,7 +783,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       } catch (error) {
         respond(false, null, errorResult(error, { requestId, logicalOperationId: params?.logicalOperationId ?? null }));
       }
-    }, { scope: contract.scope });
+    }, { scope: contract.scope, ...(sessionAccess ? { sessionAccess } : {}) });
     registered.push(method);
   }
   return Object.freeze(registered);
