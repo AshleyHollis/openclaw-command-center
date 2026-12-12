@@ -3,7 +3,7 @@ import test from 'node:test';
 import plugin from '../src/plugin.mjs';
 import { FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../src/release-scope.mjs';
 import { READ_METHODS, WRITE_METHODS } from '../src/bridge/contracts.mjs';
-import { registerBridgeMethods } from '../src/bridge/register.mjs';
+import { fixtureGatewayApi, registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
@@ -42,7 +42,7 @@ function host({ flatAgentEvents = false, nativeWorkflow = false } = {}) {
       ? { registerAgentEventSubscription: value => agentEventSubscriptions.push(value) }
       : { agent: { events: { registerAgentEventSubscription: value => agentEventSubscriptions.push(value) } } })
   };
-  return { api, routes, methods, services, tools, toolFactories, agentEventSubscriptions };
+  return { api: fixtureGatewayApi(api), routes, methods, services, tools, toolFactories, agentEventSubscriptions };
 }
 
 test('native plan registration uses V2 but cannot mint a canonical operator binding', async () => {

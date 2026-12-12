@@ -209,7 +209,7 @@ export function isGatewayStartupPending(error) {
   return error instanceof GatewayConnectFailure && error.startupPending === true;
 }
 
-export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId, afterResponse, fixtureProxyHeaders }) {
+export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], requireExactScopes = false, responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId, afterResponse, fixtureProxyHeaders }) {
   const requestSite = new Error(`Authenticated Gateway request site: ${method}`);
   signal ??= acceptanceSignalContext.getStore();
   signal?.throwIfAborted();
@@ -261,6 +261,7 @@ export async function requestAuthenticatedGateway({ gatewayUrl, credential, meth
     socket.send(JSON.stringify({ type: 'req', id: connectId, method: 'connect', params: { minProtocol: 4, maxProtocol: 4, client, caps: [], commands: [], role: 'operator', scopes, auth: { ['to' + 'ken']: credential }, ...(device ? { device } : {}) } }));
     const connected = await waitForFrame((frame) => frame?.type === 'res' && frame.id === connectId);
     if (!connected.ok) throw new GatewayConnectFailure(connected.error, requestSite);
+    if (requireExactScopes) assert.deepEqual([...connected.payload.auth.scopes].sort(), [...scopes].sort());
     async function request(name, input, timeout = responseTimeoutMs) {
       signal?.throwIfAborted();
       const requestId = `command-center-acceptance-${randomUUID()}`;

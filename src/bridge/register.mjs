@@ -444,7 +444,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           assertCurrent();
           return { ...authority, assertCurrent };
         }
-        function readConversation(assertCurrent, { write = false } = {}) {
+        function readConversation(assertCurrent) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           return async key => {
             assertCurrent();
@@ -456,13 +456,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
               key, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false
             });
             assertCurrent();
-            const session = response?.session;
-            // Invited participation is scoped by the native owner. An invitation
-            // to read, suggest or send is not full Conversation write authority.
-            if (write && !scopedWrite && session && (session.invitedAccess || session.sharingRole === 'viewer' || session.sendDisabledReason)) {
-              throw new SourceServiceError('unauthenticated', 'Current native Conversation write authority is required.');
-            }
-            return session ?? null;
+            return response?.session ?? null;
           };
         }
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
@@ -481,7 +475,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             inboxReminderAction && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
-          runtime = { ...authority, readSession: readConversation(authority.assertCurrent, { write: WRITE_METHODS.includes(method) }) };
+          runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
           if (client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
               const writeMethod = method === 'command-center.v1.attention.plan-confirm' || repairPlanReminder ? 'cron.add' : 'cron.update';
@@ -754,10 +748,19 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           runtime = { agentTurnDispatch: ({ sessionKey, sessionId, message, runId }) => agentTurn.dispatch({ message, agentId: 'main', sessionKey, sessionId, expectedExistingSessionId: sessionId, channel: 'webchat', deliver: false, idempotencyKey: runId }, { signal }) };
         }
         if (inboxPlanAction) {
-          runtime.admitPlanInboxWrite = () => {
+          runtime.withPlanInboxWrite = async ({ sessionKey, sessionId }, use) => {
             const authority = captureLifeAuthority();
             if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed Inbox operator changed.');
-            return { ...runtime, ...authority, readSession: readConversation(authority.assertCurrent, { write: true }) };
+            const { getGatewayRequestAuthorityV1 } = await import('openclaw/plugin-sdk/gateway-request-authority');
+            const requestAuthority = getGatewayRequestAuthorityV1();
+            if (typeof requestAuthority?.withSessionManagement !== 'function') {
+              throw new SourceServiceError('capability-unavailable', 'Native Conversation management admission is unavailable.');
+            }
+            return requestAuthority.withSessionManagement({ sessionKey, sessionId }, assertManagement => {
+              const assertCurrent = () => { authority.assertCurrent(); assertManagement(); };
+              assertCurrent();
+              return use({ ...runtime, ...authority, assertCurrent, readSession: readConversation(assertCurrent) });
+            });
           };
         }
         const sourceResult = await invokeBridgeMethod(handlerService, method, params, requestId, operatorId, runtime);

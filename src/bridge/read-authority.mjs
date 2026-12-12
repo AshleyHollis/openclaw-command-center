@@ -1,13 +1,25 @@
 import { SourceServiceError } from '../sources/errors.mjs';
 
-export async function requiresSessionReadTarget() {
+export function workspaceReadAllowed(authority, legacyClient) {
+  if (!authority) return false;
+  authority.assertCurrent();
+  if (typeof authority.requiresSessionReadTarget === 'boolean') return !authority.requiresSessionReadTarget;
+  // The pinned predecessor attests a system owner separately from display attribution.
+  return !authority.personProfileId && authority.scopes.includes('operator.admin') &&
+    legacyClient?.internal?.authenticatedOperator === true && legacyClient.internal.operatorRoleActor?.kind === 'system' &&
+    !legacyClient.internal.syntheticClient;
+}
+
+export async function hasWorkspaceReadAccess() {
+  const { getGatewayRequestAuthorityV1 } = await import('openclaw/plugin-sdk/gateway-request-authority');
+  const authority = getGatewayRequestAuthorityV1();
+  if (!authority || typeof authority.requiresSessionReadTarget === 'boolean') return workspaceReadAllowed(authority);
   const { getPluginRuntimeGatewayRequestScope } = await import('openclaw/plugin-sdk/plugin-runtime');
-  const scope = getPluginRuntimeGatewayRequestScope();
-  return scope?.readRequestAuthority?.(scope.client)?.requiresSessionReadTarget === true;
+  return workspaceReadAllowed(authority, getPluginRuntimeGatewayRequestScope()?.client);
 }
 
 export async function assertWorkspaceAccess() {
-  if (await requiresSessionReadTarget()) {
+  if (!await hasWorkspaceReadAccess()) {
     throw new SourceServiceError('unauthenticated', 'This role can access Command Center through an authorized Conversation.');
   }
 }

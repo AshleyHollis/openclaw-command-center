@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
-import { invokeBridgeMethod, registerBridgeMethods } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 
 const loop = {
   schemaVersion: 1,

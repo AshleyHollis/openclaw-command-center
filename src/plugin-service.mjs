@@ -506,8 +506,10 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     const loop = metadataService.getOpenLoop(loopId);
     const conversation = attentionPlanCardConversation(loop, metadataService);
     if (!conversation) return commit(runtime);
-    const admitted = runtime.admitPlanInboxWrite?.() ?? runtime;
-    return withCurrentAttentionConversation(conversation, admitted, (binding, { assertCurrent, sources }) => {
+    if (typeof runtime.withPlanInboxWrite !== 'function') {
+      throw new SourceServiceError('unauthenticated', 'Current native Conversation management is required.');
+    }
+    return runtime.withPlanInboxWrite(conversation, admitted => withCurrentAttentionConversation(conversation, admitted, (binding, { assertCurrent, sources }) => {
       const assertBinding = () => {
         assertCurrent();
         const current = sources.resolveAdmittedSessionTopic(conversation);
@@ -518,7 +520,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       };
       assertBinding();
       return commit({ ...admitted, assertCurrent: assertBinding });
-    });
+    }));
   }
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);

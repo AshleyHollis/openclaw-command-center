@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateBridgeRequest, sanitizeBridgeResult, BRIDGE_CONTRACTS } from '../src/bridge/contracts.mjs';
-import { invokeBridgeMethod, createAuthenticatedCoreGateway, registerBridgeMethods } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod, createAuthenticatedCoreGateway } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { FIRST_LIVE_FEATURES } from '../src/release-scope.mjs';
 
 const logicalOperationId = '10000000-0000-4000-8000-000000000101';

@@ -87,7 +87,7 @@ jobs:
               # Give the pinned launcher a disposable writable copy to finish its own lifecycle.
               mkdir -p /workspace/.preview-runtime/node_modules
               cp -R node_modules/openclaw /workspace/.preview-runtime/node_modules/openclaw
-              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage predecessor-compatibility
               /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage profile-probe
             '
           # Container output is private to its UID until the child has exited.

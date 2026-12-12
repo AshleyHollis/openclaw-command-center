@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { registerEntityHistoryBridge } from '../src/bridge/entity-history.mjs';
+import { registerEntityHistoryBridge } from './support/gateway-request-authority.mjs';
 import { createEntityHistoryOwner } from '../src/sources/entity-history-owner.mjs';
 
 const digest = content => createHash('sha256').update(content).digest('hex');

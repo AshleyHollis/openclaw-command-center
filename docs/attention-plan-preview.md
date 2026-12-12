@@ -55,6 +55,11 @@ read for that caller. Command Center then derives the exact linked Topic and pag
 the Topic's shared cards and plan cards from that exact Conversation. In this
 mode the request cannot supply a Topic filter.
 The Chat tool uses the read authority granted to the signed-in Conversation.
+Install a Gateway with native Session read registration and request-scoped
+Session management to use the full workflow. The pinned predecessor can attest
+its shared-credential administrator for workspace access. Individual workspace
+access requires the newer Gateway's role decision. Maintaining a plan card from
+Inbox requires a current native management grant for its original Conversation.
 
 For signed review, call `command-center.v1.attention.plan-preview` with the exact
 Conversation key and current Session ID. Without a draft, it loads the latest

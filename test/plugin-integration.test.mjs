@@ -12,7 +12,8 @@ import plugin from '../src/plugin.mjs';
 import { createMetadataService } from '../src/plugin-service.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createNotificationService } from '../src/notifications/service.mjs';
-import { invokeBridgeMethod, registerBridgeMethods } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod } from '../src/bridge/register.mjs';
+import { fixtureGatewayApi, registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { createHostFileAccessFixture, installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
 import { withNoteFilesystemOwner } from '../src/sources/note-filesystem-owner.mjs';
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
@@ -1838,7 +1839,7 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
     registerService(service) { services.push(service); }
   };
   return {
-    api, declarations, descriptors, routes, methods, services, lifecycles, sessionCatalogs, candidates, tools,
+    api: fixtureGatewayApi(api), declarations, descriptors, routes, methods, services, lifecycles, sessionCatalogs, candidates, tools,
     async authenticatedGatewayRequest(name, params, { profileId = 'fictional-operator', hasCurrentClientAuthority } = {}) {
       const handler = methods.get(name);
       if (!handler) throw new Error(`Missing fake Gateway method ${name}`);

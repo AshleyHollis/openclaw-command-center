@@ -3,10 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { withFixtureGatewayAuthority } from './support/gateway-request-authority.mjs';
 import { attentionDiscoveryToolFactory } from '../src/attention/discovery-tool.mjs';
 import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { createMetadataService } from '../src/plugin-service.mjs';
+import { sourceError } from '../src/sources/errors.mjs';
 
 const identity = { profileId: 'signed-fixture', sessionKey: 'agent:main:fixture', sessionId: 'fixture-incarnation' };
 const context = readCurrentConversationIdentity => ({ runtimeContext: { readCurrentConversationIdentity } });
@@ -91,14 +93,14 @@ test('the activated inventory derives its Topic from SQLite and rejects a Note c
   registerBridgeMethods({ registerGatewayMethod: (method, handler) => handlers.set(method, handler) }, service);
   const client = { authenticatedUserProfile: { profileId: otherSession.profileId }, connId: 'fictional-guest-connection',
     connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
-  let sharing = { invitedAccess: 'read', sendDisabledReason: 'Fictional read-only access' };
+  let allowManagement = false;
   const gatewayContext = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
     getGatewayMethodRegistry: () => ({ getHandler(method) {
       assert.equal(method, 'sessions.describe');
       return ({ client: caller, params, respond }) => {
         assert.equal(caller, client);
         assert.equal(params.key, identity.sessionKey);
-        respond(true, { session: { key: identity.sessionKey, sessionId: identity.sessionId, ...sharing } });
+        respond(true, { session: { key: identity.sessionKey, sessionId: identity.sessionId, sendDisabledReason: 'Fictional send policy denial' } });
       };
     } }) };
   const oldCard = metadata.getOpenLoop(ownCard);
@@ -107,13 +109,24 @@ test('the activated inventory derives its Topic from SQLite and rejects a Note c
     action: 'set-priority', importance: 'high', logicalOperationId: '806bc288-419b-4a13-9f42-85a49e098281' };
   const invoke = async () => {
     let response;
-    await organize({ client, context: gatewayContext, params: request, respond: (ok, result, error) => { response = { ok, result, error }; } });
+    await withFixtureGatewayAuthority(() => organize({ client, context: gatewayContext, params: request,
+      respond: (ok, result, error) => { response = { ok, result, error }; } }), { client, authority: {
+      scopes: client.connect.scopes, requiresSessionReadTarget: false, assertCurrent() {},
+      async withSessionManagement(target, use) {
+        assert.deepEqual(target, { sessionKey: identity.sessionKey, sessionId: identity.sessionId });
+        const assertCurrent = () => {
+          if (!allowManagement) throw sourceError('unauthenticated', 'Fictional Conversation management grant denied.');
+        };
+        assertCurrent();
+        return use(assertCurrent);
+      }
+    } });
     return response;
   };
   const denied = await invoke();
   assert.equal(denied.error?.code, 'unauthenticated');
   assert.deepEqual(metadata.getOpenLoop(ownCard), oldCard);
-  sharing = { sharingRole: 'member', sendDisabledReason: null };
+  allowManagement = true;
   assert.equal((await invoke()).ok, true);
   assert.equal(metadata.getOpenLoop(ownCard).attention.importance, 'high');
 

@@ -28,11 +28,12 @@ const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.j
 const { version, commit, buildId } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
 const probeId = 'fictional-attention-authority';
-assert.ok(mode === undefined || ['profile-probe', 'profile-read-grant'].includes(mode), 'Use the normal fixture or a profile probe');
-const profileProbe = mode !== undefined;
+assert.ok(mode === undefined || ['full', 'predecessor-compatibility', 'profile-probe', 'profile-read-grant'].includes(mode), 'Choose a supported rehearsal mode');
+const predecessorCompatibility = mode === 'predecessor-compatibility';
+const profileProbe = mode === 'profile-probe' || mode === 'profile-read-grant';
 const expectReadGrant = mode === 'profile-read-grant';
 if (reviewHostCommit !== undefined) {
-  assert.ok(expectReadGrant && /^[a-f0-9]{40}$/u.test(reviewHostCommit), 'An explicit review host is reserved for isolated signed discovery');
+  assert.ok(!predecessorCompatibility && mode !== 'profile-probe' && /^[a-f0-9]{40}$/u.test(reviewHostCommit), 'An explicit review host requires full or signed successor rehearsal');
   assert.ok(typeof buildId === 'string' && buildId.trim(), 'The review host must record its UI build identity');
 }
 assert.deepEqual({ range: `=${version}`, commit }, { ...pin, commit: reviewHostCommit ?? pin.commit },
@@ -41,6 +42,7 @@ const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
 const otherProxyUser = 'fictional-other-profile-operator';
 const profileScopes = ['operator.read', 'operator.write'];
+const sessionReadScope = 'operator.sessions.read';
 const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser, 'x-forwarded-for': '192.0.2.10' } : undefined;
 const buildIdentityPath = path.join(tmpRoot, 'attention-fixture-ui-build');
 const probeTool = 'fixture_attention_authority';
@@ -148,15 +150,16 @@ await withIsolatedWorld(async outer => {
       const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
       config.gateway.mode = 'local';
       if (profileProbe) {
+        const autoApprovedScopes = expectReadGrant ? [...profileScopes, sessionReadScope] : profileScopes;
         config.gateway.trustedProxies = ['127.0.0.1/32', '::1/128'];
         config.gateway.auth = { mode: 'trusted-proxy', trustedProxy: {
           userHeader: proxyUserHeader, allowLoopback: true, allowUsers: expectReadGrant ? [proxyUser, otherProxyUser] : [proxyUser],
-          deviceAutoApprove: { enabled: true, scopes: profileScopes }
+          deviceAutoApprove: { enabled: true, scopes: autoApprovedScopes }
         } };
         config.gateway.controlUi.allowedOrigins = [world.gateway.url];
         if (expectReadGrant) {
           config.gateway.roles = { default: 'fixture-invited', definitions: {
-            'fixture-invited': { scopes: profileScopes, agents: '*', sessions: { others: 'invited', maxInvitedAccess: 'send' } }
+            'fixture-invited': { scopes: autoApprovedScopes, agents: '*', sessions: { others: 'invited', maxInvitedAccess: 'send' } }
           } };
         }
       }
@@ -246,11 +249,15 @@ await withIsolatedWorld(async outer => {
           'The native SDK must provide the expected exact Conversation read grant for this isolated host build');
         assert.equal(model.requests.some(request => request.tools.includes('command_center_discover_attention')), expectReadGrant,
           'Discovery must only appear in the signed-in Chat catalog when the exact host grant is available');
+        if (!expectReadGrant) {
+          await assert.rejects(call('command-center.v1.open-loops.list', { schemaVersion: 1 }), /through an authorized Conversation/iu);
+          console.log(JSON.stringify({ scenario: 'attention-predecessor-workspace-role', individualWorkspaceDenied: true }));
+        }
         if (expectReadGrant) {
           const otherDevice = createGatewayDeviceIdentity();
           const callAsOther = (method, params, options) => requestAuthenticatedGateway({
             gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
-            deviceIdentity: otherDevice, controlUiBuildId, scopes: profileScopes,
+            deviceIdentity: otherDevice, controlUiBuildId, scopes: options?.scopes ?? profileScopes,
             fixtureProxyHeaders: { [proxyUserHeader]: otherProxyUser, 'x-forwarded-for': '192.0.2.11' }
           });
           const otherKey = 'agent:main:fictional-other-discovery';
@@ -392,9 +399,14 @@ await withIsolatedWorld(async outer => {
           assert.equal(guestReview.topic.topicId, topicId);
           assert.equal(guestReview.notes[0].note.referenceId, note.referenceId);
           assert.equal(JSON.stringify(guestReview).includes('FIXTURE_NOTE_FOREIGN_REQUEST'), false);
+          const scopedReader = { scopes: [sessionReadScope], requireExactScopes: true };
+          const minimalReview = (await callAsOther(reviewMethod, { ...identity, draft: sharedDraft }, scopedReader)).result;
+          assert.equal(minimalReview.previewDigest, guestReview.previewDigest);
+          assert.deepEqual((await callAsOther(scopedInventory, identity, scopedReader)).result.loops, shared.loops);
+          await assert.rejects(callAsOther(scopedInventory, { schemaVersion: 1 }, scopedReader), /missing scope: operator.read/iu);
           const confirmation = review => ({ ...identity, draft: sharedDraft, expectedTopicRevision: review.topic.revision,
             previewDigest: review.previewDigest, logicalOperationId: randomUUID() });
-          await assert.rejects(callAsOther(confirmMethod, confirmation(guestReview)), /Conversation write authority/iu);
+          await assert.rejects(callAsOther(confirmMethod, confirmation(guestReview)), /FORBIDDEN.*Session access/iu);
           await assert.rejects(callAsOther(inboxOrganize, { schemaVersion: 1, loopId: shared.loops[0].loopId,
             expectedRevision: shared.loops[0].revision, action: 'set-priority', importance: 'high', logicalOperationId: randomUUID() }),
           /missing scope: operator.admin/iu);
@@ -404,7 +416,7 @@ await withIsolatedWorld(async outer => {
           assert.deepEqual(await readFile(note.notePath), contents);
           console.log(JSON.stringify({ scenario: 'attention-signed-shared-topic', outsiderDenied: true, invitedReadScoped: true,
             unscopedWorkspaceReadsDenied: true, invitedConfirmationAndInboxDenied: true,
-            embeddedNoteInstructionsWithheld: true, ownerConfirmationApplied: true }));
+            embeddedNoteInstructionsWithheld: true, ownerConfirmationApplied: true, exactSessionScopeAlone: true }));
         }
         return;
       }
@@ -785,6 +797,15 @@ await withIsolatedWorld(async outer => {
       const staleHome = approveHome(changedHome, await reviewHome(changedHome));
       const manualTime = '2032-11-09T15:00:00Z';
       const manualReview = { action: 'plan', plannedAt: manualTime, logicalOperationId: randomUUID() };
+      if (predecessorCompatibility) {
+        const beforeUnsupportedWrite = await state();
+        await assert.rejects(organizeHome(inspection, manualReview), /capability-unavailable/u);
+        assert.deepEqual(await state(), beforeUnsupportedWrite);
+        console.log(JSON.stringify({ scenario: 'attention-predecessor-management', nativeInboxCapabilityRequired: true, ownerStateUnchanged: true }));
+        return;
+      }
+      await call('sessions.patch', { key: fixtureSessionKey, sendPolicy: 'deny' });
+      assert.ok((await describe(fixtureSessionKey)).session?.sendDisabledReason);
       const manual = await organizeHome(inspection, manualReview);
       const manualReplay = await organizeHome(inspection, manualReview);
       assert.equal(manualReplay.disposition, 'duplicate');
@@ -793,6 +814,7 @@ await withIsolatedWorld(async outer => {
       const completed = await organizeHome(vent, { action: 'complete' });
       assert.equal(Date.parse(manual.loop.attention.plannedAt), Date.parse(manualTime));
       assert.equal(completed.loop.state, 'resolved');
+      await call('sessions.patch', { key: fixtureSessionKey, sendPolicy: null });
       const afterInbox = await state();
       await assert.rejects(call(confirmMethod, staleHome), /conflict/u);
       assert.deepEqual(await state(), afterInbox);
