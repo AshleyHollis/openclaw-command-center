@@ -1,0 +1,36 @@
+# Preview an Attention plan from Chat
+
+`command_center_preview_attention_plan` is optional. On a compatible installation, allow the
+exact tool name in the intended Chat agent's tool policy. The host must supply current V2
+tool invocation authority. The tool has no Topic, Note, workspace, or scheduler access.
+To disable discovery, remove the tool from the agent policy.
+
+Ask the agent to preview a plan in a named timezone, then review the proposed steps. Use
+the same draft plan and step IDs when requesting edits. Each step has a title, a completion
+condition, an optional dependency or deferral reason, a due field, and a reminder field.
+The preview reads the draft in the current call and has no persistence or external effects.
+
+- A due field can have no date, a calendar date, or a local date and time.
+- A reminder field can have no reminder, one occurrence, or a daily range of up to
+  90 calendar days with a proposed channel and an optional early stop condition.
+  The channel and stop condition need verification before any future scheduling.
+- Review the local time, timezone, UTC offset and exact instant for one-off times.
+  Supply a displayed offset for an ambiguous one-off time. Change a nonexistent local
+  time or a daily time that encounters a gap or fold.
+- A draft holds up to 20 steps. A dependency remains blocked in the draft. A deferred
+  step retains the reason. Confirming the draft in chat cannot apply it in this release.
+
+## Current compatibility
+
+| Path | Existing owner | Preview scope and remaining work |
+| --- | --- | --- |
+| Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | The preview accepts draft content only. Authorized source discovery, exact source links and revision checks need a scoped read command. |
+| Review and capture | Attention Inbox, Quick capture, and Open Loops | Draft timing and dependencies are validated. The preview does not compare native rows. Confirmation needs an owner that binds each stable draft step to its native card and returns verifiable receipts. |
+| Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. Batch revision needs a per-step binding and protection for manual changes and completed history. |
+| Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
+| Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | Chat outcome recording and linked note edits require separate authorized commands and exact readback. |
+
+This change adds no data migration or backfill. Disabling the tool requires no cleanup.
+The working source still uses the repository's pinned host build. Any installed qualification
+requires the target Gateway's exact host package and receipt, followed by the applicable
+[release checks](agents/release-policy.md).

@@ -5,6 +5,7 @@ import { registerBridgeMethods, registerNativeSessionNavigation } from './bridge
 import { createRequestScopedConversationRuntime, createRequestScopedOperatorAuthority } from './bridge/gateway-method-dispatch.mjs';
 import { pluginConfigSchema } from './plugin-config.mjs';
 import { createAttentionActionHandler } from './attention/http-route.mjs';
+import { attentionPlanPreviewToolFactory, attentionPlanPreviewToolName } from './attention/plan-preview-tool.mjs';
 import { createMetadataService } from './plugin-service.mjs';
 import { topicContextToolFactory, currentTopicNoteRecallToolFactory } from './search/tool.mjs';
 import { createTopicsHttpHandler } from './topics/http.mjs';
@@ -283,6 +284,7 @@ export default definePluginEntry({
     // its source/recovery tests remain for retained historical attempts.
     if (FIRST_LIVE_FEATURES.noteMaintenance) api.registerTool(topicNoteMaintenanceToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_update_working_note', optional: true });
     api.registerTool(commitmentCaptureToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_capture_commitment', optional: true });
+    api.registerTool({ contextVersion: 2, create: attentionPlanPreviewToolFactory() }, { name: attentionPlanPreviewToolName, optional: true, workspaceAccess: false });
     api.registerTool(capacityReviewToolFactory({ getOwner: () => service.capacityReview }), { name: 'command_center_open_capacity_review', optional: true });
     api.registerTool(sourceTopicResolverToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_resolve_source_topic', optional: true });
     api.registerTool(sourceNoteCaptureToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_save_source_note', optional: true });
