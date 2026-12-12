@@ -17,6 +17,7 @@ import { createNoteAdapter } from './notes.mjs';
 import { readNoteFolderIdentity } from './note-folder-identity.mjs';
 import { createReminderAdapter } from './reminders.mjs';
 import { reconcileReminderAttention } from './reminder-lifecycle.mjs';
+import { isAttentionPlanReminder } from '../open-loops/attention-plan-reminders.mjs';
 import { createSearchAdapter } from './search.mjs';
 import { createSessionAdapter } from './sessions.mjs';
 import { createSchedulerAdapter } from './scheduler.mjs';
@@ -834,7 +835,9 @@ export class AuthoritativeSourceService {
     return this.migration.resume(input);
   }
   async ingestReminderRows(topicId, rows, { completeInventory = true } = {}) {
-    return reconcileReminderAttention({ topicId, rows, attention: this.attentionService, now: this.defaults.now, completeInventory });
+    await reconcileReminderAttention({ topicId, rows: rows.filter(row => !isAttentionPlanReminder(row, this.metadata)),
+      attention: this.attentionService, now: this.defaults.now, completeInventory });
+    return rows;
   }
   async remindersList(input = {}, runtime = {}) {
     const service = this.requireTopicService(input, { schedulerGateway: runtime.gateway });

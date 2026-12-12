@@ -72,10 +72,14 @@ async function fixture(run, { viewport } = {}) {
           }
           if (method.endsWith('attention.plan-confirm')) {
             if (window.loseAttentionAck) { window.loseAttentionAck = false; throw new Error('Fictional response lost'); }
+            if (window.seriesAcceptance) return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+              steps: [{ stepId: 'check', status: 'created', loopId: 'fictional-series-card', revision: 1,
+                reminder: { status: 'scheduled', occurrences: [{ status: 'scheduled' }, { status: 'scheduled' }] } }] } };
             return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
               steps: [{ stepId: 'check', status: 'created', reminder: { status: 'unavailable' },
                 note: { referenceId: 'note:brief', name: 'brief.md', heading: 'Test result', observedRevision: 'r1' } }] } };
           }
+          if (method.endsWith('attention.plan-reminders-stop')) return { result: { status: 'stopped', topicId: topic.topicId, loopId: params.loopId } };
           if (method.endsWith('notes.browse')) {
             if (window.notesUnavailable) throw new Error('Notes capability is unavailable.');
             const notes = structuredClone(window.notes);
@@ -195,6 +199,28 @@ test('Attention review refreshes edited drafts, confirms by explicit click and r
   const target = page.getByRole('heading', { name: 'Test result' });
   await target.waitFor();
   await page.waitForFunction(() => document.activeElement?.textContent === 'Test result');
+}));
+
+test('Attention review stops the exact daily reminder series with a separate owner click', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.attentionDraft = { planId: 'fictional-pool-daily', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Record fictional test', completionCondition: 'Record what was observed.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-02-28', through: '2032-02-29', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByText('2 of 2 notifications scheduled').waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminders-stop')).length), 0);
+  await page.getByRole('button', { name: 'Stop daily reminders' }).click();
+  await page.getByText('Daily reminders stopped.').waitFor();
+  const request = await page.evaluate(() => window.requests.find(x => x.method.endsWith('attention.plan-reminders-stop')).params);
+  assert.equal(request.sessionId, 'primary-session');
+  assert.equal(request.loopId, 'fictional-series-card');
+  assert.equal(request.expectedRevision, 1);
+  assert.equal('draft' in request, false);
 }));
 
 test('a routine opens the exact Pool Log Note and keeps general Note authoring unavailable', () => fixture(async page => {

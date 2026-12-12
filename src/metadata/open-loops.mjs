@@ -20,6 +20,8 @@ const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
 // remains byte-compatible; operationKind is part of the canonical root intent.
 const CHANGE_OPERATION = RECONCILE_OPERATION;
 const CONFIRM_PLAN_OPERATION = 'attention.plan.confirm.v1';
+const STOP_PLAN_REMINDERS_OPERATION = 'attention.plan.reminders-stop.v1';
+const reminderStopKey = loopId => `attention-plan-reminders-stop:${loopId}`;
 const evidenceRoles = new Set(['origin', 'update', 'resolution', 'conflict']);
 
 function canonical(value) {
@@ -344,7 +346,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId, entityRefs: [],
           facts: { planId: preview.planId, stepId: step.stepId, referenceId, sessionId, completionCondition: step.completionCondition,
             ...(note ? { linkedNote: note } : {}),
-            ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder }),
+            ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder, reminderTitle: step.title }),
             ...(step.planned ? { planned: step.planned } : {}),
             ...(step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}) }
         });
@@ -366,6 +368,43 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       }, confirmedAt);
       assertCurrent();
       return result;
+    });
+  };
+
+  service.getAttentionPlanReminderStop = loopId => inspect(db => {
+    const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?').get(reminderStopKey(loopId), CHANGE_OPERATION);
+    return row ? freeze(JSON.parse(row.result_json)) : null;
+  });
+
+  // Persist the stop before contacting Cron. Any delayed add observes this fence.
+  service.recordAttentionPlanReminderStop = ({ loopId, expectedRevision, logicalOperationId }, authority) => {
+    const { topicId, sessionId, referenceId, principalId, assertCurrent } = authority;
+    const intent = { operationKind: STOP_PLAN_REMINDERS_OPERATION, loopId, expectedRevision, sessionId, referenceId, principalId, topicId };
+    const intentDigest = digest(intent);
+    return mutate(null, db => {
+      assertCurrent();
+      const card = db.prepare(`SELECT l.revision FROM open_loops l JOIN topics t ON t.topic_id = l.topic_id
+        JOIN source_references r ON r.topic_id = t.topic_id JOIN session_state s ON s.reference_id = r.reference_id
+        WHERE l.loop_id = ? AND t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+          AND r.reference_id = ? AND s.session_id = ? AND s.status = 'open'`).get(loopId, topicId, referenceId, sessionId);
+      if (!card) fail('conflict', 'The authorized card or Conversation is unavailable.');
+      const prior = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (prior) return prior;
+      if (card.revision !== expectedRevision) fail('conflict', 'The card changed before stopping its reminders.');
+      const origins = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+        WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId, topicId);
+      const facts = origins.length === 1 ? JSON.parse(origins[0].facts_json) : null;
+      if (facts?.plannedReminder?.kind !== 'daily' || facts.referenceId !== referenceId || facts.sessionId !== sessionId || facts.plannedReminder.channel !== 'main-session') {
+        fail('invalid-request', 'The card has no authorized daily reminder series in this Conversation.');
+      }
+      const key = reminderStopKey(loopId);
+      const stopped = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?').get(key, CHANGE_OPERATION);
+      const at = new Date().toISOString();
+      const result = stopped ? JSON.parse(stopped.result_json) : { schemaVersion: 1, status: 'stop-recorded', topicId, loopId, stoppedAt: at };
+      if (!stopped) receipt(db, key, CHANGE_OPERATION, intentDigest, result, at);
+      const response = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, result, at);
+      assertCurrent();
+      return response;
     });
   };
 

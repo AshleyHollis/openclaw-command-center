@@ -60,12 +60,18 @@ from the scoped inventory, the reviewed draft and its `previewDigest`, and one s
 `logicalOperationId` for retries. Command Center records ready cards and the receipt
 atomically. Blocked and deferred steps stay visible in the receipt.
 
-The candidate supports one-off reminders routed to `main-session` through native Cron
-for an authenticated operator with `operator.admin`. The separate reminder result
-reports whether Cron accepted the schedule. Retrying uses the same native job ID and
-reads the existing job to recover an interrupted response. Other channels and bounded
-daily schedules report unavailable. Installed qualification and the Attention projection
-for plan-linked reminders are still pending.
+The candidate schedules one-off and bounded daily reminders through native Cron for
+an authenticated operator with `operator.admin`. The available channel is `main-session`.
+Each daily occurrence retains the reviewed local time and has a separate native job ID
+and receipt. Retrying repairs or verifies the exact occurrences. Attention keeps the
+linked card as the work item and suppresses an additional Reminder projection when it
+can verify the original native job binding.
+
+If the reviewed stop condition happens early, use **Stop daily reminders** in the
+confirmation receipt. This records the stop before disabling the exact scheduled jobs.
+The operator confirms the condition, and the stop keeps the card and any earlier jobs
+or delivery history. The confirmation result reports scheduling. Actual notification
+delivery and its separate readback are still pending qualification.
 
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.
 The working source still uses the repository's pinned host build. Any installed qualification

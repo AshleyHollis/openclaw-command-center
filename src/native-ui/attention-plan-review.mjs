@@ -1,6 +1,6 @@
 const dispositions = { create: 'New card', preserve: 'Keep existing card', blocked: 'Blocked', deferred: 'Deferred' };
 const reminderStatuses = { scheduled: 'Scheduled', unavailable: 'Unavailable', unknown: 'Outcome unknown',
-  conflict: 'Needs review', 'not-applied': 'Unscheduled' };
+  conflict: 'Needs review', 'not-applied': 'Unscheduled', partial: 'Partially scheduled' };
 
 export function mountAttentionPlanReview(container, { host, signal, topicId, conversation, resolveConversation, current, attempts }) {
   const lifetime = new AbortController();
@@ -72,6 +72,30 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     void review(draft);
   };
   editor.oninput = () => { reviewed = undefined; finished = false; attempt = undefined; preview.replaceChildren(); receipt.replaceChildren(); status.textContent = 'Preview the edited draft before confirming.'; syncControls(); };
+  function addDailyReminderControls(item, step, identity) {
+    const occurrences = step.reminder?.occurrences;
+    if (!occurrences?.length || !step.loopId || !Number.isSafeInteger(step.revision)) return;
+    const scheduled = occurrences.filter(occurrence => occurrence.status === 'scheduled').length;
+    item.append(el('p', `${scheduled} of ${occurrences.length} notifications scheduled`));
+    const stop = button('Stop daily reminders');
+    const feedback = el('p'); feedback.setAttribute('role', 'status');
+    const input = { ...identity, loopId: step.loopId, expectedRevision: step.revision, logicalOperationId: crypto.randomUUID() };
+    stop.onclick = async () => {
+      if (!writable() || stop.disabled) return;
+      stop.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-reminders-stop', input);
+        if (!readable()) return;
+        if (result?.loopId !== input.loopId || result.topicId !== topicId || !['stopped', 'partial'].includes(result.status)) throw new Error('The reminder stop receipt is unavailable.');
+        if (result.status === 'stopped') {
+          stop.hidden = true;
+          feedback.textContent = 'Daily reminders stopped.';
+        } else feedback.textContent = 'Some reminders still need a verified stop. Retry the same stop to check them.';
+      } catch (error) { if (readable()) feedback.textContent = error?.message || 'Daily reminder stop could not be verified.'; }
+      finally { if (readable()) stop.disabled = false; }
+    };
+    item.append(stop, feedback);
+  }
   confirm.onclick = async () => {
     if (!writable() || busy || !reviewed || finished) return;
     attempt ??= { ...reviewed.identity, expectedTopicRevision: reviewed.topic.revision, draft: reviewed.draft,
@@ -87,6 +111,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         const labels = { created: 'Card saved', preserved: 'Existing card kept', blocked: 'Blocked', deferred: 'Deferred' };
         const reminder = reminderStatuses[step.reminder?.status];
         const item = el('li', `${titles.get(step.stepId) ?? step.stepId} · ${labels[step.status]}${reminder ? ` · Reminder ${reminder.toLowerCase()}` : ''}`);
+        addDailyReminderControls(item, step, reviewed.identity);
         if (step.note) {
           const open = button(['Open', step.note.name, step.note.heading ? `· ${step.note.heading}` : ''].filter(Boolean).join(' '));
           open.onclick = () => { if (readable()) host.navigation.openPage({ id: 'topic', params: { topicId,
@@ -96,7 +121,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         }
         return item;
       }));
-      finished = !result.steps.some(step => step.reminder?.status === 'unknown');
+      finished = !result.steps.some(step => step.reminder?.status === 'unknown' || step.reminder?.occurrences?.some(occurrence => occurrence.status === 'unknown'));
       if (finished) attempts.delete(scope);
       status.textContent = finished ? 'Confirmation received.' : 'Cards are saved. Check the same confirmation to recover the reminder receipt.';
     } catch (error) {

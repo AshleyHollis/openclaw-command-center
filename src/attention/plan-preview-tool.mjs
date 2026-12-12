@@ -86,11 +86,13 @@ function reminderPreview(value, timeZone, now) {
       if (occurrenceCount < 1 || occurrenceCount > maxReminderDays) invalid(`Daily reminders require 1 to ${maxReminderDays} calendar days.`);
       const channel = readText(value.channel, text(100), 'reminder channel');
       let first, last;
+      const occurrences = [];
       for (let epoch = from; epoch <= through; epoch += dayMs) {
         last = resolveTime(new Date(epoch).toISOString().slice(0, 10), value.time, undefined, timeZone, now);
         first ??= last;
+        occurrences.push(last.at);
       }
-      return { kind: 'daily', channel, first, last, occurrenceCount,
+      return { kind: 'daily', channel, first, last, occurrenceCount, occurrences,
         ...(value.stopWhen === undefined ? {} : { stopWhen: readText(value.stopWhen, text(300), 'early stop condition') }) };
     }
     default:

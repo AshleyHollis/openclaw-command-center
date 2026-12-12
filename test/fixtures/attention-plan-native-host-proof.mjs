@@ -264,6 +264,37 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(job.schedule, { kind: 'at', at: '2032-02-29T07:00:00.000Z' });
       assert.equal(job.sessionTarget, 'main');
       console.log(JSON.stringify({ scenario: 'attention-plan-one-off-reminder', exactCronJob: true, duplicateFreeReplay: true }));
+
+      const dailyDraft = { planId: 'fictional-pool-daily-check', timeZone: plan.timeZone, steps: [{
+        ...plan.steps[0], reminder: { kind: 'daily', from: '2032-02-28', through: '2032-03-02', time: '17:00',
+          channel: 'main-session', stopWhen: 'When the owner confirms manual dosing has ended' }
+      }] };
+      const daily = { ...confirmed, draft: dailyDraft, previewDigest: previewAttentionPlan(dailyDraft, Date.now()).previewDigest,
+        logicalOperationId: randomUUID() };
+      const series = (await call(confirmMethod, daily)).result.steps[0];
+      assert.equal(series.reminder.status, 'scheduled', JSON.stringify(series.reminder));
+      assert.deepEqual(series.reminder.occurrences.map(item => item.at), [
+        '2032-02-28T07:00:00Z', '2032-02-29T07:00:00Z', '2032-03-01T07:00:00Z', '2032-03-02T07:00:00Z'
+      ]);
+      assert.deepEqual((await call(confirmMethod, daily)).result.steps[0], series);
+      const beforeStop = await state();
+      assert.equal(beforeStop.jobs.length, afterReminder.jobs.length + 4);
+      const ids = new Set(series.reminder.occurrences.map(item => item.jobId));
+      assert.equal(beforeStop.jobs.filter(item => ids.has(item.id) && item.enabled === true).length, 4);
+      const stopMethod = 'command-center.v1.attention.plan-reminders-stop';
+      const stopInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: series.loopId,
+        expectedRevision: series.revision, logicalOperationId: randomUUID() };
+      await assert.rejects(call(stopMethod, { ...stopInput, expectedRevision: series.revision + 1 }), /conflict/u);
+      const stopped = (await call(stopMethod, stopInput)).result;
+      assert.equal(stopped.status, 'stopped', JSON.stringify(stopped));
+      assert.deepEqual((await call(stopMethod, stopInput)).result, stopped);
+      const afterStop = await state();
+      assert.deepEqual(afterStop.loops, beforeStop.loops);
+      assert.equal(afterStop.jobs.filter(item => ids.has(item.id) && item.enabled === false).length, 4);
+      assert.deepEqual(afterStop.jobs.find(item => item.id === reminder.jobId), beforeStop.jobs.find(item => item.id === reminder.jobId));
+      assert.equal((await call(confirmMethod, daily)).result.steps[0].reminder.status, 'not-applied');
+      console.log(JSON.stringify({ scenario: 'attention-plan-bounded-daily', exactOccurrences: 4, stoppedNativeJobsOnly: true,
+        duplicateFreeReplay: true, stoppedSeriesCannotBeReenabled: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));
