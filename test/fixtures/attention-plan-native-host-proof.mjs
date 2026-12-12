@@ -73,8 +73,8 @@ await withIsolatedWorld(async outer => {
         stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
       const controlUiBuildId = await readAttentionControlUiBuildId({ world });
       const deviceIdentity = createGatewayDeviceIdentity();
-      const call = (method, params, signal) => requestAuthenticatedGateway({
-        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, signal,
+      const call = (method, params, options) => requestAuthenticatedGateway({
+        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
         deviceIdentity, controlUiBuildId, scopes: ['operator.admin', 'operator.read', 'operator.write']
       });
       const state = async () => {
@@ -87,11 +87,23 @@ await withIsolatedWorld(async outer => {
       };
       const before = await state();
       const sessionKey = 'agent:main:fictional-attention-preview';
-      await call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message: '[fixture:attention-plan] Preview the fictional pool plan.' });
-      await waitForConsecutiveReadiness(async signal => {
-        const history = await call('chat.history', { sessionKey }, signal);
-        return history.messages.some(message => message.role === 'assistant' && /Fictional Attention (draft|tool)/u.test(JSON.stringify(message.content)));
-      }, stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
+      await call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message: '[fixture:attention-plan] Preview the fictional pool plan.' }, {
+        signal: AbortSignal.timeout(80_000),
+        // Keep the signed connection which admitted the turn alive until the
+        // host reports its outcome. A fresh connection is not that authority.
+        async afterResponse(accepted, request) {
+          assert.ok(accepted?.runId, 'Chat did not return a run ID');
+          let settlement;
+          await waitForConsecutiveReadiness(async () => {
+            settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs: 5_000 }, 10_000);
+            return !['pending', 'timeout'].includes(settlement.status);
+          }, stopped, { required: 1, deadlineMs: 65_000, delayMs: 250 });
+          assert.equal(settlement.status, 'ok', `Fictional Chat run failed: ${String(settlement.error ?? settlement.status).slice(0, 250)}`);
+          const history = await request('chat.history', { sessionKey });
+          assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes('Fictional Attention draft ready.')),
+            'Chat did not show the verified fictional preview');
+        }
+      });
       assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
       assert.equal(model.attentionPlanResults.length, 1);
       const preview = model.attentionPlanResults[0];
@@ -106,7 +118,8 @@ await withIsolatedWorld(async outer => {
         archiveSha256: expectedReceipt.archive.sha256, toolDispatchedThroughChat: true, ownerStateUnchanged: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
-      throw new Error(`Installed Attention preview verification failed. ${diagnostics}`, { cause: error });
+      const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));
+      throw new Error(`Installed Attention preview verification failed. Provider observations: ${JSON.stringify(provider)}. ${diagnostics}`, { cause: error });
     } finally {
       child?.kill();
       try { await stopped; } finally { await model.close(); }

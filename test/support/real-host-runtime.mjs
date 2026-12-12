@@ -209,7 +209,7 @@ export function isGatewayStartupPending(error) {
   return error instanceof GatewayConnectFailure && error.startupPending === true;
 }
 
-export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId }) {
+export async function requestAuthenticatedGateway({ gatewayUrl, credential, method, params = {}, scopes = ['operator.read'], responseTimeoutMs = 10_000, signal, deviceIdentity, controlUiBuildId, afterResponse }) {
   const requestSite = new Error(`Authenticated Gateway request site: ${method}`);
   signal ??= acceptanceSignalContext.getStore();
   signal?.throwIfAborted();
@@ -261,14 +261,19 @@ export async function requestAuthenticatedGateway({ gatewayUrl, credential, meth
     socket.send(JSON.stringify({ type: 'req', id: connectId, method: 'connect', params: { minProtocol: 4, maxProtocol: 4, client, caps: [], commands: [], role: 'operator', scopes, auth: { ['to' + 'ken']: credential }, ...(device ? { device } : {}) } }));
     const connected = await waitForFrame((frame) => frame?.type === 'res' && frame.id === connectId);
     if (!connected.ok) throw new GatewayConnectFailure(connected.error, requestSite);
-    const requestId = `command-center-acceptance-${randomUUID()}`;
-    socket.send(JSON.stringify({ type: 'req', id: requestId, method, params }));
-    const response = await waitForFrame((frame) => frame?.type === 'res' && frame.id === requestId, responseTimeoutMs, 'method-response');
-    if (!response.ok) {
-      const detail = redactBrowserEvidence(response.error?.message ?? 'no bounded detail');
-      throw new Error(`Authenticated ${method} failed: ${response.error?.code ?? 'unknown'} (${detail})`);
+    async function request(name, input, timeout = responseTimeoutMs) {
+      signal?.throwIfAborted();
+      const requestId = `command-center-acceptance-${randomUUID()}`;
+      socket.send(JSON.stringify({ type: 'req', id: requestId, method: name, params: input }));
+      const response = await waitForFrame((frame) => frame?.type === 'res' && frame.id === requestId, timeout, 'method-response');
+      if (!response.ok) {
+        const detail = redactBrowserEvidence(response.error?.message ?? 'no bounded detail');
+        throw new Error(`Authenticated ${name} failed: ${response.error?.code ?? 'unknown'} (${detail})`);
+      }
+      return response.payload;
     }
-    return response.payload;
+    const result = await request(method, params);
+    return afterResponse ? await afterResponse(result, request) : result;
   } finally { signal?.removeEventListener('abort', abortSocket); socket.close(); }
 }
 

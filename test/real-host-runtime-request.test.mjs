@@ -147,6 +147,21 @@ test('Control UI preparation refuses missing signed identity before connecting',
   assert.equal(sockets.length, 0);
 });
 
+test('Chat follow-up waits on the same signed Gateway connection and closes after settlement', async t => {
+  const sockets = transport(t);
+  const result = await requestAuthenticatedGateway({
+    ...base, method: 'chat.send', deviceIdentity: createGatewayDeviceIdentity(), controlUiBuildId: 'fictional-build',
+    async afterResponse(sent, request) {
+      assert.deepEqual(sent, { accepted: 'chat.send' });
+      assert.equal(sockets[0].closed, false);
+      return request('agent.wait', { runId: 'fictional-run' });
+    }
+  });
+  assert.deepEqual(result, { accepted: 'agent.wait' });
+  assert.deepEqual(sockets.map(socket => socket.requests.map(request => request.method)), [['connect', 'chat.send', 'agent.wait']]);
+  assert.equal(sockets[0].closed, true);
+});
+
 test('test transport preserves refusal and closes without retrying the mutation', async t => {
   const sockets = transport(t, { refusal: true });
   await assert.rejects(requestAuthenticatedGateway(base), /FORBIDDEN/);
