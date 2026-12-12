@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      HOST_COMMIT: 07c1b7a0aea6491eeefa87032b09d8353769f04c
-      COMMAND_CENTER_SOURCE_COMMIT: 6a5871825c9022fb441bd86dd838355de4e555d7
+      HOST_COMMIT: 8af00ceb9cbe57b765f4731a45a6d2059e0d5685
+      COMMAND_CENTER_SOURCE_COMMIT: db11867e29ee5a054b14ac534330b0fc4efdc39e
       TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -90,6 +90,8 @@ jobs:
               cd /workspace
               install -d -m 0700 /tmp/candidate-package
               node scripts/package-candidate.mjs --output /tmp/candidate-package/artifact
-              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage profile-read-grant "$HOST_COMMIT"
-              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage full "$HOST_COMMIT"
+              status=0
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage profile-read-grant "$HOST_COMMIT" || status=$?
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage full "$HOST_COMMIT" || status=$?
+              exit "$status"
             '
