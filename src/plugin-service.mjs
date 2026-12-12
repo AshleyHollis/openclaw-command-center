@@ -1530,14 +1530,18 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           await owners.revalidate();
           draft = readAttentionNotificationProposal(history, binding, input.loopId);
         }
-        const result = await readAttentionPlanReminderStatus(input, binding, {
+        const result = await readAttentionPlanReminderStatus({ ...input, notificationDraft: draft }, binding, {
           ...owners, readJob: runtime.readReminderJob, readRunChat: runtime.readReminderRunChat
         });
         if (!draft) return result;
-        if (!result.occurrences.some(row => row.reschedule?.expectedRevision === draft.expectedRevision) || Date.parse(draft.at) <= Date.now()) {
+        const selected = result.occurrences.find(row => row.occurrenceAt === draft.occurrenceAt &&
+          row.reschedule?.expectedRevision === draft.expectedRevision);
+        if (!selected || Date.parse(draft.at) <= Date.now() ||
+            draft.occurrenceAt !== undefined && Date.parse(draft.at) <= Date.parse(selected.at)) {
           throw new SourceServiceError('conflict', 'The notification draft is out of date or the linked reminder is no longer pending.');
         }
-        return { ...result, proposedAt: draft.at };
+        return { ...result, proposedAt: draft.at,
+          ...(draft.occurrenceAt === undefined ? {} : { proposedOccurrenceAt: draft.occurrenceAt }) };
       });
     },
     attentionPlanReminderReschedule(input, runtime = {}) {

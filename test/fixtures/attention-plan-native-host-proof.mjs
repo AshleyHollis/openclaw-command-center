@@ -495,19 +495,45 @@ await withIsolatedWorld(async outer => {
       assert.equal(beforeStop.jobs.filter(item => ids.has(item.id) && item.enabled === true).length, 4);
       const statusMethod = 'command-center.v1.attention.plan-reminder-status';
       const seriesStatus = { ...reviewRequest, loopId: series.loopId };
+      const [firstOccurrence] = (await call(statusMethod, seriesStatus)).result.occurrences;
+      const snoozeAt = '2032-02-28T08:00:00.000Z';
+      model.proposeAttentionNotification({ loopId: series.loopId, expectedRevision: series.revision,
+        occurrenceAt: firstOccurrence.occurrenceAt, at: snoozeAt });
+      await chat(source.sessionKey, 'Propose a snooze for one of the fictional daily notifications.', 'Fictional notification draft ready.');
+      const snoozeReview = (await call(statusMethod, { ...seriesStatus, fromChat: true })).result;
+      assert.equal(snoozeReview.proposedOccurrenceAt, firstOccurrence.occurrenceAt);
+      assert.equal(snoozeReview.proposedAt, snoozeAt);
+      assert.deepEqual(await state(), beforeStop);
+      const snoozeMethod = 'command-center.v1.attention.plan-reminder-reschedule';
+      const snoozeInput = { ...seriesStatus, ...snoozeReview.occurrences[0].reschedule, occurrenceAt: snoozeReview.proposedOccurrenceAt,
+        at: snoozeReview.proposedAt, logicalOperationId: randomUUID() };
+      await assert.rejects(call(snoozeMethod, { ...snoozeInput, at: '2032-02-28T14:00:00.000Z' }), /invalid-request/u);
+      const snoozed = (await call(snoozeMethod, snoozeInput)).result;
+      assert.equal(snoozed.status, 'rescheduled');
+      assert.deepEqual((await call(snoozeMethod, snoozeInput)).result, snoozed);
+      const afterSnooze = await state();
+      const movedId = series.reminder.occurrences[0].jobId;
+      assert.equal(afterSnooze.jobs.find(job => job.id === movedId).schedule.at, snoozeAt);
+      assert.deepEqual(afterSnooze.jobs.filter(job => job.id !== movedId), beforeStop.jobs.filter(job => job.id !== movedId));
+      assert.deepEqual(afterSnooze.loops, beforeStop.loops);
+      const [moved] = (await call(statusMethod, seriesStatus)).result.occurrences;
+      assert.equal(moved.at, snoozeAt);
+      assert.equal(moved.occurrenceAt, firstOccurrence.occurrenceAt);
+      console.log(JSON.stringify({ scenario: 'attention-recurring-snooze', exactChatDraft: true, readOnlyPreview: true,
+        sameNativeJob: true, taskAndOtherNotificationsUnchanged: true, nextLocalDayRejected: true, exactReplay: true }));
       const occurrence = (await call(statusMethod, seriesStatus)).result.occurrences[1];
       assert.equal(occurrence.at, series.reminder.occurrences[1].at);
       const skipMethod = 'command-center.v1.attention.plan-reminder-skip';
       const skipInput = { ...seriesStatus, ...occurrence.skip, occurrenceAt: occurrence.at, logicalOperationId: randomUUID() };
       await assert.rejects(call(skipMethod, { ...skipInput, expectedConfigRevision: 'stale' }), /conflict/u);
-      assert.deepEqual(await state(), beforeStop);
+      assert.deepEqual(await state(), afterSnooze);
       const skipped = (await call(skipMethod, skipInput)).result;
       assert.equal(skipped.status, 'skipped');
       assert.deepEqual((await call(skipMethod, skipInput)).result, skipped);
       const afterSkip = await state();
       const skippedId = series.reminder.occurrences[1].jobId;
       assert.deepEqual(afterSkip.loops, beforeStop.loops);
-      assert.deepEqual(afterSkip.jobs.filter(job => job.id !== skippedId), beforeStop.jobs.filter(job => job.id !== skippedId));
+      assert.deepEqual(afterSkip.jobs.filter(job => job.id !== skippedId), afterSnooze.jobs.filter(job => job.id !== skippedId));
       assert.equal(afterSkip.jobs.find(job => job.id === skippedId).enabled, false);
       console.log(JSON.stringify({ scenario: 'attention-recurring-skip', exactOccurrence: true, revisionConflict: true,
         exactReplay: true, taskAndOtherNotificationsUnchanged: true }));

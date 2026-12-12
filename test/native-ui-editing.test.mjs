@@ -112,10 +112,13 @@ async function fixture(run, { viewport } = {}) {
             return { result: { status, topicId: topic.topicId, loopId: params.loopId, occurrenceAt: params.occurrenceAt } };
           }
           if (method.endsWith('attention.plan-reminder-status') && window.skipAcceptance) return { result: { topicId: topic.topicId, loopId: params.loopId,
-            cardState: 'confirmed', nextOffset: null, occurrences: ['2032-02-28T07:00:00Z', '2032-02-29T07:00:00Z'].map((at, index) => ({
-              at, schedule: 'scheduled', execution: 'not-run', delivery: 'not-attempted',
-              skip: { expectedConfigRevision: `fictional-config-${index}`, expectedRevision: 1, expectedTopicRevision: topic.revision }
-            })) } };
+            cardState: 'confirmed', nextOffset: null,
+            ...(params.fromChat ? { proposedAt: '2032-02-29T08:15:00.000Z', proposedOccurrenceAt: '2032-02-29T07:00:00Z' } : {}),
+            occurrences: ['2032-02-28T07:00:00Z', '2032-02-29T07:00:00Z'].map((at, index) => {
+              const basis = { expectedConfigRevision: `fictional-config-${index}`, expectedRevision: 1, expectedTopicRevision: topic.revision };
+              return { at, occurrenceAt: at, timeZone: 'Australia/Brisbane', schedule: 'scheduled', execution: 'not-run',
+                delivery: 'not-attempted', skip: basis, reschedule: basis };
+            }) } };
           if (method.endsWith('attention.plan-reminder-status') && window.rescheduleAcceptance) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'scheduled', execution: 'not-run', delivery: 'not-attempted',
               reschedule: { expectedConfigRevision: 'fictional-config', expectedRevision: 1, expectedTopicRevision: topic.revision } }],
@@ -123,7 +126,8 @@ async function fixture(run, { viewport } = {}) {
           if (method.endsWith('attention.plan-reminder-reschedule')) {
             const status = window.loseRescheduleAck ? 'unknown' : 'rescheduled';
             window.loseRescheduleAck = false;
-            return { result: { status, topicId: topic.topicId, loopId: params.loopId, at: params.at } };
+            return { result: { status, topicId: topic.topicId, loopId: params.loopId, at: params.at,
+              ...(params.occurrenceAt ? { occurrenceAt: params.occurrenceAt } : {}) } };
           }
           if (method.endsWith('attention.plan-reminder-status')) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
@@ -378,6 +382,35 @@ test('Attention reminder review skips one selected occurrence and retries that e
   assert.equal(first.occurrenceAt, '2032-02-29T07:00:00Z');
   assert.equal(first.expectedConfigRevision, 'fictional-config-1');
   assert.equal(await page.getByRole('button', { name: 'Skip this notification' }).filter({ visible: true }).count(), 1);
+}));
+
+test('Attention loads a Chat snooze into only the selected daily occurrence', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.skipAcceptance = true;
+    window.attentionDraft = { planId: 'fictional-snooze', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional inspection', completionCondition: 'Record the observation.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-02-28', through: '2032-02-29', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Load notification change from Chat' }).click();
+  const rows = page.getByRole('listitem');
+  const occurrence = rows.filter({ hasText: /^2032-02-29T07:00:00Z/u });
+  const time = occurrence.getByLabel('New notification time (UTC)');
+  await time.waitFor();
+  assert.equal(await time.inputValue(), '2032-02-29T08:15');
+  assert.equal(await rows.filter({ hasText: /^2032-02-28T07:00:00Z/u }).getByLabel('New notification time (UTC)').isVisible(), false);
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-reschedule')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await occurrence.getByRole('button', { name: 'Confirm notification time' }).click();
+  await occurrence.getByText('Notification rescheduled to 2032-02-29T08:15:00.000Z.', { exact: true }).waitFor();
+  const [saved] = await requests();
+  assert.equal(saved.occurrenceAt, '2032-02-29T07:00:00Z');
+  assert.equal(saved.expectedConfigRevision, 'fictional-config-1');
+  assert.equal('dueAt' in saved, false);
 }));
 
 test('Attention review can confirm a selected revision when no new cards are requested', () => fixture(async page => {

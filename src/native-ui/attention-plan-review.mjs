@@ -106,8 +106,11 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         if (start === 0) rows.replaceChildren();
         for (const row of result.occurrences) {
           const occurrence = el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`);
-          if (row.reschedule && writable()) addReminderReschedule(occurrence, row, identity, loopId, result.proposedAt);
-          if (writable()) addReminderSkip(occurrence, row, identity, loopId);
+          if (writable()) {
+            addReminderReschedule(occurrence, row, identity, loopId,
+              row.occurrenceAt === result.proposedOccurrenceAt ? result.proposedAt : undefined);
+            addReminderSkip(occurrence, row, identity, loopId);
+          }
           rows.append(occurrence);
         }
         offset = result.nextOffset;
@@ -141,15 +144,17 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     item.append(check, loadDraft, summary, rows, next, repair, repairStatus);
   }
   function addReminderReschedule(item, row, identity, loopId, proposedAt) {
+    const key = JSON.stringify(['reschedule', topicId, identity.sessionId, loopId, row.occurrenceAt ?? null]);
+    let pending = attempts.get(key);
+    if (!row.reschedule && !pending) return;
     const section = el('details');
     const label = el('label', 'New notification time (UTC)');
     const time = el('input'); time.type = 'datetime-local'; label.append(time);
     const save = button('Confirm notification time');
     const status = el('p'); status.setAttribute('role', 'status');
-    section.append(el('summary', 'Reschedule notification'), el('p', 'The card keeps its due date.'), label, save, status);
+    const timing = row.timeZone ? `Choose a later time on the same day in ${row.timeZone}.` : 'The card keeps its due date.';
+    section.append(el('summary', row.occurrenceAt ? 'Snooze this notification' : 'Reschedule notification'), el('p', timing), label, save, status);
     item.append(section);
-    const key = JSON.stringify(['reschedule', topicId, identity.sessionId, loopId]);
-    let pending = attempts.get(key);
     function showPending() {
       time.disabled = Boolean(pending);
       save.textContent = pending ? 'Retry same reschedule' : 'Confirm notification time';
@@ -162,14 +167,16 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       if (!pending) {
         const epoch = Date.parse(`${time.value}Z`);
         if (!Number.isFinite(epoch) || epoch <= Date.now()) { status.textContent = 'Choose a future notification time in UTC.'; return; }
-        pending = { ...identity, ...row.reschedule, loopId, logicalOperationId: crypto.randomUUID(), at: new Date(epoch).toISOString() };
+        pending = { ...identity, ...row.reschedule, loopId, logicalOperationId: crypto.randomUUID(),
+          ...(row.occurrenceAt ? { occurrenceAt: row.occurrenceAt } : {}), at: new Date(epoch).toISOString() };
         attempts.set(key, pending);
       }
       showPending(); save.disabled = true;
       try {
         const { result } = await host.request('command-center.v1.attention.plan-reminder-reschedule', pending);
         if (!readable() || !item.isConnected) return;
-        if (result?.loopId !== loopId || result.topicId !== topicId || result.at !== pending.at) throw new Error('The Reminder receipt is unavailable.');
+        if (result?.loopId !== loopId || result.topicId !== topicId || result.at !== pending.at ||
+            result.occurrenceAt !== pending.occurrenceAt) throw new Error('The Reminder receipt is unavailable.');
         if (result.status !== 'rescheduled') {
           status.textContent = 'The change is unconfirmed. Retry the same reschedule.';
           save.disabled = false;
@@ -190,20 +197,21 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     };
   }
   function addReminderSkip(item, row, identity, loopId) {
-    const key = JSON.stringify(['skip', topicId, identity.sessionId, loopId, row.at]);
+    const occurrenceAt = row.occurrenceAt ?? row.at;
+    const key = JSON.stringify(['skip', topicId, identity.sessionId, loopId, occurrenceAt]);
     let pending = attempts.get(key);
     if (!row.skip && !pending) return;
     const skip = button(pending ? 'Retry skipping this notification' : 'Skip this notification');
     const status = el('p'); status.setAttribute('role', 'status');
     skip.onclick = async () => {
       if (!writable() || skip.disabled) return;
-      pending ??= { ...identity, ...row.skip, loopId, occurrenceAt: row.at, logicalOperationId: crypto.randomUUID() };
+      pending ??= { ...identity, ...row.skip, loopId, occurrenceAt, logicalOperationId: crypto.randomUUID() };
       attempts.set(key, pending);
       skip.disabled = true;
       try {
         const { result } = await host.request('command-center.v1.attention.plan-reminder-skip', pending);
         if (!readable() || !item.isConnected) return;
-        if (result?.topicId !== topicId || result.loopId !== loopId || result.occurrenceAt !== row.at || result.status !== 'skipped') {
+        if (result?.topicId !== topicId || result.loopId !== loopId || result.occurrenceAt !== occurrenceAt || result.status !== 'skipped') {
           throw new Error('The skip outcome is unconfirmed.');
         }
         attempts.delete(key);

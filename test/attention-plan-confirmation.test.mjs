@@ -444,7 +444,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   const accepted = command('fictional-accepted-daily', input);
   const receipt = instance.metadata.confirmAttentionPlanCards(accepted, authority, { clock });
   const jobs = new Map();
-  let lostCreation = true, lostSkip = true, lostStop = true, additions = 0, updates = 0, hidden;
+  let lostCreation = true, lostSnooze = true, lostSkip = true, lostStop = true, additions = 0, updates = 0, hidden;
   const nativeRequest = async (method, params, assertCommitCurrent) => {
     assertCommitCurrent();
     if (method === 'cron.get') {
@@ -463,8 +463,9 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
     assert.equal(params.expectedConfigRevision, prior.configRevision);
     const job = { ...prior, ...structuredClone(params.patch), configRevision: `stopped-${++updates}` };
     jobs.set(job.id, job);
-    if (lostSkip && updates === 1) { lostSkip = false; hidden = job.id; throw sourceError('timeout', 'Fictional skip response lost.'); }
-    if (lostStop && updates === 2) { lostStop = false; hidden = job.id; throw sourceError('timeout', 'Fictional stop response lost.'); }
+    if (lostSnooze && updates === 1) { lostSnooze = false; hidden = job.id; throw sourceError('timeout', 'Fictional snooze response lost.'); }
+    if (lostSkip && updates === 2) { lostSkip = false; hidden = job.id; throw sourceError('timeout', 'Fictional skip response lost.'); }
+    if (lostStop && updates === 3) { lostStop = false; hidden = job.id; throw sourceError('timeout', 'Fictional stop response lost.'); }
     return job;
   };
   const owners = () => ({ metadata: instance.metadata, coordinator: new AuthoritativeSourceService({ metadata: instance.metadata }).coordinator,
@@ -511,11 +512,24 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.deepEqual(instance.metadata.listSourceReferences(), priorRefs);
   jobs.set(first.jobId, originalFirst);
   jobs.set(second.jobId, originalSecond);
-  const skipStatus = await readAttentionPlanReminderStatus({ loopId }, authority, { ...owners(), readJob: id => jobs.get(id) });
-  const occurrence = skipStatus.occurrences[2];
-  const skip = { ...occurrence.skip, loopId, occurrenceAt: occurrence.at, logicalOperationId: '650f3bf9-b4bd-4abf-855a-d17d2a765145' };
-  const beforeSkip = structuredClone(jobs);
+  const current = () => readAttentionPlanReminderStatus({ loopId }, authority, { ...owners(), readJob: id => jobs.get(id) });
+  const occurrence = (await current()).occurrences[2];
+  const snooze = { ...occurrence.reschedule, loopId, occurrenceAt: occurrence.occurrenceAt,
+    logicalOperationId: 'f6792494-f2c2-48cd-95d7-432469484f03', at: '2032-03-01T08:00:00.000Z' };
+  const beforeSnooze = structuredClone(jobs);
   const beforeCard = instance.metadata.getOpenLoop(loopId);
+  await assert.rejects(rescheduleAttentionPlanReminder({ ...snooze, at: '2032-03-01T14:00:00.000Z' }, authority, owners()),
+    { code: 'invalid-request' });
+  assert.equal((await rescheduleAttentionPlanReminder(snooze, authority, owners())).status, 'unknown');
+  instance.restart(); hidden = undefined;
+  const moved = await rescheduleAttentionPlanReminder(snooze, authority, owners());
+  assert.equal(moved.status, 'rescheduled');
+  assert.deepEqual(await rescheduleAttentionPlanReminder(snooze, authority, owners()), moved);
+  const snoozed = (await current()).occurrences[2];
+  assert.equal(snoozed.at, snooze.at);
+  assert.equal(snoozed.occurrenceAt, occurrence.occurrenceAt);
+  assert.equal(jobs.get(third.jobId).schedule.at, snooze.at);
+  const skip = { ...snoozed.skip, loopId, occurrenceAt: snoozed.occurrenceAt, logicalOperationId: '650f3bf9-b4bd-4abf-855a-d17d2a765145' };
   await assert.rejects(skipAttentionPlanReminder({ ...skip, expectedConfigRevision: 'stale' }, authority, owners()), { code: 'conflict' });
   assert.equal((await skipAttentionPlanReminder(skip, authority, owners())).status, 'unknown');
   instance.restart(); hidden = undefined;
@@ -523,9 +537,10 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.equal(skipped.status, 'skipped');
   assert.deepEqual(await skipAttentionPlanReminder(skip, authority, owners()), skipped);
   assert.deepEqual(instance.metadata.getOpenLoop(loopId), beforeCard);
+  assert.equal((await applyAttentionPlanReminders(receipt, owners())).steps[1].reminder.occurrences[2].reason, 'notification-skipped');
   for (const [index, { jobId }] of occurrences.entries()) {
     if (index === 2) assert.equal(jobs.get(jobId).enabled, false);
-    else assert.deepEqual(jobs.get(jobId), beforeSkip.get(jobId));
+    else assert.deepEqual(jobs.get(jobId), beforeSnooze.get(jobId));
   }
   const stopInput = { loopId, expectedRevision: receipt.steps[1].revision, logicalOperationId: 'fictional-owner-stop' };
   assert.throws(() => instance.metadata.recordAttentionPlanReminderStop({ ...stopInput, expectedRevision: 999 }, authority), { code: 'conflict' });
@@ -543,7 +558,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   instance.restart(); hidden = undefined;
   const retired = await stopAttentionPlanReminders(instance.metadata.recordAttentionPlanReminderStop(stopInput, authority), owners());
   assert.equal(retired.status, 'stopped');
-  assert.equal(updates, 4);
+  assert.equal(updates, 5);
   assert.equal([...jobs.values()].every(job => job.enabled === false), true);
   assert.equal(instance.metadata.getOpenLoop(loopId).revision, stopInput.expectedRevision);
   assert.equal((await applyAttentionPlanReminders(receipt, owners())).steps[1].reminder.status, 'not-applied');

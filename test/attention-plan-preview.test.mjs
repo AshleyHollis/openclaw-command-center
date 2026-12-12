@@ -22,11 +22,14 @@ test('notification draft requires the exact Conversation and card, a reviewed re
   ] });
   const { expectedRevision, at } = draft;
   assert.deepEqual(readAttentionNotificationProposal(history(draft), session, draft.loopId), { expectedRevision, at });
+  const occurrenceAt = '2032-02-29T07:00:00Z';
+  assert.deepEqual(readAttentionNotificationProposal(history({ ...draft, occurrenceAt }), session, draft.loopId),
+    { expectedRevision, at, occurrenceAt });
   assert.throws(() => readAttentionNotificationProposal(history(draft), session, 'another-card'), { code: 'not-found' });
   assert.throws(() => readAttentionNotificationProposal(history(draft, 'user'), session, draft.loopId), { code: 'not-found' });
   assert.throws(() => readAttentionNotificationProposal(history(draft), { ...session, sessionId: 'another' }, draft.loopId), { code: 'unavailable' });
   for (const patch of [{ at: '2032-02-29T07:30' }, { at: '2032-02-30T07:30:00.000Z' }, { at: '2032-02-29T07:30:05.000Z' },
-    { dueAt: draft.at }, { expectedRevision: 0 }]) {
+    { dueAt: draft.at }, { expectedRevision: 0 }, { occurrenceAt: 'fictional-unresolved-time' }]) {
     assert.throws(() => readAttentionNotificationProposal(history({ ...draft, ...patch }), session, draft.loopId), { code: 'invalid-request' });
   }
 });

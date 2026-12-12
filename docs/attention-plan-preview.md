@@ -141,6 +141,12 @@ and preserves the task and the rest of the schedule. If the outcome is
 unconfirmed, retry the same skip. Use **Stop daily reminders** for the entire
 series.
 
+Use **Snooze this notification** to move a pending daily occurrence later on the
+same day in the reminder's timezone. This keeps each occurrence on its approved
+calendar day and keeps the task's due date. To propose the change in Chat,
+include the exact original occurrence time and the new time, then choose
+**Load notification change from Chat** to review and confirm.
+
 Use **Review outcome from Chat** on a confirmed card to load the latest assistant
 proposal for that exact card. The assistant can propose a fenced
 `attention-outcome` JSON object with `loopId` and `report`. The report includes a

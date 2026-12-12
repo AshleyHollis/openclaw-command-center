@@ -237,6 +237,7 @@ function parameterSchema(field, method) {
   }
   if (method === 'command-center.v1.attention.plan-reminder-reschedule') {
     if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
+    if (field === 'occurrenceAt') return { type: 'string', minLength: 1 };
     if (field === 'at') return { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$' };
   }
   if (method === 'command-center.v1.attention.plan-outcome') {
@@ -607,7 +608,7 @@ function actionResultSchema(method) {
     const revision = { type: 'object', additionalProperties: false, properties: { expectedConfigRevision: string,
       expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
       required: ['expectedConfigRevision', 'expectedRevision', 'expectedTopicRevision'] };
-    const row = { type: 'object', additionalProperties: false, properties: { at: string,
+    const row = { type: 'object', additionalProperties: false, properties: { at: string, occurrenceAt: string, timeZone: string,
       schedule: { enum: ['scheduled', 'disabled', 'changed', 'not-scheduled', 'unknown'] },
       execution: { enum: ['completed', 'failed', 'skipped', 'not-run', 'unknown'] },
       delivery: { enum: ['delivered', 'posted-in-chat', 'not-delivered', 'not-attempted', 'unknown'] },
@@ -615,7 +616,8 @@ function actionResultSchema(method) {
     }, required: ['at', 'schedule', 'execution', 'delivery'] };
     const fields = { schemaVersion: { const: 1 }, loopId: string, topicId: string, cardState: string,
       occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };
-    return { type: 'object', additionalProperties: false, properties: { ...fields, proposedAt: string, repair: { type: 'object', additionalProperties: false,
+    return { type: 'object', additionalProperties: false, properties: { ...fields, proposedAt: string, proposedOccurrenceAt: string,
+      repair: { type: 'object', additionalProperties: false,
       properties: { expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
       required: ['expectedRevision', 'expectedTopicRevision'] },
       stop: { type: 'object', additionalProperties: false, properties: { expectedRevision: { type: 'integer', minimum: 1 } }, required: ['expectedRevision'] }
@@ -640,7 +642,7 @@ function actionResultSchema(method) {
     const string = { type: 'string' };
     const fields = { schemaVersion: { const: 1 }, status: { enum: ['rescheduled', 'not-applied', 'unknown'] },
       topicId: string, loopId: string, at: string };
-    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    return { type: 'object', additionalProperties: false, properties: { ...fields, occurrenceAt: string }, required: Object.keys(fields) };
   }
   if (method === 'command-center.v1.attention.plan-reminder-skip') {
     const string = { type: 'string' };
@@ -1173,7 +1175,7 @@ const fields = Object.freeze({
   'command-center.v1.attention.organization-preview': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization'],
   'command-center.v1.attention.organization-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization', 'previewDigest'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
-  'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
+  'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId', 'occurrenceAt'],
   'command-center.v1.attention.plan-reminder-skip': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'occurrenceAt', 'logicalOperationId'],
   'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
