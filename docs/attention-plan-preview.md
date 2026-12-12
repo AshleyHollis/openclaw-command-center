@@ -68,7 +68,7 @@ linked card as the work item and suppresses an additional Reminder projection wh
 can verify the original native job binding.
 
 If the reviewed stop condition happens early, use **Stop daily reminders** in the
-confirmation receipt. This records the stop before disabling the exact scheduled jobs.
+confirmation receipt or reopen the original draft review. This records the stop before disabling the exact scheduled jobs.
 The operator confirms the condition, and the stop keeps the card and any earlier jobs
 or delivery history. The confirmation result reports scheduling. Actual notification
 delivery and its separate readback are still pending qualification.

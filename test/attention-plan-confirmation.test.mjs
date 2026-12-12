@@ -200,6 +200,11 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.equal(isAttentionPlanReminder(proof, instance.metadata), true);
   assert.equal(isAttentionPlanReminder({ ...proof, job: { ...proof.job, id: 'fictional-other-id' } }, instance.metadata), false);
   assert.equal(instance.metadata.listOpenLoops().length, 2);
+  const afterFirstOccurrence = Date.parse('2032-02-29T08:00:00Z');
+  assert.throws(() => previewAttentionPlan(input, afterFirstOccurrence), { code: 'invalid-request' });
+  const preservedStepIds = instance.metadata.readPreservedAttentionPlanSteps(topicId, input);
+  assert.deepEqual([...preservedStepIds], ['inspect', 'call']);
+  assert.equal(previewAttentionPlan(input, afterFirstOccurrence, { preservedStepIds }).previewDigest, accepted.previewDigest);
 });
 
 test('an interrupted writer publishes neither cards nor a confirmation receipt', async t => {

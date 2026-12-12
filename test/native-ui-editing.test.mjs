@@ -68,13 +68,17 @@ async function fixture(run, { viewport } = {}) {
             const draft = params.draft ?? window.attentionDraft;
             const previewDigest = `sha256:${(params.draft ? 'e' : 'd').repeat(64)}`;
             return { result: { status: 'draft-preview', topic: { topicId: topic.topicId, revision: topic.revision }, planId: draft.planId, previewDigest, draft, notes: [],
-              steps: draft.steps.map(step => ({ ...step, disposition: 'create', dependsOn: [], planned: 'None', due: 'None', notification: 'None' })) } };
+              steps: draft.steps.map(step => ({ ...step, disposition: window.seriesConfirmed ? 'preserve' : 'create', dependsOn: [], planned: 'None', due: 'None', notification: 'None',
+                ...(window.seriesConfirmed ? { series: { loopId: 'fictional-series-card', revision: 1, stopRecorded: false } } : {}) })) } };
           }
           if (method.endsWith('attention.plan-confirm')) {
             if (window.loseAttentionAck) { window.loseAttentionAck = false; throw new Error('Fictional response lost'); }
-            if (window.seriesAcceptance) return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
-              steps: [{ stepId: 'check', status: 'created', loopId: 'fictional-series-card', revision: 1,
-                reminder: { status: 'scheduled', occurrences: [{ status: 'scheduled' }, { status: 'scheduled' }] } }] } };
+            if (window.seriesAcceptance) {
+              window.seriesConfirmed = true;
+              return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+                steps: [{ stepId: 'check', status: 'created', loopId: 'fictional-series-card', revision: 1,
+                  reminder: { status: 'scheduled', occurrences: [{ status: 'scheduled' }, { status: 'scheduled' }] } }] } };
+            }
             return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
               steps: [{ stepId: 'check', status: 'created', reminder: { status: 'unavailable' },
                 note: { referenceId: 'note:brief', name: 'brief.md', heading: 'Test result', observedRevision: 'r1' } }] } };
@@ -214,6 +218,9 @@ test('Attention review stops the exact daily reminder series with a separate own
   await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
   await page.getByText('2 of 2 notifications scheduled').waitFor();
   assert.equal(await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminders-stop')).length), 0);
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
   await page.getByRole('button', { name: 'Stop daily reminders' }).click();
   await page.getByText('Daily reminders stopped.').waitFor();
   const request = await page.evaluate(() => window.requests.find(x => x.method.endsWith('attention.plan-reminders-stop')).params);

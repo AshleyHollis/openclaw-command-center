@@ -45,6 +45,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       row.append(times);
       const note = notes.get(step.stepId);
       if (note) row.append(el('p', [note.name, note.heading].filter(Boolean).join(' · ')));
+      if (step.series) addStopAction(row, step.series, reviewed.identity);
       return row;
     }));
   }
@@ -77,7 +78,10 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     if (!occurrences?.length || !step.loopId || !Number.isSafeInteger(step.revision)) return;
     const scheduled = occurrences.filter(occurrence => occurrence.status === 'scheduled').length;
     item.append(el('p', `${scheduled} of ${occurrences.length} notifications scheduled`));
-    const stop = button('Stop daily reminders');
+    addStopAction(item, step, identity);
+  }
+  function addStopAction(item, step, identity) {
+    const stop = button(step.stopRecorded ? 'Check daily reminder stop' : 'Stop daily reminders');
     const feedback = el('p'); feedback.setAttribute('role', 'status');
     const input = { ...identity, loopId: step.loopId, expectedRevision: step.revision, logicalOperationId: crypto.randomUUID() };
     stop.onclick = async () => {

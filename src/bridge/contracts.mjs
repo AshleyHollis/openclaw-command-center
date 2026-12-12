@@ -500,9 +500,11 @@ function actionResultSchema(method) {
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
   if (method === 'command-center.v1.attention.plan-preview') {
     const string = { type: 'string' };
+    const series = { type: 'object', additionalProperties: false,
+      properties: { loopId: string, revision: { type: 'integer' }, stopRecorded: { type: 'boolean' } }, required: ['loopId', 'revision', 'stopRecorded'] };
     const step = { type: 'object', additionalProperties: false, properties: { stepId: string, title: string,
       completionCondition: string, disposition: { enum: ['create', 'preserve', 'blocked', 'deferred'] }, reason: string,
-      dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string
+      dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string, series
     }, required: ['stepId', 'title', 'completionCondition', 'disposition', 'dependsOn', 'planned', 'due', 'notification'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'draft-preview' }, planId: string,
       previewDigest: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },

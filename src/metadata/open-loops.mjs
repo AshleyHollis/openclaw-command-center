@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { previewAttentionPlan } from '../attention/plan-preview-tool.mjs';
+import { maxSteps } from '../attention/plan-draft-contract.mjs';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
 import { normalizeLoop, normalizeLoopInventoryFilters, normalizeObservation } from '../open-loops/contracts.mjs';
 import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
@@ -322,7 +323,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     assertCurrent();
     if (existing) return existing;
     const confirmedAt = new Date(clock()).toISOString();
-    const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt));
+    const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), { preservedStepIds: service.readPreservedAttentionPlanSteps(topicId, value.draft) });
     if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
     return mutate(null, db => {
       assertCurrent();
@@ -792,6 +793,15 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
   };
   service.findOpenLoopBySubject = (kind, stableSubjectId) => inspect(db => mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_kind = ? AND stable_subject_id = ?').get(text(kind, 'kind', 80), text(stableSubjectId, 'stableSubjectId', 500))));
   service.inspectAttentionPlanStep = (topicId, planId, stepId) => service.getOpenLoop(`open-loop:${planStepKey(topicId, planId, stepId)}`);
+  service.readPreservedAttentionPlanSteps = (topicId, draft) => {
+    if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Set();
+    const planId = draft.planId.trim();
+    return new Set(draft.steps.flatMap(step => {
+      const stepId = typeof step?.stepId === 'string' ? step.stepId.trim() : '';
+      const loop = stepId && service.inspectAttentionPlanStep(topicId, planId, stepId);
+      return loop?.topicId === topicId ? [stepId] : [];
+    }));
+  };
   service.findCommitmentLoopsByLegacyObligation = (topicId, obligationId) => inspect(db => {
     const rows = db.prepare(`SELECT DISTINCT l.* FROM source_observations o
       JOIN open_loop_evidence e ON e.observation_id = o.observation_id

@@ -108,7 +108,7 @@ export function noteSelection(value) {
     ...(value.heading === undefined ? {} : { heading: readText(value.heading, fields.heading, 'Note heading') }) };
 }
 
-export function previewAttentionPlan(input, now) {
+export function previewAttentionPlan(input, now, { preservedStepIds } = {}) {
   assertNoUnexpectedKeys(input, Object.keys(attentionPlanDraftSchema.properties), 'plan preview');
   const planId = readText(input.planId, stableId, 'plan ID');
   const timeZone = readText(input.timeZone, text(80), 'timezone');
@@ -122,6 +122,9 @@ export function previewAttentionPlan(input, now) {
   for (const item of input.steps) {
     assertNoUnexpectedKeys(item, Object.keys(step.properties), 'step');
     const stepId = readText(item.stepId, stableId, 'step ID');
+    const isPreserved = preservedStepIds?.has(stepId);
+    const stepNow = isPreserved ? -Infinity : now;
+    const stepToday = isPreserved ? '0001-01-01' : localToday;
     if (steps.has(stepId)) invalid(`Duplicate step ID ${stepId}.`);
     const dependsOn = item.dependsOn === undefined ? [] : item.dependsOn;
     if (!Array.isArray(dependsOn) || dependsOn.length >= maxSteps) invalid(`Invalid dependencies for ${stepId}.`);
@@ -130,8 +133,8 @@ export function previewAttentionPlan(input, now) {
     try {
       steps.set(stepId, {
         stepId, title: readText(item.title, text(300), 'title'), completionCondition: readText(item.completionCondition, text(500), 'completion condition'),
-        dependsOn: dependencies, due: taskTimePreview(item.due, 'due date', timeZone, now, localToday), reminder: reminderPreview(item.reminder, timeZone, now),
-        ...(item.planned === undefined ? {} : { planned: taskTimePreview(item.planned, 'planned date', timeZone, now, localToday) }),
+        dependsOn: dependencies, due: taskTimePreview(item.due, 'due date', timeZone, stepNow, stepToday), reminder: reminderPreview(item.reminder, timeZone, stepNow),
+        ...(item.planned === undefined ? {} : { planned: taskTimePreview(item.planned, 'planned date', timeZone, stepNow, stepToday) }),
         ...(item.note === undefined ? {} : { note: noteSelection(item.note) }),
         ...(item.deferReason === undefined ? {} : { deferReason: readText(item.deferReason, text(300), 'deferral reason') }),
         readiness: item.deferReason !== undefined ? 'deferred' : dependencies.length ? 'blocked' : 'ready-for-review'

@@ -23,6 +23,16 @@ function readPlanReminderOrigin(metadata, loop) {
   return origins[0].facts;
 }
 
+export function readAttentionPlanSeries(loop, binding, metadata) {
+  const [origin] = planOrigins(metadata, loop);
+  const facts = origin?.facts;
+  if (facts?.plannedReminder?.kind !== 'daily' || facts.referenceId !== binding.referenceId || facts.sessionId !== binding.sessionId ||
+      facts.plannedReminder.channel !== 'main-session' || !facts.plannedReminder.occurrences) return undefined;
+  const stopRecorded = Boolean(metadata.getAttentionPlanReminderStop(loop.loopId));
+  if (!stopRecorded && !planReminderOccurrences(loop.loopId, facts.plannedReminder).some(item => metadata.getOperation(item.jobId))) return undefined;
+  return { loopId: loop.loopId, revision: loop.revision, stopRecorded };
+}
+
 export function planReminderOccurrences(loopId, reminder) {
   const instants = reminder.kind === 'once' ? [reminder.at] : reminder.occurrences;
   if (!Array.isArray(instants) || !instants.length || instants.length > 90 ||

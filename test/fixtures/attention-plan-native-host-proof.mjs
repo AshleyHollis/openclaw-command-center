@@ -283,6 +283,8 @@ await withIsolatedWorld(async outer => {
       assert.equal(beforeStop.jobs.length, afterReminder.jobs.length + 4);
       const ids = new Set(series.reminder.occurrences.map(item => item.jobId));
       assert.equal(beforeStop.jobs.filter(item => ids.has(item.id) && item.enabled === true).length, 4);
+      const reviewSeries = async () => (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: dailyDraft })).result.steps[0].series;
+      assert.deepEqual(await reviewSeries(), { loopId: series.loopId, revision: series.revision, stopRecorded: false });
       const stopMethod = 'command-center.v1.attention.plan-reminders-stop';
       const stopInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: series.loopId,
         expectedRevision: series.revision, logicalOperationId: randomUUID() };
@@ -290,6 +292,7 @@ await withIsolatedWorld(async outer => {
       const stoppedSeries = (await call(stopMethod, stopInput)).result;
       assert.equal(stoppedSeries.status, 'stopped', JSON.stringify(stoppedSeries));
       assert.deepEqual((await call(stopMethod, stopInput)).result, stoppedSeries);
+      assert.deepEqual(await reviewSeries(), { loopId: series.loopId, revision: series.revision, stopRecorded: true });
       const afterStop = await state();
       assert.deepEqual(afterStop.loops, beforeStop.loops);
       assert.equal(afterStop.jobs.filter(item => ids.has(item.id) && item.enabled === false).length, 4);
@@ -329,6 +332,9 @@ await withIsolatedWorld(async outer => {
         return history.messages?.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(delivery.reply));
       }, stopped, { required: 1, deadlineMs: 120_000, delayMs: 950 });
       assert.equal(model.requests.filter(request => request.action === 'attention-reminder-delivery').length, 1);
+      const afterFirstDelivery = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: deliveryDraft })).result;
+      assert.equal(afterFirstDelivery.steps[0].disposition, 'preserve');
+      assert.equal(afterFirstDelivery.steps[0].series.loopId, deliveredStep.loopId);
       const deliveryStop = (await call(stopMethod, { ...stopInput, loopId: deliveredStep.loopId, expectedRevision: deliveredStep.revision,
         logicalOperationId: randomUUID() })).result;
       assert.equal(deliveryStop.status, 'stopped');
