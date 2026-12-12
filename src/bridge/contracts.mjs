@@ -562,7 +562,9 @@ function actionResultSchema(method) {
       occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };
     return { type: 'object', additionalProperties: false, properties: { ...fields, repair: { type: 'object', additionalProperties: false,
       properties: { expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
-      required: ['expectedRevision', 'expectedTopicRevision'] } }, required: Object.keys(fields) };
+      required: ['expectedRevision', 'expectedTopicRevision'] },
+      stop: { type: 'object', additionalProperties: false, properties: { expectedRevision: { type: 'integer', minimum: 1 } }, required: ['expectedRevision'] }
+    }, required: Object.keys(fields) };
   }
   if (method === 'command-center.v1.attention.plan-confirm') {
     const string = { type: 'string' }, revision = { type: 'integer', minimum: 0 };
