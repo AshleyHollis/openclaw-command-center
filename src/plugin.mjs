@@ -2,9 +2,12 @@ import { readPublishedSessionRows } from './sources/service.mjs';
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
 import { registerEntityHistoryBridge } from './bridge/entity-history.mjs';
 import { registerBridgeMethods, registerNativeSessionNavigation } from './bridge/register.mjs';
+import { readWorkspaceAuthority } from './bridge/read-authority.mjs';
 import { createRequestScopedConversationRuntime, createRequestScopedOperatorAuthority } from './bridge/gateway-method-dispatch.mjs';
 import { pluginConfigSchema } from './plugin-config.mjs';
 import { createAttentionActionHandler } from './attention/http-route.mjs';
+import { attentionPlanPreviewToolFactory, attentionPlanPreviewToolName } from './attention/plan-preview-tool.mjs';
+import { attentionDiscoveryToolFactory, attentionDiscoveryToolName } from './attention/discovery-tool.mjs';
 import { createMetadataService } from './plugin-service.mjs';
 import { topicContextToolFactory, currentTopicNoteRecallToolFactory } from './search/tool.mjs';
 import { createTopicsHttpHandler } from './topics/http.mjs';
@@ -170,7 +173,19 @@ export default definePluginEntry({
         if (property === 'intakeReviewGet') return (input, runtime) => service.intakeReviewGet(input, runtime);
         if (property === 'briefingSetRead') return (input) => service.briefingSetRead(input);
         if (property === 'routineDecide') return (input) => service.routineDecide(input);
-        if (property === 'openLoopsList') return (input) => service.openLoopsList(input);
+        if (property === 'attentionPlanConfirm') return (input, runtime) => service.attentionPlanConfirm(input, runtime);
+        if (property === 'attentionPlanRemindersStop') return (input, runtime) => service.attentionPlanRemindersStop(input, runtime);
+        if (property === 'attentionPlanReminderStatus') return (input, runtime) => service.attentionPlanReminderStatus(input, runtime);
+        if (property === 'attentionPlanReminderReschedule') return (input, runtime) => service.attentionPlanReminderReschedule(input, runtime);
+        if (property === 'attentionPlanReminderSkip') return (input, runtime) => service.attentionPlanReminderSkip(input, runtime);
+        if (property === 'attentionPlanReminderRepair') return (input, runtime) => service.attentionPlanReminderRepair(input, runtime);
+        if (property === 'attentionPlanOutcomeDraft') return (input, runtime) => service.attentionPlanOutcomeDraft(input, runtime);
+        if (property === 'attentionPlanOutcome') return (input, runtime) => service.attentionPlanOutcome(input, runtime);
+        if (property === 'attentionPlanOutcomeNoteRecovery') return (input, runtime) => service.attentionPlanOutcomeNoteRecovery(input, runtime);
+        if (property === 'attentionPlanPreview') return (input, runtime) => service.attentionPlanPreview(input, runtime);
+        if (property === 'attentionOrganizationPreview') return (input, runtime) => service.attentionOrganizationPreview(input, runtime);
+        if (property === 'attentionOrganizationConfirm') return (input, runtime) => service.attentionOrganizationConfirm(input, runtime);
+        if (property === 'openLoopsList') return (input, runtime) => service.openLoopsList(input, runtime);
         if (property === 'openLoopsGet') return (input) => service.openLoopsGet(input);
         if (property === 'openLoopsCapture') return (input) => service.openLoopsCapture(input);
         if (property === 'acceptedChatCaptureAccept') return (input, runtime) => service.acceptedChatCaptureAccept(input, runtime);
@@ -180,7 +195,7 @@ export default definePluginEntry({
         if (property === 'intakeResumeReconcile') return (input, runtime) => service.intakeResumeReconcile(input, runtime);
         if (property === 'openLoopsIngestSelected') return (input) => service.openLoopsIngestSelected(input);
         if (property === 'openLoopsDecide') return (input, runtime) => service.openLoopsDecide(input, runtime);
-        if (property === 'openLoopsClarify') return (input) => service.openLoopsClarify(input);
+        if (property === 'openLoopsClarify') return (input, runtime) => service.openLoopsClarify(input, runtime);
         if (property === 'openLoopsInterpretClarification') return (input, runtime) => service.openLoopsInterpretClarification(input, runtime);
         if (property === 'openLoopsResumeFollowUp') return (input, runtime) => service.openLoopsResumeFollowUp(input, runtime);
         if (property === 'openLoopsPaymentStatus') return (input, runtime) => service.openLoopsPaymentStatus(input, runtime);
@@ -220,31 +235,41 @@ export default definePluginEntry({
         handler: unavailableFirstLiveFeature
       });
     }
-    api.registerHttpRoute({
+    const registerWorkspaceRoute = ({ handler, ...route }) => api.registerHttpRoute({
+      ...route,
+      async handler(req, res) {
+        const authority = await readWorkspaceAuthority();
+        if (authority) return handler(req, res, authority);
+        res.statusCode = 403;
+        res.end('This role can access Command Center through an authorized Conversation.');
+        return true;
+      }
+    });
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/attention/actions',
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.dashboard ? createAttentionActionHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/dashboard',
       auth: 'gateway',
       match: 'exact',
       handler: FIRST_LIVE_FEATURES.dashboard ? createDashboardReadHttpHandler(serviceProxy) : unavailableFirstLiveFeature
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/dashboard/actions',
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.notifications ? createDashboardActionsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topics/actions',
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.topicProvisioning || FIRST_LIVE_FEATURES.structuralChanges ? createTopicsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic/actions',
       auth: 'gateway',
       match: 'exact',
@@ -254,19 +279,19 @@ export default definePluginEntry({
         createPoolLogAuthority: () => createRequestScopedOperatorAuthority()
       }), controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: searchRebuildRoute,
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.search ? createSearchRebuildHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic-analysis',
       auth: 'gateway',
       match: 'exact',
       handler: FIRST_LIVE_FEATURES.analysis ? createTopicAnalysisReadHttpHandler(serviceProxy) : unavailableFirstLiveFeature
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic-analysis/actions',
       auth: 'gateway',
       match: 'exact',
@@ -283,6 +308,8 @@ export default definePluginEntry({
     // its source/recovery tests remain for retained historical attempts.
     if (FIRST_LIVE_FEATURES.noteMaintenance) api.registerTool(topicNoteMaintenanceToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_update_working_note', optional: true });
     api.registerTool(commitmentCaptureToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_capture_commitment', optional: true });
+    api.registerTool({ contextVersion: 2, create: attentionPlanPreviewToolFactory() }, { name: attentionPlanPreviewToolName, optional: true, workspaceAccess: false });
+    api.registerTool({ contextVersion: 2, create: attentionDiscoveryToolFactory({ discover: (input, runtime) => service.attentionDiscover(input, runtime) }) }, { name: attentionDiscoveryToolName, optional: true, workspaceAccess: false });
     api.registerTool(capacityReviewToolFactory({ getOwner: () => service.capacityReview }), { name: 'command_center_open_capacity_review', optional: true });
     api.registerTool(sourceTopicResolverToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_resolve_source_topic', optional: true });
     api.registerTool(sourceNoteCaptureToolFactory({ getOwners: () => service.getTopicMaintenanceOwners() }), { name: 'command_center_save_source_note', optional: true });

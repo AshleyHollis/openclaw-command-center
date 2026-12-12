@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ADMIN_METHODS, BRIDGE_CONTRACTS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from '../src/bridge/contracts.mjs';
-import { invokeBridgeMethod, registerBridgeMethods, registerNativeSessionNavigation, createAuthenticatedCoreGateway, createAuthenticatedNativeGroupCatalog } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod, createAuthenticatedCoreGateway, createAuthenticatedNativeGroupCatalog } from '../src/bridge/register.mjs';
+import { registerBridgeMethods, registerNativeSessionNavigation } from './support/gateway-request-authority.mjs';
 import { randomUUID } from 'node:crypto';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 

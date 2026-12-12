@@ -416,7 +416,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     operations.delete(key);
     if (method === 'command-center.v1.open-loops.clarify') drafts.delete(draftKey(card, 'clarification'));
     if (method === 'command-center.v1.open-loops.decide') drafts.delete(draftKey(card, 'decision'));
-    await load(success, card.loopId);
+    const stopPending = response.reminder?.reason === 'plan-card-reminder-stop' && response.reminder?.status !== 'stopped';
+    await load(stopPending ? 'Card saved. Retry the linked reminder stop from the Topic’s plan review.' : success, card.loopId);
     return true;
   }
 
@@ -972,6 +973,24 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     }, { signal }); disclosure.append(form); row.append(disclosure);
   }
 
+  function appendReopenControl(row, card, pending) {
+    if (!writable() || card.kind !== 'general' || !['resolved', 'cancelled'].includes(card.state)) return;
+    const reopen = element('button', 'Reopen task'); reopen.type = 'button';
+    reopen.addEventListener('click', async () => {
+      if (!current(pending) || !writable() || reopen.disabled) return;
+      reopen.disabled = true;
+      try {
+        await submitOpenLoopOperation({ key: `organize:${card.loopId}:reopen`, method: 'command-center.v1.open-loops.organize',
+          params: { action: 'reopen' }, card, pending, success: 'Task reopened.' });
+      } catch (error) {
+        if (current(pending)) report(error?.message || 'The reopen outcome is unknown. Retry the same action.');
+      } finally {
+        if (current(pending)) reopen.disabled = false;
+      }
+    }, { signal });
+    row.append(reopen);
+  }
+
   function renderOpenLoops(openLoops, pending, targets = {}) {
     if (!openLoops || typeof openLoops !== 'object' || !Number.isSafeInteger(openLoops.total)) return;
     if (nonBlank(targets.topicId)) {
@@ -999,7 +1018,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const planning = card.planning ?? {};
         row.append(element('p', [reason, planning.importance ? `${planning.importance} importance` : null, planning.effortMinutes ? `${planning.effortMinutes} min` : null, planning.contexts?.length ? planning.contexts.join(', ') : null].filter(Boolean).join(' · ')));
         if (card.clarificationPending) row.append(element('p', card.clarificationStatus === 'review-required' ? 'Clarification needs your review' : card.clarificationStatus === 'processing-failed' ? 'Clarification processing failed · review available' : card.clarificationStatus === 'proposal-saved' ? 'Interpretation saved · applying pending' : 'Clarification saved · interpretation pending'));
-        if (!writable() || ['resolved', 'cancelled'].includes(card.state)) { parent.append(row); return; }
+        if (!writable() || ['resolved', 'cancelled'].includes(card.state)) {
+          appendReopenControl(row, card, pending);
+          parent.append(row); return;
+        }
         const form = element('form'); const actionLabel = element('label', 'Action '); const action = element('select');
         const choices = [['plan', 'Plan time'], ['set-priority', 'Set priority'], ['start', 'Start'], ['wait', 'Waiting / blocked'], ['review-later', 'Review later'], ['someday', 'Move to Someday'], ['keep', 'Keep available'], ['drop', 'Drop']];
         if (card.kind === 'general') choices.splice(3, 0, ['complete', 'Complete']);
@@ -1044,7 +1066,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const capacityCards = focusCards(originalCapacity);
       const capacityTotal = (workspace.capacityTotal ?? originalCapacity.length) - (originalCapacity.length - capacityCards.length);
       const sections = [
-        ['Planned / Upcoming', workspace.upcoming, card => formatDue(card) ? `Deadline ${formatDue(card)}` : card.planning?.plannedAt ? `Planned ${formatInstant(card.planning.plannedAt)}` : `Review ${formatInstant(card.reviewAt)}`],
+        ['Planned / Upcoming', workspace.upcoming, card => formatDue(card) ? `Deadline ${formatDue(card)}`
+          : card.planning?.plannedDate ? `Planned ${card.planning.plannedDate} (${card.planning.plannedTimeZone})`
+            : card.planning?.plannedAt ? `Planned ${formatInstant(card.planning.plannedAt)}` : `Review ${formatInstant(card.reviewAt)}`],
         [`When I have capacity (${capacityTotal} total)`, capacityCards, () => 'Ready when capacity allows'],
         ['Waiting', workspace.waiting, () => 'Waiting or blocked'],
         [`Review (${workspace.review?.eligibleTotal ?? 0}; ${workspace.review?.remaining ?? 0} after this batch)`, workspace.review?.batch, () => 'Backlog review'],
@@ -1111,7 +1135,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         primary.append(list);
         const agenda = element('details'); agenda.className = 'cc-planner-agenda'; agenda.hidden = true; agenda.open = true; agenda.dataset.agenda = 'true'; agenda.append(element('summary', `Agenda (${workspace.agenda?.length ?? 0})`));
         for (const entry of workspace.agenda ?? []) {
-          const text = element('p', `${formatInstant(entry.at)} · ${entry.kind} · ${entry.item?.title ?? 'Item'}`);
+          const calendar = entry.kind === 'deadline' && entry.item?.dueDate ? formatDue(entry.item)
+            : entry.kind === 'planned' && entry.item?.planning?.plannedDate
+              ? `${entry.item.planning.plannedDate} (${entry.item.planning.plannedTimeZone}, calendar date)` : undefined;
+          const text = element('p', `${calendar ?? formatInstant(entry.at)} · ${entry.kind} · ${entry.item?.title ?? 'Item'}`);
           agenda.append(text);
           if (entry.kind !== 'appointment' || !nonBlank(entry.item?.loopId)) continue;
           const evidence = element('button', 'Review appointment evidence');
@@ -1298,6 +1325,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           row.append(evidence);
           appendDecisionControls(row, loop, pending);
           appendClarificationControls(row, loop, pending);
+          appendReopenControl(row, loop, pending);
           inventoryRows.append(row);
         }
         offset = page.nextOffset ?? offset + page.loops.length;
@@ -1560,6 +1588,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const workspace = element('div'); workspace.className = 'cc-workspace'; workspace.dataset.pageMode = pageMode;
         const focus = element('section'); focus.className = 'cc-focus'; focus.setAttribute('aria-label', pageMode === 'planner' ? 'Planner workspace' : 'Focus');
         const dashboards = element('aside'); dashboards.className = 'cc-dashboards'; dashboards.id = 'command-center-dashboards'; dashboards.setAttribute('aria-label', 'Dashboards');
+        const organizeTopicCards = topicId => {
+          const button = element('button', 'Organize Topic cards'); button.type = 'button';
+          button.addEventListener('click', () => {
+            if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId, returnTo: 'organize-attention' } });
+          }, { signal });
+          return button;
+        };
         if (pageMode === 'dashboard') {
           const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'Needs you'));
           const jump = element('a', 'Jump to dashboards'); jump.href = '#command-center-dashboards'; jump.className = 'cc-dashboard-jump'; focusTitle.append(jump); focus.append(focusTitle);
@@ -1581,6 +1616,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             const widgetActions = element('div'); widgetActions.className = 'cc-widget-actions';
             const openTopicWork = element('button', `View ${topicTotal} matching item${topicTotal === 1 ? '' : 's'} in Planner`); openTopicWork.type = 'button'; openTopicWork.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner', params: { topicId: topic.topicId } }); }, { signal }); widgetActions.append(openTopicWork);
             const openTopic = element('button', `Open ${topic.name}`); openTopic.type = 'button'; openTopic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: topic.topicId } }); }, { signal }); widgetActions.append(openTopic); topicCard.append(widgetActions); dashboards.append(topicCard);
+            if (topicTotal && writable()) widgetActions.append(organizeTopicCards(topic.topicId));
           }
           const coverage = element('section'); coverage.className = 'cc-module'; coverage.dataset.dashboardSection = 'coverage';
           const coverageRows = Array.isArray(dashboard.intakeCoverage) ? dashboard.intakeCoverage : [];
@@ -1597,6 +1633,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));
           const clear = element('button', 'Show all Topics'); clear.type = 'button'; clear.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner' }); }, { signal }); filter.append(clear); focus.append(filter);
+          if (filteredTopic && writable()) filter.append(organizeTopicCards(filteredTopic.topicId));
         }
         workspace.append(focus); if (pageMode === 'dashboard') workspace.append(dashboards); content.append(workspace);
         renderSavingsReviews(focus, dashboard, pending);

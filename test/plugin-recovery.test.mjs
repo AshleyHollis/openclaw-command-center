@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createMetadataService } from '../src/plugin-service.mjs';
 import { resolveCommandCenterDatabasePath } from '../src/metadata/path.mjs';
-import { registerBridgeMethods } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 
 test('recovery-only startup preserves refused storage and serves safe status without starting writable consumers', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-recovery-start-'));

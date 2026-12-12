@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
-import { invokeBridgeMethod, registerBridgeMethods } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 
 const loop = {
   schemaVersion: 1,
@@ -18,6 +19,71 @@ const loop = {
   evidenceObservationIds: ['observation-fictional'],
   revision: 1
 };
+
+test('native Open Loop inventory validates exact filters and forwards the closed request', async () => {
+  const method = 'command-center.v1.open-loops.list';
+  const filters = { topicId: 'fictional-topic', state: 'confirmed', sourceKind: 'email',
+    dueFrom: '2026-09-21T10:00:00+10:00', dueBefore: '2026-09-22T00:00:00Z' };
+  const params = { schemaVersion: 1, limit: 17, cursor: 'fictional-cursor', filters };
+  validateBridgeRequest(method, params);
+  const result = await invokeBridgeMethod({
+    openLoopsList(input) {
+      assert.deepEqual(input.filters, filters);
+      assert.equal(input.cursor, params.cursor);
+      assert.equal(input.limit, 17);
+      return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false };
+    }
+  }, method, params);
+  assert.equal(result.total, 0);
+  for (const invalid of [{ ...filters, ownerId: 'forged' }, { ...filters, state: 'done' },
+    { ...filters, dueFrom: '2026-09-21' }, { ...filters, dueFrom: '2026-02-30T00:00:00Z' },
+    { ...filters, dueBefore: filters.dueFrom }]) {
+    assert.throws(() => validateBridgeRequest(method, { ...params, filters: invalid }), { code: 'invalid-request' });
+  }
+});
+
+test('Conversation inventory RPC describes only the selected Session using the original signed caller', async () => {
+  const methods = new Map();
+  let ownerRuntime;
+  registerBridgeMethods({
+    registerGatewayMethod: (name, handler) => methods.set(name, handler)
+  }, {
+    async openLoopsList(input, runtime) {
+      ownerRuntime = runtime;
+      runtime.assertCurrent();
+      assert.equal(input.sessionId, 'fictional-session');
+      assert.equal(await runtime.readSession(input.sessionKey), null);
+      return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false,
+        topic: { topicId: 'fictional-linked-topic', revision: 0, privateField: 'withheld' } };
+    }
+  });
+  const name = 'command-center.v1.open-loops.list';
+  const params = { schemaVersion: 1, sessionKey: 'agent:main:fictional-chat', sessionId: 'fictional-session' };
+  assert.throws(() => validateBridgeRequest(name, { ...params, sessionId: undefined }), { code: 'invalid-request' });
+  assert.throws(() => validateBridgeRequest(name, { ...params, filters: { topicId: 'forged-topic' } }), { code: 'invalid-request' });
+  let current = true, response;
+  const client = { connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
+  const handler = methods.get(name);
+  const request = { req: { id: 'fictional-inventory' }, params, context: { authenticated: true,
+    getGatewayMethodRegistry: () => ({ getHandler(method) {
+      assert.equal(method, 'sessions.describe');
+      return native => {
+        assert.equal(native.client, client);
+        assert.deepEqual(native.params, { key: params.sessionKey, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+        native.respond(true, { session: null });
+      };
+    } }) },
+    hasCurrentClientAuthority: () => current, respond: (ok, result, error) => { response = { ok, result, error }; } };
+  await handler(request);
+  assert.equal(response.ok, false);
+  assert.equal(response.error.code, 'unauthenticated');
+  assert.equal(ownerRuntime, undefined);
+  await handler({ ...request, client });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.deepEqual(response.result.result.topic, { topicId: 'fictional-linked-topic', revision: 0 });
+  current = false;
+  assert.throws(() => ownerRuntime.assertCurrent(), { code: 'unauthenticated' });
+});
 
 test('open-loop bridge contracts use read and native-Reminder admin scopes with closed lifecycle inputs', () => {
   assert.equal(BRIDGE_CONTRACTS['command-center.v1.open-loops.list'].scope, 'operator.read');

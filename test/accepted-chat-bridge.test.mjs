@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
-import { invokeBridgeMethod, registerBridgeMethods } from '../src/bridge/register.mjs';
+import { invokeBridgeMethod } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { FIRST_LIVE_FEATURES } from '../src/release-scope.mjs';
 
 const method = action => `command-center.v1.chat-capture.${action}`;

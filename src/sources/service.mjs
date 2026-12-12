@@ -17,6 +17,7 @@ import { createNoteAdapter } from './notes.mjs';
 import { readNoteFolderIdentity } from './note-folder-identity.mjs';
 import { createReminderAdapter } from './reminders.mjs';
 import { reconcileReminderAttention } from './reminder-lifecycle.mjs';
+import { isAttentionPlanReminder } from '../open-loops/attention-plan-reminders.mjs';
 import { createSearchAdapter } from './search.mjs';
 import { createSessionAdapter } from './sessions.mjs';
 import { createSchedulerAdapter } from './scheduler.mjs';
@@ -686,6 +687,22 @@ export class AuthoritativeSourceService {
       this.assertAcceptedChatBinding(binding);
     }
   }
+  // The caller-scoped host snapshot already admitted this exact incarnation.
+  // Resolve only the retained Topic binding here, without opening another
+  // Session catalogue through a background or service identity.
+  resolveAdmittedSessionTopic({ sessionKey, sessionId }) {
+    const unavailable = () => sourceError('unavailable', 'The current Topic Conversation is unavailable.');
+    if (this.closed || (this.metadata.listImportedHistories?.() ?? []).some(history => history.phase === 'verified' && history.target?.sessionKey === sessionKey)) throw unavailable();
+    const references = this.metadata.listSourceReferences().filter(reference => reference.sourceSystem === 'openclaw' &&
+      reference.sourceKind === 'session' && effectiveSourceLocator(this.metadata, reference) === sessionKey);
+    if (references.length !== 1) throw unavailable();
+    const reference = references[0];
+    const state = this.metadata.getSessionState(reference.referenceId);
+    const topic = this.metadata.getTopic(reference.topicId);
+    if (state?.sessionId !== sessionId || state.status !== 'open' || topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw unavailable();
+    this.assertTopicReadiness(topic);
+    return { status: 'bound', sessionKey, sessionId, topicId: topic.topicId, referenceId: reference.referenceId };
+  }
   async sessionTopicContext(input = {}) {
     assertNoUnexpectedKeys(input, ['schemaVersion', 'sessionKey', 'requestId'], 'Session Topic context request');
     if (typeof input.sessionKey !== 'string' || !/^agent:[^:]+:.+$/u.test(input.sessionKey)) throw sourceError('invalid-request', 'An exact native Session key is required.');
@@ -818,7 +835,9 @@ export class AuthoritativeSourceService {
     return this.migration.resume(input);
   }
   async ingestReminderRows(topicId, rows, { completeInventory = true } = {}) {
-    return reconcileReminderAttention({ topicId, rows, attention: this.attentionService, now: this.defaults.now, completeInventory });
+    await reconcileReminderAttention({ topicId, rows: rows.filter(row => !isAttentionPlanReminder(row, this.metadata)),
+      attention: this.attentionService, now: this.defaults.now, completeInventory });
+    return rows;
   }
   async remindersList(input = {}, runtime = {}) {
     const service = this.requireTopicService(input, { schedulerGateway: runtime.gateway });

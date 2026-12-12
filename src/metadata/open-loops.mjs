@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import { previewAttentionPlan } from '../attention/plan-preview-tool.mjs';
+import { maxSteps } from '../attention/plan-draft-contract.mjs';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
-import { normalizeLoop, normalizeObservation } from '../open-loops/contracts.mjs';
+import { planOrganizationChange } from '../open-loops/capacity-workspace.mjs';
+import { normalizeLoop, normalizeLoopInventoryFilters, normalizeObservation } from '../open-loops/contracts.mjs';
 import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
 import { inspectEmailIntakeResumeSelection } from '../open-loops/intake-accounting.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopReminder } from '../open-loops/reminder-coordinator.mjs';
@@ -18,6 +21,23 @@ const RECONCILE_OPERATION = 'open-loop.reconcile.v1';
 // Atomic owner commands use the existing reconcile receipt family so schema 9
 // remains byte-compatible; operationKind is part of the canonical root intent.
 const CHANGE_OPERATION = RECONCILE_OPERATION;
+const CONFIRM_PLAN_OPERATION = 'attention.plan.confirm.v1';
+const STOP_PLAN_REMINDERS_OPERATION = 'attention.plan.reminders-stop.v1';
+const RECORD_PLAN_OUTCOME_OPERATION = 'attention.plan.outcome.v1';
+const ORGANIZE_BATCH_OPERATION = 'attention.organize.batch.v1';
+const organizationFields = ['action', 'importance', 'plannedAt', 'reviewAt', 'effortMinutes', 'contexts', 'dependencies'];
+// Generic Topic cards have no plan origin. A plan card belongs to one exact
+// Conversation, including when more than one Conversation is linked to a Topic.
+const conversationCardPredicate = `(
+  SELECT CASE WHEN COUNT(*) = 0 THEN 1
+    WHEN COUNT(*) = 1 AND MAX(json_extract(o.facts_json, '$.referenceId') = ?
+      AND json_extract(o.facts_json, '$.sessionId') = ?) = 1 THEN 1 ELSE 0 END
+  FROM open_loop_evidence e JOIN source_observations o USING (observation_id)
+  WHERE e.loop_id = inventory.loop_id AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'
+)`;
+const reminderStopKey = loopId => `attention-plan-reminders-stop:${loopId}`;
+const reminderRescheduleKey = operationId => `attention-plan-reminder-reschedule:${operationId}`;
+const terminalCardStates = new Set(['resolved', 'cancelled']);
 const evidenceRoles = new Set(['origin', 'update', 'resolution', 'conflict']);
 
 function canonical(value) {
@@ -26,6 +46,8 @@ function canonical(value) {
   return value;
 }
 const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+const attentionPlanTiming = planned => planned?.kind === 'timed' ? { plannedAt: planned.at }
+  : planned?.kind === 'all-day' ? { plannedDate: planned.date, plannedTimeZone: planned.timeZone } : {};
 const freeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
   return value;
@@ -83,8 +105,10 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const attention = JSON.parse(row.attention_json);
     const dateTiming = row.due_at === null ? db.prepare(`SELECT json_extract(o.facts_json, '$.dueDate') AS due_date, json_extract(o.facts_json, '$.dueTimeZone') AS due_time_zone
       FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
-      WHERE e.loop_id = ? AND json_type(o.facts_json, '$.dueDate') = 'text' AND json_type(o.facts_json, '$.dueTimeZone') = 'text'
-      ORDER BY e.linked_at DESC, e.observation_id DESC LIMIT 1`).get(row.loop_id) : null;
+      WHERE e.loop_id = ? AND (
+        (json_type(o.facts_json, '$.dueDate') = 'text' AND json_type(o.facts_json, '$.dueTimeZone') = 'text')
+        OR (o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'))
+      ORDER BY e.linked_at DESC, json_extract(o.facts_json, '$.planCardRevision') DESC, e.observation_id DESC LIMIT 1`).get(row.loop_id) : null;
     return freeze({
       schemaVersion: 1,
       loopId: row.loop_id,
@@ -168,6 +192,16 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     else db.prepare(`INSERT INTO open_loops (loop_kind, stable_subject_id, title, topic_id, state, payment_state, amount_minor, currency, due_at, review_at, expected_event, attention_json, revision, updated_at, loop_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values, updatedAt);
     for (const observationId of loop.evidenceObservationIds) db.prepare(`INSERT INTO open_loop_evidence (loop_id, observation_id, evidence_role, linked_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(loop_id, observation_id) DO UPDATE SET evidence_role=excluded.evidence_role`).run(loop.loopId, observationId, roles[observationId] ?? (existing ? 'update' : 'origin'), updatedAt);
+    if (existing && !terminalCardStates.has(existing.state) && terminalCardStates.has(loop.state)) {
+      const planned = db.prepare(`SELECT o.facts_json FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
+        WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`)
+        .all(loop.loopId, loop.topicId ?? null);
+      const reminder = planned.length === 1 && JSON.parse(planned[0].facts_json).plannedReminder;
+      if (reminder?.channel === 'main-session' && ['once', 'daily'].includes(reminder.kind) && !reminderStop(db, loop.loopId)) {
+        const stop = { schemaVersion: 1, status: 'stop-recorded', topicId: loop.topicId, loopId: loop.loopId, stoppedAt: updatedAt };
+        receipt(db, reminderStopKey(loop.loopId), CHANGE_OPERATION, digest({ ...stop, revision: loop.revision }), stop, updatedAt);
+      }
+    }
     return { disposition: existing ? 'updated' : 'created', loop: mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(loop.loopId)) };
   }
   function enforceInterpretationFence(db, fence, loopId, expectedRevision, observation) {
@@ -278,6 +312,406 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
 
   installSupplierOutbound(service, { mutate, inspect, fail, storeObservation, storeLoop, mapLoop, storeOutlookReader });
   installResearchEquipment(service, { mutate, inspect, fail });
+
+  function planRevisionTarget(db, planId, stepId, { topicId, referenceId, sessionId }) {
+    const stepKey = digest([topicId, referenceId, sessionId, planId, stepId]);
+    const legacyKey = digest([topicId, planId, stepId]);
+    // Retain legacy plan cards only where their recorded origin matches this Conversation.
+    const record = db.prepare(`SELECT l.*, o.facts_json AS plan_origin FROM open_loops l
+      JOIN open_loop_evidence e ON e.loop_id = l.loop_id
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE l.loop_id IN (?, ?) AND l.topic_id = ? AND l.loop_kind = 'general'
+        AND o.topic_id = l.topic_id AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'
+        AND l.loop_id = 'open-loop:' || o.external_source_id
+        AND json_extract(o.facts_json, '$.referenceId') = ? AND json_extract(o.facts_json, '$.sessionId') = ?
+      ORDER BY l.loop_id = ? DESC LIMIT 1`)
+      .get(`open-loop:${stepKey}`, `open-loop:${legacyKey}`, topicId, referenceId, sessionId, `open-loop:${stepKey}`);
+    if (!record) return { status: 'no-existing-card', stepKey };
+    const { plan_origin: originJson, ...card } = record;
+    const origin = JSON.parse(originJson);
+    const baseline = db.prepare(`SELECT MAX(json_extract(o.facts_json, '$.planCardRevision')) AS revision
+      FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'`).get(card.loop_id).revision ?? 1;
+    const status = ['resolved', 'cancelled'].includes(card.state) ? 'finished'
+      : card.revision === baseline && card.state === 'confirmed' ? 'available' : 'changed-outside-plan';
+    return { status, revision: card.revision, card, origin };
+  }
+
+  service.readAttentionPlanRevisionTargets = (draft, binding) => {
+    if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Map();
+    return inspect(db => new Map(draft.steps.flatMap(step => {
+      if (step?.revise !== true || typeof step.stepId !== 'string') return [];
+      const stepId = step.stepId.trim();
+      const { status, revision } = planRevisionTarget(db, draft.planId.trim(), stepId, binding);
+      return [[stepId, { status, ...(revision === undefined ? {} : { revision }) }]];
+    })));
+  };
+
+  function completedAttentionPlanDependencies(db, draft, binding) {
+    if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Map();
+    const requested = new Set();
+    for (const step of draft.steps) {
+      if (!Array.isArray(step?.dependsOn) || step.dependsOn.length >= maxSteps) continue;
+      for (const dependency of step.dependsOn) {
+        if (typeof dependency === 'string' && dependency.length <= 64) requested.add(dependency.trim());
+      }
+    }
+    const completed = new Map();
+    for (const id of requested) {
+      const target = planRevisionTarget(db, draft.planId.trim(), id, binding);
+      if (target.card?.state === 'resolved') completed.set(id, target.revision);
+    }
+    return completed;
+  }
+
+  service.readCompletedAttentionPlanDependencies = (draft, binding) =>
+    inspect(db => completedAttentionPlanDependencies(db, draft, binding));
+
+  function planRevisionReason(db, target, step) {
+    const { card, origin, status } = target;
+    if (status !== 'available') return status;
+    if (step.readiness !== 'ready-for-review') return step.readiness;
+    if (digest(step.reminder) !== digest(origin.plannedReminder ?? { kind: 'none' })) return 'reminder-change-requires-review';
+    if (step.note && (step.note.referenceId !== origin.linkedNote?.referenceId || step.note.heading !== origin.linkedNote.heading)) return 'different-linked-note';
+    const loop = mapLoop(db, card);
+    const previousRevision = db.prepare(`SELECT o.facts_json AS facts FROM open_loop_evidence e
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'
+      ORDER BY json_extract(o.facts_json, '$.planCardRevision') DESC LIMIT 1`).get(loop.loopId);
+    const previous = previousRevision ? JSON.parse(previousRevision.facts) : origin;
+    const dueUnchanged = step.due.kind === 'timed' ? Date.parse(loop.dueAt) === Date.parse(step.due.at)
+      : step.due.kind === 'all-day' ? loop.dueDate === step.due.date && loop.dueTimeZone === step.due.timeZone
+        : loop.dueAt === undefined && loop.dueDate === undefined;
+    if (step.title === loop.title && step.completionCondition === previous.completionCondition && dueUnchanged &&
+        digest(previous.planned ?? { kind: 'none' }) === digest(step.planned ?? { kind: 'none' })) return 'unchanged';
+  }
+
+  service.readAttentionPlanRevisionReason = (planId, step, binding) => inspect(db =>
+    planRevisionReason(db, planRevisionTarget(db, planId, step.stepId, binding), step));
+
+  function reviseAttentionPlanCard(db, target, step, logicalOperationId, previewDigest, confirmedAt, principalId) {
+    const { dueAt: _dueAt, dueDate: _dueDate, dueTimeZone: _dueTimeZone, ...loop } = mapLoop(db, target.card);
+    const { plannedAt: _plannedAt, plannedDate: _plannedDate, plannedTimeZone: _plannedTimeZone, ...attention } = loop.attention ?? {};
+    const revision = loop.revision + 1;
+    const dateTiming = step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {};
+    const observation = normalizeObservation({ schemaVersion: 1,
+      observationId: `attention-plan-revision:${digest([logicalOperationId, loop.loopId])}`,
+      source: { system: 'command-center', kind: 'attention-plan-revision', externalId: loop.loopId, version: previewDigest },
+      type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId: loop.topicId, entityRefs: [],
+      facts: { planCardRevision: revision, principalId, completionCondition: step.completionCondition, planned: step.planned ?? { kind: 'none' }, ...dateTiming } });
+    storeObservation(db, observation);
+    const next = normalizeLoop({ ...loop, title: step.title, revision, ...dateTiming,
+      ...(step.due.kind === 'timed' ? { dueAt: step.due.at } : {}),
+      attention: { ...attention, ...attentionPlanTiming(step.planned) },
+      evidenceObservationIds: [...loop.evidenceObservationIds, observation.observationId] });
+    return storeLoop(db, next, target.revision, { [observation.observationId]: 'update' }, confirmedAt).loop;
+  }
+
+  function assertAttentionConversationBinding(db, { topicId, referenceId, sessionId, expectedTopicRevision }) {
+    const retained = db.prepare(`SELECT t.revision FROM topics t
+      JOIN source_references r ON r.topic_id = t.topic_id
+      JOIN session_state s ON s.reference_id = r.reference_id
+      WHERE t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+        AND r.reference_id = ? AND r.source_system = 'openclaw' AND r.source_kind = 'session'
+        AND s.session_id = ? AND s.status = 'open'`).get(topicId, referenceId, sessionId);
+    if (retained?.revision !== expectedTopicRevision) fail('conflict', 'The original Topic or Conversation binding changed.');
+  }
+
+  // A signed confirmation adapter supplies this authority. The model-facing
+  // preview has no access to the command or to the operation journal.
+  function preparePlanConfirmation(input, authority) {
+    const value = closed(input, ['logicalOperationId', 'previewDigest', 'draft']);
+    const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId');
+    if (typeof value.previewDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(value.previewDigest)) fail('invalid-request', 'The exact preview digest is required.');
+    if (typeof authority?.assertCurrent !== 'function') fail('unauthenticated', 'Current plan confirmation authority is required.');
+    const principalId = text(authority.principalId, 'principalId');
+    const topicId = text(authority.topicId, 'topicId');
+    const sessionId = text(authority.sessionId, 'sessionId');
+    const referenceId = text(authority.referenceId, 'referenceId');
+    const expectedTopicRevision = authority.expectedTopicRevision;
+    if (!Number.isSafeInteger(expectedTopicRevision) || expectedTopicRevision < 0) fail('invalid-request', 'The original Topic revision is required.');
+    const assertCurrent = () => {
+      if (authority.assertCurrent()?.then) fail('unauthenticated', 'Plan confirmation authority must be synchronous.');
+    };
+    const assertBinding = db => assertAttentionConversationBinding(db, { topicId, referenceId, sessionId, expectedTopicRevision });
+    const intentDigest = digest({ operationKind: CONFIRM_PLAN_OPERATION, principalId, topicId, sessionId, referenceId, expectedTopicRevision, previewDigest: value.previewDigest, draft: canonical(value.draft) });
+    return { value, logicalOperationId, principalId, topicId, sessionId, referenceId, assertCurrent, assertBinding, intentDigest };
+  }
+  function replayPlanConfirmation(command) {
+    const { assertCurrent, assertBinding, logicalOperationId, intentDigest } = command;
+    assertCurrent();
+    const existing = inspect(db => { assertBinding(db); return operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest); });
+    assertCurrent();
+    return existing;
+  }
+  service.getAttentionPlanConfirmationReceipt = (input, authority) => replayPlanConfirmation(preparePlanConfirmation(input, authority));
+  service.confirmAttentionPlanCards = (input, authority, { clock = Date.now } = {}) => {
+    const command = preparePlanConfirmation(input, authority);
+    const { value, logicalOperationId, principalId, topicId, sessionId, referenceId, assertCurrent, assertBinding, intentDigest } = command;
+    const existing = replayPlanConfirmation(command);
+    if (existing) return existing;
+    const confirmedAt = new Date(clock()).toISOString();
+    const revisionTargets = service.readAttentionPlanRevisionTargets(value.draft, authority);
+    const completedDependencies = service.readCompletedAttentionPlanDependencies(value.draft, authority);
+    const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), {
+      preservedStepIds: service.readPreservedAttentionPlanSteps(value.draft, authority), revisionTargets, completedDependencies,
+      canScheduleReminder: authority.canScheduleReminder
+    });
+    if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
+    return mutate(null, db => {
+      assertCurrent();
+      assertBinding(db);
+      const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (replay) return replay;
+      if (digest([...completedAttentionPlanDependencies(db, value.draft, authority)]) !== digest([...completedDependencies])) {
+        fail('conflict', 'A reviewed plan dependency changed.');
+      }
+      const steps = preview.steps.map(step => {
+        const target = planRevisionTarget(db, preview.planId, step.stepId, authority);
+        const existingLoop = target.card;
+        if (step.revise) {
+          const reviewed = revisionTargets.get(step.stepId);
+          if (!reviewed || target.status !== reviewed.status || target.revision !== reviewed.revision) fail('conflict', 'The reviewed plan card changed.');
+          if (!existingLoop) return { stepId: step.stepId, status: 'unavailable', reason: target.status };
+          const reason = planRevisionReason(db, target, step);
+          if (!reason) {
+            const revised = reviseAttentionPlanCard(db, target, step, logicalOperationId, value.previewDigest, confirmedAt, principalId);
+            return { stepId: step.stepId, status: 'revised', loopId: revised.loopId, revision: revised.revision };
+          }
+          return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision,
+            reason };
+        }
+        if (existingLoop) return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision };
+        if (step.readiness !== 'ready-for-review') return { stepId: step.stepId, status: step.readiness,
+          dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}) };
+        const { stepKey } = target;
+        const stableSubjectId = `attention-plan:${stepKey}`;
+        const note = step.note && authority.noteLinks?.get(step.stepId);
+        if (step.note) {
+          if (typeof authority.assertNotesCurrent !== 'function' || authority.assertNotesCurrent()?.then) {
+            fail('unauthenticated', 'Current linked Note revision authority is required.');
+          }
+          if (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading) {
+            fail('conflict', 'The linked Note differs from the reviewed preview.');
+          }
+        }
+        const observation = normalizeObservation({
+          schemaVersion: 1, observationId: `attention-plan-observation:${stepKey}`,
+          source: { system: 'command-center', kind: 'attention-plan', externalId: stepKey, version: value.previewDigest },
+          type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId, entityRefs: [],
+          facts: { planId: preview.planId, stepId: step.stepId, referenceId, sessionId, completionCondition: step.completionCondition,
+            ...(note ? { linkedNote: note } : {}),
+            ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder, reminderTitle: step.title, reminderPayloadVersion: 1 }),
+            ...(step.planned ? { planned: step.planned } : {}),
+            ...(step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}) }
+        });
+        storeObservation(db, observation);
+        const loop = normalizeLoop({
+          schemaVersion: 1, loopId: `open-loop:${stepKey}`, kind: 'general', stableSubjectId,
+          title: step.title, topicId, state: 'confirmed', revision: 1,
+          ...(step.due.kind === 'timed' ? { dueAt: step.due.at } : step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}),
+          attention: { actions: ['Open source', 'Plan', 'Start', 'Complete'], activated: false, currentEvidence: true, provenance: 'explicit',
+            ...attentionPlanTiming(step.planned) },
+          evidenceObservationIds: [observation.observationId]
+        });
+        const { loop: applied } = storeLoop(db, loop, 0, {}, confirmedAt);
+        return { stepId: step.stepId, status: 'created', loopId: applied.loopId, revision: applied.revision, ...(note ? { note } : {}),
+          reminder: step.reminder.kind === 'none' ? { status: 'none' } : { status: 'unavailable', reason: 'native-plan-reminder-not-connected' } };
+      });
+      const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, {
+        schemaVersion: 1, status: 'cards-recorded', planId: preview.planId, topicId, confirmedAt, steps,
+        ...(preview.reminderPublicationAllowed === false ? { reminderPublicationAllowed: false } : {})
+      }, confirmedAt);
+      assertCurrent();
+      if (steps.some(step => step.status === 'created' && step.note)) authority.assertNotesCurrent();
+      return result;
+    });
+  };
+
+  function reminderStop(db, loopId) {
+    const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?').get(reminderStopKey(loopId), CHANGE_OPERATION);
+    return row ? freeze(JSON.parse(row.result_json)) : null;
+  }
+  service.getAttentionPlanReminderStop = loopId => inspect(db => reminderStop(db, loopId));
+  service.getAttentionPlanReminderChange = logicalOperationId => inspect(db => {
+    const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?')
+      .get(reminderRescheduleKey(logicalOperationId), CHANGE_OPERATION);
+    return row ? freeze(JSON.parse(row.result_json)) : null;
+  });
+
+  service.recordAttentionPlanReminderChange = (accepted, assertCurrent) => {
+    const key = reminderRescheduleKey(accepted.nativeIntent.logicalOperationId);
+    const intentDigest = digest(accepted);
+    return mutate(null, db => {
+      assertCurrent();
+      const existing = operation(db, key, CHANGE_OPERATION, intentDigest);
+      if (existing) return existing;
+      if (reminderStop(db, accepted.loopId)) fail('conflict', 'The linked Reminder has an accepted stop.');
+      const result = receipt(db, key, CHANGE_OPERATION, intentDigest, accepted, new Date().toISOString());
+      assertCurrent();
+      return result;
+    });
+  };
+
+  function attentionOutcomeTarget(db, input, authority) {
+    authority.assertCurrent();
+    const { topicId, referenceId, sessionId } = authority;
+    const { loopId } = input;
+    const card = db.prepare(`SELECT l.*, t.revision AS topic_revision FROM open_loops l JOIN topics t ON t.topic_id = l.topic_id
+      JOIN source_references r ON r.topic_id = t.topic_id JOIN session_state s ON s.reference_id = r.reference_id
+      WHERE l.loop_id = ? AND l.loop_kind = 'general' AND t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+        AND r.reference_id = ? AND r.source_system = 'openclaw' AND r.source_kind = 'session' AND s.session_id = ? AND s.status = 'open'`)
+      .get(loopId, topicId, referenceId, sessionId);
+    const origins = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+      WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId, topicId);
+    const origin = origins.length === 1 ? JSON.parse(origins[0].facts_json) : null;
+    if (!card || origin?.referenceId !== referenceId || origin.sessionId !== sessionId) fail('conflict', 'The exact Attention card or Conversation changed.');
+    return { card, origin };
+  }
+
+  function attentionOutcomeDigest(input, { topicId, referenceId, sessionId, principalId }) {
+    return digest({ operationKind: RECORD_PLAN_OUTCOME_OPERATION, input, topicId, referenceId, sessionId, principalId });
+  }
+
+  service.getAttentionPlanOutcomeReceipt = (input, authority) => inspect(db => {
+    attentionOutcomeTarget(db, input, authority);
+    return operation(db, input.logicalOperationId, CHANGE_OPERATION, attentionOutcomeDigest(input, authority));
+  });
+
+  const outcomePoolHead = originalId => `attention-pool-save:${originalId}`;
+  function poolSaveHead(db, originalId) {
+    const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?')
+      .get(outcomePoolHead(originalId), CHANGE_OPERATION);
+    return row ? freeze(JSON.parse(row.result_json)) : null;
+  }
+  service.getAttentionPoolSaveHead = originalId => inspect(db => poolSaveHead(db, originalId));
+
+  function readAttentionPoolRecovery(db, input, authority) {
+    const { card, origin } = attentionOutcomeTarget(db, input, authority);
+    const candidates = db.prepare(`SELECT op.result_json FROM open_loop_evidence e
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      JOIN open_loop_operations op ON op.logical_operation_id = o.external_source_id AND op.operation_kind = ?
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-outcome'
+        AND json_extract(o.facts_json, '$.principalId') = ? AND json_extract(op.result_json, '$.revision') = ?
+        AND json_type(op.result_json, '$.poolIntent') = 'object' LIMIT 2`)
+      .all(CHANGE_OPERATION, input.loopId, authority.principalId, card.revision);
+    if (candidates.length !== 1) return null;
+    const recorded = JSON.parse(candidates[0].result_json);
+    const originalId = recorded.poolIntent.poolLogEntry.id;
+    const retained = poolSaveHead(db, originalId) ?? recorded.poolIntent;
+    const prior = db.prepare('SELECT state FROM operation_journal WHERE logical_operation_id = ?').get(retained.logicalOperationId);
+    if (prior && prior.state !== 'not-applied' || retained.referenceId !== origin.linkedNote?.referenceId) return null;
+    return { recorded, retained, originalId, topicRevision: card.topic_revision };
+  }
+  service.readAttentionPoolRecovery = (input, authority) => inspect(db => readAttentionPoolRecovery(db, input, authority));
+  const outcomePoolRetry = input => `attention-pool-retry:${input.logicalOperationId}`;
+  const outcomePoolRetryDigest = (input, authority) => digest({ input, principalId: authority.principalId, sessionId: authority.sessionId });
+  service.getAttentionPoolRecoveryReceipt = (input, authority) => inspect(db => {
+    attentionOutcomeTarget(db, input, authority);
+    return operation(db, outcomePoolRetry(input), CHANGE_OPERATION, outcomePoolRetryDigest(input, authority));
+  });
+
+  service.recordAttentionPoolRecovery = (input, authority, prepared) => mutate(null, db => {
+    attentionOutcomeTarget(db, input, authority);
+    const id = outcomePoolRetry(input);
+    const intentDigest = outcomePoolRetryDigest(input, authority);
+    const saved = operation(db, id, CHANGE_OPERATION, intentDigest);
+    if (saved) return saved;
+    const recovery = readAttentionPoolRecovery(db, input, authority);
+    if (!recovery || recovery.originalId !== input.originalId || recovery.retained.logicalOperationId !== input.supersedes ||
+        recovery.recorded.revision !== input.expectedRevision || recovery.topicRevision !== input.expectedTopicRevision ||
+        prepared?.topicId !== recovery.recorded.topicId || prepared.referenceId !== recovery.retained.referenceId ||
+        prepared.expectedRevision !== input.observedRevision || prepared.expectedTopicRevision !== input.expectedTopicRevision ||
+        prepared.logicalOperationId !== supportingNoteOperationId(input.logicalOperationId) ||
+        digest(prepared.poolLogEntry) !== digest(recovery.retained.poolLogEntry)) {
+      fail('conflict', 'The reviewed Pool Log or saved outcome changed.');
+    }
+    authority.assertNoteCurrent();
+    const at = new Date().toISOString();
+    const key = outcomePoolHead(recovery.originalId);
+    if (poolSaveHead(db, recovery.originalId)) {
+      db.prepare('UPDATE open_loop_operations SET result_json = ? WHERE logical_operation_id = ? AND operation_kind = ?')
+        .run(JSON.stringify(prepared), key, CHANGE_OPERATION);
+    } else receipt(db, key, CHANGE_OPERATION, digest(recovery.originalId), prepared, at);
+    const result = receipt(db, id, CHANGE_OPERATION, intentDigest, { ...recovery.recorded, poolIntent: prepared }, at);
+    authority.assertNoteCurrent();
+    authority.assertCurrent();
+    return result;
+  });
+
+  service.recordAttentionPlanOutcome = (input, authority, poolIntent, { clock = Date.now } = {}) => {
+    const { logicalOperationId, loopId, expectedRevision, expectedTopicRevision, outcome } = input;
+    const { topicId, principalId } = authority;
+    const intentDigest = attentionOutcomeDigest(input, authority);
+    const observedAt = new Date(clock()).toISOString();
+    return mutate(null, db => {
+      const { card, origin } = attentionOutcomeTarget(db, input, authority);
+      const prior = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (prior) return prior;
+      if (card.revision !== expectedRevision || card.topic_revision !== expectedTopicRevision || ['resolved', 'cancelled'].includes(card.state)) {
+        fail('conflict', 'The reviewed card or Topic revision changed.');
+      }
+      if (outcome.reviewAt && outcome.reviewAt <= observedAt || outcome.pool && outcome.pool.entry.at > observedAt) {
+        fail('invalid-request', 'The reported occurrence or review date is outside the allowed time range.');
+      }
+      if (outcome.pool && (!poolIntent || poolIntent.topicId !== topicId || poolIntent.referenceId !== origin.linkedNote?.referenceId ||
+          poolIntent.expectedRevision !== outcome.pool.observedRevision || poolIntent.expectedTopicRevision !== expectedTopicRevision ||
+          digest(poolIntent.poolLogEntry) !== digest(outcome.pool.entry) || typeof authority.assertNoteCurrent !== 'function')) {
+        fail('conflict', 'The prepared Pool Log entry does not match the approved source and outcome.');
+      }
+      authority.assertNoteCurrent?.();
+      const loop = mapLoop(db, card);
+      if (loop.attention?.pendingClarificationId) fail('conflict', 'Resolve the pending clarification before recording an outcome.');
+      const observation = normalizeObservation({ schemaVersion: 1, observationId: `attention-plan-outcome:${logicalOperationId}`,
+        source: { system: 'command-center', kind: 'attention-plan-outcome', externalId: logicalOperationId, version: '1' },
+        type: 'general', occurredAt: outcome.pool?.entry.at ?? observedAt, observedAt, historicalBaseline: false, topicId, entityRefs: [],
+        facts: { kind: outcome.kind, detail: outcome.detail, principalId, ...(outcome.pool ? { poolLogEntryId: outcome.pool.entry.id } : {}) } });
+      storeObservation(db, observation);
+      const state = outcome.kind === 'checked-no-action' && origin.plannedReminder?.kind === 'daily' ? loop.state
+        : { done: 'resolved', 'checked-no-action': 'resolved', skipped: 'cancelled', deferred: 'waiting', blocked: 'waiting' }[outcome.kind] ?? loop.state;
+      const next = normalizeLoop({ ...loop, state, revision: loop.revision + 1,
+        ...(outcome.reviewAt ? { reviewAt: outcome.reviewAt } : {}), evidenceObservationIds: [...loop.evidenceObservationIds, observation.observationId] });
+      const changed = storeLoop(db, next, expectedRevision, { [observation.observationId]: ['resolved', 'cancelled'].includes(state) ? 'resolution' : 'update' }, observedAt, true);
+      const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, { schemaVersion: 1, status: 'outcome-recorded',
+        topicId, loopId, revision: changed.loop.revision, state, outcome: outcome.kind, observedAt, ...(poolIntent ? { poolIntent } : {}) }, observedAt);
+      authority.assertCurrent();
+      authority.assertNoteCurrent?.();
+      return result;
+    });
+  };
+
+  // Persist the stop before contacting Cron. Any delayed add observes this fence.
+  service.recordAttentionPlanReminderStop = ({ loopId, expectedRevision, logicalOperationId }, authority) => {
+    const { topicId, sessionId, referenceId, principalId, assertCurrent } = authority;
+    const intent = { operationKind: STOP_PLAN_REMINDERS_OPERATION, loopId, expectedRevision, sessionId, referenceId, principalId, topicId };
+    const intentDigest = digest(intent);
+    return mutate(null, db => {
+      assertCurrent();
+      const card = db.prepare(`SELECT l.revision FROM open_loops l JOIN topics t ON t.topic_id = l.topic_id
+        JOIN source_references r ON r.topic_id = t.topic_id JOIN session_state s ON s.reference_id = r.reference_id
+        WHERE l.loop_id = ? AND t.topic_id = ? AND t.lifecycle = 'active' AND t.para_category <> 'archive'
+          AND r.reference_id = ? AND s.session_id = ? AND s.status = 'open'`).get(loopId, topicId, referenceId, sessionId);
+      if (!card) fail('conflict', 'The authorized card or Conversation is unavailable.');
+      const prior = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (prior) return prior;
+      if (card.revision !== expectedRevision) fail('conflict', 'The card changed before stopping its reminders.');
+      const origins = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
+        WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId, topicId);
+      const facts = origins.length === 1 ? JSON.parse(origins[0].facts_json) : null;
+      const stopped = reminderStop(db, loopId);
+      if (!facts || facts.referenceId !== referenceId || facts.sessionId !== sessionId || facts.plannedReminder?.channel !== 'main-session' ||
+          facts.plannedReminder.kind !== 'daily' && !stopped) {
+        fail('invalid-request', 'The card has no authorized Reminder stop to apply in this Conversation.');
+      }
+      const key = reminderStopKey(loopId);
+      const at = new Date().toISOString();
+      const result = stopped ?? { schemaVersion: 1, status: 'stop-recorded', topicId, loopId, stoppedAt: at };
+      if (!stopped) receipt(db, key, CHANGE_OPERATION, intentDigest, result, at);
+      const response = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, result, at);
+      assertCurrent();
+      return response;
+    });
+  };
 
   service.applyOpenLoopChange = (input, intakeFence) => {
     const value = closed(input, ['schemaVersion', 'logicalOperationId', 'operationKind', 'intent', 'expectedRevision', 'observation', 'loop', 'evidenceRoles', 'updatedAt', 'interpretationFence']);
@@ -481,6 +915,130 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     });
   };
 
+  service.organizeOpenLoop = input => {
+    const { logicalOperationId, loopId, expectedRevision, actorId, organization, updatedAt } =
+      closed(input, ['logicalOperationId', 'loopId', 'expectedRevision', 'actorId', 'organization', 'updatedAt']);
+    const id = text(logicalOperationId, 'logicalOperationId');
+    const cardId = text(loopId, 'loopId');
+    const actor = text(actorId, 'actorId');
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) fail('open-loop-intent-invalid', 'The reviewed open loop revision is required.');
+    const request = closed(organization, organizationFields);
+    const intentDigest = digest({ schemaVersion: 1, operationKind: 'open-loop.organize.v1', cardId, expectedRevision, actor, request });
+    const at = now(updatedAt);
+    return mutate(null, db => {
+      const replay = operation(db, id, RECONCILE_OPERATION, intentDigest);
+      if (replay) return freeze({ ...replay, disposition: 'duplicate' });
+      const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(cardId));
+      if (!loop) fail('not-found', 'The exact open loop is unavailable.');
+      if (loop.revision !== expectedRevision) fail('open-loop-stale-revision', 'The open loop changed. Refresh before organizing it.');
+      if (request.action === 'reopen' && !terminalCardStates.has(loop.state)) {
+        fail('open-loop-intent-invalid', 'Only resolved or cancelled open loops can be reopened.');
+      }
+      let next;
+      try { next = planOrganizationChange(loop, { schemaVersion: 1, ...request, updatedAt: at }); }
+      catch (error) { fail('open-loop-intent-invalid', error.message); }
+      const changed = storeLoop(db, next, expectedRevision, {}, at);
+      return receipt(db, id, RECONCILE_OPERATION, intentDigest, { schemaVersion: 1, ...changed }, at);
+    });
+  };
+
+  function prepareOrganizationBatch({ selection, organization }, authority) {
+    if (typeof authority?.assertCurrent !== 'function') fail('unauthenticated', 'Current signed organization authority is required.');
+    const { expectedTopicRevision } = authority;
+    if (!Number.isSafeInteger(expectedTopicRevision) || expectedTopicRevision < 0) fail('invalid-request', 'The reviewed Topic revision is required.');
+    const scope = { topicId: text(authority.topicId, 'topicId'), referenceId: text(authority.referenceId, 'referenceId'),
+      sessionId: text(authority.sessionId, 'sessionId'), principalId: text(authority.principalId, 'principalId'), expectedTopicRevision };
+    if (!Array.isArray(selection) || selection.length === 0 || selection.length > 20) {
+      fail('invalid-request', 'Select between one and twenty cards to organize.');
+    }
+    const selected = Array.from(selection, item => {
+      const { loopId, expectedRevision } = closed(item, ['loopId', 'expectedRevision']);
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) fail('invalid-request', 'Each card needs its reviewed revision.');
+      return { loopId: text(loopId, 'loopId'), expectedRevision };
+    });
+    if (new Set(selected.map(item => item.loopId)).size !== selected.length) fail('invalid-request', 'Select each card only once.');
+    const request = closed(organization, ['action', 'importance', 'plannedAt', 'reviewAt']);
+    for (const [action, field] of [['plan', 'plannedAt'], ['set-priority', 'importance'], ['review-later', 'reviewAt']]) {
+      if ((request.action === action) !== (request[field] !== undefined)) fail('invalid-request', 'Supply the requested action value only.');
+    }
+    const time = request.plannedAt ?? request.reviewAt;
+    if (time !== undefined && (typeof time !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(time) ||
+        !Number.isFinite(Date.parse(time)) || !new Date(`${time.slice(0, 10)}T00:00:00Z`).toISOString().startsWith(time.slice(0, 10)))) {
+      fail('invalid-request', 'Use a valid date and time with an explicit UTC offset.');
+    }
+    const intentDigest = digest({ operationKind: ORGANIZE_BATCH_OPERATION, scope, selected, request });
+    return { scope, selected, request, intentDigest };
+  }
+
+  function prepareOrganizationBatchItem(db, item, batch, at) {
+    const { loopId, expectedRevision } = item;
+    const loop = mapLoop(db, db.prepare(`SELECT * FROM open_loops inventory WHERE loop_id = ? AND topic_id = ? AND ${conversationCardPredicate}`)
+      .get(loopId, batch.scope.topicId, batch.scope.referenceId, batch.scope.sessionId));
+    if (!loop) return { loopId, status: 'unavailable' };
+    const origins = db.prepare(`SELECT o.facts_json FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId);
+    const origin = origins.length === 1 ? JSON.parse(origins[0].facts_json) : undefined;
+    if (loop.revision !== expectedRevision) return { loopId, status: 'conflict' };
+    if ((batch.request.action === 'reopen') !== terminalCardStates.has(loop.state)) {
+      return { loopId, status: 'unsupported-action' };
+    }
+    let next;
+    try { next = planOrganizationChange(loop, { schemaVersion: 1, ...batch.request, updatedAt: at }); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      return { loopId, status: 'unsupported-action' };
+    }
+    const reminderEffect = !origin ? 'reconcile' : origin.plannedReminder?.channel === 'main-session' &&
+      !terminalCardStates.has(loop.state) && terminalCardStates.has(next.state) ? 'stop' : 'unchanged';
+    return { loopId, status: 'ready', loop, next, reminderEffect };
+  }
+
+  service.previewAttentionOrganization = (input, authority, { clock = Date.now } = {}) => {
+    const batch = prepareOrganizationBatch(closed(input, ['selection', 'organization']), authority);
+    if (authority.assertCurrent()?.then) fail('unauthenticated', 'Organization authority must be synchronous.');
+    const at = new Date(clock()).toISOString();
+    return inspect(db => {
+      assertAttentionConversationBinding(db, batch.scope);
+      const items = batch.selected.map(item => {
+        const { loop, next, ...row } = prepareOrganizationBatchItem(db, item, batch, at);
+        if (!next) return row;
+        return { ...row, title: loop.title, expectedRevision: loop.revision, currentState: loop.state, nextState: next.state };
+      });
+      return freeze({ schemaVersion: 1, selection: batch.selected, organization: { ...batch.request },
+        expectedTopicRevision: batch.scope.expectedTopicRevision, items,
+        ...(items.every(item => item.status === 'ready') ? { previewDigest: `sha256:${batch.intentDigest}` } : {}) });
+    });
+  };
+
+  service.confirmAttentionOrganization = (input, authority, { clock = Date.now } = {}) => {
+    const { logicalOperationId, previewDigest, ...review } = closed(input, ['logicalOperationId', 'previewDigest', 'selection', 'organization']);
+    const id = text(logicalOperationId, 'logicalOperationId');
+    const batch = prepareOrganizationBatch(review, authority);
+    if (previewDigest !== `sha256:${batch.intentDigest}`) fail('conflict', 'The batch differs from the reviewed organization actions.');
+    const at = new Date(clock()).toISOString();
+    return mutate(null, db => {
+      if (authority.assertCurrent()?.then) fail('unauthenticated', 'Organization authority must be synchronous.');
+      assertAttentionConversationBinding(db, batch.scope);
+      const replay = operation(db, id, CHANGE_OPERATION, batch.intentDigest);
+      if (replay) return replay;
+      const items = batch.selected.map(item => {
+        const { next, loop: _loop, ...row } = prepareOrganizationBatchItem(db, item, batch, at);
+        if (!next) return row;
+        let saved;
+        try { saved = storeLoop(db, next, item.expectedRevision, {}, at); }
+        catch (error) {
+          if (!['open-loop-clarification-pending', 'open-loop-follow-up-pending'].includes(error?.code)) throw error;
+          return { loopId: item.loopId, status: 'blocked', reason: error.code };
+        }
+        return { loopId: item.loopId, status: 'applied', loop: saved.loop };
+      });
+      const result = receipt(db, id, CHANGE_OPERATION, batch.intentDigest, { schemaVersion: 1, confirmedAt: at, items }, at);
+      if (authority.assertCurrent()?.then) fail('unauthenticated', 'Organization authority must be synchronous.');
+      return result;
+    });
+  };
+
   service.getOpenLoopObservation = observationId => inspect(db => mapObservation(db.prepare('SELECT * FROM source_observations WHERE observation_id = ?').get(text(observationId, 'observationId'))));
   service.listOpenLoopObservations = () => inspect(db => db.prepare('SELECT * FROM source_observations ORDER BY observed_at, observation_id').all().map(mapObservation));
   service.listEntityCorrections = targetObservationId => inspect(db => {
@@ -662,6 +1220,15 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     });
   };
   service.findOpenLoopBySubject = (kind, stableSubjectId) => inspect(db => mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_kind = ? AND stable_subject_id = ?').get(text(kind, 'kind', 80), text(stableSubjectId, 'stableSubjectId', 500))));
+  service.inspectAttentionPlanStep = (planId, stepId, binding) => inspect(db => mapLoop(db, planRevisionTarget(db, planId, stepId, binding).card));
+  service.readPreservedAttentionPlanSteps = (draft, binding) => {
+    if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Set();
+    const planId = draft.planId.trim();
+    return inspect(db => new Set(draft.steps.flatMap(step => {
+      const stepId = typeof step?.stepId === 'string' ? step.stepId.trim() : '';
+      return stepId && planRevisionTarget(db, planId, stepId, binding).card ? [stepId] : [];
+    })));
+  };
   service.findCommitmentLoopsByLegacyObligation = (topicId, obligationId) => inspect(db => {
     const rows = db.prepare(`SELECT DISTINCT l.* FROM source_observations o
       JOIN open_loop_evidence e ON e.observation_id = o.observation_id
@@ -681,6 +1248,25 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       ORDER BY l.loop_id LIMIT ?`).all(text(system, 'source.system', 80), text(kind, 'source.kind', 80), text(externalId, 'source.externalId', 500), boundedLimit).map(row => mapLoop(db, row)));
   };
   service.listOpenLoops = () => inspect(db => db.prepare('SELECT * FROM open_loops ORDER BY updated_at, loop_id').all().map(row => mapLoop(db, row)));
+  service.listAttentionPlansPage = ({ offset, limit, planId }, { topicId, referenceId, sessionId }) => inspect(db => {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > maxSteps) {
+      fail('invalid-request', 'Plan inventory requires a bounded page.');
+    }
+    const rows = db.prepare(`SELECT json_extract(o.facts_json, '$.planId') AS planId,
+        COUNT(*) AS cardCount, SUM(l.state NOT IN ('resolved', 'cancelled')) AS unfinishedCount
+      FROM open_loops l JOIN open_loop_evidence e ON e.loop_id = l.loop_id
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE l.topic_id = ? AND o.topic_id = l.topic_id
+        AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'
+        AND l.stable_subject_id = 'attention-plan:' || o.external_source_id
+        AND json_extract(o.facts_json, '$.referenceId') = ? AND json_extract(o.facts_json, '$.sessionId') = ?
+        AND json_type(o.facts_json, '$.planId') = 'text'
+        AND (? IS NULL OR json_extract(o.facts_json, '$.planId') = ?)
+      GROUP BY planId ORDER BY planId LIMIT ? OFFSET ?`)
+      .all(topicId, referenceId, sessionId, planId ?? null, planId ?? null, limit + 1, offset);
+    const plans = rows.slice(0, limit).map(({ planId, cardCount, unfinishedCount }) => ({ planId, cardCount, unfinishedCount }));
+    return freeze({ plans, nextOffset: rows.length > limit ? offset + limit : null });
+  });
   service.listPendingOpenLoopClarificationsPage = ({ cursor, limit = 10 } = {}) => {
     if (cursor !== undefined && (typeof cursor !== 'string' || !cursor.trim())
       || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) fail('open-loop-intent-invalid');
@@ -694,13 +1280,33 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         nextCursor: rows.length > limit ? items.at(-1).loopId : null });
     });
   };
-  service.listOpenLoopsPage = ({ offset = 0, limit = 50, cursor } = {}) => {
+  service.listOpenLoopsPage = ({ offset = 0, limit = 50, cursor, filters = {}, conversation } = {}) => {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor !== undefined && (typeof cursor !== 'string' || cursor.trim() === '')) fail('open-loop-intent-invalid');
+    const { topicId, state, sourceKind, dueFrom, dueBefore } = normalizeLoopInventoryFilters(filters);
+    const predicates = [];
+    const bindings = [];
+    for (const [clause, value] of [
+      ['topic_id = ?', topicId],
+      ['state = ?', state],
+      ['EXISTS (SELECT 1 FROM open_loop_evidence e JOIN source_observations o USING (observation_id) WHERE e.loop_id = inventory.loop_id AND o.source_kind = ?)', sourceKind],
+      ["unixepoch(due_at, 'subsec') >= unixepoch(?, 'subsec')", dueFrom],
+      ["unixepoch(due_at, 'subsec') < unixepoch(?, 'subsec')", dueBefore]
+    ]) {
+      if (value === undefined) continue;
+      predicates.push(clause);
+      bindings.push(value);
+    }
+    if (conversation) {
+      if (!topicId || topicId !== conversation.topicId) fail('open-loop-intent-invalid', 'Conversation inventory requires its exact Topic.');
+      predicates.push(conversationCardPredicate);
+      bindings.push(text(conversation.referenceId, 'referenceId'), text(conversation.sessionId, 'sessionId'));
+    }
+    const where = clauses => clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     return inspect(db => {
-      const total = db.prepare('SELECT COUNT(*) AS total FROM open_loops').get().total;
+      const total = db.prepare(`SELECT COUNT(*) AS total FROM open_loops inventory${where(predicates)}`).get(...bindings).total;
       const rows = cursor === undefined
-        ? db.prepare('SELECT * FROM open_loops ORDER BY loop_id LIMIT ? OFFSET ?').all(limit + 1, offset)
-        : db.prepare('SELECT * FROM open_loops WHERE loop_id > ? ORDER BY loop_id LIMIT ?').all(cursor, limit + 1);
+        ? db.prepare(`SELECT * FROM open_loops inventory${where(predicates)} ORDER BY loop_id LIMIT ? OFFSET ?`).all(...bindings, limit + 1, offset)
+        : db.prepare(`SELECT * FROM open_loops inventory${where([...predicates, 'loop_id > ?'])} ORDER BY loop_id LIMIT ?`).all(...bindings, cursor, limit + 1);
       const hasMore = rows.length > limit;
       const loops = rows.slice(0, limit).map(row => mapLoop(db, row));
       return freeze({ schemaVersion: 1, loops, total, offset, nextOffset: hasMore ? offset + loops.length : null, nextCursor: hasMore ? loops.at(-1).loopId : null, hasMore });

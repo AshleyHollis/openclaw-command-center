@@ -64,6 +64,93 @@ async function fixture(run, { viewport } = {}) {
             return { result: { topic } };
           }
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [topic], area: [], resource: [] } } };
+          if (method.endsWith('open-loops.list') && params.sessionKey && window.batchCards) {
+            return { result: { schemaVersion: 1, topic: { topicId: topic.topicId, revision: topic.revision },
+              loops: window.batchCards, nextCursor: null } };
+          }
+          if (method.endsWith('attention.organization-preview')) {
+            const selected = params.selection ?? window.chatBatch.selection;
+            return { result: { schemaVersion: 1, organization: params.organization ?? window.chatBatch.organization,
+              expectedTopicRevision: topic.revision, selection: selected, previewDigest: `sha256:${'b'.repeat(64)}`,
+              items: selected.map(({ loopId }) => ({
+                loopId, title: window.batchCards.find(card => card.loopId === loopId).title,
+                status: 'ready', currentState: 'confirmed', nextState: 'confirmed', reminderEffect: 'unchanged'
+              })) } };
+          }
+          if (method.endsWith('attention.organization-confirm')) {
+            if (window.loseBatchAck) { window.loseBatchAck = false; throw new Error('Fictional batch acknowledgement lost'); }
+            return { result: { schemaVersion: 1, confirmedAt: '2032-02-28T05:00:00.000Z', items: [
+              { loopId: params.selection[0].loopId, status: 'applied', state: 'confirmed', revision: 4 },
+              { loopId: params.selection[1].loopId, status: 'conflict' }
+            ] } };
+          }
+          if (method.endsWith('attention.plan-preview')) {
+            const draft = params.draft ?? window.attentionDraft;
+            const previewDigest = `sha256:${(params.draft ? 'e' : 'd').repeat(64)}`;
+            return { result: { status: 'draft-preview', topic: { topicId: topic.topicId, revision: topic.revision }, planId: draft.planId, previewDigest, draft, notes: [],
+              steps: draft.steps.map(step => ({ ...step, disposition: step.revise ? 'revise' : window.seriesConfirmed ? 'preserve' : 'create', dependsOn: [], planned: 'None', due: 'None', notification: 'None',
+                ...(window.seriesConfirmed ? { series: { loopId: 'fictional-series-card', revision: 1, stopRecorded: false } } : {}) })) } };
+          }
+          if (method.endsWith('attention.plan-confirm')) {
+            if (window.loseAttentionAck) { window.loseAttentionAck = false; throw new Error('Fictional response lost'); }
+            if (params.draft.steps[0].revise) return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+              steps: [{ stepId: params.draft.steps[0].stepId, status: 'revised', revision: 2 }] } };
+            if (window.seriesAcceptance) {
+              window.seriesConfirmed = true;
+              return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+                steps: [{ stepId: 'check', status: 'created', loopId: 'fictional-series-card', revision: 1,
+                  reminder: { status: 'scheduled', occurrences: [{ status: 'scheduled' }, { status: 'scheduled' }] } }] } };
+            }
+            return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+              steps: [{ stepId: 'check', status: 'created', reminder: { status: 'unavailable' },
+                note: { referenceId: 'note:brief', name: 'brief.md', heading: 'Test result', observedRevision: 'r1' } }] } };
+          }
+          if (method.endsWith('attention.plan-reminders-stop')) return { result: { status: 'stopped', topicId: topic.topicId, loopId: params.loopId } };
+          if (method.endsWith('attention.plan-reminder-skip')) {
+            const status = window.loseSkipAck ? 'unknown' : 'skipped';
+            window.loseSkipAck = false;
+            return { result: { status, topicId: topic.topicId, loopId: params.loopId, occurrenceAt: params.occurrenceAt } };
+          }
+          if (method.endsWith('attention.plan-reminder-status') && window.skipAcceptance) return { result: { topicId: topic.topicId, loopId: params.loopId,
+            cardState: 'confirmed', nextOffset: null,
+            ...(params.fromChat ? { proposedAt: '2032-02-29T08:15:00.000Z', proposedOccurrenceAt: '2032-02-29T07:00:00Z' } : {}),
+            occurrences: ['2032-02-28T07:00:00Z', '2032-02-29T07:00:00Z'].map((at, index) => {
+              const basis = { expectedConfigRevision: `fictional-config-${index}`, expectedRevision: 1, expectedTopicRevision: topic.revision };
+              return { at, occurrenceAt: at, timeZone: 'Australia/Brisbane', schedule: 'scheduled', execution: 'not-run',
+                delivery: 'not-attempted', skip: basis, reschedule: basis };
+            }) } };
+          if (method.endsWith('attention.plan-reminder-status') && window.rescheduleAcceptance) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
+            occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'scheduled', execution: 'not-run', delivery: 'not-attempted',
+              reschedule: { expectedConfigRevision: 'fictional-config', expectedRevision: 1, expectedTopicRevision: topic.revision } }],
+            ...(params.fromChat ? { proposedAt: '2032-02-28T07:45:00.000Z' } : {}), nextOffset: null } };
+          if (method.endsWith('attention.plan-reminder-reschedule')) {
+            const status = window.loseRescheduleAck ? 'unknown' : 'rescheduled';
+            window.loseRescheduleAck = false;
+            return { result: { status, topicId: topic.topicId, loopId: params.loopId, at: params.at,
+              ...(params.occurrenceAt ? { occurrenceAt: params.occurrenceAt } : {}) } };
+          }
+          if (method.endsWith('attention.plan-reminder-status') && window.repairAcceptance) {
+            const dates = Array.from({ length: 21 }, (_, index) => `2032-03-${String(index + 1).padStart(2, '0')}T07:00:00Z`);
+            const occurrences = dates.slice(0, 20).map(at => ({ at, schedule: 'not-scheduled', execution: 'not-run', delivery: 'not-attempted' }));
+            return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed', occurrences, nextOffset: 20,
+              repair: { expectedRevision: 1, expectedTopicRevision: topic.revision },
+              repairScope: { occurrenceCount: dates.length, firstAt: dates[0], lastAt: dates.at(-1), timeZone: 'Australia/Brisbane' } } };
+          }
+          if (method.endsWith('attention.plan-reminder-repair')) return { result: { status: 'scheduled', topicId: topic.topicId, loopId: params.loopId } };
+          if (method.endsWith('attention.plan-reminder-status')) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
+            occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
+          if (method.endsWith('attention.plan-outcome-draft')) return { result: { topicId: topic.topicId, loopId: params.loopId,
+            revision: 1, topicRevision: topic.revision, note: { name: 'Fictional Pool Log' },
+            ...(window.poolRecovery ? { noteRecovery: window.poolRecovery } : {}),
+            report: { kind: 'checked-no-action', detail: 'Fictional readings were in range.' } } };
+          if (method.endsWith('attention.plan-outcome-note-recovery')) return { result: {
+            status: 'outcome-recorded', topicId: topic.topicId, loopId: params.loopId, state: 'resolved', poolLog: { status: 'applied' }
+          } };
+          if (method.endsWith('attention.plan-outcome')) {
+            const poolStatus = window.losePoolLogAck ? 'unknown' : 'applied';
+            window.losePoolLogAck = false;
+            return { result: { status: 'outcome-recorded', topicId: topic.topicId, loopId: params.loopId, state: 'resolved', poolLog: { status: poolStatus } } };
+          }
           if (method.endsWith('notes.browse')) {
             if (window.notesUnavailable) throw new Error('Notes capability is unavailable.');
             const notes = structuredClone(window.notes);
@@ -146,6 +233,317 @@ async function fixture(run, { viewport } = {}) {
     await page.evaluate(() => window.dispose());
   } finally { await browser?.close(); await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); }
 }
+
+test('Attention review refreshes edited drafts, confirms by explicit click and retries the same operation', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.notes[0].text = '# Fictional Pool\n\n## Test result\n\nFictional test observation.';
+    window.attentionDraft = { planId: 'fictional-pool-review', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Check the fictional pool', completionCondition: 'Record the fictional check.', due: { kind: 'none' }, reminder: { kind: 'none' } }
+    ] };
+    window.loseAttentionAck = true;
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('heading', { name: 'Check the fictional pool' }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-confirm')).length), 0);
+  await page.getByText('Edit draft', { exact: true }).click();
+  const editor = page.getByLabel('Attention draft JSON');
+  const draft = JSON.parse(await editor.inputValue());
+  draft.steps[0].title = 'Retest the fictional pool';
+  await editor.fill(JSON.stringify(draft));
+  assert.equal(await page.getByRole('button', { name: 'Confirm cards and reminders' }).count(), 0);
+  await page.getByRole('button', { name: 'Preview edits' }).click();
+  await page.getByRole('heading', { name: 'Retest the fictional pool' }).waitFor();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Retry same confirmation' }).waitFor();
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Retry same confirmation' }).click();
+  await page.getByText(/Card saved · Reminder unavailable/u).waitFor();
+  const confirmations = await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-confirm')).map(x => x.params));
+  assert.equal(confirmations.length, 2);
+  assert.deepEqual(confirmations[0], confirmations[1]);
+  assert.equal(confirmations[0].expectedTopicRevision, 4);
+  assert.equal(confirmations[0].previewDigest, `sha256:${'e'.repeat(64)}`);
+  await page.getByRole('button', { name: 'Open brief.md · Test result' }).click();
+  const target = page.getByRole('heading', { name: 'Test result' });
+  await target.waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Test result');
+}));
+
+test('Attention bulk controls preview exact selections and recover a partial receipt after remount', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.batchCards = [
+      { loopId: 'fictional-heating', revision: 3, title: 'Inspect heating', state: 'confirmed' },
+      { loopId: 'fictional-vent', revision: 2, title: 'Inspect vent', state: 'confirmed' }
+    ];
+    window.loseBatchAck = true;
+    window.navigate('topic', { returnTo: 'organize-attention' });
+  });
+  await page.getByRole('button', { name: 'Organize Attention cards' }).first().click();
+  const panel = page.getByRole('region', { name: 'Organize Attention cards' });
+  await panel.getByRole('checkbox', { name: /Inspect heating/u }).check();
+  await panel.getByRole('checkbox', { name: /Inspect vent/u }).check();
+  await panel.getByRole('button', { name: 'Preview selected cards' }).click();
+  await panel.getByText(/Inspect heating · confirmed → confirmed · Keep linked reminders/u).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(row => row.method.endsWith('organization-confirm')).length), 0);
+
+  await panel.getByLabel('Priority', { exact: true }).selectOption('low');
+  await panel.getByRole('button', { name: 'Confirm selected changes' }).waitFor({ state: 'hidden' });
+  await panel.getByRole('button', { name: 'Preview selected cards' }).click();
+  await panel.getByRole('button', { name: 'Confirm selected changes' }).click();
+  await panel.getByText('The batch receipt could not be verified. Retry the same batch.').waitFor();
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Organize Attention cards' }).first().click();
+  await panel.getByRole('button', { name: 'Retry same batch' }).click();
+  await panel.getByText('Inspect heating · Card saved', { exact: false }).waitFor();
+  await panel.getByText('Inspect vent · Card changed. Review it again.', { exact: false }).waitFor();
+  const issued = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('organization-confirm')).map(row => row.params));
+  assert.equal(issued.length, 2);
+  assert.deepEqual(issued[0], issued[1]);
+  assert.deepEqual(issued[0].selection, [{ loopId: 'fictional-heating', expectedRevision: 3 }, { loopId: 'fictional-vent', expectedRevision: 2 }]);
+  assert.deepEqual(issued[0].organization, { action: 'set-priority', importance: 'low' });
+  assert.equal(issued[0].expectedTopicRevision, 4);
+  assert.ok(issued[0].sessionKey && issued[0].sessionId);
+  assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  if (process.env.COMMAND_CENTER_BULK_SCREENSHOT) await panel.screenshot({ path: process.env.COMMAND_CENTER_BULK_SCREENSHOT });
+}, { viewport: { width: 390, height: 844 } }));
+
+test('a Chat organization proposal only becomes a signed write after the owner confirms', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.batchCards = [
+      { loopId: 'fictional-first-card', revision: 4, title: 'Fictional first card', state: 'confirmed' },
+      { loopId: 'fictional-second-card', revision: 7, title: 'Fictional second card', state: 'confirmed' }
+    ];
+    window.chatBatch = { selection: window.batchCards.map(card => ({ loopId: card.loopId, expectedRevision: card.revision })),
+      organization: { action: 'plan', plannedAt: '2032-02-29T04:00:00.000Z' } };
+    window.navigate('topic', { returnTo: 'organize-attention' });
+  });
+  await page.getByRole('button', { name: 'Organize Attention cards' }).first().click();
+  const panel = page.getByRole('region', { name: 'Organize Attention cards' });
+  await panel.getByRole('button', { name: 'Load batch from Chat' }).click();
+  await panel.getByText('Plan work time · 2032-02-29T04:00:00.000Z').waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(row => row.method.endsWith('organization-confirm')).length), 0);
+  await panel.getByRole('button', { name: 'Confirm selected changes' }).click();
+  await panel.getByText(/Fictional first card · Card saved/u).waitFor();
+  const preview = await page.evaluate(() => window.requests.find(row => row.method.endsWith('organization-preview')).params);
+  assert.deepEqual(Object.keys(preview).sort(), ['schemaVersion', 'sessionId', 'sessionKey']);
+  const applied = await page.evaluate(() => window.requests.find(row => row.method.endsWith('organization-confirm')).params);
+  assert.deepEqual(applied.selection, [{ loopId: 'fictional-first-card', expectedRevision: 4 }, { loopId: 'fictional-second-card', expectedRevision: 7 }]);
+  assert.deepEqual(applied.organization, { action: 'plan', plannedAt: '2032-02-29T04:00:00.000Z' });
+  assert.equal(applied.sessionId, preview.sessionId);
+  assert.equal(applied.expectedTopicRevision, 4);
+}));
+
+test('Attention review stops the exact daily reminder series with a separate owner click', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.attentionDraft = { planId: 'fictional-pool-daily', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Record fictional test', completionCondition: 'Record what was observed.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-02-28', through: '2032-02-29', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByText('2 of 2 notifications scheduled').waitFor();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  await page.getByText('Card status: confirmed', { exact: true }).waitFor();
+  await page.getByText('2032-02-28T07:00:00Z · Schedule: disabled · Run: completed · Delivery: delivered', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminders-stop')).length), 0);
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Stop daily reminders' }).click();
+  await page.getByText('Daily reminders stopped.').waitFor();
+  const request = await page.evaluate(() => window.requests.find(x => x.method.endsWith('attention.plan-reminders-stop')).params);
+  assert.equal(request.sessionId, 'primary-session');
+  assert.equal(request.loopId, 'fictional-series-card');
+  assert.equal(request.expectedRevision, 1);
+  assert.equal('draft' in request, false);
+}));
+
+test('Attention reminder review skips one selected occurrence and retries that exact operation', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.skipAcceptance = true;
+    window.loseSkipAck = true;
+    window.attentionDraft = { planId: 'fictional-maintenance', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional inspection', completionCondition: 'Record the observation.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-02-28', through: '2032-02-29', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  const occurrence = page.getByRole('listitem').filter({ hasText: /^2032-02-29T07:00:00Z/u });
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-skip')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await occurrence.getByRole('button', { name: 'Skip this notification' }).click();
+  await occurrence.getByRole('button', { name: 'Retry skipping this notification' }).click();
+  await occurrence.getByText('Notification skipped.', { exact: true }).waitFor();
+  const [first, retry] = await requests();
+  assert.deepEqual(first, retry);
+  assert.equal(first.occurrenceAt, '2032-02-29T07:00:00Z');
+  assert.equal(first.expectedConfigRevision, 'fictional-config-1');
+  assert.equal(await page.getByRole('button', { name: 'Skip this notification' }).filter({ visible: true }).count(), 1);
+}));
+
+test('Attention loads a Chat snooze into only the selected daily occurrence', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.skipAcceptance = true;
+    window.attentionDraft = { planId: 'fictional-snooze', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional inspection', completionCondition: 'Record the observation.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-02-28', through: '2032-02-29', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Load notification change from Chat' }).click();
+  const rows = page.getByRole('listitem');
+  const occurrence = rows.filter({ hasText: /^2032-02-29T07:00:00Z/u });
+  const time = occurrence.getByLabel('New notification time (UTC)');
+  await time.waitFor();
+  assert.equal(await time.inputValue(), '2032-02-29T08:15');
+  assert.equal(await rows.filter({ hasText: /^2032-02-28T07:00:00Z/u }).getByLabel('New notification time (UTC)').isVisible(), false);
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-reschedule')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await occurrence.getByRole('button', { name: 'Confirm notification time' }).click();
+  await occurrence.getByText('Notification rescheduled to 2032-02-29T08:15:00.000Z.', { exact: true }).waitFor();
+  const [saved] = await requests();
+  assert.equal(saved.occurrenceAt, '2032-02-29T07:00:00Z');
+  assert.equal(saved.expectedConfigRevision, 'fictional-config-1');
+  assert.equal('dueAt' in saved, false);
+}));
+
+test('Attention reminder repair discloses the full series before scheduling any missing notifications', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.repairAcceptance = true;
+    window.attentionDraft = { planId: 'fictional-pending-series', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional daily notification', completionCondition: 'Check the fictional status.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-03-01', through: '2032-03-21', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  await page.getByRole('button', { name: 'More occurrences' }).waitFor();
+  await page.getByText(/Check all 21 future notifications from .*21.*Australia\/Brisbane.*schedule any that are missing in Chat/u).waitFor();
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-repair')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await page.getByRole('button', { name: 'Approve notification repair' }).click();
+  await page.getByText('Notifications verified.', { exact: true }).waitFor();
+  const [saved] = await requests();
+  assert.equal(saved.loopId, 'fictional-series-card');
+  assert.equal(saved.expectedRevision, 1);
+  assert.equal(saved.expectedTopicRevision, 4);
+}));
+
+test('Attention review can confirm a selected revision when no new cards are requested', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.attentionDraft = { planId: 'fictional-maintenance', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Revised fictional maintenance', completionCondition: 'Report the observed condition.',
+        revise: true, due: { kind: 'none' }, reminder: { kind: 'none' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Revise existing card', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByText('Revised fictional maintenance · Existing card revised', { exact: true }).waitFor();
+}));
+
+test('Attention reminder reschedule confirms a notification edit and retries the same request', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.rescheduleAcceptance = true;
+    window.loseRescheduleAck = true;
+    window.attentionDraft = { planId: 'fictional-renewal', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional renewal', completionCondition: 'Read the fictional renewal notice.', due: { kind: 'none' },
+        reminder: { kind: 'once', date: '2032-02-28', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  await page.getByText('Reschedule notification', { exact: true }).click();
+  assert.equal(await page.getByLabel('New notification time (UTC)').inputValue(), '2032-02-28T07:00');
+  await page.getByRole('button', { name: 'Load notification change from Chat' }).click();
+  await page.waitForFunction(() => document.querySelector('input[type="datetime-local"]')?.value === '2032-02-28T07:45');
+  await page.getByText('The card keeps its due date.', { exact: true }).waitFor();
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-reschedule')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await page.getByRole('button', { name: 'Confirm notification time' }).click();
+  await page.getByRole('button', { name: 'Retry same reschedule' }).click();
+  await page.getByText('Notification rescheduled to 2032-02-28T07:45:00.000Z.').waitFor();
+  const submitted = await requests();
+  assert.equal(submitted.length, 2);
+  assert.deepEqual(submitted[0], submitted[1]);
+  assert.equal(submitted[0].expectedConfigRevision, 'fictional-config');
+  assert.equal('dueAt' in submitted[0], false);
+}));
+
+test('Attention outcome review confirms the same saved Pool Log entry against a fresh revision', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.poolRecovery = { originalId: '98aa17ed-638a-4234-9eef-20d80c2f8c83',
+      supersedes: '6af8b1c8-af43-47f9-a81f-dda9dffd15f4', observedRevision: `sha256:${'a'.repeat(64)}`, expectedRevision: 2,
+      expectedTopicRevision: 1, entry: { at: '2032-02-28T07:00:00Z', kind: 'check', additions: [] } };
+    window.attentionDraft = { planId: 'fictional-pool-recovery', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional pool check', completionCondition: 'Record the observations.', due: { kind: 'none' },
+        reminder: { kind: 'none' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Review outcome from Chat' }).click();
+  const savedEntry = page.getByRole('textbox', { name: 'Outcome report' });
+  assert.equal(await savedEntry.isDisabled(), true);
+  assert.deepEqual(JSON.parse(await savedEntry.inputValue()).additions, []);
+  await page.getByRole('button', { name: 'Confirm Pool Log save' }).click();
+  await page.getByText('Card outcome recorded · resolved. Pool Log: entry saved.', { exact: true }).waitFor();
+  const [request] = await page.evaluate(() => window.requests.filter(item => item.method.endsWith('attention.plan-outcome-note-recovery')));
+  assert.equal(request.params.expectedRevision, 2);
+  assert.equal(request.params.originalId, '98aa17ed-638a-4234-9eef-20d80c2f8c83');
+  assert.equal('report' in request.params || 'entry' in request.params, false);
+}));
+
+test('Attention outcome review confirms explicitly and retries an unverified Pool Log save with the same report', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.losePoolLogAck = true;
+    window.attentionDraft = { planId: 'fictional-pool-outcome', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional pool check', completionCondition: 'Record the observations.', due: { kind: 'none' }, reminder: { kind: 'none' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Review outcome from Chat' }).click();
+  const report = page.getByRole('textbox', { name: 'Outcome report' });
+  await report.waitFor();
+  assert.equal(JSON.parse(await report.inputValue()).kind, 'checked-no-action');
+  const outcomeRequests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-outcome')).map(x => x.params));
+  assert.deepEqual(await outcomeRequests(), []);
+  await page.getByRole('button', { name: 'Confirm and record outcome' }).click();
+  await page.getByText('Card outcome recorded · resolved. Pool Log: unknown.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Retry same outcome' }).click();
+  await page.getByText('Card outcome recorded · resolved. Pool Log: entry saved.', { exact: true }).waitFor();
+  const requests = await outcomeRequests();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].sessionId, 'primary-session');
+  assert.equal(requests[0].expectedRevision, 1);
+}));
 
 test('a routine opens the exact Pool Log Note and keeps general Note authoring unavailable', () => fixture(async page => {
   const entries = Array.from({ length: 53 }, (_, index) => ({

@@ -56,6 +56,36 @@ test('fictional isolated clarification proposal uses zero tools and only exact s
   } finally { await model.close(); }
 });
 
+test('dedicated Attention fixture calls the advertised tool across normalized Chat input and binds one result', async () => {
+  const attentionPlan = { planId: 'fictional', timeZone: 'Australia/Brisbane', steps: [] };
+  const attentionAuthorityProbe = 'fixture_attention_authority';
+  const model = await startFictionalOpenAiModel({ attentionPlan, attentionAuthorityProbe });
+  try {
+    const tools = [{ type: 'function', function: { name: 'command_center_preview_attention_plan' } }];
+    const user = { role: 'user', content: 'Normalized Chat input for this fixture.' };
+    await completion(model, [user], tools);
+    const call = model.requests.at(-1);
+    assert.equal(call.action, 'attention-preview');
+    const draft = { status: 'draft-preview', planId: attentionPlan.planId };
+    const transcript = [user, { role: 'assistant', tool_calls: [{ id: call.issuedToolCallId }] },
+      { role: 'tool', tool_call_id: call.issuedToolCallId, content: JSON.stringify(draft) }, user];
+    assert.match(await completion(model, transcript, tools), /Fictional Attention draft ready/u);
+    await completion(model, transcript, tools);
+    assert.deepEqual(model.attentionPlanResults, [draft]);
+    assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
+    const probeTools = [{ type: 'function', function: { name: attentionAuthorityProbe } }];
+    await completion(model, [user], probeTools);
+    const probe = model.requests.at(-1);
+    assert.equal(probe.action, 'attention-authority');
+    const authority = { invocationCurrent: true, requestClient: false };
+    const probeTranscript = [user, { role: 'assistant', tool_calls: [{ id: probe.issuedToolCallId }] },
+      { role: 'tool', tool_call_id: probe.issuedToolCallId, content: JSON.stringify(authority) }];
+    assert.match(await completion(model, probeTranscript, probeTools), /Fictional Attention authority probe finished/u);
+    await completion(model, probeTranscript, probeTools);
+    assert.deepEqual(model.attentionAuthorityResults, [authority]);
+  } finally { await model.close(); }
+});
+
 test('fictional model can complete an explicit no-Note fixture turn without invoking an available maintenance tool', async () => {
   const model = await startFictionalOpenAiModel();
   try {
@@ -66,6 +96,59 @@ test('fictional model can complete an explicit no-Note fixture turn without invo
   } finally {
     await model.close();
   }
+});
+
+test('fictional Attention discovery uses the current request and exact tool result', async () => {
+  const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
+  try {
+    const tools = [{ type: 'function', function: { name: 'command_center_discover_attention' } }];
+    const previous = { role: 'user', content: '[fixture:attention-discovery:cards]' };
+    const user = { role: 'user', content: '[fixture:attention-discovery:notes]' };
+    const runtime = { role: 'user', content: '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nFictional native turn metadata\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>' };
+    const issued = await completion(model, [previous, user, runtime], tools);
+    const call = model.requests.at(-1);
+    assert.equal(call.action, 'attention-discovery');
+    assert.match(issued, /notes/u);
+    const result = { notes: [{ referenceId: 'fictional-note', name: 'Pool Log.md' }] };
+    assert.match(await completion(model, [previous, user, { role: 'assistant', tool_calls: [{ id: call.issuedToolCallId }] },
+      { role: 'tool', tool_call_id: call.issuedToolCallId, content: JSON.stringify(result) }], tools), /Fictional Attention discovery finished/u);
+    assert.deepEqual(model.attentionDiscoveryResults, [result]);
+    await completion(model, [user, { role: 'user', content: 'A later unrelated message.' }, runtime], tools);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    await completion(model, [user, runtime], tools);
+    const refused = model.requests.at(-1).issuedToolCallId;
+    assert.ok(refused);
+    const refusal = await completion(model, [user, { role: 'assistant', tool_calls: [{ id: refused }] },
+      { role: 'tool', tool_call_id: refused,
+        content: 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.' }], tools);
+    assert.match(refusal, /Fictional Attention tool unavailable/u);
+    assert.deepEqual(model.attentionDiscoveryResults, [result]);
+    assert.deepEqual(model.attentionDiscoveryRefusals, [refused]);
+  } finally { await model.close(); }
+});
+
+test('fictional reminder provider consumes only the armed reminder, including native prompts outside user messages', async () => {
+  const attentionDelivery = { eventText: 'Fictional scheduled notice.', reply: 'Fictional notice delivered.' };
+  const model = await startFictionalOpenAiModel({ attentionDelivery });
+  try {
+    model.expectAttentionReminder('fictional-selected-card', 'failed');
+    const selected = { role: 'system', content: `[cron:fixture Reminder] ${attentionDelivery.eventText} Card ID fictional-selected-card.` };
+    const unrelated = { role: 'user', content: `${attentionDelivery.eventText} Card ID fictional-other-card.` };
+    const latest = { role: 'user', content: 'Fictional content after the scheduler prompt.' };
+    await completion(model, [unrelated, latest], []);
+    assert.notEqual(model.requests.at(-1).action, 'attention-reminder-delivery');
+    assert.deepEqual(model.rejectedReminders, []);
+    const response = await fetch(`${model.baseUrl}/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'fixture-model', messages: [selected, latest] })
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.message, 'Fictional reminder provider failure.');
+    model.expectAttentionReminder('fictional-other-card', 'delivered');
+    assert.match(await completion(model, [selected, unrelated, latest], []), /Fictional notice delivered/u);
+    assert.doesNotMatch(await completion(model, [selected, unrelated, latest], []), /Fictional notice delivered/u);
+    assert.deepEqual(model.rejectedReminders, ['fictional-selected-card']);
+  } finally { await model.close(); }
 });
 
 test('fictional model finds the newest unconsumed native attachment before its normalized user record', async () => {

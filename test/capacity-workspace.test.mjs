@@ -14,6 +14,29 @@ test('Today is uncapped for deadlines while capacity stays quiet and filterable'
   assert.equal(result.review.remaining, 203);
 });
 
+test('all-day due and planned dates follow the retained zone across local midnight', () => {
+  for (const [timeZone, date, before, after] of [
+    ['Australia/Brisbane', '2032-02-29', '2032-02-28T13:59:00Z', '2032-02-28T14:00:00Z'],
+    ['America/New_York', '2032-03-15', '2032-03-15T03:59:00Z', '2032-03-15T04:00:00Z']
+  ]) {
+    const deadline = loop('all-day-deadline', { dueDate: date, dueTimeZone: timeZone });
+    const planned = loop('all-day-plan', { attention: { plannedDate: date, plannedTimeZone: timeZone } });
+    const earlier = projectCapacityWorkspace([deadline, planned], { now: before });
+    assert.equal(earlier.today.mandatoryTotal, 0);
+    assert.equal(earlier.today.planned.length, 0);
+    assert.equal(earlier.upcoming.length, 2);
+    const current = projectCapacityWorkspace([deadline, planned], { now: after });
+    assert.deepEqual(current.today.groups.dueToday.map(item => item.loopId), [deadline.loopId]);
+    assert.deepEqual(current.today.planned.map(item => item.loopId), [planned.loopId]);
+    assert.equal(current.upcoming.length, 0);
+    assert.deepEqual(current.agenda.map(entry => entry.kind).sort(), ['deadline', 'planned']);
+    const timed = planOrganizationChange(planned, { schemaVersion: 1, action: 'plan', plannedAt: after, updatedAt: before });
+    assert.equal(Date.parse(timed.attention.plannedAt), Date.parse(after));
+    assert.equal(timed.attention.plannedDate, undefined);
+    assert.equal(timed.attention.plannedTimeZone, undefined);
+  }
+});
+
 test('busy and returning journeys keep every mandatory item in honest, non-overlapping groups', () => {
   const overdue = Array.from({ length: 20 }, (_, i) => loop(`overdue-${i}`, { dueAt: '2026-09-13T10:00:00Z' }));
   const dueToday = Array.from({ length: 3 }, (_, i) => loop(`today-${i}`, { dueAt: '2026-09-20T10:00:00Z', attention: { reason: 'response-requested' } }));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSessionAdapter } from '../src/sources/sessions.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
-import { registerNativeSessionNavigation } from '../src/bridge/register.mjs';
+import { registerNativeSessionNavigation } from './support/gateway-request-authority.mjs';
 
 function fixture() {
   const topic = { topicId: 'fictional-topic', lifecycle: 'active', paraCategory: 'project' };

@@ -10,7 +10,7 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 import { createTopicPageActionsHandler } from '../src/topics/page-http.mjs';
 import { createRequestScopedConversationRuntime } from '../src/bridge/gateway-method-dispatch.mjs';
-import { registerBridgeMethods } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { assertFirstLiveTopicAction } from '../src/release-scope.mjs';
 
 // Only native dispatch/catalog are external fixtures. The owner and SQLite are real.

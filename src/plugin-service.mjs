@@ -24,8 +24,14 @@ import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-an
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
-import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
+import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
+import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
+import { attentionPlanReminderUnavailable } from './attention/plan-draft-contract.mjs';
+import { readAttentionNotificationProposal, readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
+import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from './open-loops/attention-plan-outcome.mjs';
+import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
 import { loadIntakeSourceAccount } from './open-loops/intake-accounting.mjs';
@@ -121,6 +127,31 @@ export function runNoteMaintenance() { return unavailable('noteMaintenance'); }
 async function readVisibleTranscript(input) {
   const { readVisibleSessionTranscriptMessageEntries } = await import('openclaw/plugin-sdk/session-transcript-runtime');
   return readVisibleSessionTranscriptMessageEntries(input);
+}
+
+function formatPlanTime(time) {
+  if (!time || time.kind === 'none') return 'None';
+  if (time.kind === 'all-day') return `${time.date} (all day, ${time.timeZone})`;
+  return `${time.localDateTime.replace('T', ' ')} (${time.timeZone}, UTC${time.offset})`;
+}
+
+function reviewPlanStep(step, current, revisionReason, canScheduleReminder) {
+  const reminder = step.reminder;
+  let notification = reminder.kind === 'daily'
+    ? `${reminder.occurrenceCount} daily, ${formatPlanTime(reminder.first)} through ${formatPlanTime(reminder.last)} · ${reminder.channel}${reminder.stopWhen ? ` · Stop when ${reminder.stopWhen}` : ''}`
+    : reminder.kind === 'once' ? `${formatPlanTime(reminder)} · ${reminder.channel}` : 'None';
+  const unavailable = attentionPlanReminderUnavailable(reminder, canScheduleReminder);
+  if (current) notification = 'Keep current notification settings.';
+  else if (reminder.kind !== 'none') {
+    if (unavailable === 'unsupported-delivery-channel') notification += ' · Choose Main Chat or None.';
+    else if (unavailable) notification += ' · Card only in this review. Scheduling requires an administrator with native Reminder access.';
+    if (step.readiness !== 'ready-for-review') notification += ' · Held with this step.';
+  }
+  return { stepId: step.stepId, title: step.title, completionCondition: step.completionCondition,
+    disposition: step.revise ? current ? revisionReason ? 'preserve' : 'revise' : 'unavailable'
+      : current ? 'preserve' : step.readiness === 'ready-for-review' ? 'create' : step.readiness,
+    dependsOn: step.dependsOn, ...(step.deferReason || revisionReason ? { reason: step.deferReason ?? revisionReason } : {}),
+    planned: formatPlanTime(step.planned), due: formatPlanTime(step.due), notification };
 }
 
 export function createMetadataService(api, { supplierProvider, mailboxReader = createGraphMailboxReader(), graphOutboundTransport } = {}) {
@@ -456,6 +487,49 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     }
   }
   const reminderSummary = (status, plan) => Object.freeze({ status, action: plan.action, referenceId: plan.referenceId, ...(plan.reason ? { reason: plan.reason } : {}) });
+  function withCurrentAttentionConversation({ sessionKey, sessionId }, runtime, useConversation) {
+    requireOperational();
+    const metadata = metadataService, sources = sourceService;
+    const assertCurrent = () => {
+      requireOperational();
+      if (!metadata || !sources || stopPromise || metadataService !== metadata || sourceService !== sources ||
+          typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+        throw new SourceServiceError('unauthenticated', 'Current signed plan authority is required.');
+      }
+    };
+    const conversation = { sessionKey, sessionId };
+    const authority = {
+      assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
+    };
+    return withAdmittedAttentionConversation(conversation, authority, binding => useConversation(binding, {
+      metadata, sources, assertCurrent, topicId: binding.topicId,
+      revalidate: () => withAdmittedAttentionConversation(conversation, authority, latest => {
+        if (latest.topicId !== binding.topicId || latest.referenceId !== binding.referenceId) {
+          throw new SourceServiceError('conflict', 'The reviewed Conversation changed its Topic binding.');
+        }
+      })
+    }));
+  }
+  function withPlanInboxWrite(loopId, runtime, commit) {
+    const loop = metadataService.getOpenLoop(loopId);
+    const conversation = attentionPlanCardConversation(loop, metadataService);
+    if (!conversation) return commit(runtime);
+    if (typeof runtime.withPlanInboxWrite !== 'function') {
+      throw new SourceServiceError('unauthenticated', 'Current native Conversation management is required.');
+    }
+    return runtime.withPlanInboxWrite(conversation, admitted => withCurrentAttentionConversation(conversation, admitted, (binding, { assertCurrent, sources }) => {
+      const assertBinding = () => {
+        assertCurrent();
+        const current = sources.resolveAdmittedSessionTopic(conversation);
+        if (current?.status !== 'bound' || current.topicId !== loop.topicId || current.referenceId !== conversation.referenceId ||
+            binding.topicId !== current.topicId || binding.referenceId !== current.referenceId) {
+          throw new SourceServiceError('conflict', 'The Attention card’s original Conversation binding changed.');
+        }
+      };
+      assertBinding();
+      return commit({ ...admitted, assertCurrent: assertBinding });
+    }));
+  }
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
     // The owner checks expectedRevision again at the actual SQLite commit.
@@ -464,6 +538,16 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     const note = loop?.revision === input.expectedRevision
       ? metadataService.previewOpenLoopSupportingNoteTarget(loop.loopId) : null;
     return note && note.status !== 'none' ? withNoteFilesystemOwner(metadataService, commit) : commit();
+  }
+  function attentionReminderPublicationGuard(binding, expectedTopicRevision, { metadata, sources, assertCurrent }) {
+    return () => {
+      assertCurrent();
+      const current = sources.resolveAdmittedSessionTopic(binding);
+      if (current.topicId !== binding.topicId || current.referenceId !== binding.referenceId ||
+          metadata.getTopic(binding.topicId)?.revision !== expectedTopicRevision) {
+        throw new SourceServiceError('conflict', 'The reviewed Topic or Conversation changed before Reminder publication.');
+      }
+    };
   }
   function reconcileDecisionEffects(committed, logicalOperationId, runtime, requireGateway = false) {
     const run = result => {
@@ -584,6 +668,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       ? createOpenLoopReminderCoordinator({ api, gateway: runtime.gateway, metadata: metadataService })
       : openLoopReminders;
     const { followUpIntent, supportingNoteTarget: _supportingNoteTarget, ...publicResult } = result;
+    if (isAttentionPlanCard(result.loop, metadataService)) {
+      const stop = metadataService.getAttentionPlanReminderStop(result.loop.loopId);
+      if (!stop) return Object.freeze(publicResult);
+      const plan = { action: 'cancel', referenceId: result.loop.loopId, reason: 'plan-card-reminder-stop' };
+      return reconcilePlanReminderStop(stop, metadataService, sourceService, runtime).then(status =>
+        Object.freeze({ ...publicResult, reminder: reminderSummary(status, plan) }));
+    }
     if (!reminderCoordinator) return Object.freeze(publicResult);
     if (result.followUpIntent) {
       return reminderCoordinator.reconcileAccepted({ loop: result.loop, followUpIntent })
@@ -602,6 +693,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       loop: result.loop,
       logicalOperationId
     }).then(receipt => Object.freeze({ ...publicResult, reminder: reminderSummary(receipt.status, receipt.plan) }));
+  }
+  async function reconcilePlanReminderStop(stop, metadata, sources, runtime) {
+    if (typeof runtime.reminderRequest !== 'function' || typeof runtime.assertCurrent !== 'function') return 'unavailable';
+    const result = await stopAttentionPlanReminders(stop, {
+      metadata, coordinator: sources.coordinator, nativeRequest: runtime.reminderRequest, assertCurrent: runtime.assertCurrent
+    });
+    return result.status;
   }
   const service = {
     id: 'command-center-metadata',
@@ -1156,11 +1254,391 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
-    openLoopsList(input = {}) {
+    attentionDiscover({ kind, offset, limit, filters, planId }, runtime) {
+      const { sessionKey, sessionId, assertCurrent } = runtime;
+      return withCurrentAttentionConversation({ sessionKey, sessionId }, {
+        assertCurrent,
+        // A native tool has the current incarnation from the host grant.
+        // It has no dispatcher and cannot describe a caller-selected Session.
+        readSession: key => key === sessionKey ? { key, sessionId } : undefined
+      }, async (binding, owners) => {
+        const { metadata, sources } = owners;
+        const topic = metadata.getTopic(binding.topicId);
+        const scope = { topicId: binding.topicId, revision: topic.revision, name: topic.name };
+        const notePage = kind === 'notes'
+          ? await sources.notesBrowse({ topicId: scope.topicId, offset, limit, observe: false })
+          : null;
+        const observedBefore = notePage && new Map(notePage.notes.map(({ sourceReference: { referenceId } }) =>
+          [referenceId, metadata.getSourceReference(referenceId)?.observedRevision]));
+        await owners.revalidate();
+        if (metadata.getTopic(scope.topicId)?.revision !== scope.revision) {
+          throw new SourceServiceError('conflict', 'The Conversation Topic changed during discovery.');
+        }
+        if (kind === 'topics') return { schemaVersion: 1, topics: offset === 0 ? [scope] : [], nextOffset: null };
+        if (kind === 'plans') return { schemaVersion: 1, topic: scope,
+          ...metadata.listAttentionPlansPage({ offset, limit, planId }, binding) };
+        if (notePage) {
+          const notes = notePage.notes.flatMap(note => {
+            const { referenceId } = note.sourceReference;
+            const retained = metadata.getSourceReference(referenceId);
+            if (retained?.topicId !== scope.topicId || retained.sourceSystem !== 'obsidian' || retained.sourceKind !== 'note' ||
+                retained.externalSourceId !== note.sourceReference.externalSourceId) return [];
+            if (retained.observedRevision !== observedBefore.get(referenceId) && retained.observedRevision !== note.revision) {
+              throw new SourceServiceError('conflict', 'A Note was updated during discovery. Refresh the inventory.');
+            }
+            return [{ referenceId, observedRevision: note.revision, name: note.path.split('/').at(-1) }];
+          });
+          return { schemaVersion: 1, topic: scope, notes, nextOffset: notePage.nextOffset };
+        }
+        const page = metadata.listOpenLoopsPage({ offset, limit, filters: { ...filters, topicId: scope.topicId }, conversation: binding });
+        const cards = page.loops.map(loop => {
+          const { loopId, revision, title, state, dueAt, dueDate, dueTimeZone } = loop;
+          const originId = loop.evidenceObservationIds.find(id => id.startsWith('attention-plan-observation:'));
+          const origin = originId && metadata.getOpenLoopObservation(originId);
+          const plan = origin?.source?.system === 'command-center' && origin.source.kind === 'attention-plan' &&
+            origin.topicId === scope.topicId && origin.facts.referenceId === binding.referenceId && origin.facts.sessionId === sessionId
+            ? { planId: origin.facts.planId, stepId: origin.facts.stepId }
+            : undefined;
+          return { loopId, revision, title, state, dueAt, dueDate, dueTimeZone, plan };
+        });
+        return { schemaVersion: 1, topic: scope, cards, nextOffset: page.nextOffset };
+      });
+    },
+    attentionPlanPreview(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        let { draft } = input;
+        if (draft === undefined) {
+          if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+          const history = await runtime.readPlanHistory(binding.sessionKey);
+          owners.assertCurrent();
+          draft = readAttentionPlanProposal(history, binding);
+        }
+        const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(draft, binding);
+        const revisionTargets = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
+        const completedDependencies = owners.metadata.readCompletedAttentionPlanDependencies(draft, binding);
+        const now = Date.now();
+        const preview = previewAttentionPlan(draft, now, { preservedStepIds, revisionTargets, completedDependencies, canScheduleReminder: runtime.canScheduleReminder });
+        return withAttentionPlanNotes(preview.steps.filter(step => !preservedStepIds.has(step.stepId)), owners, async ({ links, assertNotesCurrent }) => {
+          if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
+          const topic = owners.metadata.getTopic(owners.topicId);
+          if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
+          if (links.size) {
+            const afterRead = previewAttentionPlan(draft, now, {
+              preservedStepIds: owners.metadata.readPreservedAttentionPlanSteps(draft, binding),
+              revisionTargets: owners.metadata.readAttentionPlanRevisionTargets(draft, binding),
+              completedDependencies: owners.metadata.readCompletedAttentionPlanDependencies(draft, binding),
+              canScheduleReminder: runtime.canScheduleReminder
+            });
+            if (afterRead.previewDigest !== preview.previewDigest) throw new SourceServiceError('conflict', 'An Attention card changed while reading the draft.');
+          }
+          const steps = preview.steps.map(step => {
+            const loop = owners.metadata.inspectAttentionPlanStep(preview.planId, step.stepId, binding);
+            const series = readAttentionPlanSeries(loop, binding, owners.metadata);
+            const revisionReason = step.revise ? owners.metadata.readAttentionPlanRevisionReason(preview.planId, step, binding) : undefined;
+            const completed = step.dependsOn.filter(id => completedDependencies.has(id));
+            return { ...reviewPlanStep(step, loop, revisionReason, runtime.canScheduleReminder), ...(completed.length ? { completedDependencies: completed } : {}),
+              ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
+          });
+          return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
+            topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };
+        });
+      });
+    },
+    attentionPlanConfirm(input, runtime = {}) {
+      const { draft, previewDigest, logicalOperationId, expectedTopicRevision } = input;
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        const authority = { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent, canScheduleReminder: runtime.canScheduleReminder };
+        const command = { logicalOperationId, previewDigest, draft };
+        const assertReminderCurrent = attentionReminderPublicationGuard(binding, expectedTopicRevision, owners);
+        let receipt;
+        try {
+          receipt = metadata.getAttentionPlanConfirmationReceipt(command, authority);
+          if (!receipt) {
+            const preserved = metadata.readPreservedAttentionPlanSteps(draft, binding);
+            const newSteps = draft.steps.filter(step => !step.revise && !preserved.has(step.stepId.trim()));
+            receipt = await withAttentionPlanNotes(newSteps, owners, async ({ links, assertNotesCurrent }) => {
+              if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
+              return metadata.confirmAttentionPlanCards(command, { ...authority, assertNotesCurrent, noteLinks: links });
+            });
+          }
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict'].includes(error.code)) {
+            throw new SourceServiceError(error.code, error.message);
+          }
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') {
+            throw new SourceServiceError('conflict', 'This confirmation was already recorded for different reviewed intent.');
+          }
+          throw error;
+        }
+        if (runtime.reminderRequest) await owners.revalidate();
+        const result = await applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
+          nativeRequest: runtime.reminderRequest, assertCurrent: assertReminderCurrent });
+        return { ...result, steps: result.steps.map(step => {
+          if (!step.note) return step;
+          const reference = metadata.getSourceReference(step.note.referenceId);
+          if (reference?.topicId === binding.topicId && reference.observedRevision === step.note.observedRevision) return step;
+          const { note: _unavailable, ...rest } = step;
+          return rest;
+        }) };
+      });
+    },
+    attentionOrganizationPreview(input, runtime = {}) {
+      const { selection, organization, expectedTopicRevision } = input;
+      return withCurrentAttentionConversation(input, runtime, async (binding, { metadata, assertCurrent, revalidate }) => {
+        let draft = { selection, organization };
+        let revision = expectedTopicRevision;
+        if (selection === undefined && organization === undefined) {
+          if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+          const history = await runtime.readPlanHistory(binding.sessionKey);
+          await revalidate();
+          draft = readAttentionOrganizationProposal(history, binding);
+          revision = metadata.getTopic(binding.topicId)?.revision;
+        }
+        try {
+          return metadata.previewAttentionOrganization(draft,
+            { ...binding, principalId: runtime.principalId, expectedTopicRevision: revision, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict', 'open-loop-intent-invalid'].includes(error.code)) {
+            throw new SourceServiceError(error.code === 'open-loop-intent-invalid' ? 'invalid-request' : error.code, error.message);
+          }
+          throw error;
+        }
+      });
+    },
+    attentionOrganizationConfirm(input, runtime = {}) {
+      const { selection, organization, expectedTopicRevision, previewDigest, logicalOperationId } = input;
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        let recorded;
+        try {
+          recorded = metadata.confirmAttentionOrganization({ selection, organization, previewDigest, logicalOperationId },
+            { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError) {
+            if (error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This organization batch ID belongs to different reviewed work.');
+            if (['invalid-request', 'unauthenticated', 'conflict', 'open-loop-intent-invalid'].includes(error.code)) {
+              throw new SourceServiceError(error.code === 'open-loop-intent-invalid' ? 'invalid-request' : error.code, error.message);
+            }
+          }
+          throw error;
+        }
+        await owners.revalidate();
+        const guard = attentionReminderPublicationGuard(binding, expectedTopicRevision, owners);
+        const items = [];
+        for (const { loop, ...item } of recorded.items) {
+          guard();
+          if (!loop) { items.push(item); continue; }
+          const card = { ...item, revision: loop.revision, state: loop.state };
+          if (metadata.getOpenLoop(loop.loopId)?.revision !== loop.revision) {
+            items.push({ ...card, reminderStatus: 'superseded' });
+            continue;
+          }
+          if (item.reminderEffect === 'unchanged') { items.push(card); continue; }
+          const assertCardCurrent = () => {
+            guard();
+            if (metadata.getOpenLoop(loop.loopId)?.revision !== loop.revision) {
+              throw new SourceServiceError('conflict', 'The card changed before Reminder reconciliation.');
+            }
+          };
+          const gateway = runtime.organizationReminderGateway?.(assertCardCurrent);
+          if (item.reminderEffect === 'reconcile' && !gateway) {
+            items.push({ ...card, reminderStatus: 'unavailable' });
+            continue;
+          }
+          try {
+            const result = await reconcileOpenLoopReminder({ loop }, `attention-batch:${logicalOperationId}:${loop.loopId}`,
+              { ...runtime, gateway, assertCurrent: assertCardCurrent });
+            items.push({ ...card, reminderStatus: result.reminder?.status ?? 'none' });
+          } catch (error) {
+            items.push({ ...card, reminderStatus: ['conflict', 'not-applied', 'unknown'].includes(error?.code) ? error.code : 'unknown' });
+          }
+        }
+        guard();
+        return { schemaVersion: 1, confirmedAt: recorded.confirmedAt, items };
+      });
+    },
+    attentionPlanOutcomeDraft(input, runtime = {}) {
+      if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const history = await runtime.readPlanHistory(binding.sessionKey);
+        await owners.revalidate();
+        const { loop, note } = getAttentionOutcomeTarget(input.loopId, binding, owners.metadata);
+        const topic = owners.metadata.getTopic(binding.topicId);
+        const proposal = readAttentionOutcomeProposal(history, binding, loop.loopId);
+        const reference = note && owners.metadata.getSourceReference(note.referenceId);
+        const observedRevision = reference?.topicId === binding.topicId ? reference?.observedRevision : null;
+        let recovery;
+        if (observedRevision && runtime.principalId) {
+          const pending = owners.metadata.readAttentionPoolRecovery(input, { ...binding, principalId: runtime.principalId, assertCurrent: owners.assertCurrent });
+          if (pending && pending.retained.expectedRevision !== observedRevision) {
+            const { id: _entryId, ...entry } = pending.retained.poolLogEntry;
+            recovery = { originalId: pending.originalId, supersedes: pending.retained.logicalOperationId, observedRevision,
+              expectedRevision: pending.recorded.revision, expectedTopicRevision: pending.topicRevision, entry };
+          }
+        }
+        const report = proposal ? normalizeAttentionOutcome(proposal.pool && proposal.pool.observedRevision === undefined
+          ? { ...proposal, pool: { ...proposal.pool, observedRevision } } : proposal, '00000000-0000-4000-8000-000000000000') : null;
+        const editable = report && { kind: report.kind, detail: report.detail, ...(report.reviewAt ? { reviewAt: report.reviewAt } : {}),
+          ...(report.pool ? { pool: { observedRevision: report.pool.observedRevision, at: report.pool.entry.at, kind: report.pool.entry.kind,
+            additions: report.pool.entry.additions, ...(report.pool.entry.readings ? { readings: report.pool.entry.readings } : {}) } } : {}) };
+        return { schemaVersion: 1, topicId: binding.topicId, loopId: loop.loopId, revision: loop.revision, topicRevision: topic.revision,
+          ...(observedRevision ? { note: { name: note.name, observedRevision } } : {}), ...(recovery ? { noteRecovery: recovery } : {}), report: editable };
+      });
+    },
+    attentionPlanOutcomeNoteRecovery(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        const { loopId, logicalOperationId, originalId, supersedes, observedRevision, expectedRevision, expectedTopicRevision } = input;
+        const command = { loopId, logicalOperationId, originalId, supersedes, observedRevision, expectedRevision, expectedTopicRevision };
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session', 'note_folder'] });
+        const authority = { ...binding, principalId: runtime.principalId, assertCurrent };
+        try {
+          return await withNoteFilesystemOwner(metadata, async () => {
+            await owners.revalidate();
+            let recorded = metadata.getAttentionPoolRecoveryReceipt(command, authority);
+            if (!recorded) {
+              const pending = metadata.readAttentionPoolRecovery(command, authority);
+              if (!pending || pending.originalId !== command.originalId || pending.retained.logicalOperationId !== command.supersedes ||
+                  pending.retained.expectedRevision === command.observedRevision) {
+                throw new SourceServiceError('conflict', 'The saved Pool Log entry needs a fresh review.');
+              }
+              const target = getAttentionOutcomeTarget(input.loopId, binding, metadata);
+              recorded = await withPreparedAttentionPoolLog(target, { pool: {
+                observedRevision: command.observedRevision, entry: pending.retained.poolLogEntry
+              } }, command.logicalOperationId, { ...owners, expectedTopicRevision: command.expectedTopicRevision }, (prepared, assertNoteCurrent) =>
+                metadata.recordAttentionPoolRecovery(command, { ...authority, assertNoteCurrent }, prepared));
+            }
+            return publishAttentionPoolLog(recorded, { metadata, sources, assertCurrent });
+          });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['conflict', 'open-loop-intent-mismatch'].includes(error.code)) {
+            throw new SourceServiceError('conflict', 'The saved Pool Log entry needs a fresh review.');
+          }
+          throw error;
+        }
+      });
+    },
+    attentionPlanOutcome(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        const command = { loopId: input.loopId, logicalOperationId: assertLogicalOperationId(input.logicalOperationId),
+          expectedRevision: input.expectedRevision, expectedTopicRevision: input.expectedTopicRevision,
+          outcome: normalizeAttentionOutcome(input.report, input.logicalOperationId) };
+        const authority = { ...binding, principalId: runtime.principalId, assertCurrent };
+        try {
+          let recorded = metadata.getAttentionPlanOutcomeReceipt(command, authority);
+          if (!recorded) {
+            const target = getAttentionOutcomeTarget(input.loopId, binding, metadata);
+            recorded = await withPreparedAttentionPoolLog(target, command.outcome, command.logicalOperationId,
+              { ...owners, expectedTopicRevision: command.expectedTopicRevision }, async (poolIntent, assertNoteCurrent) => {
+                if (poolIntent) await owners.revalidate();
+                return metadata.recordAttentionPlanOutcome(command, { ...authority, assertNoteCurrent }, poolIntent);
+              });
+          }
+          const stop = metadata.getAttentionPlanReminderStop(recorded.loopId);
+          const [result, reminderStopStatus] = await Promise.all([
+            publishAttentionPoolLog(recorded, { metadata, sources, assertCurrent }),
+            stop ? reconcilePlanReminderStop(stop, metadata, sources, { ...runtime, assertCurrent }) : undefined
+          ]);
+          return { ...result, ...(reminderStopStatus ? { reminderStopStatus } : {}) };
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['conflict', 'invalid-request'].includes(error.code)) throw new SourceServiceError(error.code, error.message);
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This outcome ID belongs to different reviewed work.');
+          throw error;
+        }
+      });
+    },
+    attentionPlanReminderStatus(input, runtime = {}) {
+      if (typeof runtime.readReminderJob !== 'function') throw new SourceServiceError('capability-unavailable', 'The native Reminder reader is unavailable.');
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        let draft;
+        if (input.fromChat) {
+          if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+          const history = await runtime.readPlanHistory(binding.sessionKey);
+          await owners.revalidate();
+          draft = readAttentionNotificationProposal(history, binding, input.loopId);
+        }
+        const result = await readAttentionPlanReminderStatus({ ...input, notificationDraft: draft }, binding, {
+          ...owners, readJob: runtime.readReminderJob, readRunChat: runtime.readReminderRunChat
+        });
+        if (!draft) return result;
+        const selected = result.occurrences.find(row => row.occurrenceAt === draft.occurrenceAt &&
+          row.reschedule?.expectedRevision === draft.expectedRevision);
+        if (!selected || Date.parse(draft.at) <= Date.now() ||
+            draft.occurrenceAt !== undefined && Date.parse(draft.at) <= Date.parse(selected.at)) {
+          throw new SourceServiceError('conflict', 'The notification draft is out of date or the linked reminder is no longer pending.');
+        }
+        return { ...result, proposedAt: draft.at,
+          ...(draft.occurrenceAt === undefined ? {} : { proposedOccurrenceAt: draft.occurrenceAt }) };
+      });
+    },
+    attentionPlanReminderReschedule(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        return await rescheduleAttentionPlanReminder(input, { ...binding, principalId: runtime.principalId }, { ...owners,
+          coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
+      });
+    },
+    attentionPlanReminderSkip(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, (binding, owners) => {
+        owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        return skipAttentionPlanReminder(input, { ...binding, principalId: runtime.principalId }, { ...owners,
+          coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
+      });
+    },
+    attentionPlanReminderRepair(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        await owners.revalidate();
+        return repairAttentionPlanReminder(input, binding, { ...owners, assertCurrent: attentionReminderPublicationGuard(binding, input.expectedTopicRevision, owners),
+          coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
+      });
+    },
+    attentionPlanRemindersStop(input, runtime = {}) {
+      if (typeof runtime.reminderRequest !== 'function') throw new SourceServiceError('unauthenticated', 'Current native Reminder administrator authority is required.');
+      return withCurrentAttentionConversation(input, runtime, (binding, { metadata, sources, assertCurrent }) => {
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        let stop;
+        try {
+          stop = metadata.recordAttentionPlanReminderStop({ loopId: input.loopId, expectedRevision: input.expectedRevision,
+            logicalOperationId: input.logicalOperationId }, { ...binding, principalId: runtime.principalId, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['invalid-request', 'conflict'].includes(error.code)) throw new SourceServiceError(error.code, error.message);
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This stop ID belongs to another reviewed intent.');
+          throw error;
+        }
+        return stopAttentionPlanReminders(stop, { metadata, coordinator: sources.coordinator, nativeRequest: runtime.reminderRequest, assertCurrent });
+      });
+    },
+    openLoopsList(input = {}, runtime = {}) {
       requireOperational();
       const offset = Number.isInteger(input.offset) ? input.offset : 0;
       const limit = Number.isInteger(input.limit) ? input.limit : 50;
-      return metadataService.listOpenLoopsPage({ offset, limit, ...(input.cursor === undefined ? {} : { cursor: input.cursor }) });
+      const page = { offset, limit, cursor: input.cursor, filters: input.filters };
+      if (input.sessionKey === undefined && input.sessionId === undefined) return metadataService.listOpenLoopsPage(page);
+      const metadata = metadataService, sources = sourceService;
+      const assertCurrent = () => {
+        requireOperational();
+        if (!metadata || !sources || stopPromise || metadataService !== metadata || sourceService !== sources ||
+            typeof runtime.assertCurrent !== 'function' || runtime.assertCurrent()?.then) {
+          throw new SourceServiceError('unauthenticated', 'Current Conversation inventory authority is required.');
+        }
+      };
+      return readConversationOpenLoopInventory({ ...page, sessionKey: input.sessionKey, sessionId: input.sessionId }, {
+        assertCurrent, readSession: runtime.readSession,
+        resolveBinding: input => sources.resolveAdmittedSessionTopic(input),
+        readPage: (input, conversation) => {
+          const topic = metadata.getTopic(input.filters.topicId);
+          if (!topic || topic.lifecycle !== 'active' || topic.paraCategory === 'archive') {
+            throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
+          }
+          return { ...metadata.listOpenLoopsPage({ ...input, conversation }), topic: { topicId: topic.topicId, revision: topic.revision } };
+        }
+      });
     },
     openLoopsGet(input = {}) {
       requireOperational();
@@ -1316,16 +1794,21 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     openLoopsDecide(input = {}, runtime = {}) {
       requireOperational();
       if (typeof input.authenticatedOperatorId !== 'string' || input.authenticatedOperatorId.trim() === '') throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for open-loop decisions.');
-      const committed = commitDecisionWithNoteFence(input, () => metadataService.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId, expectedRevision: input.expectedRevision, decision: input.decision, ...(input.reviewAt === undefined ? {} : { reviewAt: input.reviewAt }), ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }), ...(input.dueDate === undefined ? {} : { dueDate: input.dueDate, dueTimeZone: input.dueTimeZone }), ...(input.amount === undefined ? {} : { amount: input.amount, currency: input.currency }), actorId: input.authenticatedOperatorId, rationale: input.rationale, updatedAt: new Date().toISOString() }));
-      return afterDecisionCommit(committed, input.logicalOperationId, runtime);
+      return withPlanInboxWrite(input.loopId, runtime, scoped => {
+        const committed = commitDecisionWithNoteFence(input, () => {
+          scoped.assertCurrent?.();
+          return metadataService.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId, expectedRevision: input.expectedRevision, decision: input.decision, ...(input.reviewAt === undefined ? {} : { reviewAt: input.reviewAt }), ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }), ...(input.dueDate === undefined ? {} : { dueDate: input.dueDate, dueTimeZone: input.dueTimeZone }), ...(input.amount === undefined ? {} : { amount: input.amount, currency: input.currency }), actorId: input.authenticatedOperatorId, rationale: input.rationale, updatedAt: new Date().toISOString() });
+        });
+        return afterDecisionCommit(committed, input.logicalOperationId, scoped);
+      });
     },
-    openLoopsClarify(input = {}) {
+    openLoopsClarify(input = {}, runtime = {}) {
       requireOperational();
       const actorId = requireOperator(input, 'item-specific clarification');
-      return commitDecisionWithNoteFence(input, () => metadataService.recordOpenLoopClarification({
-        schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId,
-        expectedRevision: input.expectedRevision, actorId, rationale: input.rationale,
-        updatedAt: new Date().toISOString()
+      return withPlanInboxWrite(input.loopId, runtime, scoped => commitDecisionWithNoteFence(input, () => {
+        scoped.assertCurrent?.();
+        return metadataService.recordOpenLoopClarification({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId,
+          expectedRevision: input.expectedRevision, actorId, rationale: input.rationale, updatedAt: new Date().toISOString() });
       }));
     },
     openLoopsInterpretClarification(input = {}, runtime = {}) {
@@ -1398,11 +1881,14 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const accepted = metadataService.getOpenLoopUserActionReceipt(input.logicalOperationId);
       if (!accepted) throw new SourceServiceError('not-found', 'The exact saved user decision is unavailable.');
       if (accepted.actorId !== actorId) throw new SourceServiceError('unauthorized', 'The saved decision belongs to another operator.');
-      if (!accepted.current && !accepted.recoverable) {
-        return Object.freeze({ schemaVersion: 1, disposition: 'superseded', loop: metadataService.getOpenLoop(accepted.loop.loopId) });
-      }
-      return reconcileDecisionEffects({ schemaVersion: 1, disposition: 'duplicate', loop: accepted.loop,
-        ...(accepted.followUpIntent ? { followUpIntent: accepted.followUpIntent } : {}) }, accepted.logicalOperationId, runtime, true);
+      return withPlanInboxWrite(accepted.loop.loopId, runtime, scoped => {
+        if (!accepted.current && !accepted.recoverable) {
+          return Object.freeze({ schemaVersion: 1, disposition: 'superseded', loop: metadataService.getOpenLoop(accepted.loop.loopId) });
+        }
+        return reconcileDecisionEffects({ schemaVersion: 1, disposition: 'duplicate', loop: accepted.loop,
+          ...(accepted.followUpIntent ? { followUpIntent: accepted.followUpIntent } : {}) }, accepted.logicalOperationId,
+          scoped, true);
+      });
     },
     openLoopsPaymentStatus(input = {}, runtime = {}) {
       requireOperational();
@@ -1412,16 +1898,26 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     openLoopsOrganize(input = {}, runtime = {}) {
       requireOperational();
-      requireOperator(input, 'open-loop organization');
-      const loop = metadataService.getOpenLoop(input.loopId);
-      if (!loop) throw new SourceServiceError('not-found', 'The exact open loop is unavailable.');
-      if (loop.revision !== input.expectedRevision) throw new SourceServiceError('conflict', 'The open loop changed. Refresh before organizing it.');
-      const updatedAt = new Date().toISOString();
-      let next;
-      try { next = planOrganizationChange(loop, { schemaVersion: 1, action: input.action, ...(input.importance === undefined ? {} : { importance: input.importance }), ...(input.plannedAt === undefined ? {} : { plannedAt: input.plannedAt }), ...(input.reviewAt === undefined ? {} : { reviewAt: input.reviewAt }), ...(input.effortMinutes === undefined ? {} : { effortMinutes: input.effortMinutes }), ...(input.contexts === undefined ? {} : { contexts: input.contexts }), ...(input.dependencies === undefined ? {} : { dependencies: input.dependencies }), updatedAt }); }
-      catch (error) { throw new SourceServiceError('invalid-request', error.message); }
-      const result = metadataService.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, expectedRevision: loop.revision, loop: next, evidenceRoles: {}, updatedAt });
-      return reconcileOpenLoopReminder(result, input.logicalOperationId, runtime);
+      const actorId = requireOperator(input, 'open-loop organization');
+      const { logicalOperationId, loopId, expectedRevision, action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } = input;
+      return withPlanInboxWrite(loopId, runtime, scoped => {
+        let result;
+        try {
+          scoped.assertCurrent?.();
+          result = metadataService.organizeOpenLoop({ logicalOperationId, loopId, expectedRevision, actorId,
+            organization: { action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } });
+        } catch (error) {
+          if (error?.code === 'open-loop-intent-invalid') throw new SourceServiceError('invalid-request', error.message);
+          if (error?.code === 'not-found') throw new SourceServiceError('not-found', error.message);
+          if (['open-loop-stale-revision', 'open-loop-intent-mismatch'].includes(error?.code)) throw new SourceServiceError('conflict', error.message);
+          throw error;
+        }
+        if (result.disposition === 'duplicate' && metadataService.getOpenLoop(loopId)?.revision !== result.loop.revision) {
+          throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
+        }
+        if (action === 'reopen' && isAttentionPlanCard(result.loop, metadataService)) return result;
+        return reconcileOpenLoopReminder(result, logicalOperationId, scoped);
+      });
     },
     openLoopsRenovationRequirement(input = {}, runtime = {}) {
       requireOperational(); const actorId = requireOperator(input, 'renovation requirement records');

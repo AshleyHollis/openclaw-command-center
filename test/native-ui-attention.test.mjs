@@ -116,8 +116,9 @@ async function fixture(run) {
             return result;
           }
           if (method.endsWith('open-loops.organize')) {
-            const collections = [window.openLoops.workspace?.today?.mandatory, window.openLoops.workspace?.today?.planned, window.openLoops.workspace?.capacity, window.openLoops.workspace?.review?.batch, ...Object.values(window.openLoops.workspace?.board ?? {})].filter(Array.isArray);
+            const collections = [window.allOpenLoops, window.openLoops.workspace?.today?.mandatory, window.openLoops.workspace?.today?.planned, window.openLoops.workspace?.capacity, window.openLoops.workspace?.review?.batch, ...Object.values(window.openLoops.workspace?.board ?? {})].filter(Array.isArray);
             const card = collections.flat().find(item => item.loopId === params.loopId);
+            if (params.action === 'reopen') card.state = 'confirmed';
             Object.assign(card, { revision: card.revision + 1, ...(params.action === 'plan' ? { planning: { ...(card.planning ?? {}), plannedAt: params.plannedAt } } : {}), ...(params.action === 'set-priority' ? { planning: { ...(card.planning ?? {}), importance: params.importance, importanceOrigin: 'user' } } : {}) });
             return { schemaVersion: 1, status: 'applied', logicalOperationId: params.logicalOperationId, result: { schemaVersion: 1, disposition: 'updated', loop: structuredClone(card) } };
           }
@@ -920,6 +921,9 @@ test('combined Dashboard uses wide Focus and dashboard regions and keeps the Kan
   await page.getByRole('heading', { name: 'Needs you' }).waitFor();
   await page.getByRole('heading', { name: 'Topics and context' }).waitFor();
   await page.getByRole('heading', { name: 'Fictional renovation' }).waitFor();
+  await page.getByRole('button', { name: 'Organize Topic cards' }).click();
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)),
+    { id: 'topic', params: { topicId: 'topic-fictional-renovation', returnTo: 'organize-attention' } });
   await page.getByRole('button', { name: 'View 1 matching item in Planner' }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'planner', params: { topicId: 'topic-fictional-renovation' } });
   await page.evaluate(() => window.mountPlanner('topic-fictional-renovation'));
@@ -1601,6 +1605,31 @@ test('native Attention corrects an exact purchase relationship from the full inv
   assert.equal(request.params.correction.requirement.id, 'buy-mixer');
   assert.equal(request.params.correction.purchase.id, 'wrong-receipt-line');
   assert.match(request.params.correction.rationale, /different mixer/);
+}));
+
+test('Inbox inventory reopens only the selected terminal task at its reviewed revision', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.cards = [];
+    window.openLoops = { total: 3, attentionTotal: 0, highlighted: [], comingUp: [], waiting: [], suggested: [], deferred: [], reconciliation: [] };
+    window.allOpenLoops = [
+      { loopId: 'finished-task', kind: 'general', title: 'Inspect garden tap', state: 'resolved', revision: 4 },
+      { loopId: 'active-task', kind: 'general', title: 'Inspect garden tap', state: 'confirmed', revision: 9 },
+      { loopId: 'finished-bill', kind: 'payment', title: 'Garden invoice', state: 'resolved', revision: 6 }
+    ];
+    window.mountInbox();
+  });
+  await page.getByText('Review all open loops (3)', { exact: true }).click();
+  await page.getByRole('button', { name: 'Load open loops' }).click();
+  const reopen = page.getByRole('button', { name: 'Reopen task', exact: true });
+  assert.equal(await reopen.count(), 1);
+  assert.equal(await page.evaluate(() => window.requests.some(entry => entry.method.endsWith('open-loops.organize'))), false);
+  await page.locator('[data-open-loop-id="finished-task"]').getByRole('button', { name: 'Reopen task' }).click();
+  const { params } = await page.evaluate(() => window.requests.find(entry => entry.method.endsWith('open-loops.organize')));
+  assert.deepEqual({ ...params, logicalOperationId: '[id]' }, {
+    schemaVersion: 1, logicalOperationId: '[id]', loopId: 'finished-task', expectedRevision: 4, action: 'reopen'
+  });
+  assert.ok(params.logicalOperationId);
+  await page.getByText('Task reopened.', { exact: true }).waitFor();
 }));
 
 test('native Attention corrects an active purchase after a newer link was already corrected', () => fixture(async (page) => {

@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
+import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { withAttentionPlanNotes } from '../src/open-loops/attention-plan-notes.mjs';
+import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from '../src/open-loops/attention-plan-outcome.mjs';
+import { readPoolLog } from '../src/native-ui/pool-log-format.mjs';
 import { prepareTopicSearchSnapshot, publishTopicSearchSnapshot } from '../src/search/rebuild.mjs';
 import { createTopicSearchService } from '../src/search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy, topicContextLimits } from '../src/search/context.mjs';
@@ -96,6 +100,141 @@ test('CRLF citation offsets preserve exact original bytes and existing navigatio
       assert.equal(opened.text.slice(item.citation.start, item.citation.end), item.excerpt);
     }
   }, { crlf: true });
+});
+
+test('plan links bind the exact Topic Note and heading and refuse a file changed during card commit', async () => {
+  await fixture(async ({ metadata, sources, root, notes }) => {
+    const note = notes.find(item => item.topicId === 'topic-one');
+    const original = path.join(root, note.topicId, note.path);
+    const originalBytes = await readFile(original);
+    const source = { referenceId: note.sourceReference.referenceId, observedRevision: note.revision, heading: note.heading };
+    const draft = { planId: 'fictional-pool-plan', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'retest', title: 'Retest the fictional pool', completionCondition: 'Record the observed result.',
+        due: { kind: 'none' }, reminder: { kind: 'none' }, note: source }
+    ] };
+    const before = { operations: metadata.listOperations(), references: metadata.listSourceReferences(), loops: metadata.listOpenLoops() };
+    const owners = { topicId: note.topicId, metadata, sources, assertCurrent() {} };
+    const preview = previewAttentionPlan(draft, Date.now());
+    const review = await withAttentionPlanNotes(preview.steps, owners, ({ links }) => links.get('retest'));
+    assert.deepEqual(review, { kind: 'note', ...source, name: 'shared.md' });
+    assert.deepEqual(metadata.listSourceReferences(), before.references);
+    assert.deepEqual(metadata.listOperations(), before.operations);
+    const other = notes.find(item => item.topicId === 'topic-two');
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, referenceId: other.sourceReference.referenceId } }], owners,
+      () => assert.fail('Foreign Note reached review.')), { code: 'source-recovery' });
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, heading: 'Unknown section' } }], owners,
+      () => assert.fail('Missing heading reached review.')), { code: 'conflict' });
+    const confirmation = { draft, previewDigest: preview.previewDigest, logicalOperationId: 'fictional-pool-plan-confirmed' };
+    const authority = { ...owners, principalId: 'fictional-operator', referenceId: 'session:recall', sessionId: 'fictional-incarnation', expectedTopicRevision: 0 };
+    assert.throws(() => metadata.confirmAttentionPlanCards(confirmation, authority), { code: 'unauthenticated' });
+    const confirm = ({ links, assertNotesCurrent }) => metadata.confirmAttentionPlanCards(confirmation, { ...authority, noteLinks: links, assertNotesCurrent });
+    await assert.rejects(withAttentionPlanNotes(draft.steps, owners, async prepared => {
+      await writeFile(original, `${note.text}\n## An intervening edit`);
+      return confirm(prepared);
+    }), { code: 'conflict' });
+    assert.deepEqual(metadata.listOpenLoops(), before.loops);
+    await writeFile(original, originalBytes);
+    const receipt = await withAttentionPlanNotes(draft.steps, owners, confirm);
+    assert.deepEqual(receipt.steps[0].note, review);
+    const [loop] = metadata.listOpenLoops();
+    assert.deepEqual(metadata.getOpenLoopObservation(loop.evidenceObservationIds[0]).facts.linkedNote, review);
+    assert.deepEqual(await withAttentionPlanNotes(draft.steps, owners, confirm), receipt);
+    assert.equal(metadata.listOpenLoops().length, 1);
+
+    const duplicateHeading = `${originalBytes.toString('utf8')}\n# ${note.heading}\nFictional duplicate section.\n`;
+    await writeFile(original, duplicateHeading);
+    const duplicateRevision = revisionForBytes(Buffer.from(duplicateHeading));
+    metadata.observeSourceReference({ referenceId: source.referenceId, observedRevision: duplicateRevision });
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
+      () => assert.fail('Ambiguous heading reached review.')), { code: 'conflict' });
+    await rm(original);
+    assert.deepEqual(metadata.getAttentionPlanConfirmationReceipt(confirmation, authority), receipt);
+    assert.deepEqual(metadata.confirmAttentionPlanCards(confirmation, authority), receipt);
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
+      () => assert.fail('Deleted Note reached review.')), error => ['not-found', 'source-recovery'].includes(error.code));
+  }, { count: 1, withProjection: false });
+});
+
+test('linked Pool Log outcomes preserve no-dose checks and confirmed treatment through lost save receipts', async () => {
+  await fixture(async ({ metadata, sources, root, notes }) => {
+    const source = notes.find(item => item.topicId === 'topic-one');
+    const filename = path.join(root, source.topicId, source.path);
+    const text = '# Fictional Pool\n\n## Observations\n\n```pool-log\n```\n';
+    await writeFile(filename, text);
+    const observedRevision = revisionForBytes(Buffer.from(text));
+    metadata.observeSourceReference({ referenceId: source.sourceReference.referenceId, observedRevision });
+    const note = { referenceId: source.sourceReference.referenceId, observedRevision, heading: 'Observations' };
+    const draft = { planId: 'fictional-pool-outcomes', timeZone: 'Australia/Brisbane', steps: ['check', 'treatment'].map(stepId => ({
+      stepId, title: `Fictional pool ${stepId}`, completionCondition: 'Record the owner’s observation.', due: { kind: 'none' }, reminder: { kind: 'none' }, note
+    })) };
+    const owners = { topicId: source.topicId, metadata, sources, expectedTopicRevision: 0, assertCurrent() {} };
+    const authority = { ...owners, principalId: 'fictional-operator', referenceId: 'session:recall', sessionId: 'fictional-incarnation' };
+    const preview = previewAttentionPlan(draft, Date.now());
+    const confirmed = await withAttentionPlanNotes(preview.steps, owners, ({ links, assertNotesCurrent }) => metadata.confirmAttentionPlanCards({
+      draft, previewDigest: preview.previewDigest, logicalOperationId: 'fixture-pool-outcomes-confirmed'
+    }, { ...authority, noteLinks: links, assertNotesCurrent }));
+    const checkId = '98aa17ed-638a-4234-9eef-20d80c2f8c83';
+    const treatmentId = 'a9a6c19b-bdfd-47ac-801c-80d3e7172a65';
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const save = async (step, logicalOperationId, report) => {
+      const outcome = normalizeAttentionOutcome(report, logicalOperationId);
+      const input = { loopId: step.loopId, expectedRevision: step.revision, expectedTopicRevision: 0, logicalOperationId, outcome };
+      const target = getAttentionOutcomeTarget(step.loopId, authority, metadata);
+      const receipt = await withPreparedAttentionPoolLog(target, outcome, logicalOperationId, owners, (poolIntent, assertNoteCurrent) =>
+        metadata.recordAttentionPlanOutcome(input, { ...authority, assertNoteCurrent }, poolIntent));
+      return { input, receipt };
+    };
+    const check = await save(confirmed.steps[0], checkId, { kind: 'checked-no-action', detail: 'Fictional readings independently verified.',
+      pool: { kind: 'check', at, observedRevision, readings: 'Fictional observation', additions: [] } });
+    assert.equal(metadata.getOpenLoop(check.receipt.loopId).state, 'resolved');
+    assert.equal(readPoolLog(await readFile(filename, 'utf8')).entries.length, 0);
+    const lost = await publishAttentionPoolLog(check.receipt, { ...owners, sources: { async poolLogNativeEdit(...args) {
+      const saved = await sources.poolLogNativeEdit(...args);
+      assert.equal(saved.status, 'applied');
+      throw new Error('Fictional response lost after Pool Log commit');
+    } } });
+    assert.equal(lost.poolLog.status, 'unknown');
+    const reopened = openCommandCenterMetadataService({ stateDir: path.join(root, 'state'), capabilities: { notes: true, sessions: true } });
+    try {
+      const exactReceipt = reopened.getAttentionPlanOutcomeReceipt(check.input, authority);
+      const recovered = await publishAttentionPoolLog(exactReceipt, { ...owners, metadata: reopened, sources: { poolLogNativeEdit() { assert.fail('A witnessed Pool Log save must not run twice'); } } });
+      assert.deepEqual(recovered.poolLog, { status: 'applied', revision: check.receipt.poolIntent.contentRevision, entryId: checkId });
+      assert.equal('poolIntent' in recovered, false);
+    } finally { reopened.close(); }
+    const treatment = await save(confirmed.steps[1], treatmentId, { kind: 'done', detail: 'The owner confirmed this fictional addition.',
+      pool: { kind: 'treatment', at, observedRevision: check.receipt.poolIntent.contentRevision,
+        readings: 'Fictional follow-up reading', additions: [{ product: 'Fictional fixture product', amount: 1, unit: 'fixture units' }] } });
+    const edited = `${await readFile(filename, 'utf8')}\nFictional intervening text.\n`;
+    await writeFile(filename, edited);
+    const freshRevision = revisionForBytes(Buffer.from(edited));
+    metadata.observeSourceReference({ referenceId: note.referenceId, observedRevision: freshRevision });
+    const stale = await publishAttentionPoolLog(treatment.receipt, owners);
+    assert.equal(stale.poolLog.status, 'conflict');
+    assert.equal(await readFile(filename, 'utf8'), edited);
+    const pool = metadata.readAttentionPoolRecovery(treatment.input, authority);
+    assert.equal(pool.originalId, treatmentId);
+    assert.equal(metadata.readAttentionPoolRecovery(treatment.input, { ...authority, principalId: 'fictional-other-operator' }), null);
+    const recovery = { loopId: treatment.input.loopId, logicalOperationId: '6af8b1c8-af43-47f9-a81f-dda9dffd15f4',
+      originalId: treatmentId, supersedes: pool.retained.logicalOperationId, expectedRevision: pool.recorded.revision,
+      expectedTopicRevision: 0, observedRevision: freshRevision };
+    const target = getAttentionOutcomeTarget(recovery.loopId, authority, metadata);
+    const recover = (command, preparedOutcome) => withPreparedAttentionPoolLog(target, preparedOutcome, command.logicalOperationId, owners,
+      (prepared, assertNoteCurrent) => metadata.recordAttentionPoolRecovery(command, { ...authority, assertNoteCurrent }, prepared));
+    const refreshed = { pool: { observedRevision: freshRevision, entry: pool.retained.poolLogEntry } };
+    await assert.rejects(recover({ ...recovery, expectedRevision: recovery.expectedRevision + 1 }, refreshed), { code: 'conflict' });
+    const accepted = await recover(recovery, refreshed);
+    assert.equal(accepted.revision, stale.revision);
+    assert.equal((await publishAttentionPoolLog(accepted, owners)).poolLog.status, 'applied');
+    const replay = metadata.getAttentionPoolRecoveryReceipt(recovery, authority);
+    assert.deepEqual(await publishAttentionPoolLog(replay, owners), await publishAttentionPoolLog(treatment.receipt, owners));
+    assert.equal(metadata.getOpenLoop(recovery.loopId).revision, stale.revision);
+    assert.ok((await readFile(filename, 'utf8')).includes('Fictional intervening text.'));
+    const entries = readPoolLog(await readFile(filename, 'utf8')).entries;
+    assert.equal(entries.length, 2);
+    assert.deepEqual(entries.find(row => row.id === checkId).additions, []);
+    assert.deepEqual(entries.find(row => row.id === treatmentId).additions, [{ product: 'Fictional fixture product', amount: 1, unit: 'fixture units' }]);
+    assert.throws(() => metadata.getAttentionPlanOutcomeReceipt({ ...check.input, outcome: { ...check.input.outcome, detail: 'Changed report' } }, authority), { code: 'open-loop-intent-mismatch' });
+  }, { count: 1, withProjection: false });
 });
 
 test('recall respects eight excerpts, Unicode excerpt bounds and serialized output bounds', async () => {

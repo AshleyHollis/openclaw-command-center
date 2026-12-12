@@ -31,7 +31,7 @@ function reminderDeclarationMatchesJob(job, declaration) {
   return containsDeclaredValue(job, expected);
 }
 
-function reminderOperationMarker(logicalOperationId) {
+export function reminderOperationMarker(logicalOperationId) {
   return `[command-center:reminder-operation:${logicalOperationId}]`;
 }
 

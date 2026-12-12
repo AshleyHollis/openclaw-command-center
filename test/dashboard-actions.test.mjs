@@ -33,6 +33,25 @@ test('private Dashboard handlers expose no opaque CORS bypass', async () => {
   }
 });
 
+test('the Dashboard preserves the original HTTP read authority through projection', async () => {
+  let active = true;
+  let expireInOwner = false;
+  const authority = { personProfileId: 'fictional-operator', assertCurrent() { assert.equal(active, true); } };
+  const handler = createDashboardReadHttpHandler({ dashboard: { async get(_input, runtime) {
+    assert.equal(runtime.principalId, authority.personProfileId);
+    runtime.assertCurrent();
+    await assert.rejects(runtime.nativeRequest('workboard.cards.move', {}), /exact native Workboard read/u);
+    if (expireInOwner) active = false;
+    return { status: 'fictional-result' };
+  } } });
+  const read = () => invoke((req, res) => handler(req, res, authority));
+  assert.equal((await read()).statusCode, 200);
+  expireInOwner = true;
+  const expired = await read();
+  assert.equal(expired.statusCode, 400);
+  assert.equal(expired.body.result, undefined);
+});
+
 test('Dashboard read responses remain byte-bounded without widening mutation requests or receipts', async () => {
   const tooLarge = { text: 'x'.repeat(256 * 1024) };
   const read = await invoke(createDashboardReadHttpHandler({ dashboard: { get: async () => tooLarge } }));

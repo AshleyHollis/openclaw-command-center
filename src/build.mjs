@@ -183,6 +183,8 @@ async function buildUnlocked() {
   const markdownIt = installedPackageRoot('markdown-it');
   const dompurify = installedPackageRoot('dompurify');
   await cp(path.join(markdownIt, 'dist', 'browser', 'markdown-it.esm.min.mjs'), path.join(distRoot, 'native-ui', 'vendor', 'markdown-it.mjs'));
+  await writeFile(path.join(distRoot, 'open-loops', 'markdown-runtime.mjs'),
+    "export { default } from '../native-ui/vendor/markdown-it.mjs';\n");
   await cp(path.join(dompurify, 'dist', 'purify.es.mjs'), path.join(distRoot, 'native-ui', 'vendor', 'purify.es.mjs'));
   await cp(path.join(markdownIt, 'LICENSE'), path.join(distRoot, 'native-ui', 'vendor', 'markdown-it-LICENSE.txt'));
     await cp(path.join(dompurify, 'LICENSE'), path.join(distRoot, 'native-ui', 'vendor', 'dompurify-LICENSE.txt'));

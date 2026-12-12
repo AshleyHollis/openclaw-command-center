@@ -32,7 +32,7 @@ const loopKeys = Object.freeze([
 ]);
 const attentionKeys = Object.freeze([
   'reason', 'whyNow', 'actions', 'materialRevision', 'pendingClarificationId', 'priorUserActionOperationId', 'activated', 'currentEvidence',
-  'importance', 'importanceOrigin', 'plannedAt', 'effortMinutes', 'contexts',
+  'importance', 'importanceOrigin', 'plannedAt', 'plannedDate', 'plannedTimeZone', 'effortMinutes', 'contexts',
   'dependencies', 'provenance', 'confidence', 'lastConsideredAt', 'someday'
 ]);
 const importanceValues = Object.freeze(['critical', 'high', 'normal', 'low']);
@@ -65,6 +65,32 @@ function calendarDate(value, label) {
   const check = new Date(Date.UTC(year, month - 1, day));
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) fail(`${label} must be a valid calendar date`);
   return result;
+}
+
+export const LOOP_INVENTORY_FIELDS = Object.freeze(['topicId', 'state', 'sourceKind', 'dueFrom', 'dueBefore']);
+
+export function normalizeLoopInventoryFilters(value) {
+  const filters = object(value, 'Open-loop inventory filters');
+  closed(filters, LOOP_INVENTORY_FIELDS, 'Open-loop inventory filters');
+  const result = {};
+  for (const key of ['topicId', 'sourceKind']) {
+    if (filters[key] !== undefined) result[key] = text(filters[key], key, key === 'topicId' ? 300 : 80);
+  }
+  if (filters.state !== undefined) {
+    if (!LOOP_STATES.includes(filters.state)) fail('state is unsupported');
+    result.state = filters.state;
+  }
+  for (const key of ['dueFrom', 'dueBefore']) {
+    if (filters[key] === undefined) continue;
+    const instant = timestamp(filters[key], key);
+    calendarDate(instant.slice(0, 10), key);
+    if (instant.slice(11, 13) === '24') fail(`${key} must be an RFC 3339 instant`);
+    result[key] = instant;
+  }
+  if (result.dueFrom && result.dueBefore && Date.parse(result.dueFrom) >= Date.parse(result.dueBefore)) {
+    fail('dueBefore must be later than dueFrom');
+  }
+  return Object.freeze(result);
 }
 function timeZone(value, label) {
   const result = text(value, label, 100);
@@ -166,6 +192,8 @@ export function normalizeLoop(input) {
     if (candidate.importanceOrigin !== undefined && !importanceOrigins.includes(candidate.importanceOrigin)) fail('attention importance origin is unsupported');
     if ((candidate.importance === undefined) !== (candidate.importanceOrigin === undefined)) fail('attention importance and origin must be provided together');
     if (candidate.provenance !== undefined && !provenanceValues.includes(candidate.provenance)) fail('attention provenance is unsupported');
+    if ((candidate.plannedDate === undefined) !== (candidate.plannedTimeZone === undefined) ||
+        candidate.plannedAt !== undefined && candidate.plannedDate !== undefined) fail('Provide one planned instant or local calendar date with timezone');
     const confidence = candidate.confidence === undefined ? undefined : Number(candidate.confidence);
     if (confidence !== undefined && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) fail('attention confidence must be between 0 and 1');
     const effortMinutes = candidate.effortMinutes === undefined ? undefined : Number(candidate.effortMinutes);
@@ -181,6 +209,7 @@ export function normalizeLoop(input) {
       currentEvidence: boolean(candidate.currentEvidence, 'attention.currentEvidence'),
       ...(candidate.importance === undefined ? {} : { importance: candidate.importance, importanceOrigin: candidate.importanceOrigin }),
       ...(candidate.plannedAt === undefined ? {} : { plannedAt: timestamp(candidate.plannedAt, 'attention.plannedAt') }),
+      ...(candidate.plannedDate === undefined ? {} : { plannedDate: calendarDate(candidate.plannedDate, 'attention.plannedDate'), plannedTimeZone: timeZone(candidate.plannedTimeZone, 'attention.plannedTimeZone') }),
       ...(effortMinutes === undefined ? {} : { effortMinutes }),
       contexts: Object.freeze(uniqueStrings(candidate.contexts ?? [], 'attention.contexts', 8)),
       dependencies: Object.freeze(uniqueStrings(candidate.dependencies ?? [], 'attention.dependencies', 16)),

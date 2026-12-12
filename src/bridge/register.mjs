@@ -1,7 +1,7 @@
 import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
-import { captureOperatorReadAuthority } from './read-authority.mjs';
+import { assertWorkspaceAccess, captureOperatorReadAuthority } from './read-authority.mjs';
 import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
 import { dispatchTopicAttachmentAction, TOPIC_ATTACHMENT_ACTION_METHOD } from '../topics/page-http.mjs';
 import { CHAT_CAPTURE_METHODS, invokeAcceptedChatCommand } from './chat-capture-contracts.mjs';
@@ -30,6 +30,15 @@ const schedulerRuntimeMethods = new Set([
   'command-center.v1.open-loops.renovation-purchase-correction',
   'command-center.v1.open-loops.renovation-replacement',
   'command-center.v1.open-loops.renovation-fulfilment'
+]);
+
+const sessionScopedAttentionMethods = new Set([
+  'command-center.v1.attention.plan-preview', 'command-center.v1.attention.plan-confirm',
+  'command-center.v1.attention.plan-reminder-status', 'command-center.v1.attention.plan-reminder-repair',
+  'command-center.v1.attention.plan-reminder-skip', 'command-center.v1.attention.plan-reminder-reschedule',
+  'command-center.v1.attention.plan-reminders-stop', 'command-center.v1.attention.plan-outcome-draft',
+  'command-center.v1.attention.plan-outcome', 'command-center.v1.attention.plan-outcome-note-recovery',
+  'command-center.v1.attention.organization-preview', 'command-center.v1.attention.organization-confirm'
 ]);
 
 function gatewayError(error, method) {
@@ -273,6 +282,18 @@ const handlerMap = Object.freeze({
   'command-center.v1.analysis.read': (service, params) => service.analysisRead(params),
   'command-center.v1.analysis.run': (service, params) => service.analysisRun(params),
   'command-center.v1.attention.act': async (service, params, runtime) => { const result = await service.attentionAct(params, runtime); if (FIRST_LIVE_FEATURES.notifications) await service.notificationReconcile?.(runtime); return result; },
+  'command-center.v1.attention.plan-confirm': (service, params, runtime) => service.attentionPlanConfirm(params, runtime),
+  'command-center.v1.attention.organization-preview': (service, params, runtime) => service.attentionOrganizationPreview(params, runtime),
+  'command-center.v1.attention.organization-confirm': (service, params, runtime) => service.attentionOrganizationConfirm(params, runtime),
+  'command-center.v1.attention.plan-reminders-stop': (service, params, runtime) => service.attentionPlanRemindersStop(params, runtime),
+  'command-center.v1.attention.plan-preview': (service, params, runtime) => service.attentionPlanPreview(params, runtime),
+  'command-center.v1.attention.plan-reminder-status': (service, params, runtime) => service.attentionPlanReminderStatus(params, runtime),
+  'command-center.v1.attention.plan-reminder-reschedule': (service, params, runtime) => service.attentionPlanReminderReschedule(params, runtime),
+  'command-center.v1.attention.plan-reminder-skip': (service, params, runtime) => service.attentionPlanReminderSkip(params, runtime),
+  'command-center.v1.attention.plan-reminder-repair': (service, params, runtime) => service.attentionPlanReminderRepair(params, runtime),
+  'command-center.v1.attention.plan-outcome-draft': (service, params, runtime) => service.attentionPlanOutcomeDraft(params, runtime),
+  'command-center.v1.attention.plan-outcome': (service, params, runtime) => service.attentionPlanOutcome(params, runtime),
+  'command-center.v1.attention.plan-outcome-note-recovery': (service, params, runtime) => service.attentionPlanOutcomeNoteRecovery(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
   'command-center.v1.attention.get': (service, params) => service.attentionGet(params),
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
@@ -313,12 +334,12 @@ const handlerMap = Object.freeze({
   'command-center.v1.pool-log.edit': (service, params, runtime) => service.poolLogNativeEdit(params, runtime),
   'command-center.v1.pool-log.edit.reconcile': (service, params, runtime) => service.poolLogNativeEdit(params, runtime, { reconcileOnly: true }),
   'command-center.v1.pool-log.restock': (service, params, runtime) => service.poolLogRestock(params, runtime),
-  'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
+  'command-center.v1.open-loops.list': (service, params, runtime) => service.openLoopsList(params, runtime),
   'command-center.v1.open-loops.get': (service, params) => service.openLoopsGet(params),
   'command-center.v1.open-loops.capture': (service, params) => service.openLoopsCapture(params),
   'command-center.v1.open-loops.intake-selected': (service, params) => service.openLoopsIngestSelected(params),
   'command-center.v1.open-loops.decide': (service, params, runtime) => service.openLoopsDecide(params, runtime),
-  'command-center.v1.open-loops.clarify': (service, params) => service.openLoopsClarify(params),
+  'command-center.v1.open-loops.clarify': (service, params, runtime) => service.openLoopsClarify(params, runtime),
   'command-center.v1.open-loops.interpret-clarification': (service, params, runtime) => service.openLoopsInterpretClarification(params, { ...runtime, authenticatedRequesterId: params.authenticatedOperatorId, deferFollowUp: true }),
   'command-center.v1.open-loops.resume-follow-up': (service, params, runtime) => service.openLoopsResumeFollowUp(params, runtime),
   'command-center.v1.open-loops.payment-status': (service, params, runtime) => service.openLoopsPaymentStatus(params, runtime),
@@ -349,16 +370,34 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
   if (!api?.registerGatewayMethod) throw new TypeError('registerGatewayMethod is required');
   if (!service) throw new TypeError('authoritative source service is required');
   const registered = [];
+  const nativeSessionRead = api.runtime?.gateway?.sessionReadMethodAdmissionVersion === 1;
   const handlerService = Object.prototype.hasOwnProperty.call(service ?? {}, 'source') && service?.topics
     ? new Proxy(service.source, { get(target, property) { return property === 'topics' ? service.topics : target[property]; } })
     : service;
   for (const method of [...READ_METHODS, ...WRITE_METHODS]) {
     const contract = BRIDGE_CONTRACTS[method];
     const handler = handlerMap[method];
-    api.registerGatewayMethod(method, async ({ req, params, client, context, respond, isWebchatConnect, sessionMutationAuthorization, sessionMutationCommitGuard, hasCurrentClientAuthority, signal }) => {
+    const scopedAttention = sessionScopedAttentionMethods.has(method);
+    const scopedWrite = scopedAttention && WRITE_METHODS.includes(method);
+    const scopedAdmin = scopedWrite && contract.scope === 'operator.admin';
+    // The pinned predecessor only registers Session-bound writes at operator.write.
+    // Keep the administrator check inside these handlers through that transition.
+    const scope = scopedAdmin && !nativeSessionRead ? 'operator.write' : contract.scope;
+    const optionalSessionRead = method === 'command-center.v1.open-loops.list';
+    const sessionAccess = scopedWrite ? { mode: 'write' }
+      : nativeSessionRead && (scopedAttention || optionalSessionRead) ? { mode: 'read', ...(optionalSessionRead ? { optional: true } : {}) }
+        : undefined;
+    api.registerGatewayMethod(method, async ({ req, params, client, context, respond, isWebchatConnect, sessionAccessAuthority, sessionMutationAuthorization, sessionMutationCommitGuard, hasCurrentClientAuthority, signal }) => {
       const requestId = req?.id ?? null;
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
+        if (scopedAdmin && !client?.connect?.scopes?.includes('operator.admin')) {
+          throw new SourceServiceError('unauthenticated', 'Administrator authority is required to change the native Reminder.');
+        }
+        if (!scopedAttention &&
+            !(method === 'command-center.v1.open-loops.list' && params?.sessionKey && params.sessionId)) {
+          await assertWorkspaceAccess();
+        }
         if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
         const nativeGateway = api.runtime?.gateway;
         assertFirstLiveCommand('bridge', method, { nativePlanAdmission: nativeGateway?.authenticatedSessionTranscriptSourceAdmissionVersion === 1
@@ -387,19 +426,90 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (operatorMutation && authenticatedOperatorId === null) throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for this action.');
         const operatorId = method.startsWith('command-center.v1.attention.') || method.startsWith('command-center.v1.open-loops.') || intakeResumeMethods.has(method) ? authenticatedOperatorId : null;
         let runtime = {};
+        const assertSessionCurrent = key => {
+          if (!sessionAccess || sessionAccess.optional && params.sessionKey === undefined) return;
+          const target = sessionAccessAuthority?.target;
+          if (target?.sessionKey !== key || target?.sessionId !== params.sessionId || typeof sessionAccessAuthority?.assertCurrent !== 'function') {
+            throw new SourceServiceError('unauthenticated', 'The exact native Conversation grant is unavailable.');
+          }
+          sessionAccessAuthority.assertCurrent();
+        };
+        const canReadConversation = () => client?.connect?.scopes?.some(scope => scope === 'operator.read' || scope === 'operator.admin' ||
+          sessionAccess?.mode === 'read' && sessionAccessAuthority && ['operator.sessions.read', 'operator.sessions.write'].includes(scope));
+        const canScheduleReminder = () => client.connect.scopes.includes('operator.admin') &&
+          typeof context.getGatewayMethodRegistry?.()?.getHandler?.('cron.add') === 'function';
         function captureLifeAuthority() {
           const needed = WRITE_METHODS.includes(method) ? 'operator.write' : 'operator.read';
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {
             authority.assertCurrent();
-            if (!client.connect.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
+            if (!(needed === 'operator.read' && canReadConversation()) && !client.connect.scopes?.some(scope => scope === needed || scope === 'operator.admin')) {
               throw new SourceServiceError('unauthenticated', 'The authenticated operator cannot access this Life workflow.');
             }
             sessionMutationCommitGuard?.();
+            assertSessionCurrent(params.sessionKey);
             if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated Life request is no longer current.');
           };
           assertCurrent();
           return { ...authority, assertCurrent };
+        }
+        function readConversation(assertCurrent) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          return async key => {
+            assertCurrent();
+            assertSessionCurrent(key);
+            if (!canReadConversation()) {
+              throw new SourceServiceError('unauthenticated', 'Current Conversation read authority is required.');
+            }
+            const response = await gateway.request('sessions.describe', {
+              key, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false
+            });
+            assertCurrent();
+            return response?.session ?? null;
+          };
+        }
+        const confirmPlan = method === 'command-center.v1.attention.plan-confirm';
+        const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
+        const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
+        const skipPlanReminder = method === 'command-center.v1.attention.plan-reminder-skip';
+        const repairPlanReminder = method === 'command-center.v1.attention.plan-reminder-repair';
+        const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
+        const recoverPlanOutcomeNote = method === 'command-center.v1.attention.plan-outcome-note-recovery';
+        const organizationPreview = method === 'command-center.v1.attention.organization-preview';
+        const organizationConfirm = method === 'command-center.v1.attention.organization-confirm';
+        const inboxPlanAction = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up',
+          'command-center.v1.open-loops.organize', 'command-center.v1.open-loops.clarify'].includes(method);
+        const inboxReminderAction = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
+          method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
+        if (confirmPlan || stopPlanReminders || reschedulePlanReminder || skipPlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
+            inboxReminderAction && client.connect.scopes.includes('operator.admin')) {
+          const authority = captureLifeAuthority();
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
+          runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
+          if (confirmPlan) runtime.canScheduleReminder = canScheduleReminder();
+          if (client.connect.scopes.includes('operator.admin')) {
+            runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
+              const writeMethod = method === 'command-center.v1.attention.plan-confirm' || repairPlanReminder ? 'cron.add' : 'cron.update';
+              if (nativeMethod !== 'cron.get' && nativeMethod !== writeMethod) {
+                throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
+              }
+              const guard = () => { authority.assertCurrent(); assertCardCurrent(); };
+              guard();
+              return createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
+                sessionMutationAuthorization, sessionMutationCommitGuard: guard }).request(nativeMethod, nativeParams, options);
+            };
+            if (organizationConfirm) runtime.organizationReminderGateway = assertCurrent => {
+              const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
+                sessionMutationAuthorization, sessionMutationCommitGuard: assertCurrent });
+              return { request(nativeMethod, nativeParams, options) {
+                assertCurrent();
+                if (!['cron.get', 'cron.list', 'cron.add', 'cron.update'].includes(nativeMethod)) {
+                  throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
+                }
+                return gateway.request(nativeMethod, nativeParams, options);
+              } };
+            };
+          }
         }
         function readLifeKnowledge(gateway, authority) {
           const assertKnowledgeCurrent = () => {
@@ -574,10 +684,43 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             };
           }
         }
-        const requiresCurrentRead = method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+        const conversationInventory = method === 'command-center.v1.open-loops.list' && params.sessionKey !== undefined;
+        const attentionPreview = method === 'command-center.v1.attention.plan-preview';
+        const planReminderStatus = method === 'command-center.v1.attention.plan-reminder-status';
+        const planOutcomeDraft = method === 'command-center.v1.attention.plan-outcome-draft';
+        const conversationRead = conversationInventory || attentionPreview || planReminderStatus || planOutcomeDraft;
+        const requiresCurrentRead = conversationRead || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
           ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
-        const assertRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal,
+          scopedSession: sessionAccess?.mode === 'read' && !!sessionAccessAuthority }) : null;
+        const assertRead = conversationRead ? () => {
+          currentRead();
+          assertSessionCurrent(params.sessionKey);
+          if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
+        } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
+        if (planOutcomeDraft) {
+          const authority = captureLifeAuthority();
+          runtime = { ...authority, assertCurrent() { authority.assertCurrent(); assertRead(); } };
+        }
+        if (conversationRead) runtime.readSession = readConversation(assertRead);
+        if (attentionPreview) runtime.canScheduleReminder = canScheduleReminder();
+        if (planReminderStatus) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };
+          runtime.readReminderRunChat = (id, runAtMs) => { assertRead(); return gateway.request('cron.history', { id, runAtMs, limit: 20 }); };
+        }
+        if (planOutcomeDraft || planReminderStatus && params.fromChat || attentionPreview && params.draft === undefined ||
+            organizationPreview && params.selection === undefined) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          const assertHistory = organizationPreview ? runtime.assertCurrent : assertRead;
+          runtime.readPlanHistory = async sessionKey => {
+            assertHistory();
+            const history = await gateway.request('chat.history', { sessionKey, limit: 30 });
+            assertHistory();
+            return history;
+          };
+        }
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
@@ -616,6 +759,22 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           const agentTurn = await context.createAgentTurnFacade({ client, isWebchatConnect, assertContextCurrent: sessionMutationAuthorization?.assertCurrent });
           runtime = { agentTurnDispatch: ({ sessionKey, sessionId, message, runId }) => agentTurn.dispatch({ message, agentId: 'main', sessionKey, sessionId, expectedExistingSessionId: sessionId, channel: 'webchat', deliver: false, idempotencyKey: runId }, { signal }) };
         }
+        if (inboxPlanAction) {
+          runtime.withPlanInboxWrite = async ({ sessionKey, sessionId }, use) => {
+            const authority = captureLifeAuthority();
+            if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed Inbox operator changed.');
+            const { getGatewayRequestAuthorityV1 } = await import('openclaw/plugin-sdk/gateway-request-authority');
+            const requestAuthority = getGatewayRequestAuthorityV1();
+            if (typeof requestAuthority?.withSessionManagement !== 'function') {
+              throw new SourceServiceError('capability-unavailable', 'Native Conversation management admission is unavailable.');
+            }
+            return requestAuthority.withSessionManagement({ sessionKey, sessionId }, assertManagement => {
+              const assertCurrent = () => { authority.assertCurrent(); assertManagement(); };
+              assertCurrent();
+              return use({ ...runtime, ...authority, assertCurrent, readSession: readConversation(assertCurrent) });
+            });
+          };
+        }
         const sourceResult = await invokeBridgeMethod(handlerService, method, params, requestId, operatorId, runtime);
         // Keep durable migration failures visible without offering commands
         // that this release refuses. The migration owner's full contract stays
@@ -631,6 +790,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome || organizationPreview || organizationConfirm) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();
@@ -638,7 +798,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       } catch (error) {
         respond(false, null, errorResult(error, { requestId, logicalOperationId: params?.logicalOperationId ?? null }));
       }
-    }, { scope: contract.scope });
+    }, { scope, ...(sessionAccess ? { sessionAccess } : {}) });
     registered.push(method);
   }
   return Object.freeze(registered);
@@ -651,6 +811,7 @@ export function registerNativeSessionNavigation(api, service, { mutationsAllowed
   api.registerGatewayMethod('command-center.v1.sessions.resolve-native', async ({ req, params, context, respond }) => {
     try {
       if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
+      await assertWorkspaceAccess();
       if (!mutationsAllowed) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
       assertNoUnexpectedKeys(params, ['schemaVersion', 'topicId', 'referenceId', 'expectedSessionId'], 'Native Chat target');
       nonBlank(params.expectedSessionId, 'expectedSessionId');

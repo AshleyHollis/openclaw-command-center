@@ -29,6 +29,8 @@ On hosts that support inherited catalog models, new Topic Conversations follow t
 
 Existing model-locked Conversations retain their selection, including Conversations created with the former GPT-5.6 Luna fallback. The Gateway currently refuses the Default selection for a locked Conversation, and there is no supported in-place unlock. Retain the original Conversation to keep its transcript and Topic placement. [Issue #426](https://github.com/AshleyHollis/openclaw-command-center/issues/426)
 
+For dated checklists in Chat, see [Preview an Attention plan](docs/attention-plan-preview.md).
+
 ## Stock 2026.12.1 candidate limits
 
 Native Workboard owns ordinary card creation, start, status and evidence. **Track this plan** requires authenticated transcript source admission at Workboard's commit. Guarded bill actions require the original source and operator guard to reach the Workboard update transaction. The stock candidate refuses both writes. Completed-result review also needs the native Workboard result-review methods.

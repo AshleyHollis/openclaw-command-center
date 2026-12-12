@@ -94,12 +94,17 @@ function newestUnusedMediaReference(messages, usedMediaReferences) {
   return null;
 }
 
-function latestToolResult(messages, callId) {
+function latestToolResultText(messages, callId) {
   const rows = [...messages].reverse();
   const message = callId ? rows.find(item => item?.role === 'tool' && (item.tool_call_id ?? item.toolCallId) === callId)
     ?? rows.find(item => item?.role === 'tool' && !item.tool_call_id && !item.toolCallId) : rows.find(item => item?.role === 'tool');
   if (!message) return null;
-  const content = typeof message.content === 'string' ? message.content : Array.isArray(message.content) ? message.content.map(part => part?.text ?? part?.content ?? '').join('') : '';
+  return typeof message.content === 'string' ? message.content : Array.isArray(message.content) ? message.content.map(part => part?.text ?? part?.content ?? '').join('') : '';
+}
+
+function latestToolResult(messages, callId) {
+  const content = latestToolResultText(messages, callId);
+  if (content === null) return null;
   try { return JSON.parse(content); } catch { return null; }
 }
 
@@ -156,9 +161,15 @@ function isWorkboardWorkerPrompt(messages) {
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult } = {}) {
+export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery, attentionDiscovery = false } = {}) {
   const requests = [];
   const recallResults = [];
+  const attentionPlanResults = [];
+  const attentionAuthorityResults = [];
+  const attentionDiscoveryResults = [];
+  const attentionDiscoveryRefusals = [];
+  let expectedReminder;
+  const rejectedReminders = [];
   const ingress = [];
   const pendingToolCalls = new Set();
   const pendingToolActions = new Map();
@@ -167,6 +178,9 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const accounted = { phaseOneStep: 0, phaseTwoStep: 0, resolved: null, saved: null, captured: null, clarification: null };
   let sequence = 0;
   let initialTurnCompleted = false;
+  let nextAttentionOrganization;
+  let nextAttentionNotification;
+  let nextAttentionDiscovery;
   const server = createServer(async (request, response) => {
     ingress.push(Object.freeze({ method: request.method ?? null, path: request.url ?? null }));
     if (request.method === 'GET' && request.url === '/v1/models') {
@@ -198,6 +212,19 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // production tool selection remains entirely host/model owned.
     const noNoteFixtureTurn = JSON.stringify(latestUserMessage(messages)?.content ?? '').includes('[fixture:no-note]');
     const serializedMessages = JSON.stringify(messages);
+    // The native scheduler can supply its prompt outside the final user record.
+    // Match only the exact synthetic card armed for this run and consume it
+    // before replying, so retained prompts cannot trigger another notice.
+    const isAttentionReminder = attentionDelivery && expectedReminder &&
+      serializedMessages.includes(`${attentionDelivery.eventText} Card ID ${expectedReminder.loopId}.`);
+    const reminder = isAttentionReminder ? expectedReminder : undefined;
+    if (reminder) expectedReminder = undefined;
+    if (reminder?.outcome === 'failed') {
+      rejectedReminders.push(reminder.loopId);
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Fictional reminder provider failure.' } }));
+      return;
+    }
     const savingsReviewWake = serializedMessages.includes('Savings Review is due. Open Savings reviews in the Command Center dashboard or Planner.');
     const isolatedClarificationProposal = tools.size === 0 && serializedMessages.includes('acceptedObligation') && serializedMessages.includes('userWords');
     const captureFixtureTurn = serializedMessages.includes('[fixture:capture-laundry]');
@@ -228,7 +255,60 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     let recallCatalogOtherCommandCenterCount = null;
     const recallContinuation = completedCurrentTool && (completedToolAction === 'command_center_recall_topic_notes'
       || (noteRecallDiscovery && ['tool_search', 'tool_call'].includes(completedToolAction)));
-    if (savingsReviewWake) {
+    // The terminal fixture turn can arrive with a host-normalized transcript
+    // envelope. Locate its synthetic marker in the submitted messages.
+    const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
+    const discovery = nextAttentionDiscovery;
+    nextAttentionDiscovery = undefined;
+    const discoveryKind = attentionDiscovery && (discovery?.kind ??
+      /\[fixture:attention-discovery:(topics|notes|plans|cards)\]/u.exec(currentUserText(messages))?.[1]);
+    if (reminder) {
+      action = 'attention-reminder-delivery';
+      frames = textCompletion({ id, model, text: attentionDelivery.reply });
+    } else if (nextAttentionOrganization) {
+      action = 'attention-organization';
+      frames = textCompletion({ id, model, text: `Fictional batch ready.\n\n\`\`\`attention-organization\n${JSON.stringify(nextAttentionOrganization)}\n\`\`\`` });
+      nextAttentionOrganization = undefined;
+    } else if (nextAttentionNotification) {
+      action = 'attention-notification';
+      frames = textCompletion({ id, model, text: `Fictional notification draft ready.\n\n\`\`\`attention-notification\n${JSON.stringify(nextAttentionNotification)}\n\`\`\`` });
+      nextAttentionNotification = undefined;
+    } else if (fictionalOutcome) {
+      action = 'attention-outcome';
+      const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
+      frames = textCompletion({ id, model, text: `Fictional outcome ready.\n\n\`\`\`attention-outcome\n${JSON.stringify(draft)}\n\`\`\`` });
+    } else if (attentionAuthorityProbe && completedCurrentTool && completedToolAction === attentionAuthorityProbe) {
+      attentionAuthorityResults.push(latestToolResult(messages, currentToolResultId));
+      frames = textCompletion({ id, model, text: 'Fictional Attention authority probe finished.' });
+    } else if (attentionDiscovery && completedCurrentTool && completedToolAction === 'command_center_discover_attention') {
+      const result = latestToolResultText(messages, currentToolResultId);
+      if (result?.trim() === 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.') {
+        attentionDiscoveryRefusals.push(currentToolResultId);
+        frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
+      } else {
+        attentionDiscoveryResults.push(latestToolResult(messages, currentToolResultId));
+        frames = textCompletion({ id, model, text: 'Fictional Attention discovery finished.' });
+      }
+    } else if (discoveryKind && tools.has('command_center_discover_attention')) {
+      action = 'attention-discovery';
+      await discovery?.beforeTool?.();
+      frames = toolCall({ id, model, name: 'command_center_discover_attention', arguments: { kind: discoveryKind } });
+    } else if (attentionPlan && completedCurrentTool && completedToolAction === 'command_center_preview_attention_plan') {
+      const result = latestToolResult(messages, currentToolResultId);
+      attentionPlanResults.push(result);
+        frames = textCompletion({ id, model, text: result?.status === 'draft-preview'
+          ? `Fictional Attention draft ready.\n\n\`\`\`attention-plan\n${JSON.stringify(attentionPlan)}\n\`\`\`` : 'Fictional Attention draft unavailable.' });
+    } else if (attentionPlan) {
+      // This provider belongs to one dedicated acceptance turn. Native Chat can
+      // normalize the user record, so select the exact advertised tool once.
+      if (tools.has('command_center_preview_attention_plan') && !pendingToolCalls.size && !attentionPlanResults.length) {
+        action = 'attention-preview';
+        frames = toolCall({ id, model, name: 'command_center_preview_attention_plan', arguments: attentionPlan });
+      } else if (tools.has(attentionAuthorityProbe) && !pendingToolCalls.size && attentionPlanResults[0]?.status === 'draft-preview' && !attentionAuthorityResults.length) {
+        action = 'attention-authority';
+        frames = toolCall({ id, model, name: attentionAuthorityProbe, arguments: {} });
+      } else frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
+    } else if (savingsReviewWake) {
       frames = textCompletion({ id, model, text: 'Fictional Savings Review reminder received.' });
     } else if (recallFixtureTurn || (noteRecall && recallContinuation)) {
       let result;
@@ -376,8 +456,9 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     } else {
       frames = textCompletion({ id, model, text: 'Fictional native Chat reply.' });
     }
-    const issuedToolCallId = action === 'final' ? null : stableToolCallId(id);
-    if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, frames[0].choices[0].delta.tool_calls[0].function.name); }
+    const issuedTool = frames[0]?.choices?.[0]?.delta?.tool_calls?.[0];
+    const issuedToolCallId = issuedTool ? stableToolCallId(id) : null;
+    if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, issuedTool.function.name); }
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, savingsReviewWake, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,
@@ -389,5 +470,11 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ host: '127.0.0.1', port: 0 }, resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
-  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, close: () => new Promise(resolve => server.close(resolve)) });
+  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
+    attentionDiscoveryResults, attentionDiscoveryRefusals, rejectedReminders,
+    expectAttentionReminder(loopId, outcome) { expectedReminder = { loopId, outcome }; },
+    proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
+    proposeAttentionNotification(draft) { nextAttentionNotification = draft; },
+    expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },
+    close: () => new Promise(resolve => server.close(resolve)) });
 }

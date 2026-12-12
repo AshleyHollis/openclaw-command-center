@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { registerBridgeMethods } from '../src/bridge/register.mjs';
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { FIRST_LIVE_FEATURES } from '../src/release-scope.mjs';
 import { createAcceptedChatNoteFixture, mixedChatPlan } from './support/accepted-chat-note-fixture.mjs';
 
