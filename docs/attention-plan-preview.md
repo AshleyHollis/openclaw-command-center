@@ -66,12 +66,14 @@ The Note data stays in its existing owner. Heading names must identify one top-l
 Markdown heading in that revision. Missing, foreign or changed sources prevent a
 new confirmation. A linked Note may be up to 256 KiB.
 
-A signed Gateway operator with current read and write access can submit
+A signed Gateway operator with current read and write access to the Conversation can submit
 `command-center.v1.attention.plan-confirm` after review. Include the original
 Conversation key and Session ID, the Topic revision
 from the scoped inventory, the reviewed draft and its `previewDigest`, and one stable
 `logicalOperationId` for retries. Command Center records ready cards and the receipt
 atomically. Blocked and deferred steps stay visible in the receipt.
+An invited reader can inspect the shared review. Applying a plan or changing
+its cards from Inbox requires full Conversation write access.
 After an exact prerequisite card in the same Conversation is completed, review
 the plan again to release the dependent step. Reviewed completion does not
 create a dependent card until the operator confirms the refreshed plan. A

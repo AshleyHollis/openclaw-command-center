@@ -330,7 +330,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.open-loops.capture': (service, params) => service.openLoopsCapture(params),
   'command-center.v1.open-loops.intake-selected': (service, params) => service.openLoopsIngestSelected(params),
   'command-center.v1.open-loops.decide': (service, params, runtime) => service.openLoopsDecide(params, runtime),
-  'command-center.v1.open-loops.clarify': (service, params) => service.openLoopsClarify(params),
+  'command-center.v1.open-loops.clarify': (service, params, runtime) => service.openLoopsClarify(params, runtime),
   'command-center.v1.open-loops.interpret-clarification': (service, params, runtime) => service.openLoopsInterpretClarification(params, { ...runtime, authenticatedRequesterId: params.authenticatedOperatorId, deferFollowUp: true }),
   'command-center.v1.open-loops.resume-follow-up': (service, params, runtime) => service.openLoopsResumeFollowUp(params, runtime),
   'command-center.v1.open-loops.payment-status': (service, params, runtime) => service.openLoopsPaymentStatus(params, runtime),
@@ -413,7 +413,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           assertCurrent();
           return { ...authority, assertCurrent };
         }
-        function readConversation(assertCurrent) {
+        function readConversation(assertCurrent, { write = false } = {}) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           return async key => {
             assertCurrent();
@@ -424,7 +424,13 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
               key, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false
             });
             assertCurrent();
-            return response?.session ?? null;
+            const session = response?.session;
+            // Invited participation is scoped by the native owner. An invitation
+            // to read, suggest or send is not full Conversation write authority.
+            if (write && session && (session.invitedAccess || session.sharingRole === 'viewer' || session.sendDisabledReason)) {
+              throw new SourceServiceError('unauthenticated', 'Current native Conversation write authority is required.');
+            }
+            return session ?? null;
           };
         }
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
@@ -435,13 +441,15 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const recoverPlanOutcomeNote = method === 'command-center.v1.attention.plan-outcome-note-recovery';
         const organizationPreview = method === 'command-center.v1.attention.organization-preview';
         const organizationConfirm = method === 'command-center.v1.attention.organization-confirm';
-        const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
+        const inboxPlanAction = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up',
+          'command-center.v1.open-loops.organize', 'command-center.v1.open-loops.clarify'].includes(method);
+        const inboxReminderAction = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
           method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
         if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || skipPlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
-            inboxDecision && client.connect.scopes.includes('operator.admin')) {
+            inboxReminderAction && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
-          runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
+          runtime = { ...authority, readSession: readConversation(authority.assertCurrent, { write: WRITE_METHODS.includes(method) }) };
           if (client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
               const writeMethod = method === 'command-center.v1.attention.plan-confirm' || repairPlanReminder ? 'cron.add' : 'cron.update';
@@ -710,6 +718,13 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         } else if (method === 'command-center.v1.sessions.send' && client && typeof context.createAgentTurnFacade === 'function') {
           const agentTurn = await context.createAgentTurnFacade({ client, isWebchatConnect, assertContextCurrent: sessionMutationAuthorization?.assertCurrent });
           runtime = { agentTurnDispatch: ({ sessionKey, sessionId, message, runId }) => agentTurn.dispatch({ message, agentId: 'main', sessionKey, sessionId, expectedExistingSessionId: sessionId, channel: 'webchat', deliver: false, idempotencyKey: runId }, { signal }) };
+        }
+        if (inboxPlanAction) {
+          runtime.admitPlanInboxWrite = () => {
+            const authority = captureLifeAuthority();
+            if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed Inbox operator changed.');
+            return { ...runtime, ...authority, readSession: readConversation(authority.assertCurrent, { write: true }) };
+          };
         }
         const sourceResult = await invokeBridgeMethod(handlerService, method, params, requestId, operatorId, runtime);
         // Keep durable migration failures visible without offering commands

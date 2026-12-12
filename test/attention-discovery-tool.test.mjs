@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { attentionDiscoveryToolFactory } from '../src/attention/discovery-tool.mjs';
 import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { createMetadataService } from '../src/plugin-service.mjs';
 
 const identity = { profileId: 'signed-fixture', sessionKey: 'agent:main:fixture', sessionId: 'fixture-incarnation' };
@@ -85,6 +86,36 @@ test('the activated inventory derives its Topic from SQLite and rejects a Note c
   assert.equal(metadata.listOpenLoops().length, 3);
   const stale = create(context(() => ({ ...identity, sessionId: 'other-incarnation' })));
   await assert.rejects(stale.execute('call', { kind: 'cards' }), { code: 'unavailable' });
+
+  const handlers = new Map();
+  registerBridgeMethods({ registerGatewayMethod: (method, handler) => handlers.set(method, handler) }, service);
+  const client = { authenticatedUserProfile: { profileId: otherSession.profileId }, connId: 'fictional-guest-connection',
+    connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
+  let sharing = { invitedAccess: 'read', sendDisabledReason: 'Fictional read-only access' };
+  const gatewayContext = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
+    getGatewayMethodRegistry: () => ({ getHandler(method) {
+      assert.equal(method, 'sessions.describe');
+      return ({ client: caller, params, respond }) => {
+        assert.equal(caller, client);
+        assert.equal(params.key, identity.sessionKey);
+        respond(true, { session: { key: identity.sessionKey, sessionId: identity.sessionId, ...sharing } });
+      };
+    } }) };
+  const oldCard = metadata.getOpenLoop(ownCard);
+  const organize = handlers.get('command-center.v1.open-loops.organize');
+  const request = { schemaVersion: 1, loopId: ownCard, expectedRevision: oldCard.revision,
+    action: 'set-priority', importance: 'high', logicalOperationId: '806bc288-419b-4a13-9f42-85a49e098281' };
+  const invoke = async () => {
+    let response;
+    await organize({ client, context: gatewayContext, params: request, respond: (ok, result, error) => { response = { ok, result, error }; } });
+    return response;
+  };
+  const denied = await invoke();
+  assert.equal(denied.error?.code, 'unauthenticated');
+  assert.deepEqual(metadata.getOpenLoop(ownCard), oldCard);
+  sharing = { sharingRole: 'member', sendDisabledReason: null };
+  assert.equal((await invoke()).ok, true);
+  assert.equal(metadata.getOpenLoop(ownCard).attention.importance, 'high');
 
   const source = { version: 1, referenceId: 'fixture-note', topicId: 'fixture-topic',
     sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: 'fixture-note-locator' };

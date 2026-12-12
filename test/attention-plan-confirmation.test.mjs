@@ -605,6 +605,7 @@ test('confirmation RPC requires current signed operator write authority and clos
       runtime.assertCurrent();
       const session = await runtime.readSession(request.sessionKey);
       assert.equal(session.sessionId, request.sessionId);
+      confirmed += 1;
       return { schemaVersion: 1, status: 'cards-recorded', planId: draft.planId, topicId, confirmedAt: new Date(clock()).toISOString(),
         steps: [{ stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none', privateField: 'withheld' } }] };
     }
@@ -619,13 +620,13 @@ test('confirmation RPC requires current signed operator write authority and clos
   }
   const client = { authenticatedUserProfile: { profileId: 'fictional-native-operator' },
     connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
-  let current = true, reply;
+  let current = true, reply, sharing = {}, confirmed = 0;
   const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
     getGatewayMethodRegistry: () => ({ getHandler(method) {
       assert.equal(method, 'sessions.describe');
       return native => {
         assert.equal(native.client, client);
-        native.respond(true, { session: { key: native.params.key, sessionId } });
+        native.respond(true, { session: { key: native.params.key, sessionId, ...sharing } });
       };
     } }) };
   const request = { req: { id: 'fictional-confirmation' }, params, context, hasCurrentClientAuthority: () => current,
@@ -639,8 +640,17 @@ test('confirmation RPC requires current signed operator write authority and clos
   await methods.get(method)({ ...request, client });
   assert.equal(reply.error.code, 'unauthenticated');
   client.connect.scopes = ['operator.read', 'operator.write'];
+  for (const restriction of [{ invitedAccess: 'read' }, { invitedAccess: 'suggest' }, { invitedAccess: 'send' },
+    { sharingRole: 'viewer' }, { sendDisabledReason: 'Fictional native send policy denial' }]) {
+    sharing = restriction;
+    await methods.get(method)({ ...request, client });
+    assert.equal(reply.error.code, 'unauthenticated');
+    assert.equal(confirmed, 0);
+  }
+  sharing = { sharingRole: 'member', sendDisabledReason: null };
   await methods.get(method)({ ...request, client });
   assert.equal(reply.ok, true, JSON.stringify(reply.error));
+  assert.equal(confirmed, 1);
   assert.deepEqual(reply.result.result.steps[0], { stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none' } });
   assert.equal(runtime.principalId, client.authenticatedUserProfile.profileId);
   current = false;

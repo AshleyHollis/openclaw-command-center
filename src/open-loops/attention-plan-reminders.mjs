@@ -1,6 +1,7 @@
 import { localFinanceDate } from '../metadata/finance-bills.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { assertLogicalOperationId, isAmbiguousMutationError } from '../sources/operation-journal.mjs';
+import { effectiveSourceLocator } from '../sources/reference.mjs';
 import { createReminderAdapter } from '../sources/reminders.mjs';
 import { reminderOperationMarker } from '../sources/scheduler.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId } from './reminder-coordinator.mjs';
@@ -18,6 +19,18 @@ function planOrigins(metadata, loop) {
 
 export function isAttentionPlanCard(loop, metadata) {
   return planOrigins(metadata, loop).length === 1;
+}
+
+export function attentionPlanCardConversation(loop, metadata) {
+  const [origin, other] = planOrigins(metadata, loop);
+  if (!origin) return undefined;
+  const { referenceId, sessionId } = origin.facts;
+  const reference = metadata.getSourceReference(referenceId);
+  if (other || !reference || reference.topicId !== loop.topicId || reference.sourceSystem !== 'openclaw' ||
+      reference.sourceKind !== 'session' || typeof sessionId !== 'string' || !sessionId) {
+    throw sourceError('unavailable', 'The Attention card’s exact Conversation binding is unavailable.');
+  }
+  return { sessionKey: effectiveSourceLocator(metadata, reference), sessionId, referenceId };
 }
 
 function readPlanReminderOrigin(metadata, loop) {

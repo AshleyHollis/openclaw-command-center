@@ -194,7 +194,7 @@ export default definePluginEntry({
         if (property === 'intakeResumeReconcile') return (input, runtime) => service.intakeResumeReconcile(input, runtime);
         if (property === 'openLoopsIngestSelected') return (input) => service.openLoopsIngestSelected(input);
         if (property === 'openLoopsDecide') return (input, runtime) => service.openLoopsDecide(input, runtime);
-        if (property === 'openLoopsClarify') return (input) => service.openLoopsClarify(input);
+        if (property === 'openLoopsClarify') return (input, runtime) => service.openLoopsClarify(input, runtime);
         if (property === 'openLoopsInterpretClarification') return (input, runtime) => service.openLoopsInterpretClarification(input, runtime);
         if (property === 'openLoopsResumeFollowUp') return (input, runtime) => service.openLoopsResumeFollowUp(input, runtime);
         if (property === 'openLoopsPaymentStatus') return (input, runtime) => service.openLoopsPaymentStatus(input, runtime);

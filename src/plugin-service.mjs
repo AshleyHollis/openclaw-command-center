@@ -25,7 +25,7 @@ import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
 import { readAttentionNotificationProposal, readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
@@ -501,6 +501,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         }
       })
     }));
+  }
+  function withPlanInboxWrite(loopId, runtime, commit) {
+    const loop = metadataService.getOpenLoop(loopId);
+    const conversation = attentionPlanCardConversation(loop, metadataService);
+    if (!conversation) return commit(runtime);
+    const admitted = runtime.admitPlanInboxWrite?.() ?? runtime;
+    return withCurrentAttentionConversation(conversation, admitted, (binding, { assertCurrent, sources }) => {
+      const assertBinding = () => {
+        assertCurrent();
+        const current = sources.resolveAdmittedSessionTopic(conversation);
+        if (current?.status !== 'bound' || current.topicId !== loop.topicId || current.referenceId !== conversation.referenceId ||
+            binding.topicId !== current.topicId || binding.referenceId !== current.referenceId) {
+          throw new SourceServiceError('conflict', 'The Attention card’s original Conversation binding changed.');
+        }
+      };
+      assertBinding();
+      return commit({ ...admitted, assertCurrent: assertBinding });
+    });
   }
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
@@ -1762,16 +1780,21 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     openLoopsDecide(input = {}, runtime = {}) {
       requireOperational();
       if (typeof input.authenticatedOperatorId !== 'string' || input.authenticatedOperatorId.trim() === '') throw new SourceServiceError('unauthenticated', 'Authenticated operator identity is required for open-loop decisions.');
-      const committed = commitDecisionWithNoteFence(input, () => metadataService.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId, expectedRevision: input.expectedRevision, decision: input.decision, ...(input.reviewAt === undefined ? {} : { reviewAt: input.reviewAt }), ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }), ...(input.dueDate === undefined ? {} : { dueDate: input.dueDate, dueTimeZone: input.dueTimeZone }), ...(input.amount === undefined ? {} : { amount: input.amount, currency: input.currency }), actorId: input.authenticatedOperatorId, rationale: input.rationale, updatedAt: new Date().toISOString() }));
-      return afterDecisionCommit(committed, input.logicalOperationId, runtime);
+      return withPlanInboxWrite(input.loopId, runtime, scoped => {
+        const committed = commitDecisionWithNoteFence(input, () => {
+          scoped.assertCurrent?.();
+          return metadataService.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId, expectedRevision: input.expectedRevision, decision: input.decision, ...(input.reviewAt === undefined ? {} : { reviewAt: input.reviewAt }), ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }), ...(input.dueDate === undefined ? {} : { dueDate: input.dueDate, dueTimeZone: input.dueTimeZone }), ...(input.amount === undefined ? {} : { amount: input.amount, currency: input.currency }), actorId: input.authenticatedOperatorId, rationale: input.rationale, updatedAt: new Date().toISOString() });
+        });
+        return afterDecisionCommit(committed, input.logicalOperationId, scoped);
+      });
     },
-    openLoopsClarify(input = {}) {
+    openLoopsClarify(input = {}, runtime = {}) {
       requireOperational();
       const actorId = requireOperator(input, 'item-specific clarification');
-      return commitDecisionWithNoteFence(input, () => metadataService.recordOpenLoopClarification({
-        schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId,
-        expectedRevision: input.expectedRevision, actorId, rationale: input.rationale,
-        updatedAt: new Date().toISOString()
+      return withPlanInboxWrite(input.loopId, runtime, scoped => commitDecisionWithNoteFence(input, () => {
+        scoped.assertCurrent?.();
+        return metadataService.recordOpenLoopClarification({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, loopId: input.loopId,
+          expectedRevision: input.expectedRevision, actorId, rationale: input.rationale, updatedAt: new Date().toISOString() });
       }));
     },
     openLoopsInterpretClarification(input = {}, runtime = {}) {
@@ -1844,11 +1867,14 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const accepted = metadataService.getOpenLoopUserActionReceipt(input.logicalOperationId);
       if (!accepted) throw new SourceServiceError('not-found', 'The exact saved user decision is unavailable.');
       if (accepted.actorId !== actorId) throw new SourceServiceError('unauthorized', 'The saved decision belongs to another operator.');
-      if (!accepted.current && !accepted.recoverable) {
-        return Object.freeze({ schemaVersion: 1, disposition: 'superseded', loop: metadataService.getOpenLoop(accepted.loop.loopId) });
-      }
-      return reconcileDecisionEffects({ schemaVersion: 1, disposition: 'duplicate', loop: accepted.loop,
-        ...(accepted.followUpIntent ? { followUpIntent: accepted.followUpIntent } : {}) }, accepted.logicalOperationId, runtime, true);
+      return withPlanInboxWrite(accepted.loop.loopId, runtime, scoped => {
+        if (!accepted.current && !accepted.recoverable) {
+          return Object.freeze({ schemaVersion: 1, disposition: 'superseded', loop: metadataService.getOpenLoop(accepted.loop.loopId) });
+        }
+        return reconcileDecisionEffects({ schemaVersion: 1, disposition: 'duplicate', loop: accepted.loop,
+          ...(accepted.followUpIntent ? { followUpIntent: accepted.followUpIntent } : {}) }, accepted.logicalOperationId,
+          scoped, true);
+      });
     },
     openLoopsPaymentStatus(input = {}, runtime = {}) {
       requireOperational();
@@ -1860,21 +1886,24 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       requireOperational();
       const actorId = requireOperator(input, 'open-loop organization');
       const { logicalOperationId, loopId, expectedRevision, action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } = input;
-      let result;
-      try {
-        result = metadataService.organizeOpenLoop({ logicalOperationId, loopId, expectedRevision, actorId,
-          organization: { action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } });
-      } catch (error) {
-        if (error?.code === 'open-loop-intent-invalid') throw new SourceServiceError('invalid-request', error.message);
-        if (error?.code === 'not-found') throw new SourceServiceError('not-found', error.message);
-        if (['open-loop-stale-revision', 'open-loop-intent-mismatch'].includes(error?.code)) throw new SourceServiceError('conflict', error.message);
-        throw error;
-      }
-      if (result.disposition === 'duplicate' && metadataService.getOpenLoop(loopId)?.revision !== result.loop.revision) {
-        throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
-      }
-      if (action === 'reopen' && isAttentionPlanCard(result.loop, metadataService)) return result;
-      return reconcileOpenLoopReminder(result, logicalOperationId, runtime);
+      return withPlanInboxWrite(loopId, runtime, scoped => {
+        let result;
+        try {
+          scoped.assertCurrent?.();
+          result = metadataService.organizeOpenLoop({ logicalOperationId, loopId, expectedRevision, actorId,
+            organization: { action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } });
+        } catch (error) {
+          if (error?.code === 'open-loop-intent-invalid') throw new SourceServiceError('invalid-request', error.message);
+          if (error?.code === 'not-found') throw new SourceServiceError('not-found', error.message);
+          if (['open-loop-stale-revision', 'open-loop-intent-mismatch'].includes(error?.code)) throw new SourceServiceError('conflict', error.message);
+          throw error;
+        }
+        if (result.disposition === 'duplicate' && metadataService.getOpenLoop(loopId)?.revision !== result.loop.revision) {
+          throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
+        }
+        if (action === 'reopen' && isAttentionPlanCard(result.loop, metadataService)) return result;
+        return reconcileOpenLoopReminder(result, logicalOperationId, scoped);
+      });
     },
     openLoopsRenovationRequirement(input = {}, runtime = {}) {
       requireOperational(); const actorId = requireOperator(input, 'renovation requirement records');
