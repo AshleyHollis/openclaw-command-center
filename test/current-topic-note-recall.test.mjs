@@ -204,7 +204,31 @@ test('linked Pool Log outcomes preserve no-dose checks and confirmed treatment t
     const treatment = await save(confirmed.steps[1], treatmentId, { kind: 'done', detail: 'The owner confirmed this fictional addition.',
       pool: { kind: 'treatment', at, observedRevision: check.receipt.poolIntent.contentRevision,
         readings: 'Fictional follow-up reading', additions: [{ product: 'Fictional fixture product', amount: 1, unit: 'fixture units' }] } });
-    assert.equal((await publishAttentionPoolLog(treatment.receipt, owners)).poolLog.status, 'applied');
+    const edited = `${await readFile(filename, 'utf8')}\nFictional intervening text.\n`;
+    await writeFile(filename, edited);
+    const freshRevision = revisionForBytes(Buffer.from(edited));
+    metadata.observeSourceReference({ referenceId: note.referenceId, observedRevision: freshRevision });
+    const stale = await publishAttentionPoolLog(treatment.receipt, owners);
+    assert.equal(stale.poolLog.status, 'conflict');
+    assert.equal(await readFile(filename, 'utf8'), edited);
+    const pool = metadata.readAttentionPoolRecovery(treatment.input, authority);
+    assert.equal(pool.originalId, treatmentId);
+    assert.equal(metadata.readAttentionPoolRecovery(treatment.input, { ...authority, principalId: 'fictional-other-operator' }), null);
+    const recovery = { loopId: treatment.input.loopId, logicalOperationId: '6af8b1c8-af43-47f9-a81f-dda9dffd15f4',
+      originalId: treatmentId, supersedes: pool.retained.logicalOperationId, expectedRevision: pool.recorded.revision,
+      expectedTopicRevision: 0, observedRevision: freshRevision };
+    const target = getAttentionOutcomeTarget(recovery.loopId, authority, metadata);
+    const recover = (command, preparedOutcome) => withPreparedAttentionPoolLog(target, preparedOutcome, command.logicalOperationId, owners,
+      (prepared, assertNoteCurrent) => metadata.recordAttentionPoolRecovery(command, { ...authority, assertNoteCurrent }, prepared));
+    const refreshed = { pool: { observedRevision: freshRevision, entry: pool.retained.poolLogEntry } };
+    await assert.rejects(recover({ ...recovery, expectedRevision: recovery.expectedRevision + 1 }, refreshed), { code: 'conflict' });
+    const accepted = await recover(recovery, refreshed);
+    assert.equal(accepted.revision, stale.revision);
+    assert.equal((await publishAttentionPoolLog(accepted, owners)).poolLog.status, 'applied');
+    const replay = metadata.getAttentionPoolRecoveryReceipt(recovery, authority);
+    assert.deepEqual(await publishAttentionPoolLog(replay, owners), await publishAttentionPoolLog(treatment.receipt, owners));
+    assert.equal(metadata.getOpenLoop(recovery.loopId).revision, stale.revision);
+    assert.ok((await readFile(filename, 'utf8')).includes('Fictional intervening text.'));
     const entries = readPoolLog(await readFile(filename, 'utf8')).entries;
     assert.equal(entries.length, 2);
     assert.deepEqual(entries.find(row => row.id === checkId).additions, []);

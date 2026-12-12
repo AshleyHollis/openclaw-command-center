@@ -98,7 +98,11 @@ async function fixture(run, { viewport } = {}) {
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
           if (method.endsWith('attention.plan-outcome-draft')) return { result: { topicId: topic.topicId, loopId: params.loopId,
             revision: 1, topicRevision: topic.revision, note: { name: 'Fictional Pool Log' },
+            ...(window.poolRecovery ? { noteRecovery: window.poolRecovery } : {}),
             report: { kind: 'checked-no-action', detail: 'Fictional readings were in range.' } } };
+          if (method.endsWith('attention.plan-outcome-note-recovery')) return { result: {
+            status: 'outcome-recorded', topicId: topic.topicId, loopId: params.loopId, state: 'resolved', poolLog: { status: 'applied' }
+          } };
           if (method.endsWith('attention.plan-outcome')) {
             const poolStatus = window.losePoolLogAck ? 'unknown' : 'applied';
             window.losePoolLogAck = false;
@@ -293,6 +297,32 @@ test('Attention reminder reschedule confirms a notification edit and retries the
   assert.deepEqual(submitted[0], submitted[1]);
   assert.equal(submitted[0].expectedConfigRevision, 'fictional-config');
   assert.equal('dueAt' in submitted[0], false);
+}));
+
+test('Attention outcome review confirms the same saved Pool Log entry against a fresh revision', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.poolRecovery = { originalId: '98aa17ed-638a-4234-9eef-20d80c2f8c83',
+      supersedes: '6af8b1c8-af43-47f9-a81f-dda9dffd15f4', observedRevision: `sha256:${'a'.repeat(64)}`, expectedRevision: 2,
+      expectedTopicRevision: 1, entry: { at: '2032-02-28T07:00:00Z', kind: 'check', additions: [] } };
+    window.attentionDraft = { planId: 'fictional-pool-recovery', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional pool check', completionCondition: 'Record the observations.', due: { kind: 'none' },
+        reminder: { kind: 'none' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Review outcome from Chat' }).click();
+  const savedEntry = page.getByRole('textbox', { name: 'Outcome report' });
+  assert.equal(await savedEntry.isDisabled(), true);
+  assert.deepEqual(JSON.parse(await savedEntry.inputValue()).additions, []);
+  await page.getByRole('button', { name: 'Confirm Pool Log save' }).click();
+  await page.getByText('Card outcome recorded · resolved. Pool Log: entry saved.', { exact: true }).waitFor();
+  const [request] = await page.evaluate(() => window.requests.filter(item => item.method.endsWith('attention.plan-outcome-note-recovery')));
+  assert.equal(request.params.expectedRevision, 2);
+  assert.equal(request.params.originalId, '98aa17ed-638a-4234-9eef-20d80c2f8c83');
+  assert.equal('report' in request.params || 'entry' in request.params, false);
 }));
 
 test('Attention outcome review confirms explicitly and retries an unverified Pool Log save with the same report', () => fixture(async page => {

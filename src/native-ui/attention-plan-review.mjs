@@ -204,9 +204,10 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         if (!readable() || !item.isConnected) return;
         if (result?.loopId !== loopId || result.topicId !== topicId) throw new Error('The exact outcome draft is unavailable.');
         draft = result;
-        editor.value = JSON.stringify(submitted?.report ?? result.report ?? { kind: 'done', detail: '' }, null, 2);
-        editor.disabled = Boolean(submitted); save.disabled = !writable();
-        save.textContent = submitted ? 'Retry same outcome' : 'Confirm and record outcome';
+        if (result.noteRecovery && submitted?.report) { submitted = undefined; attempts.delete(key); }
+        editor.value = JSON.stringify(result.noteRecovery?.entry ?? submitted?.report ?? result.report ?? { kind: 'done', detail: '' }, null, 2);
+        editor.disabled = Boolean(submitted || result.noteRecovery); save.disabled = !writable(); save.hidden = false;
+        save.textContent = result.noteRecovery ? 'Confirm Pool Log save' : submitted ? 'Retry same outcome' : 'Confirm and record outcome';
         target.textContent = result.note ? `Linked Pool Log or Note: ${result.note.name}` : '';
         panel.hidden = false;
         editor.focus();
@@ -216,16 +217,22 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     save.onclick = async () => {
       if (!writable() || save.disabled || !draft) return;
       if (!submitted) {
-        let report;
-        try { report = JSON.parse(editor.value); }
-        catch { feedback.textContent = 'Enter valid outcome JSON before confirming.'; return; }
-        submitted = { ...identity, loopId, logicalOperationId: crypto.randomUUID(), expectedRevision: draft.revision,
-          expectedTopicRevision: draft.topicRevision, report };
+        if (draft.noteRecovery) {
+          const { entry: _entry, ...basis } = draft.noteRecovery;
+          submitted = { ...identity, ...basis, loopId, logicalOperationId: crypto.randomUUID() };
+        } else {
+          let report;
+          try { report = JSON.parse(editor.value); }
+          catch { feedback.textContent = 'Enter valid outcome JSON before confirming.'; return; }
+          submitted = { ...identity, loopId, logicalOperationId: crypto.randomUUID(), expectedRevision: draft.revision,
+            expectedTopicRevision: draft.topicRevision, report };
+        }
         attempts.set(key, submitted);
       }
       save.disabled = true; editor.disabled = true;
       try {
-        const { result } = await host.request('command-center.v1.attention.plan-outcome', submitted);
+        const method = submitted.report ? 'command-center.v1.attention.plan-outcome' : 'command-center.v1.attention.plan-outcome-note-recovery';
+        const { result } = await host.request(method, submitted);
         if (!readable() || !item.isConnected) return;
         if (result?.loopId !== loopId || result.topicId !== topicId || result.status !== 'outcome-recorded') throw new Error('The outcome receipt is unavailable.');
         const pool = result.poolLog.status;
@@ -234,6 +241,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
           : `Card outcome recorded · ${result.state}. Pool Log: ${pool === 'applied' ? 'entry saved' : pool.replaceAll('-', ' ')}.`;
         if (stop) feedback.textContent += stop === 'stopped' ? ' Linked reminders stopped.'
           : ' Linked reminder stop is unconfirmed. Retry the same outcome.';
+        if (pool === 'conflict') feedback.textContent += ' Reopen the outcome review to check the current Pool Log.';
         if ((pool === 'applied' || pool === 'none') && (!stop || stop === 'stopped')) {
           attempts.delete(key); submitted = undefined; save.hidden = true;
         }
@@ -245,7 +253,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         } else feedback.textContent = 'The outcome receipt is unavailable. Retry the same outcome.';
       } finally {
         save.disabled = !writable();
-        save.textContent = submitted ? 'Retry same outcome' : 'Confirm and record outcome';
+        save.textContent = submitted ? 'Retry same outcome' : draft.noteRecovery ? 'Confirm Pool Log save' : 'Confirm and record outcome';
       }
     };
   }

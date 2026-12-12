@@ -1316,13 +1316,55 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         const proposal = readAttentionOutcomeProposal(history, binding, loop.loopId);
         const reference = note && owners.metadata.getSourceReference(note.referenceId);
         const observedRevision = reference?.topicId === binding.topicId ? reference?.observedRevision : null;
+        let recovery;
+        if (observedRevision && runtime.principalId) {
+          const pending = owners.metadata.readAttentionPoolRecovery(input, { ...binding, principalId: runtime.principalId, assertCurrent: owners.assertCurrent });
+          if (pending && pending.retained.expectedRevision !== observedRevision) {
+            const { id: _entryId, ...entry } = pending.retained.poolLogEntry;
+            recovery = { originalId: pending.originalId, supersedes: pending.retained.logicalOperationId, observedRevision,
+              expectedRevision: pending.recorded.revision, expectedTopicRevision: pending.topicRevision, entry };
+          }
+        }
         const report = proposal ? normalizeAttentionOutcome(proposal.pool && proposal.pool.observedRevision === undefined
           ? { ...proposal, pool: { ...proposal.pool, observedRevision } } : proposal, '00000000-0000-4000-8000-000000000000') : null;
         const editable = report && { kind: report.kind, detail: report.detail, ...(report.reviewAt ? { reviewAt: report.reviewAt } : {}),
           ...(report.pool ? { pool: { observedRevision: report.pool.observedRevision, at: report.pool.entry.at, kind: report.pool.entry.kind,
             additions: report.pool.entry.additions, ...(report.pool.entry.readings ? { readings: report.pool.entry.readings } : {}) } } : {}) };
         return { schemaVersion: 1, topicId: binding.topicId, loopId: loop.loopId, revision: loop.revision, topicRevision: topic.revision,
-          ...(observedRevision ? { note: { name: note.name, observedRevision } } : {}), report: editable };
+          ...(observedRevision ? { note: { name: note.name, observedRevision } } : {}), ...(recovery ? { noteRecovery: recovery } : {}), report: editable };
+      });
+    },
+    attentionPlanOutcomeNoteRecovery(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        const { loopId, logicalOperationId, originalId, supersedes, observedRevision, expectedRevision, expectedTopicRevision } = input;
+        const command = { loopId, logicalOperationId, originalId, supersedes, observedRevision, expectedRevision, expectedTopicRevision };
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session', 'note_folder'] });
+        const authority = { ...binding, principalId: runtime.principalId, assertCurrent };
+        try {
+          return await withNoteFilesystemOwner(metadata, async () => {
+            await owners.revalidate();
+            let recorded = metadata.getAttentionPoolRecoveryReceipt(command, authority);
+            if (!recorded) {
+              const pending = metadata.readAttentionPoolRecovery(command, authority);
+              if (!pending || pending.originalId !== command.originalId || pending.retained.logicalOperationId !== command.supersedes ||
+                  pending.retained.expectedRevision === command.observedRevision) {
+                throw new SourceServiceError('conflict', 'The saved Pool Log entry needs a fresh review.');
+              }
+              const target = getAttentionOutcomeTarget(input.loopId, binding, metadata);
+              recorded = await withPreparedAttentionPoolLog(target, { pool: {
+                observedRevision: command.observedRevision, entry: pending.retained.poolLogEntry
+              } }, command.logicalOperationId, { ...owners, expectedTopicRevision: command.expectedTopicRevision }, (prepared, assertNoteCurrent) =>
+                metadata.recordAttentionPoolRecovery(command, { ...authority, assertNoteCurrent }, prepared));
+            }
+            return publishAttentionPoolLog(recorded, { metadata, sources, assertCurrent });
+          });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['conflict', 'open-loop-intent-mismatch'].includes(error.code)) {
+            throw new SourceServiceError('conflict', 'The saved Pool Log entry needs a fresh review.');
+          }
+          throw error;
+        }
       });
     },
     attentionPlanOutcome(input, runtime = {}) {

@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { previewAttentionPlan } from '../../src/attention/plan-preview-tool.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
-import { readPoolLog } from '../../src/native-ui/pool-log-format.mjs';
+import { readPoolLog, writePoolLogEntry } from '../../src/native-ui/pool-log-format.mjs';
+import { normalizeAttentionOutcome } from '../../src/open-loops/attention-plan-outcome.mjs';
+import { supportingNoteOperationId } from '../../src/open-loops/supporting-note-annotation.mjs';
 import { verifyPluginArtifact } from '../../src/plugin-artifact.mjs';
 import { enrollNoteFolderIdentity, setHostFilesystemIdentityReader } from '../../src/sources/note-folder-identity.mjs';
 import { intentDigest, revisionForBytes } from '../../src/sources/reference.mjs';
@@ -486,7 +489,8 @@ await withIsolatedWorld(async outer => {
         }, () => {});
         const operationTime = new Date().toISOString();
         pendingMetadata.recordOperation({ operationKind: 'reminders.snooze', logicalOperationId: pendingId, transportRequestId: pendingId,
-          intentDigest: intentDigest({ action: 'reminders.snooze', topicId: null, referenceId: null, input: { jobId: reminder.jobId, expectedConfigRevision, patch } }),
+          intentDigest: intentDigest({ action: 'reminders.snooze', topicId: null, referenceId: null,
+            input: { jobId: reminder.jobId, expectedConfigRevision, patch: { ...patch, enabled: true } } }),
           state: 'pending', createdAt: operationTime, updatedAt: operationTime });
       } finally { pendingMetadata.close(); }
       const originalDescription = savedJob.description.split('\n')[0];
@@ -555,16 +559,17 @@ await withIsolatedWorld(async outer => {
       const linkedPlan = { planId: 'fictional-linked-pool-log', timeZone: plan.timeZone, steps: [
         { ...plan.steps[0], note: linkedNote },
         { ...plan.steps[0], stepId: 'treatment-report', title: 'Record a treatment already reported by the fictional owner', note: linkedNote },
-        { ...plan.steps[0], stepId: 'salt', title: 'Review fictional salt decision', dependsOn: ['check'], note: linkedNote }
+        { ...plan.steps[0], stepId: 'salt', title: 'Review fictional salt decision', dependsOn: ['check'], note: linkedNote },
+        { ...plan.steps[0], stepId: 'later-check', title: 'Record an additional fictional observation', note: linkedNote }
       ] };
       const previewMethod = 'command-center.v1.attention.plan-preview';
       const reviewedPool = (await call(previewMethod, { ...reviewRequest, draft: linkedPlan })).result;
-      assert.deepEqual(reviewedPool.steps.map(step => step.disposition), ['create', 'create', 'blocked']);
+      assert.deepEqual(reviewedPool.steps.map(step => step.disposition), ['create', 'create', 'blocked', 'create']);
       assert.equal(reviewedPool.notes[0].note.heading, linkedNote.heading);
       const linkedApproval = { ...reviewRequest, draft: linkedPlan, previewDigest: reviewedPool.previewDigest,
         expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID() };
       const acceptedPool = (await call(confirmMethod, linkedApproval)).result;
-      assert.deepEqual(acceptedPool.steps.map(step => step.status), ['created', 'created', 'blocked']);
+      assert.deepEqual(acceptedPool.steps.map(step => step.status), ['created', 'created', 'blocked', 'created']);
       assert.deepEqual(await readFile(notePath), openingBytes);
       const [checkCard, treatmentCard] = acceptedPool.steps;
       const recordOutcome = 'command-center.v1.attention.plan-outcome';
@@ -595,8 +600,46 @@ await withIsolatedWorld(async outer => {
       const entries = readPoolLog((await readFile(notePath)).toString()).entries;
       assert.deepEqual(entries.map(entry => entry.id).sort(), [checked.poolLog.entryId, treated.poolLog.entryId].sort());
       assert.equal(entries.find(entry => entry.id === treated.poolLog.entryId).additions[0].product, 'Fictional treatment');
+      // Model a saved card outcome before the Note owner's first effect. An
+      // independent editor then publishes a newer revision of the same Note.
+      const original = poolCommand(acceptedPool.steps[3], { kind: 'checked-no-action', detail: 'Another fictional observation.',
+        pool: { observedRevision: treated.poolLog.revision, at, kind: 'check', additions: [] } });
+      const recoveredOutcome = normalizeAttentionOutcome(original.report, original.logicalOperationId);
+      const beforeEdit = (await readFile(notePath)).toString();
+      const modified = `${beforeEdit}\nFictional independent edit.\n`;
+      const freshRevision = revisionForBytes(Buffer.from(modified));
+      const recoveryMetadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { notes: true, sessions: true } });
+      try {
+        const earlier = recoveryMetadata.getOpenLoopObservation(`attention-plan-outcome:${checkOnly.logicalOperationId}`);
+        recoveryMetadata.recordAttentionPlanOutcome({ loopId: original.loopId, logicalOperationId: original.logicalOperationId,
+          expectedRevision: original.expectedRevision, expectedTopicRevision: original.expectedTopicRevision, outcome: recoveredOutcome
+        }, { ...source, referenceId, principalId: earlier.facts.principalId, assertCurrent() {},
+          assertNoteCurrent() { assert.equal(readFileSync(notePath, 'utf8'), beforeEdit); }
+        }, { schemaVersion: 1, logicalOperationId: supportingNoteOperationId(original.logicalOperationId), topicId: source.topicId,
+          referenceId: noteId, path: 'Pool Log.md', expectedRevision: recoveredOutcome.pool.observedRevision, poolLogEntry: recoveredOutcome.pool.entry,
+          contentRevision: revisionForBytes(Buffer.from(writePoolLogEntry(beforeEdit, recoveredOutcome.pool.entry))), expectedTopicRevision: original.expectedTopicRevision });
+        const temporary = path.join(folder, 'Fictional edited Log.md');
+        await writeFile(temporary, modified, { mode: 0o600 });
+        await rename(temporary, notePath);
+        recoveryMetadata.observeSourceReference({ referenceId: noteId, observedRevision: freshRevision });
+      } finally { recoveryMetadata.close(); }
+      const outcomeBeforeRecovery = (await call(recordOutcome, original)).result;
+      assert.equal(outcomeBeforeRecovery.poolLog.status, 'conflict');
+      const reviewedRecovery = (await call('command-center.v1.attention.plan-outcome-draft', { ...reviewRequest, loopId: original.loopId })).result.noteRecovery;
+      assert.equal(reviewedRecovery.originalId, original.logicalOperationId);
+      assert.equal(reviewedRecovery.observedRevision, freshRevision);
+      const { entry: _entry, ...basis } = reviewedRecovery;
+      const recoveryApproval = { ...reviewRequest, ...basis, loopId: original.loopId, logicalOperationId: randomUUID() };
+      const recoveryMethod = 'command-center.v1.attention.plan-outcome-note-recovery';
+      const recovered = (await call(recoveryMethod, recoveryApproval)).result;
+      assert.equal(recovered.poolLog.status, 'applied');
+      assert.equal(recovered.revision, outcomeBeforeRecovery.revision);
+      assert.deepEqual((await call(recoveryMethod, recoveryApproval)).result, recovered);
+      const recoveredText = (await readFile(notePath)).toString();
+      assert.ok(recoveredText.includes('Fictional independent edit.'));
+      assert.equal(readPoolLog(recoveredText).entries.filter(entry => entry.id === original.logicalOperationId).length, 1);
       console.log(JSON.stringify({ scenario: 'attention-linked-pool-log', exactNoteAndHeading: true, checkWithoutAddition: true, reportedTreatmentOnly: true,
-        staleNoteRejected: true, blockedSalt: true, duplicateFreeReplay: true }));
+        staleNoteRejected: true, blockedSalt: true, duplicateFreeReplay: true, sameEntryAfterFreshReview: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

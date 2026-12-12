@@ -107,6 +107,9 @@ and explicitly confirms it before the card changes.
 A daily check with no action records the observation and keeps the repeating
 card open. Completing or skipping the card records a stop for its linked
 notifications. The receipt reports whether the native jobs have stopped.
+When the card saved and the original Pool Log write is known to be absent,
+reopen the outcome review after refreshing the linked Note. Confirming the
+unchanged entry against the new Note revision preserves the saved card outcome.
 If a stop remains unconfirmed, use **Check reminder status** and **Retry
 reminder stop**. Reopening a card preserves the earlier reminder history.
 
