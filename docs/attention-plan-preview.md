@@ -8,10 +8,11 @@ To disable preview, remove the tool from the agent policy.
 On a host that supplies individual Conversation read authority,
 `command_center_discover_attention` can list existing cards or linkable Notes
 in the current Topic. Allow the exact tool name in the agent policy. Ask
-in a direct turn in the signed-in Topic Conversation. The tool is omitted when
-the native host cannot supply the current Conversation grant, including
-shared-token sessions without an individually verified operator and queued
-follow-ups. Card results support state, source kind, and due-time filters.
+in a direct turn in the signed-in Topic Conversation. The host requires a
+current Conversation grant and a transcript without an active public share. A shared
+token alone does not establish individual Conversation authority. OpenClaw may
+keep the tool definition in the conversation's cached prompt and refuse its use
+on a turn without the grant. Card results support state, source kind, and due-time filters.
 Note results include the exact reference and current
 revision for review. For verified notification and delivery status, use the
 card's reminder review in Attention.
@@ -100,7 +101,9 @@ current cards. Select **Confirm selected changes** to apply the reviewed batch.
 The batch receipt gives each card's result. If another edit changed a reviewed
 card, refresh and review that card again. If the reply was lost or a reminder
 needs reconciliation, **Retry same batch** uses the original review and
-confirmation ID. A reopened card keeps its prior reminder history.
+confirmation ID. To reopen a single completed or cancelled task, use
+**Reopen task** from the Inbox inventory or Planner. A reopened card keeps its
+prior reminder history and any accepted reminder stop.
 
 The candidate schedules one-off and bounded daily reminders through native Cron for
 an authenticated operator with `operator.admin`. The available channel is `main-session`.
@@ -126,6 +129,17 @@ For a pending one-off notification, open **Reschedule notification** within
 **Check reminder status**. Review the new UTC time and confirm it. The existing
 Reminder keeps its native job ID, and the card keeps its due date. If the save
 is unconfirmed, retry the same reschedule.
+
+To start that change in Chat, ask the agent for a new notification time in the
+original Topic Conversation. Choose **Load notification change from Chat** on
+the card. Compare the current and proposed times, then confirm the notification
+time. A draft for an earlier card revision needs a fresh review.
+
+For a pending daily reminder, choose **Skip this notification** beside the
+specific time in **Check reminder status**. This disables that native occurrence
+and preserves the task and the rest of the schedule. If the outcome is
+unconfirmed, retry the same skip. Use **Stop daily reminders** for the entire
+series.
 
 Use **Review outcome from Chat** on a confirmed card to load the latest assistant
 proposal for that exact card. The assistant can propose a fenced

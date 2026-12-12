@@ -94,12 +94,17 @@ function newestUnusedMediaReference(messages, usedMediaReferences) {
   return null;
 }
 
-function latestToolResult(messages, callId) {
+function latestToolResultText(messages, callId) {
   const rows = [...messages].reverse();
   const message = callId ? rows.find(item => item?.role === 'tool' && (item.tool_call_id ?? item.toolCallId) === callId)
     ?? rows.find(item => item?.role === 'tool' && !item.tool_call_id && !item.toolCallId) : rows.find(item => item?.role === 'tool');
   if (!message) return null;
-  const content = typeof message.content === 'string' ? message.content : Array.isArray(message.content) ? message.content.map(part => part?.text ?? part?.content ?? '').join('') : '';
+  return typeof message.content === 'string' ? message.content : Array.isArray(message.content) ? message.content.map(part => part?.text ?? part?.content ?? '').join('') : '';
+}
+
+function latestToolResult(messages, callId) {
+  const content = latestToolResultText(messages, callId);
+  if (content === null) return null;
   try { return JSON.parse(content); } catch { return null; }
 }
 
@@ -162,6 +167,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const attentionPlanResults = [];
   const attentionAuthorityResults = [];
   const attentionDiscoveryResults = [];
+  const attentionDiscoveryRefusals = [];
   const reminderFailures = new Set();
   const rejectedReminders = [];
   const ingress = [];
@@ -271,8 +277,14 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       attentionAuthorityResults.push(latestToolResult(messages, currentToolResultId));
       frames = textCompletion({ id, model, text: 'Fictional Attention authority probe finished.' });
     } else if (attentionDiscovery && completedCurrentTool && completedToolAction === 'command_center_discover_attention') {
-      attentionDiscoveryResults.push(latestToolResult(messages, currentToolResultId));
-      frames = textCompletion({ id, model, text: 'Fictional Attention discovery finished.' });
+      const result = latestToolResultText(messages, currentToolResultId);
+      if (result?.trim() === 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.') {
+        attentionDiscoveryRefusals.push(currentToolResultId);
+        frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
+      } else {
+        attentionDiscoveryResults.push(latestToolResult(messages, currentToolResultId));
+        frames = textCompletion({ id, model, text: 'Fictional Attention discovery finished.' });
+      }
     } else if (discoveryKind && tools.has('command_center_discover_attention')) {
       action = 'attention-discovery';
       await discovery?.beforeTool?.();
@@ -455,7 +467,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
   return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
-    attentionDiscoveryResults, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
+    attentionDiscoveryResults, attentionDiscoveryRefusals, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
     proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
     proposeAttentionNotification(draft) { nextAttentionNotification = draft; },
     expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },

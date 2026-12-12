@@ -328,19 +328,30 @@ await withIsolatedWorld(async outer => {
           assert.equal(typeof published.publicShare?.token, 'string', 'Publishing must return an active native share');
           const sharingState = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
           assert.equal(typeof sharingState.publicShare?.token, 'string', 'The native owner must read back the same active share');
+          assert.equal(sharingState.publicShare.createdAt, published.publicShare.createdAt);
           const beforePublicChat = model.attentionDiscoveryResults.length;
+          const beforePublicRefusals = model.attentionDiscoveryRefusals.length;
           const beforePublicRequests = model.requests.length;
           model.expectAttentionDiscovery('notes');
           await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
           const afterPublic = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
+          const attempted = model.requests.slice(beforePublicRequests).find(request => request.action === 'attention-discovery');
+          const refusals = model.attentionDiscoveryRefusals.slice(beforePublicRefusals);
+          const inventoryReturned = model.attentionDiscoveryResults.length !== beforePublicChat;
           console.log(JSON.stringify({ scenario: 'attention-public-admission', hasShareAfterChat: Boolean(afterPublic.publicShare?.token),
-            discoveryOffered: model.requests.slice(beforePublicRequests).some(request => request.tools.includes('command_center_discover_attention')),
-            inventoryReturned: model.attentionDiscoveryResults.length !== beforePublicChat }));
+            retainedDefinitionAttempted: Boolean(attempted), exactCallRefused: Boolean(attempted) && refusals.includes(attempted.issuedToolCallId),
+            unexpectedToolResult: inventoryReturned }));
           assert.equal(typeof afterPublic.publicShare?.token, 'string', 'The same native transcript must remain public after the turn');
-          assert.equal(model.requests.slice(beforePublicRequests).some(request => request.tools.includes('command_center_discover_attention')),
-            false, 'A public Conversation must not offer scoped discovery');
-          assert.equal(model.attentionDiscoveryResults.length, beforePublicChat, 'A public Conversation must not return inventory to the model');
+          assert.equal(afterPublic.publicShare.createdAt, published.publicShare.createdAt);
+          assert.ok(attempted?.issuedToolCallId, 'The fictional model must exercise the retained discovery definition');
+          assert.deepEqual(refusals, [attempted.issuedToolCallId], 'The current public turn must refuse the exact tool call');
+          assert.equal(inventoryReturned, false, 'The public turn must return only the known refusal');
           await call('session.publicShare.set', { ...share, enabled: false });
+          model.expectAttentionDiscovery('notes');
+          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.');
+          assert.deepEqual(model.attentionDiscoveryResults.slice(beforePublicChat).map(result => result.notes), [
+            [{ referenceId: note.referenceId, observedRevision: note.observedRevision, name: 'Pool Log.md' }]
+          ]);
           assert.deepEqual(snapshot(), before);
           console.log(JSON.stringify({ scenario: 'attention-signed-chat-discovery', exactCurrentCard: true,
             exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, isolatedAcrossSignedProfiles: true,
