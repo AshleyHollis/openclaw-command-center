@@ -237,8 +237,8 @@ export default definePluginEntry({
     }
     const registerWorkspaceRoute = ({ handler, ...route }) => api.registerHttpRoute({
       ...route,
-      handler(req, res) {
-        if (!requiresSessionReadTarget()) return handler(req, res);
+      async handler(req, res) {
+        if (!await requiresSessionReadTarget()) return handler(req, res);
         res.statusCode = 403;
         res.end('This role can access Command Center through an authorized Conversation.');
         return true;

@@ -65,7 +65,7 @@ export function registerEntityHistoryBridge(api, sourceService, request = create
       const { client, context, signal, hasCurrentClientAuthority, params, respond } = frame;
       let published = false;
       try {
-        assertWorkspaceAccess();
+        await assertWorkspaceAccess();
         const captured = captureOperatorReadAuthority({ client, context, signal });
         const assertCurrent = () => {
           captured();

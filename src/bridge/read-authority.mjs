@@ -1,12 +1,13 @@
-import { getGatewayRequestAuthorityV1 } from 'openclaw/plugin-sdk/gateway-request-authority';
 import { SourceServiceError } from '../sources/errors.mjs';
 
-export function requiresSessionReadTarget() {
-  return getGatewayRequestAuthorityV1()?.requiresSessionReadTarget === true;
+export async function requiresSessionReadTarget() {
+  const { getPluginRuntimeGatewayRequestScope } = await import('openclaw/plugin-sdk/plugin-runtime');
+  const scope = getPluginRuntimeGatewayRequestScope();
+  return scope?.readRequestAuthority?.(scope.client)?.requiresSessionReadTarget === true;
 }
 
-export function assertWorkspaceAccess() {
-  if (requiresSessionReadTarget()) {
+export async function assertWorkspaceAccess() {
+  if (await requiresSessionReadTarget()) {
     throw new SourceServiceError('unauthenticated', 'This role can access Command Center through an authorized Conversation.');
   }
 }

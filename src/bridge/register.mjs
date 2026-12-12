@@ -382,7 +382,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
         if (!sessionScopedAttentionMethods.has(method) &&
             !(method === 'command-center.v1.open-loops.list' && params?.sessionKey && params.sessionId)) {
-          assertWorkspaceAccess();
+          await assertWorkspaceAccess();
         }
         if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
         const nativeGateway = api.runtime?.gateway;
@@ -775,7 +775,7 @@ export function registerNativeSessionNavigation(api, service, { mutationsAllowed
   api.registerGatewayMethod('command-center.v1.sessions.resolve-native', async ({ req, params, context, respond }) => {
     try {
       if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
-      assertWorkspaceAccess();
+      await assertWorkspaceAccess();
       if (!mutationsAllowed) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
       assertNoUnexpectedKeys(params, ['schemaVersion', 'topicId', 'referenceId', 'expectedSessionId'], 'Native Chat target');
       nonBlank(params.expectedSessionId, 'expectedSessionId');
