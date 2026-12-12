@@ -64,6 +64,24 @@ async function fixture(run, { viewport } = {}) {
             return { result: { topic } };
           }
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [topic], area: [], resource: [] } } };
+          if (method.endsWith('open-loops.list') && params.sessionKey && window.batchCards) {
+            return { result: { schemaVersion: 1, topic: { topicId: topic.topicId, revision: topic.revision },
+              loops: window.batchCards, nextCursor: null } };
+          }
+          if (method.endsWith('attention.organization-preview')) {
+            return { result: { schemaVersion: 1, organization: params.organization, previewDigest: `sha256:${'b'.repeat(64)}`,
+              items: params.selection.map(({ loopId }) => ({
+                loopId, title: window.batchCards.find(card => card.loopId === loopId).title,
+                status: 'ready', currentState: 'confirmed', nextState: 'confirmed', reminderEffect: 'unchanged'
+              })) } };
+          }
+          if (method.endsWith('attention.organization-confirm')) {
+            if (window.loseBatchAck) { window.loseBatchAck = false; throw new Error('Fictional batch acknowledgement lost'); }
+            return { result: { schemaVersion: 1, confirmedAt: '2032-02-28T05:00:00.000Z', items: [
+              { loopId: params.selection[0].loopId, status: 'applied', state: 'confirmed', revision: 4 },
+              { loopId: params.selection[1].loopId, status: 'conflict' }
+            ] } };
+          }
           if (method.endsWith('attention.plan-preview')) {
             const draft = params.draft ?? window.attentionDraft;
             const previewDigest = `sha256:${(params.draft ? 'e' : 'd').repeat(64)}`;
@@ -228,6 +246,45 @@ test('Attention review refreshes edited drafts, confirms by explicit click and r
   await target.waitFor();
   await page.waitForFunction(() => document.activeElement?.textContent === 'Test result');
 }));
+
+test('Attention bulk controls preview exact selections and recover a partial receipt after remount', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.batchCards = [
+      { loopId: 'fictional-heating', revision: 3, title: 'Inspect heating', state: 'confirmed' },
+      { loopId: 'fictional-vent', revision: 2, title: 'Inspect vent', state: 'confirmed' }
+    ];
+    window.loseBatchAck = true;
+    window.navigate('topic', { returnTo: 'organize-attention' });
+  });
+  await page.getByRole('button', { name: 'Organize Attention cards' }).first().click();
+  const panel = page.getByRole('region', { name: 'Organize Attention cards' });
+  await panel.getByRole('checkbox', { name: /Inspect heating/u }).check();
+  await panel.getByRole('checkbox', { name: /Inspect vent/u }).check();
+  await panel.getByRole('button', { name: 'Preview selected cards' }).click();
+  await panel.getByText(/Inspect heating · confirmed → confirmed · Keep linked reminders/u).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(row => row.method.endsWith('organization-confirm')).length), 0);
+
+  await panel.getByLabel('Priority', { exact: true }).selectOption('low');
+  await panel.getByRole('button', { name: 'Confirm selected changes' }).waitFor({ state: 'hidden' });
+  await panel.getByRole('button', { name: 'Preview selected cards' }).click();
+  await panel.getByRole('button', { name: 'Confirm selected changes' }).click();
+  await panel.getByText('The batch receipt could not be verified. Retry the same batch.').waitFor();
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Organize Attention cards' }).first().click();
+  await panel.getByRole('button', { name: 'Retry same batch' }).click();
+  await panel.getByText('Inspect heating · Card saved', { exact: false }).waitFor();
+  await panel.getByText('Inspect vent · Card changed. Review it again.', { exact: false }).waitFor();
+  const issued = await page.evaluate(() => window.requests.filter(row => row.method.endsWith('organization-confirm')).map(row => row.params));
+  assert.equal(issued.length, 2);
+  assert.deepEqual(issued[0], issued[1]);
+  assert.deepEqual(issued[0].selection, [{ loopId: 'fictional-heating', expectedRevision: 3 }, { loopId: 'fictional-vent', expectedRevision: 2 }]);
+  assert.deepEqual(issued[0].organization, { action: 'set-priority', importance: 'low' });
+  assert.equal(issued[0].expectedTopicRevision, 4);
+  assert.ok(issued[0].sessionKey && issued[0].sessionId);
+  assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  if (process.env.COMMAND_CENTER_BULK_SCREENSHOT) await panel.screenshot({ path: process.env.COMMAND_CENTER_BULK_SCREENSHOT });
+}, { viewport: { width: 390, height: 844 } }));
 
 test('Attention review stops the exact daily reminder series with a separate owner click', () => fixture(async page => {
   await page.evaluate(() => {

@@ -920,6 +920,9 @@ test('combined Dashboard uses wide Focus and dashboard regions and keeps the Kan
   await page.getByRole('heading', { name: 'Needs you' }).waitFor();
   await page.getByRole('heading', { name: 'Topics and context' }).waitFor();
   await page.getByRole('heading', { name: 'Fictional renovation' }).waitFor();
+  await page.getByRole('button', { name: 'Organize Topic cards' }).click();
+  assert.deepEqual(await page.evaluate(() => window.opened.at(-1)),
+    { id: 'topic', params: { topicId: 'topic-fictional-renovation', returnTo: 'organize-attention' } });
   await page.getByRole('button', { name: 'View 1 matching item in Planner' }).click();
   assert.deepEqual(await page.evaluate(() => window.opened.at(-1)), { id: 'planner', params: { topicId: 'topic-fictional-renovation' } });
   await page.evaluate(() => window.mountPlanner('topic-fictional-renovation'));

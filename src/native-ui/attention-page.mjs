@@ -1566,6 +1566,13 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const workspace = element('div'); workspace.className = 'cc-workspace'; workspace.dataset.pageMode = pageMode;
         const focus = element('section'); focus.className = 'cc-focus'; focus.setAttribute('aria-label', pageMode === 'planner' ? 'Planner workspace' : 'Focus');
         const dashboards = element('aside'); dashboards.className = 'cc-dashboards'; dashboards.id = 'command-center-dashboards'; dashboards.setAttribute('aria-label', 'Dashboards');
+        const organizeTopicCards = topicId => {
+          const button = element('button', 'Organize Topic cards'); button.type = 'button';
+          button.addEventListener('click', () => {
+            if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId, returnTo: 'organize-attention' } });
+          }, { signal });
+          return button;
+        };
         if (pageMode === 'dashboard') {
           const focusTitle = element('div'); focusTitle.className = 'cc-zone-head'; focusTitle.append(element('h2', 'Needs you'));
           const jump = element('a', 'Jump to dashboards'); jump.href = '#command-center-dashboards'; jump.className = 'cc-dashboard-jump'; focusTitle.append(jump); focus.append(focusTitle);
@@ -1587,6 +1594,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             const widgetActions = element('div'); widgetActions.className = 'cc-widget-actions';
             const openTopicWork = element('button', `View ${topicTotal} matching item${topicTotal === 1 ? '' : 's'} in Planner`); openTopicWork.type = 'button'; openTopicWork.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner', params: { topicId: topic.topicId } }); }, { signal }); widgetActions.append(openTopicWork);
             const openTopic = element('button', `Open ${topic.name}`); openTopic.type = 'button'; openTopic.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'topic', params: { topicId: topic.topicId } }); }, { signal }); widgetActions.append(openTopic); topicCard.append(widgetActions); dashboards.append(topicCard);
+            if (topicTotal && writable()) widgetActions.append(organizeTopicCards(topic.topicId));
           }
           const coverage = element('section'); coverage.className = 'cc-module'; coverage.dataset.dashboardSection = 'coverage';
           const coverageRows = Array.isArray(dashboard.intakeCoverage) ? dashboard.intakeCoverage : [];
@@ -1603,6 +1611,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           const filteredTopic = dashboard.topics?.find(item => item.topicId === topicFilter);
           const filter = element('section'); filter.className = 'cc-module'; filter.append(element('h2', `Planner for ${filteredTopic?.name ?? topicFilter}`), element('p', 'Showing this Topic across the complete board, agenda and open-loop views.'));
           const clear = element('button', 'Show all Topics'); clear.type = 'button'; clear.addEventListener('click', () => { if (current(pending)) host.navigation.openPage({ id: 'planner' }); }, { signal }); filter.append(clear); focus.append(filter);
+          if (filteredTopic && writable()) filter.append(organizeTopicCards(filteredTopic.topicId));
         }
         workspace.append(focus); if (pageMode === 'dashboard') workspace.append(dashboards); content.append(workspace);
         renderSavingsReviews(focus, dashboard, pending);

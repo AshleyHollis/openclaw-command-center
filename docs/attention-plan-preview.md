@@ -38,7 +38,7 @@ The preview reads the draft in the current call and has no persistence or extern
 | Path | Existing owner | Preview scope and remaining work |
 | --- | --- | --- |
 | Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. The receipt opens the exact Note revision and focuses the heading in Markdown Reading view. Scoped agent discovery still needs qualification. |
-| Review and capture | Attention Inbox, Quick capture, and Open Loops | The signed review shows ready, preserved, blocked and deferred steps and their exact timing. The explicit confirmation returns card and Reminder statuses separately. |
+| Review and capture | Attention Inbox, Quick capture, and Open Loops | Signed review shows ready, preserved, blocked and deferred steps and their exact timing. Batch organization previews and confirms selected existing cards from the Topic Conversation. Chat-driven batch review still needs qualification. |
 | Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. A signed review can revise selected unfinished Attention cards and preserve manual edits and completed history. |
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
 | Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | An operator can review and confirm an outcome from the original Conversation. The receipt reports the card decision and any linked Pool Log save separately. |
@@ -50,7 +50,8 @@ Calendar-only due dates retain their existing representation. This RPC uses the 
 operator policy as the existing inventory. A signed native request can instead supply
 both the Conversation key and its current Session ID. OpenClaw must admit the Session
 read for that caller. Command Center then derives the exact linked Topic and pages
-only that Topic's rows. In this mode the request cannot supply a Topic filter.
+the Topic's shared cards and plan cards from that exact Conversation. In this
+mode the request cannot supply a Topic filter.
 The Chat tool uses the read authority granted to the signed-in Conversation.
 
 For signed review, call `command-center.v1.attention.plan-preview` with the exact
@@ -82,6 +83,18 @@ date. The review preserves completed or skipped cards and cards changed
 outside the plan. If an Inbox edit lands after review, refresh the review
 before confirming. Use the linked Reminder controls to change notification
 times.
+
+From the Dashboard's pinned Topic or a Topic's Planner, choose **Organize Topic
+cards**. Select **Organize Attention cards** beside the intended Conversation.
+Choose one action and up to 20 cards, then select **Preview selected cards**.
+Review the card states and linked reminder effects before confirming. For planned
+work and review times, enter a UTC time or a date and time with an explicit
+offset. Use **Reschedule notification** for a notification time change.
+
+The batch receipt gives each card's result. If another edit changed a reviewed
+card, refresh and review that card again. If the reply was lost or a reminder
+needs reconciliation, **Retry same batch** uses the original review and
+confirmation ID. A reopened card keeps its prior reminder history.
 
 The candidate schedules one-off and bounded daily reminders through native Cron for
 an authenticated operator with `operator.admin`. The available channel is `main-session`.
