@@ -1,0 +1,11 @@
+{
+  "package": { "name": "openclaw-command-center", "version": "0.4.0", "build": "0.4.0" },
+  "host": { "range": "=2026.12.8", "commit": "696644d128f8a4a712741458cf6954105de15126" },
+  "pluginApi": { "package": "openclaw", "range": "=2026.12.8" },
+  "commandCenterSchema": {
+    "readable": { "min": 1, "max": 9 },
+    "migratable": { "min": 1, "max": 8 },
+    "writable": { "min": 9, "max": 9 }
+  },
+  "capabilityBridgeProtocol": { "min": 1, "max": 1 }
+}
