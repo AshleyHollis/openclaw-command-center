@@ -89,7 +89,7 @@ const plan = {
   planId: 'fictional-pool-review', timeZone: 'Australia/Brisbane',
   steps: [
     { stepId: 'check', title: 'Check the pool', completionCondition: 'Record the fictional test observation.',
-      due: { kind: 'all-day', date: '2032-02-28' }, reminder: { kind: 'none' } },
+      planned: { kind: 'all-day', date: '2032-02-27' }, due: { kind: 'all-day', date: '2032-02-28' }, reminder: { kind: 'none' } },
     { stepId: 'call', title: 'Decide whether to call', completionCondition: 'Record whether a call is needed.',
       dependsOn: ['check'], planned: { kind: 'timed', date: '2032-02-29', time: '17:30' },
       due: { kind: 'timed', date: '2032-02-29', time: '18:00' },
@@ -282,6 +282,10 @@ await withIsolatedWorld(async outer => {
       assert.equal(readbackReview.steps[0].disposition, 'preserve');
       const afterConfirm = await state();
       assert.equal(afterConfirm.loops.length, beforeInventory.loops.length + 1);
+      const savedCheck = afterConfirm.loops.find(loop => loop.loopId === applied.steps[0].loopId);
+      assert.equal(savedCheck.dueDate, '2032-02-28');
+      assert.equal(savedCheck.attention.plannedDate, '2032-02-27');
+      assert.equal(savedCheck.attention.plannedTimeZone, plan.timeZone);
       assert.deepEqual(afterConfirm.jobs, beforeInventory.jobs);
       console.log(JSON.stringify({ scenario: 'attention-plan-confirmation', signedCardReceipt: true,
         changedPreviewRejected: true, blockedDependenciesPreserved: true, duplicateFreeReplay: true }));

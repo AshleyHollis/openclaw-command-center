@@ -32,7 +32,7 @@ const loopKeys = Object.freeze([
 ]);
 const attentionKeys = Object.freeze([
   'reason', 'whyNow', 'actions', 'materialRevision', 'pendingClarificationId', 'priorUserActionOperationId', 'activated', 'currentEvidence',
-  'importance', 'importanceOrigin', 'plannedAt', 'effortMinutes', 'contexts',
+  'importance', 'importanceOrigin', 'plannedAt', 'plannedDate', 'plannedTimeZone', 'effortMinutes', 'contexts',
   'dependencies', 'provenance', 'confidence', 'lastConsideredAt', 'someday'
 ]);
 const importanceValues = Object.freeze(['critical', 'high', 'normal', 'low']);
@@ -192,6 +192,8 @@ export function normalizeLoop(input) {
     if (candidate.importanceOrigin !== undefined && !importanceOrigins.includes(candidate.importanceOrigin)) fail('attention importance origin is unsupported');
     if ((candidate.importance === undefined) !== (candidate.importanceOrigin === undefined)) fail('attention importance and origin must be provided together');
     if (candidate.provenance !== undefined && !provenanceValues.includes(candidate.provenance)) fail('attention provenance is unsupported');
+    if ((candidate.plannedDate === undefined) !== (candidate.plannedTimeZone === undefined) ||
+        candidate.plannedAt !== undefined && candidate.plannedDate !== undefined) fail('Provide one planned instant or local calendar date with timezone');
     const confidence = candidate.confidence === undefined ? undefined : Number(candidate.confidence);
     if (confidence !== undefined && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) fail('attention confidence must be between 0 and 1');
     const effortMinutes = candidate.effortMinutes === undefined ? undefined : Number(candidate.effortMinutes);
@@ -207,6 +209,7 @@ export function normalizeLoop(input) {
       currentEvidence: boolean(candidate.currentEvidence, 'attention.currentEvidence'),
       ...(candidate.importance === undefined ? {} : { importance: candidate.importance, importanceOrigin: candidate.importanceOrigin }),
       ...(candidate.plannedAt === undefined ? {} : { plannedAt: timestamp(candidate.plannedAt, 'attention.plannedAt') }),
+      ...(candidate.plannedDate === undefined ? {} : { plannedDate: calendarDate(candidate.plannedDate, 'attention.plannedDate'), plannedTimeZone: timeZone(candidate.plannedTimeZone, 'attention.plannedTimeZone') }),
       ...(effortMinutes === undefined ? {} : { effortMinutes }),
       contexts: Object.freeze(uniqueStrings(candidate.contexts ?? [], 'attention.contexts', 8)),
       dependencies: Object.freeze(uniqueStrings(candidate.dependencies ?? [], 'attention.dependencies', 16)),

@@ -19,7 +19,7 @@ const referenceId = 'fictional-maintenance-chat';
 const sessionId = 'fictional-current-session';
 const draft = { planId: 'fictional-maintenance-plan', timeZone: 'Australia/Brisbane', steps: [
   { stepId: 'inspect', title: 'Inspect the equipment', completionCondition: 'Record the observed condition.',
-    due: { kind: 'all-day', date: '2032-02-29' }, reminder: { kind: 'none' } },
+    planned: { kind: 'all-day', date: '2032-02-28' }, due: { kind: 'all-day', date: '2032-02-29' }, reminder: { kind: 'none' } },
   { stepId: 'call', title: 'Call the fictional repairer', completionCondition: 'Record their response.',
     planned: { kind: 'timed', date: '2032-02-29', time: '11:00' }, due: { kind: 'timed', date: '2032-02-29', time: '12:00' },
     reminder: { kind: 'once', date: '2032-02-29', time: '10:00', channel: 'Fictional Inbox' } },
@@ -53,6 +53,9 @@ test('one confirmation records the ready cards atomically and replays the exact 
   const inspect = instance.metadata.getOpenLoop(receipt.steps[0].loopId);
   assert.equal(inspect.dueDate, '2032-02-29');
   assert.equal(inspect.dueTimeZone, draft.timeZone);
+  assert.equal(inspect.attention.plannedDate, '2032-02-28');
+  assert.equal(inspect.attention.plannedTimeZone, draft.timeZone);
+  assert.equal(inspect.attention.plannedAt, undefined);
   const call = instance.metadata.getOpenLoop(receipt.steps[1].loopId);
   assert.equal(call.dueAt, '2032-02-29T02:00:00Z');
   assert.equal(call.attention.plannedAt, '2032-02-29T01:00:00Z');
@@ -89,7 +92,7 @@ test('revising selected unfinished plan steps keeps concurrent manual edits and 
   const instance = await fixture(t);
   const [inspection, appointment] = instance.metadata.confirmAttentionPlanCards(command('fictional-maintenance-initial'), authority, { clock }).steps;
   const changed = structuredClone(draft);
-  Object.assign(changed.steps[0], { revise: true, title: 'Inspect revised equipment', due: { kind: 'none' } });
+  Object.assign(changed.steps[0], { revise: true, title: 'Inspect revised equipment', planned: { kind: 'none' }, due: { kind: 'none' } });
   Object.assign(changed.steps[1], { revise: true, title: 'Call a different repairer' });
   function review(logicalOperationId, input = changed) {
     const { metadata } = instance;
@@ -114,6 +117,7 @@ test('revising selected unfinished plan steps keeps concurrent manual edits and 
   const revised = instance.metadata.getOpenLoop(inspection.loopId);
   assert.equal(revised.title, changed.steps[0].title);
   assert.equal(revised.dueDate, undefined);
+  assert.equal(revised.attention.plannedDate, undefined);
   instance.restart();
   assert.deepEqual(instance.metadata.confirmAttentionPlanCards(approved, authority, { clock }), receipt);
   const unchanged = instance.metadata.confirmAttentionPlanCards(review('fictional-maintenance-unchanged'), authority, { clock });

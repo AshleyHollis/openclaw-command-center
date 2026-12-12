@@ -99,6 +99,7 @@ function compactOpenLoop(projected, metadata) {
       importance: loop.attention.importance ?? 'normal',
       importanceOrigin: loop.attention.importanceOrigin ?? 'processing',
       ...(loop.attention.plannedAt ? { plannedAt: loop.attention.plannedAt } : {}),
+      ...(loop.attention.plannedDate ? { plannedDate: loop.attention.plannedDate, plannedTimeZone: loop.attention.plannedTimeZone } : {}),
       ...(loop.attention.effortMinutes ? { effortMinutes: loop.attention.effortMinutes } : {}),
       contexts: Object.freeze(asArray(loop.attention.contexts)),
       dependencies: Object.freeze(asArray(loop.attention.dependencies)),

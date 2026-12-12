@@ -1045,7 +1045,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       const capacityCards = focusCards(originalCapacity);
       const capacityTotal = (workspace.capacityTotal ?? originalCapacity.length) - (originalCapacity.length - capacityCards.length);
       const sections = [
-        ['Planned / Upcoming', workspace.upcoming, card => formatDue(card) ? `Deadline ${formatDue(card)}` : card.planning?.plannedAt ? `Planned ${formatInstant(card.planning.plannedAt)}` : `Review ${formatInstant(card.reviewAt)}`],
+        ['Planned / Upcoming', workspace.upcoming, card => formatDue(card) ? `Deadline ${formatDue(card)}`
+          : card.planning?.plannedDate ? `Planned ${card.planning.plannedDate} (${card.planning.plannedTimeZone})`
+            : card.planning?.plannedAt ? `Planned ${formatInstant(card.planning.plannedAt)}` : `Review ${formatInstant(card.reviewAt)}`],
         [`When I have capacity (${capacityTotal} total)`, capacityCards, () => 'Ready when capacity allows'],
         ['Waiting', workspace.waiting, () => 'Waiting or blocked'],
         [`Review (${workspace.review?.eligibleTotal ?? 0}; ${workspace.review?.remaining ?? 0} after this batch)`, workspace.review?.batch, () => 'Backlog review'],
@@ -1112,7 +1114,10 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         primary.append(list);
         const agenda = element('details'); agenda.className = 'cc-planner-agenda'; agenda.hidden = true; agenda.open = true; agenda.dataset.agenda = 'true'; agenda.append(element('summary', `Agenda (${workspace.agenda?.length ?? 0})`));
         for (const entry of workspace.agenda ?? []) {
-          const text = element('p', `${formatInstant(entry.at)} · ${entry.kind} · ${entry.item?.title ?? 'Item'}`);
+          const calendar = entry.kind === 'deadline' && entry.item?.dueDate ? formatDue(entry.item)
+            : entry.kind === 'planned' && entry.item?.planning?.plannedDate
+              ? `${entry.item.planning.plannedDate} (${entry.item.planning.plannedTimeZone}, calendar date)` : undefined;
+          const text = element('p', `${calendar ?? formatInstant(entry.at)} · ${entry.kind} · ${entry.item?.title ?? 'Item'}`);
           agenda.append(text);
           if (entry.kind !== 'appointment' || !nonBlank(entry.item?.loopId)) continue;
           const evidence = element('button', 'Review appointment evidence');
