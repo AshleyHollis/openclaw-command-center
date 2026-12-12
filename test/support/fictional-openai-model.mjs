@@ -173,6 +173,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   let sequence = 0;
   let initialTurnCompleted = false;
   let nextAttentionOrganization;
+  let nextAttentionDiscovery;
   const server = createServer(async (request, response) => {
     ingress.push(Object.freeze({ method: request.method ?? null, path: request.url ?? null }));
     if (request.method === 'GET' && request.url === '/v1/models') {
@@ -246,8 +247,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // The terminal fixture turn can arrive with a host-normalized transcript
     // envelope. Locate its synthetic marker in the submitted messages.
     const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
-    const discoveryKind = attentionDiscovery &&
-      /\[fixture:attention-discovery:(cards|notes)\]/u.exec(currentUserText(messages))?.[1];
+    const discovery = nextAttentionDiscovery;
+    nextAttentionDiscovery = undefined;
+    const discoveryKind = attentionDiscovery && (discovery?.kind ??
+      /\[fixture:attention-discovery:(cards|notes)\]/u.exec(currentUserText(messages))?.[1]);
     if (nextAttentionOrganization) {
       action = 'attention-organization';
       frames = textCompletion({ id, model, text: `Fictional batch ready.\n\n\`\`\`attention-organization\n${JSON.stringify(nextAttentionOrganization)}\n\`\`\`` });
@@ -267,6 +270,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       frames = textCompletion({ id, model, text: 'Fictional Attention discovery finished.' });
     } else if (discoveryKind && tools.has('command_center_discover_attention')) {
       action = 'attention-discovery';
+      await discovery?.beforeTool?.();
       frames = toolCall({ id, model, name: 'command_center_discover_attention', arguments: { kind: discoveryKind } });
     } else if (attentionPlan && completedCurrentTool && completedToolAction === 'command_center_preview_attention_plan') {
       const result = latestToolResult(messages, currentToolResultId);
@@ -448,5 +452,6 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
     attentionDiscoveryResults, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
     proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
+    expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },
     close: () => new Promise(resolve => server.close(resolve)) });
 }

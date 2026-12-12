@@ -21,17 +21,22 @@ import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
 assert.equal(process.platform, 'linux', 'The sealed artifact admission and Gateway fixture require Linux');
-const [artifact, runtime, tmpRoot, mode] = process.argv.slice(2);
+const [artifact, runtime, tmpRoot, mode, reviewHostCommit] = process.argv.slice(2);
 assert.ok([artifact, runtime, tmpRoot].every(directory => directory && path.isAbsolute(directory)),
   'Supply absolute candidate, isolated host and disposable Btrfs directories');
 const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.json'), 'utf8'));
-const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
+const { version, commit, buildId } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
-assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must match the repository host pin');
 const probeId = 'fictional-attention-authority';
 assert.ok(mode === undefined || ['profile-probe', 'profile-read-grant'].includes(mode), 'Use the normal fixture or a profile probe');
 const profileProbe = mode !== undefined;
 const expectReadGrant = mode === 'profile-read-grant';
+if (reviewHostCommit !== undefined) {
+  assert.ok(expectReadGrant && /^[a-f0-9]{40}$/u.test(reviewHostCommit), 'An explicit review host is reserved for isolated signed discovery');
+  assert.ok(typeof buildId === 'string' && buildId.trim(), 'The review host must record its UI build identity');
+}
+assert.deepEqual({ range: `=${version}`, commit }, { ...pin, commit: reviewHostCommit ?? pin.commit },
+  'The isolated SDK must match the repository pin or the explicitly selected review host');
 const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
 const otherProxyUser = 'fictional-other-profile-operator';
@@ -183,8 +188,8 @@ await withIsolatedWorld(async outer => {
       // Both modes launch the same immutable runtime. Reuse its public UI
       // build ID so this probe tests WS Chat authority independently of the
       // different trusted-proxy browser bootstrap flow.
-      const controlUiBuildId = profileProbe ? (await readFile(buildIdentityPath, 'utf8')).trim()
-        : await readAttentionControlUiBuildId({ world });
+      const controlUiBuildId = reviewHostCommit ? buildId
+        : profileProbe ? (await readFile(buildIdentityPath, 'utf8')).trim() : await readAttentionControlUiBuildId({ world });
       if (!profileProbe) await writeFile(buildIdentityPath, controlUiBuildId, { mode: 0o600 });
       const deviceIdentity = createGatewayDeviceIdentity();
       const call = (method, params, options) => requestAuthenticatedGateway({
@@ -282,7 +287,9 @@ await withIsolatedWorld(async outer => {
             [topicId, fixtureSessionKey, note, call], [otherTopicId, otherKey, otherNote, callAsOther]
           ]) {
             const start = model.attentionDiscoveryResults.length;
+            model.expectAttentionDiscovery('cards');
             await chat(key, '[fixture:attention-discovery:cards]', 'Fictional Attention discovery finished.', requestAs);
+            model.expectAttentionDiscovery('notes');
             await chat(key, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.', requestAs);
             const [cards, notes] = model.attentionDiscoveryResults.slice(start);
             assert.equal(model.attentionDiscoveryResults.length, start + 2);
@@ -297,15 +304,31 @@ await withIsolatedWorld(async outer => {
           assert.deepEqual(await readFile(otherNote.notePath), contents);
           assert.deepEqual(snapshot(), before);
           const share = { sessionKey: fixtureSessionKey, expectedSessionId: session.sessionId, enabled: true };
+          const providerStarted = Promise.withResolvers();
+          const releaseProvider = Promise.withResolvers();
+          model.expectAttentionDiscovery('notes', async () => {
+            providerStarted.resolve();
+            await releaseProvider.promise;
+          });
+          const privateTurn = chat(fixtureSessionKey, 'Check my fictional linked Notes before publishing.', 'Fictional Attention discovery finished.');
+          try {
+            await Promise.race([providerStarted.promise, privateTurn.then(() => assert.fail('The private turn did not enter the model'))]);
+            await assert.rejects(call('session.publicShare.set', share), /finish before publishing/u);
+          } finally {
+            releaseProvider.resolve();
+            await privateTurn;
+          }
           assert.equal((await call('session.publicShare.set', share)).ok, true);
           const beforePublicChat = model.attentionDiscoveryResults.length;
+          model.expectAttentionDiscovery('notes');
           await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention tool unavailable.');
           assert.equal(model.requests.at(-1).tools.includes('command_center_discover_attention'), false);
           assert.equal(model.attentionDiscoveryResults.length, beforePublicChat);
           await call('session.publicShare.set', { ...share, enabled: false });
+          assert.deepEqual(snapshot(), before);
           console.log(JSON.stringify({ scenario: 'attention-signed-chat-discovery', exactCurrentCard: true,
             exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, isolatedAcrossSignedProfiles: true,
-            publicTranscriptDiscoveryDenied: true, ownerStateUnchanged: true }));
+            deniedPublicShareDuringPrivateTurn: true, publicTranscriptDiscoveryDenied: true, ownerStateUnchanged: true }));
         }
         return;
       }
