@@ -47,6 +47,18 @@ jobs:
           set -euo pipefail
           docker pull "$TOOLCHAIN"
           sudo install -d -o 10001 -g 10001 -m 0700 "$RUNNER_TEMP/candidate-package"
+          if ! command -v mkfs.btrfs >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes btrfs-progs
+          fi
+          image="$RUNNER_TEMP/attention-proof.btrfs"
+          fixture_storage="$RUNNER_TEMP/attention-proof-storage"
+          truncate --size=1G "$image"
+          mkfs.btrfs --quiet --force "$image"
+          mkdir -p "$fixture_storage"
+          sudo mount -o loop,nosuid,nodev "$image" "$fixture_storage"
+          trap 'sudo umount "$fixture_storage"' EXIT
+          sudo chown 10001:10001 "$fixture_storage"
           fixture_node="$(readlink -f "$(command -v node)")"
           # The interruption fixture executes a temporary npm wrapper. Exec is
           # confined to this networkless test container, not an import profile.
@@ -59,6 +71,7 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/candidate,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/candidate-dependencies/node_modules,dst=/workspace/node_modules,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/candidate-package,dst=/output" \
+            --mount "type=bind,src=$fixture_storage,dst=/attention-proof-storage" \
             --mount "type=bind,src=$fixture_node,dst=/fixture-node,readonly" \
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
               cp -R /candidate/. /workspace/
@@ -74,7 +87,7 @@ jobs:
               # Give the pinned launcher a disposable writable copy to finish its own lifecycle.
               mkdir -p /workspace/.preview-runtime/node_modules
               cp -R node_modules/openclaw /workspace/.preview-runtime/node_modules/openclaw
-              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage
             '
           # Container output is private to its UID until the child has exited.
           # Transfer directory access before inspecting the fixed output files.
