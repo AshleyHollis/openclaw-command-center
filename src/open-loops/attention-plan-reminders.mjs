@@ -190,7 +190,7 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0, noti
     nextOffset: offset + rows.length < occurrences.length ? offset + rows.length : null,
     ...(future.length ? { repair: { expectedRevision: loop.revision, expectedTopicRevision: topicRevision },
       repairScope: { occurrenceCount: future.length, firstAt: future[0].at, lastAt: future.at(-1).at,
-        timeZone: planned.first?.timeZone ?? 'UTC' } } : {}),
+        timeZone: planned.first?.timeZone ?? planned.timeZone ?? 'UTC' } } : {}),
     ...(stopped && rows.some(row => row.schedule !== 'disabled' && row.schedule !== 'not-scheduled')
       ? { stop: { expectedRevision: loop.revision } } : {}) };
 }

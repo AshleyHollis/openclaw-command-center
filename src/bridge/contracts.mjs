@@ -620,6 +620,9 @@ function actionResultSchema(method) {
       repair: { type: 'object', additionalProperties: false,
       properties: { expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
       required: ['expectedRevision', 'expectedTopicRevision'] },
+      repairScope: { type: 'object', additionalProperties: false, properties: {
+        occurrenceCount: { type: 'integer', minimum: 1, maximum: 90 }, firstAt: string, lastAt: string, timeZone: string
+      }, required: ['occurrenceCount', 'firstAt', 'lastAt', 'timeZone'] },
       stop: { type: 'object', additionalProperties: false, properties: { expectedRevision: { type: 'integer', minimum: 1 } }, required: ['expectedRevision'] }
     }, required: Object.keys(fields) };
   }
