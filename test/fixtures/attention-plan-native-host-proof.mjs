@@ -655,6 +655,7 @@ await withIsolatedWorld(async outer => {
         logicalOperationId: randomUUID() };
       const deliveredStep = (await call(confirmMethod, deliveryCommand)).result.steps[0];
       assert.equal(deliveredStep.reminder.status, 'scheduled');
+      model.expectAttentionReminder(deliveredStep.loopId, 'delivered');
       const [firstJob, secondJob] = deliveredStep.reminder.occurrences;
       assert.equal(Date.parse(firstJob.at), scheduledAt);
       let history;
@@ -705,7 +706,7 @@ await withIsolatedWorld(async outer => {
         logicalOperationId: randomUUID() };
       const failureStep = (await call(confirmMethod, failureCommand)).result.steps[0];
       assert.equal(failureStep.reminder.status, 'scheduled');
-      model.failReminder(failureStep.loopId);
+      model.expectAttentionReminder(failureStep.loopId, 'failed');
       const [failureJob, futureJob] = failureStep.reminder.occurrences;
       assert.equal(Date.parse(failureJob.at), failAt);
       await waitForConsecutiveReadiness(async () => {
@@ -1038,6 +1039,7 @@ await withIsolatedWorld(async outer => {
       assert.equal(checkCard.note.referenceId, noteId);
       // Run the exact future 5 pm occurrence now in the disposable Gateway. The
       // earlier live timer proves scheduling independently of this controlled run.
+      model.expectAttentionReminder(checkCard.loopId, 'delivered');
       await call('cron.run', { id: firstPoolJob.jobId, mode: 'if-enabled', waitTimeoutMs: 5_000 });
       await waitForConsecutiveReadiness(async () => {
         const response = await call('cron.get', { id: firstPoolJob.jobId });

@@ -168,7 +168,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const attentionAuthorityResults = [];
   const attentionDiscoveryResults = [];
   const attentionDiscoveryRefusals = [];
-  const reminderFailures = new Set();
+  let expectedReminder;
   const rejectedReminders = [];
   const ingress = [];
   const pendingToolCalls = new Set();
@@ -212,16 +212,18 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // production tool selection remains entirely host/model owned.
     const noNoteFixtureTurn = JSON.stringify(latestUserMessage(messages)?.content ?? '').includes('[fixture:no-note]');
     const serializedMessages = JSON.stringify(messages);
-    const reminderEvent = attentionDelivery ? currentUserText(messages) : '';
-    const isAttentionReminder = attentionDelivery && reminderEvent.includes(attentionDelivery.eventText);
-    if (isAttentionReminder) {
-      const rejected = [...reminderFailures].find(loopId => reminderEvent.includes(`Card ID ${loopId}.`));
-      if (rejected) {
-        rejectedReminders.push(rejected);
-        response.writeHead(400, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Fictional reminder provider failure.' } }));
-        return;
-      }
+    // The native scheduler can supply its prompt outside the final user record.
+    // Match only the exact synthetic card armed for this run and consume it
+    // before replying, so retained prompts cannot trigger another notice.
+    const isAttentionReminder = attentionDelivery && expectedReminder &&
+      serializedMessages.includes(`${attentionDelivery.eventText} Card ID ${expectedReminder.loopId}.`);
+    const reminder = isAttentionReminder ? expectedReminder : undefined;
+    if (reminder) expectedReminder = undefined;
+    if (reminder?.outcome === 'failed') {
+      rejectedReminders.push(reminder.loopId);
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Fictional reminder provider failure.' } }));
+      return;
     }
     const savingsReviewWake = serializedMessages.includes('Savings Review is due. Open Savings reviews in the Command Center dashboard or Planner.');
     const isolatedClarificationProposal = tools.size === 0 && serializedMessages.includes('acceptedObligation') && serializedMessages.includes('userWords');
@@ -260,7 +262,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     nextAttentionDiscovery = undefined;
     const discoveryKind = attentionDiscovery && (discovery?.kind ??
       /\[fixture:attention-discovery:(topics|notes|plans|cards)\]/u.exec(currentUserText(messages))?.[1]);
-    if (nextAttentionOrganization) {
+    if (reminder) {
+      action = 'attention-reminder-delivery';
+      frames = textCompletion({ id, model, text: attentionDelivery.reply });
+    } else if (nextAttentionOrganization) {
       action = 'attention-organization';
       frames = textCompletion({ id, model, text: `Fictional batch ready.\n\n\`\`\`attention-organization\n${JSON.stringify(nextAttentionOrganization)}\n\`\`\`` });
       nextAttentionOrganization = undefined;
@@ -272,9 +277,6 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       action = 'attention-outcome';
       const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
       frames = textCompletion({ id, model, text: `Fictional outcome ready.\n\n\`\`\`attention-outcome\n${JSON.stringify(draft)}\n\`\`\`` });
-    } else if (isAttentionReminder) {
-      action = 'attention-reminder-delivery';
-      frames = textCompletion({ id, model, text: attentionDelivery.reply });
     } else if (attentionAuthorityProbe && completedCurrentTool && completedToolAction === attentionAuthorityProbe) {
       attentionAuthorityResults.push(latestToolResult(messages, currentToolResultId));
       frames = textCompletion({ id, model, text: 'Fictional Attention authority probe finished.' });
@@ -469,7 +471,8 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
   return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
-    attentionDiscoveryResults, attentionDiscoveryRefusals, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
+    attentionDiscoveryResults, attentionDiscoveryRefusals, rejectedReminders,
+    expectAttentionReminder(loopId, outcome) { expectedReminder = { loopId, outcome }; },
     proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
     proposeAttentionNotification(draft) { nextAttentionNotification = draft; },
     expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },
