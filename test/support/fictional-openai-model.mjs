@@ -246,7 +246,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // envelope. Locate its synthetic marker in the submitted messages.
     const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
     const discoveryKind = attentionDiscovery &&
-      /\[fixture:attention-discovery:(cards|notes)\]/u.exec(JSON.stringify(latestUserMessage(messages)?.content ?? ''))?.[1];
+      /\[fixture:attention-discovery:(cards|notes)\]/u.exec(currentUserText(messages))?.[1];
     if (fictionalOutcome) {
       action = 'attention-outcome';
       const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
