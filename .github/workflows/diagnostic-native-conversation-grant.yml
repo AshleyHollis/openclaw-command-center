@@ -88,6 +88,7 @@ jobs:
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
               cp -R /candidate/. /workspace/
               cd /workspace
-              node scripts/package-candidate.mjs --output /tmp/sealed-plugin
-              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/sealed-plugin /host /fixture-storage profile-read-grant "$HOST_COMMIT"
+              install -d -m 0700 /tmp/candidate-package
+              node scripts/package-candidate.mjs --output /tmp/candidate-package/artifact
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage profile-read-grant "$HOST_COMMIT"
             '
