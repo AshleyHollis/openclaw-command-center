@@ -280,6 +280,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.attention.plan-preview': (service, params, runtime) => service.attentionPlanPreview(params, runtime),
   'command-center.v1.attention.plan-reminder-status': (service, params, runtime) => service.attentionPlanReminderStatus(params, runtime),
   'command-center.v1.attention.plan-reminder-reschedule': (service, params, runtime) => service.attentionPlanReminderReschedule(params, runtime),
+  'command-center.v1.attention.plan-reminder-skip': (service, params, runtime) => service.attentionPlanReminderSkip(params, runtime),
   'command-center.v1.attention.plan-reminder-repair': (service, params, runtime) => service.attentionPlanReminderRepair(params, runtime),
   'command-center.v1.attention.plan-outcome-draft': (service, params, runtime) => service.attentionPlanOutcomeDraft(params, runtime),
   'command-center.v1.attention.plan-outcome': (service, params, runtime) => service.attentionPlanOutcome(params, runtime),
@@ -428,6 +429,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         }
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
         const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
+        const skipPlanReminder = method === 'command-center.v1.attention.plan-reminder-skip';
         const repairPlanReminder = method === 'command-center.v1.attention.plan-reminder-repair';
         const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
         const recoverPlanOutcomeNote = method === 'command-center.v1.attention.plan-outcome-note-recovery';
@@ -435,7 +437,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const organizationConfirm = method === 'command-center.v1.attention.organization-confirm';
         const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
           method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || skipPlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote || organizationPreview || organizationConfirm ||
             inboxDecision && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');

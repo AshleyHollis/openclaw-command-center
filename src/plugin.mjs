@@ -176,6 +176,7 @@ export default definePluginEntry({
         if (property === 'attentionPlanRemindersStop') return (input, runtime) => service.attentionPlanRemindersStop(input, runtime);
         if (property === 'attentionPlanReminderStatus') return (input, runtime) => service.attentionPlanReminderStatus(input, runtime);
         if (property === 'attentionPlanReminderReschedule') return (input, runtime) => service.attentionPlanReminderReschedule(input, runtime);
+        if (property === 'attentionPlanReminderSkip') return (input, runtime) => service.attentionPlanReminderSkip(input, runtime);
         if (property === 'attentionPlanReminderRepair') return (input, runtime) => service.attentionPlanReminderRepair(input, runtime);
         if (property === 'attentionPlanOutcomeDraft') return (input, runtime) => service.attentionPlanOutcomeDraft(input, runtime);
         if (property === 'attentionPlanOutcome') return (input, runtime) => service.attentionPlanOutcome(input, runtime);

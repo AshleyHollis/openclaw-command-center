@@ -25,7 +25,7 @@ import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
 import { readAttentionNotificationProposal, readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
@@ -1544,6 +1544,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
         owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
         return await rescheduleAttentionPlanReminder(input, { ...binding, principalId: runtime.principalId }, { ...owners,
+          coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
+      });
+    },
+    attentionPlanReminderSkip(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, (binding, owners) => {
+        owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        return skipAttentionPlanReminder(input, { ...binding, principalId: runtime.principalId }, { ...owners,
           coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
       });
     },

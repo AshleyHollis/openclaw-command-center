@@ -149,6 +149,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.organization-confirm',
   'command-center.v1.attention.plan-reminders-stop',
   'command-center.v1.attention.plan-reminder-reschedule',
+  'command-center.v1.attention.plan-reminder-skip',
   'command-center.v1.attention.plan-reminder-repair',
   'command-center.v1.attention.plan-outcome',
   'command-center.v1.attention.plan-outcome-note-recovery',
@@ -193,6 +194,7 @@ export const WRITE_METHODS = Object.freeze([
 export const ADMIN_METHODS = Object.freeze([
   'command-center.v1.attention.plan-reminders-stop',
   'command-center.v1.attention.plan-reminder-reschedule',
+  'command-center.v1.attention.plan-reminder-skip',
   'command-center.v1.attention.plan-reminder-repair',
   'command-center.v1.reminders.create',
   'command-center.v1.reminders.snooze',
@@ -229,6 +231,10 @@ function parameterSchema(field, method) {
     if (field === 'observedRevision') return { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' };
   }
   if (method === 'command-center.v1.attention.plan-reminder-repair' && field === 'expectedRevision') return { type: 'integer', minimum: 1 };
+  if (method === 'command-center.v1.attention.plan-reminder-skip') {
+    if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
+    if (field === 'occurrenceAt') return { type: 'string', minLength: 1 };
+  }
   if (method === 'command-center.v1.attention.plan-reminder-reschedule') {
     if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
     if (field === 'at') return { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$' };
@@ -598,13 +604,14 @@ function actionResultSchema(method) {
   }
   if (method === 'command-center.v1.attention.plan-reminder-status') {
     const string = { type: 'string' };
+    const revision = { type: 'object', additionalProperties: false, properties: { expectedConfigRevision: string,
+      expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
+      required: ['expectedConfigRevision', 'expectedRevision', 'expectedTopicRevision'] };
     const row = { type: 'object', additionalProperties: false, properties: { at: string,
       schedule: { enum: ['scheduled', 'disabled', 'changed', 'not-scheduled', 'unknown'] },
       execution: { enum: ['completed', 'failed', 'skipped', 'not-run', 'unknown'] },
       delivery: { enum: ['delivered', 'posted-in-chat', 'not-delivered', 'not-attempted', 'unknown'] },
-      reschedule: { type: 'object', additionalProperties: false, properties: { expectedConfigRevision: string,
-        expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
-        required: ['expectedConfigRevision', 'expectedRevision', 'expectedTopicRevision'] }
+      reschedule: revision, skip: revision
     }, required: ['at', 'schedule', 'execution', 'delivery'] };
     const fields = { schemaVersion: { const: 1 }, loopId: string, topicId: string, cardState: string,
       occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };
@@ -633,6 +640,12 @@ function actionResultSchema(method) {
     const string = { type: 'string' };
     const fields = { schemaVersion: { const: 1 }, status: { enum: ['rescheduled', 'not-applied', 'unknown'] },
       topicId: string, loopId: string, at: string };
+    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+  }
+  if (method === 'command-center.v1.attention.plan-reminder-skip') {
+    const string = { type: 'string' };
+    const fields = { schemaVersion: { const: 1 }, status: { enum: ['skipped', 'not-applied', 'unknown'] },
+      topicId: string, loopId: string, occurrenceAt: string };
     return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
   }
   if (method === 'command-center.v1.attention.plan-reminder-repair') {
@@ -1003,6 +1016,7 @@ const required = Object.freeze({
   'command-center.v1.attention.organization-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization', 'previewDigest'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
+  'command-center.v1.attention.plan-reminder-skip': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'occurrenceAt', 'logicalOperationId'],
   'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId'],
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId'],
@@ -1160,6 +1174,7 @@ const fields = Object.freeze({
   'command-center.v1.attention.organization-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization', 'previewDigest'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
+  'command-center.v1.attention.plan-reminder-skip': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'occurrenceAt', 'logicalOperationId'],
   'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset', 'fromChat'],

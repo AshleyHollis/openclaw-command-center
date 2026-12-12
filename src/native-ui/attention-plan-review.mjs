@@ -107,6 +107,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         for (const row of result.occurrences) {
           const occurrence = el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`);
           if (row.reschedule && writable()) addReminderReschedule(occurrence, row, identity, loopId, result.proposedAt);
+          if (writable()) addReminderSkip(occurrence, row, identity, loopId);
           rows.append(occurrence);
         }
         offset = result.nextOffset;
@@ -187,6 +188,39 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         }
       }
     };
+  }
+  function addReminderSkip(item, row, identity, loopId) {
+    const key = JSON.stringify(['skip', topicId, identity.sessionId, loopId, row.at]);
+    let pending = attempts.get(key);
+    if (!row.skip && !pending) return;
+    const skip = button(pending ? 'Retry skipping this notification' : 'Skip this notification');
+    const status = el('p'); status.setAttribute('role', 'status');
+    skip.onclick = async () => {
+      if (!writable() || skip.disabled) return;
+      pending ??= { ...identity, ...row.skip, loopId, occurrenceAt: row.at, logicalOperationId: crypto.randomUUID() };
+      attempts.set(key, pending);
+      skip.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-reminder-skip', pending);
+        if (!readable() || !item.isConnected) return;
+        if (result?.topicId !== topicId || result.loopId !== loopId || result.occurrenceAt !== row.at || result.status !== 'skipped') {
+          throw new Error('The skip outcome is unconfirmed.');
+        }
+        attempts.delete(key);
+        status.textContent = 'Notification skipped.';
+      } catch (error) {
+        if (!readable() || !item.isConnected) return;
+        if (['conflict', 'unavailable', 'invalid-request'].includes(error?.code)) {
+          attempts.delete(key);
+          status.textContent = 'Check the current reminder status before trying again.';
+        } else {
+          status.textContent = 'The skip outcome is unconfirmed. Retry the same skip.';
+          skip.textContent = 'Retry skipping this notification';
+          skip.disabled = false;
+        }
+      }
+    };
+    item.append(skip, status);
   }
   function addOutcomeControl(item, loopId, identity) {
     const open = button('Review outcome from Chat');

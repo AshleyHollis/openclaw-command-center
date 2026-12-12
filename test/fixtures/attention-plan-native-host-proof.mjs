@@ -217,8 +217,10 @@ await withIsolatedWorld(async outer => {
             }, stopped, { required: 1, deadlineMs: 65_000, delayMs: 250 });
             assert.equal(settlement.status, 'ok', `Fictional Chat run failed: ${String(settlement.error ?? settlement.status).slice(0, 250)}`);
             const history = await request('chat.history', { sessionKey });
-            assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(reply)),
-              'Chat did not show the verified fictional response');
+            if (reply !== undefined) {
+              assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(reply)),
+                'Chat did not show the verified fictional response');
+            }
           }
         });
       }
@@ -304,6 +306,8 @@ await withIsolatedWorld(async outer => {
           assert.deepEqual(await readFile(note.notePath), contents);
           assert.deepEqual(await readFile(otherNote.notePath), contents);
           assert.deepEqual(snapshot(), before);
+          console.log(JSON.stringify({ scenario: 'attention-signed-topic-isolation', exactCardsAndNotes: true,
+            sameNamesOutsideTopicExcluded: true, ownerStateUnchanged: true }));
           const share = { sessionKey: fixtureSessionKey, expectedSessionId: session.sessionId, enabled: true };
           const providerStarted = Promise.withResolvers();
           const releaseProvider = Promise.withResolvers();
@@ -319,12 +323,23 @@ await withIsolatedWorld(async outer => {
             releaseProvider.resolve();
             await privateTurn;
           }
-          assert.equal((await call('session.publicShare.set', share)).ok, true);
+          const published = await call('session.publicShare.set', share);
+          assert.equal(published.ok, true);
+          assert.equal(typeof published.publicShare?.token, 'string', 'Publishing must return an active native share');
+          const sharingState = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
+          assert.equal(typeof sharingState.publicShare?.token, 'string', 'The native owner must read back the same active share');
           const beforePublicChat = model.attentionDiscoveryResults.length;
+          const beforePublicRequests = model.requests.length;
           model.expectAttentionDiscovery('notes');
-          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention tool unavailable.');
-          assert.equal(model.requests.at(-1).tools.includes('command_center_discover_attention'), false);
-          assert.equal(model.attentionDiscoveryResults.length, beforePublicChat);
+          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
+          const afterPublic = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
+          console.log(JSON.stringify({ scenario: 'attention-public-admission', hasShareAfterChat: Boolean(afterPublic.publicShare?.token),
+            discoveryOffered: model.requests.slice(beforePublicRequests).some(request => request.tools.includes('command_center_discover_attention')),
+            inventoryReturned: model.attentionDiscoveryResults.length !== beforePublicChat }));
+          assert.equal(typeof afterPublic.publicShare?.token, 'string', 'The same native transcript must remain public after the turn');
+          assert.equal(model.requests.slice(beforePublicRequests).some(request => request.tools.includes('command_center_discover_attention')),
+            false, 'A public Conversation must not offer scoped discovery');
+          assert.equal(model.attentionDiscoveryResults.length, beforePublicChat, 'A public Conversation must not return inventory to the model');
           await call('session.publicShare.set', { ...share, enabled: false });
           assert.deepEqual(snapshot(), before);
           console.log(JSON.stringify({ scenario: 'attention-signed-chat-discovery', exactCurrentCard: true,
@@ -464,6 +479,24 @@ await withIsolatedWorld(async outer => {
       assert.equal(beforeStop.jobs.length, afterReminder.jobs.length + 4);
       const ids = new Set(series.reminder.occurrences.map(item => item.jobId));
       assert.equal(beforeStop.jobs.filter(item => ids.has(item.id) && item.enabled === true).length, 4);
+      const statusMethod = 'command-center.v1.attention.plan-reminder-status';
+      const seriesStatus = { ...reviewRequest, loopId: series.loopId };
+      const occurrence = (await call(statusMethod, seriesStatus)).result.occurrences[1];
+      assert.equal(occurrence.at, series.reminder.occurrences[1].at);
+      const skipMethod = 'command-center.v1.attention.plan-reminder-skip';
+      const skipInput = { ...seriesStatus, ...occurrence.skip, occurrenceAt: occurrence.at, logicalOperationId: randomUUID() };
+      await assert.rejects(call(skipMethod, { ...skipInput, expectedConfigRevision: 'stale' }), /conflict/u);
+      assert.deepEqual(await state(), beforeStop);
+      const skipped = (await call(skipMethod, skipInput)).result;
+      assert.equal(skipped.status, 'skipped');
+      assert.deepEqual((await call(skipMethod, skipInput)).result, skipped);
+      const afterSkip = await state();
+      const skippedId = series.reminder.occurrences[1].jobId;
+      assert.deepEqual(afterSkip.loops, beforeStop.loops);
+      assert.deepEqual(afterSkip.jobs.filter(job => job.id !== skippedId), beforeStop.jobs.filter(job => job.id !== skippedId));
+      assert.equal(afterSkip.jobs.find(job => job.id === skippedId).enabled, false);
+      console.log(JSON.stringify({ scenario: 'attention-recurring-skip', exactOccurrence: true, revisionConflict: true,
+        exactReplay: true, taskAndOtherNotificationsUnchanged: true }));
       const reviewSeries = async () => (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: dailyDraft })).result.steps[0].series;
       assert.deepEqual(await reviewSeries(), { loopId: series.loopId, revision: series.revision, stopRecorded: false });
       const stopMethod = 'command-center.v1.attention.plan-reminders-stop';
@@ -516,7 +549,6 @@ await withIsolatedWorld(async outer => {
       const afterFirstDelivery = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: deliveryDraft })).result;
       assert.equal(afterFirstDelivery.steps[0].disposition, 'preserve');
       assert.equal(afterFirstDelivery.steps[0].series.loopId, deliveredStep.loopId);
-      const statusMethod = 'command-center.v1.attention.plan-reminder-status';
       const statusInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: deliveredStep.loopId };
       const beforeReadback = await state();
       const readback = (await call(statusMethod, statusInput)).result;
@@ -765,7 +797,7 @@ await withIsolatedWorld(async outer => {
       const patch = { schedule: { kind: 'at', at: '2032-02-29T08:30:00.000Z' } };
       const pendingMetadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { sessions: true } });
       try {
-        pendingMetadata.recordAttentionPlanReminderReschedule({ schemaVersion: 1, status: 'reschedule-accepted',
+        pendingMetadata.recordAttentionPlanReminderChange({ schemaVersion: 1, status: 'reschedule-accepted',
           topicId: source.topicId, loopId: scheduled.steps[0].loopId, jobId: reminder.jobId, cardRevision: revision.steps[0].revision,
           topicRevision: scoped.topic.revision, principalId: 'fictional-reschedule-recovery',
           nativeIntent: { schemaVersion: 1, logicalOperationId: pendingId, referenceId: reminder.referenceId, expectedConfigRevision, patch }

@@ -9,7 +9,7 @@ import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { normalizeAttentionOutcome } from '../src/open-loops/attention-plan-outcome.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
@@ -444,7 +444,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   const accepted = command('fictional-accepted-daily', input);
   const receipt = instance.metadata.confirmAttentionPlanCards(accepted, authority, { clock });
   const jobs = new Map();
-  let lostCreation = true, lostStop = true, additions = 0, updates = 0, hidden;
+  let lostCreation = true, lostSkip = true, lostStop = true, additions = 0, updates = 0, hidden;
   const nativeRequest = async (method, params, assertCommitCurrent) => {
     assertCommitCurrent();
     if (method === 'cron.get') {
@@ -463,6 +463,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
     assert.equal(params.expectedConfigRevision, prior.configRevision);
     const job = { ...prior, ...structuredClone(params.patch), configRevision: `stopped-${++updates}` };
     jobs.set(job.id, job);
+    if (lostSkip && updates === 1) { lostSkip = false; hidden = job.id; throw sourceError('timeout', 'Fictional skip response lost.'); }
     if (lostStop && updates === 2) { lostStop = false; hidden = job.id; throw sourceError('timeout', 'Fictional stop response lost.'); }
     return job;
   };
@@ -510,10 +511,27 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.deepEqual(instance.metadata.listSourceReferences(), priorRefs);
   jobs.set(first.jobId, originalFirst);
   jobs.set(second.jobId, originalSecond);
+  const skipStatus = await readAttentionPlanReminderStatus({ loopId }, authority, { ...owners(), readJob: id => jobs.get(id) });
+  const occurrence = skipStatus.occurrences[2];
+  const skip = { ...occurrence.skip, loopId, occurrenceAt: occurrence.at, logicalOperationId: '650f3bf9-b4bd-4abf-855a-d17d2a765145' };
+  const beforeSkip = structuredClone(jobs);
+  const beforeCard = instance.metadata.getOpenLoop(loopId);
+  await assert.rejects(skipAttentionPlanReminder({ ...skip, expectedConfigRevision: 'stale' }, authority, owners()), { code: 'conflict' });
+  assert.equal((await skipAttentionPlanReminder(skip, authority, owners())).status, 'unknown');
+  instance.restart(); hidden = undefined;
+  const skipped = await skipAttentionPlanReminder(skip, authority, owners());
+  assert.equal(skipped.status, 'skipped');
+  assert.deepEqual(await skipAttentionPlanReminder(skip, authority, owners()), skipped);
+  assert.deepEqual(instance.metadata.getOpenLoop(loopId), beforeCard);
+  for (const [index, { jobId }] of occurrences.entries()) {
+    if (index === 2) assert.equal(jobs.get(jobId).enabled, false);
+    else assert.deepEqual(jobs.get(jobId), beforeSkip.get(jobId));
+  }
   const stopInput = { loopId, expectedRevision: receipt.steps[1].revision, logicalOperationId: 'fictional-owner-stop' };
   assert.throws(() => instance.metadata.recordAttentionPlanReminderStop({ ...stopInput, expectedRevision: 999 }, authority), { code: 'conflict' });
   await assert.rejects(readAttentionPlanReminderStatus({ loopId }, authority, {
     ...readOnly,
+    metadata: instance.metadata,
     async revalidate() {
       await Promise.resolve();
       instance.metadata.recordAttentionPlanReminderStop(stopInput, authority);

@@ -524,13 +524,13 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     return row ? freeze(JSON.parse(row.result_json)) : null;
   }
   service.getAttentionPlanReminderStop = loopId => inspect(db => reminderStop(db, loopId));
-  service.getAttentionPlanReminderReschedule = logicalOperationId => inspect(db => {
+  service.getAttentionPlanReminderChange = logicalOperationId => inspect(db => {
     const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?')
       .get(reminderRescheduleKey(logicalOperationId), CHANGE_OPERATION);
     return row ? freeze(JSON.parse(row.result_json)) : null;
   });
 
-  service.recordAttentionPlanReminderReschedule = (accepted, assertCurrent) => {
+  service.recordAttentionPlanReminderChange = (accepted, assertCurrent) => {
     const key = reminderRescheduleKey(accepted.nativeIntent.logicalOperationId);
     const intentDigest = digest(accepted);
     return mutate(null, db => {
