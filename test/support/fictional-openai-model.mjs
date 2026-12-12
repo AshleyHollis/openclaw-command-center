@@ -399,8 +399,9 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     } else {
       frames = textCompletion({ id, model, text: 'Fictional native Chat reply.' });
     }
-    const issuedToolCallId = action === 'final' ? null : stableToolCallId(id);
-    if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, frames[0].choices[0].delta.tool_calls[0].function.name); }
+    const issuedTool = frames[0]?.choices?.[0]?.delta?.tool_calls?.[0];
+    const issuedToolCallId = issuedTool ? stableToolCallId(id) : null;
+    if (issuedToolCallId) { pendingToolCalls.add(issuedToolCallId); pendingToolActions.set(issuedToolCallId, issuedTool.function.name); }
     if (issuedToolCallId && recallCatalogTarget) pendingRecallTargets.set(issuedToolCallId, { id: recallCatalogTarget.id });
     if (action === 'file' && mediaRef) usedMediaReferences.add(mediaRef);
     requests.push(Object.freeze({ id, action, savingsReviewWake, recallCatalogMatched, recallCatalogResultVerified, recallCatalogCandidateCount, recallCatalogOtherCommandCenterCount,

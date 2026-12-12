@@ -1210,8 +1210,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           owners.assertCurrent();
           draft = readAttentionPlanProposal(history, binding);
         }
-        const preview = previewAttentionPlan(draft, Date.now(), { preservedStepIds: owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft) });
-        return withAttentionPlanNotes(preview.steps, owners, async ({ links, assertNotesCurrent }) => {
+        const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft);
+        const preview = previewAttentionPlan(draft, Date.now(), { preservedStepIds });
+        return withAttentionPlanNotes(preview.steps.filter(step => !preservedStepIds.has(step.stepId)), owners, async ({ links, assertNotesCurrent }) => {
           if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
           const topic = owners.metadata.getTopic(owners.topicId);
           if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
