@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 45
     env:
       HOST_COMMIT: 8af00ceb9cbe57b765f4731a45a6d2059e0d5685
-      COMMAND_CENTER_SOURCE_COMMIT: 636b22c55a8d1f2a7c6e34fd53d1f2eadc23abdc
+      COMMAND_CENTER_SOURCE_COMMIT: 3dd5299d14779f2a8e1ba45d203efc5a2960a0a0
       TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
