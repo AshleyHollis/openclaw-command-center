@@ -1160,7 +1160,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       requireOperational();
       const offset = Number.isInteger(input.offset) ? input.offset : 0;
       const limit = Number.isInteger(input.limit) ? input.limit : 50;
-      return metadataService.listOpenLoopsPage({ offset, limit, ...(input.cursor === undefined ? {} : { cursor: input.cursor }) });
+      return metadataService.listOpenLoopsPage({ offset, limit, cursor: input.cursor, filters: input.filters });
     },
     openLoopsGet(input = {}) {
       requireOperational();

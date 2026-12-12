@@ -19,6 +19,28 @@ const loop = {
   revision: 1
 };
 
+test('native Open Loop inventory validates exact filters and forwards the closed request', async () => {
+  const method = 'command-center.v1.open-loops.list';
+  const filters = { topicId: 'fictional-topic', state: 'confirmed', sourceKind: 'email',
+    dueFrom: '2026-09-21T10:00:00+10:00', dueBefore: '2026-09-22T00:00:00Z' };
+  const params = { schemaVersion: 1, limit: 17, cursor: 'fictional-cursor', filters };
+  validateBridgeRequest(method, params);
+  const result = await invokeBridgeMethod({
+    openLoopsList(input) {
+      assert.deepEqual(input.filters, filters);
+      assert.equal(input.cursor, params.cursor);
+      assert.equal(input.limit, 17);
+      return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false };
+    }
+  }, method, params);
+  assert.equal(result.total, 0);
+  for (const invalid of [{ ...filters, ownerId: 'forged' }, { ...filters, state: 'done' },
+    { ...filters, dueFrom: '2026-09-21' }, { ...filters, dueFrom: '2026-02-30T00:00:00Z' },
+    { ...filters, dueBefore: filters.dueFrom }]) {
+    assert.throws(() => validateBridgeRequest(method, { ...params, filters: invalid }), { code: 'invalid-request' });
+  }
+});
+
 test('open-loop bridge contracts use read and native-Reminder admin scopes with closed lifecycle inputs', () => {
   assert.equal(BRIDGE_CONTRACTS['command-center.v1.open-loops.list'].scope, 'operator.read');
   assert.equal(BRIDGE_CONTRACTS['command-center.v1.open-loops.capture'].scope, 'operator.write');

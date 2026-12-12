@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
-import { normalizeLoop, normalizeObservation } from '../open-loops/contracts.mjs';
+import { normalizeLoop, normalizeLoopInventoryFilters, normalizeObservation } from '../open-loops/contracts.mjs';
 import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
 import { inspectEmailIntakeResumeSelection } from '../open-loops/intake-accounting.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopReminder } from '../open-loops/reminder-coordinator.mjs';
@@ -694,13 +694,28 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         nextCursor: rows.length > limit ? items.at(-1).loopId : null });
     });
   };
-  service.listOpenLoopsPage = ({ offset = 0, limit = 50, cursor } = {}) => {
+  service.listOpenLoopsPage = ({ offset = 0, limit = 50, cursor, filters = {} } = {}) => {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor !== undefined && (typeof cursor !== 'string' || cursor.trim() === '')) fail('open-loop-intent-invalid');
+    const { topicId, state, sourceKind, dueFrom, dueBefore } = normalizeLoopInventoryFilters(filters);
+    const predicates = [];
+    const bindings = [];
+    for (const [clause, value] of [
+      ['topic_id = ?', topicId],
+      ['state = ?', state],
+      ['EXISTS (SELECT 1 FROM open_loop_evidence e JOIN source_observations o USING (observation_id) WHERE e.loop_id = inventory.loop_id AND o.source_kind = ?)', sourceKind],
+      ["unixepoch(due_at, 'subsec') >= unixepoch(?, 'subsec')", dueFrom],
+      ["unixepoch(due_at, 'subsec') < unixepoch(?, 'subsec')", dueBefore]
+    ]) {
+      if (value === undefined) continue;
+      predicates.push(clause);
+      bindings.push(value);
+    }
+    const where = clauses => clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     return inspect(db => {
-      const total = db.prepare('SELECT COUNT(*) AS total FROM open_loops').get().total;
+      const total = db.prepare(`SELECT COUNT(*) AS total FROM open_loops inventory${where(predicates)}`).get(...bindings).total;
       const rows = cursor === undefined
-        ? db.prepare('SELECT * FROM open_loops ORDER BY loop_id LIMIT ? OFFSET ?').all(limit + 1, offset)
-        : db.prepare('SELECT * FROM open_loops WHERE loop_id > ? ORDER BY loop_id LIMIT ?').all(cursor, limit + 1);
+        ? db.prepare(`SELECT * FROM open_loops inventory${where(predicates)} ORDER BY loop_id LIMIT ? OFFSET ?`).all(...bindings, limit + 1, offset)
+        : db.prepare(`SELECT * FROM open_loops inventory${where([...predicates, 'loop_id > ?'])} ORDER BY loop_id LIMIT ?`).all(...bindings, cursor, limit + 1);
       const hasMore = rows.length > limit;
       const loops = rows.slice(0, limit).map(row => mapLoop(db, row));
       return freeze({ schemaVersion: 1, loops, total, offset, nextOffset: hasMore ? offset + loops.length : null, nextCursor: hasMore ? loops.at(-1).loopId : null, hasMore });

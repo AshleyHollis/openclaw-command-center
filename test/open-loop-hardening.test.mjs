@@ -131,3 +131,41 @@ test('cursor inventory does not skip or duplicate loops when an earlier row is u
     assert.deepEqual(seen.slice().sort(), service.listOpenLoops().map(loop => loop.loopId).sort());
   } finally { service.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
+
+test('inventory filters the authoritative rows before counting and paging', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-open-loop-filter-'));
+  const service = openCommandCenterMetadataService({ stateDir });
+  try {
+    const topicId = 'fictional-project';
+    const otherTopicId = 'fictional-other-project';
+    for (const id of [topicId, otherTopicId]) service.createTopic({ topicId: id, paraCategory: 'project', lifecycle: 'active' });
+    const rows = [
+      { topicId, tag: 'start', dueAt: '2026-09-28T10:00:00+10:00' },
+      { topicId, tag: 'inside', dueAt: '2026-09-28T05:30:00Z' },
+      { topicId, tag: 'end', dueAt: '2026-09-28T18:00:00+10:00' },
+      { topicId, tag: 'before', dueAt: '2026-09-27T23:59:59.999Z' },
+      { topicId: otherTopicId, tag: 'other-topic', dueAt: '2026-09-28T05:30:00Z' }
+    ];
+    const byTag = new Map();
+    for (const { tag, ...fields } of rows) {
+      const result = service.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId: `inventory-${tag}`, message: bill({
+        ...fields, invoiceId: `INVENTORY-${tag}`,
+        source: { system: 'fictional-mail', externalId: `inventory-${tag}`, version: 'v1' }
+      }) });
+      byTag.set(tag, result.loop.loopId);
+    }
+    const filters = { topicId, state: 'confirmed', sourceKind: 'email', dueFrom: '2026-09-28T00:00:00Z', dueBefore: '2026-09-28T08:00:00Z' };
+    const before = service.listOpenLoops();
+    const first = service.listOpenLoopsPage({ filters, limit: 1 });
+    assert.equal(first.total, 2);
+    assert.equal(first.hasMore, true);
+    const second = service.listOpenLoopsPage({ filters, limit: 1, offset: first.nextOffset, cursor: first.nextCursor });
+    assert.equal(second.total, 2);
+    assert.equal(second.hasMore, false);
+    assert.deepEqual(new Set([...first.loops, ...second.loops].map(loop => loop.loopId)), new Set([byTag.get('start'), byTag.get('inside')]));
+    assert.equal(service.listOpenLoopsPage({ filters: { ...filters, sourceKind: 'note' } }).total, 0);
+    assert.equal(service.listOpenLoopsPage({ filters: { ...filters, state: 'cancelled' } }).total, 0);
+    assert.equal(service.listOpenLoopsPage().total, 5);
+    assert.deepEqual(service.listOpenLoops(), before);
+  } finally { service.close(); await rm(stateDir, { recursive: true, force: true }); }
+});

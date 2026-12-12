@@ -32,6 +32,12 @@ The preview reads the draft in the current call and has no persistence or extern
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
 | Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | Chat outcome recording and linked note edits require separate authorized commands and exact readback. |
 
+The existing authenticated Open Loop inventory RPC accepts optional filters for exact
+Topic ID, lifecycle state, linked evidence kind, and a due-instant range. The range
+includes its start and excludes its end. Send the same filters with the next cursor.
+Calendar-only due dates retain their existing representation. This RPC uses the same
+operator policy as the existing inventory. Chat lookup still needs caller-bound admission.
+
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.
 The working source still uses the repository's pinned host build. Any installed qualification
 requires the target Gateway's exact host package and receipt, followed by the applicable
