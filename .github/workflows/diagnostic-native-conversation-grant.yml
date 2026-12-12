@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      HOST_COMMIT: b83ad1d2ccf31e219c880d396a436031aa7b5c80
-      COMMAND_CENTER_SOURCE_COMMIT: 447bd6ce397259d2d44389df426934d1f0836fa3
+      HOST_COMMIT: d76d34c6ceef3783ff4863b9a566d8b2cd7885be
+      COMMAND_CENTER_SOURCE_COMMIT: 8d400e45ec32cf466a258bb3b4e8edd2b7782fcd
       TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -55,7 +55,7 @@ jobs:
             mv openclaw-current.tgz "$dependencies/"
           fi
           npm ci --prefix "$dependencies" --ignore-scripts --no-audit --no-fund
-      - name: Check two-profile discovery and public sharing in a networkless rehearsal
+      - name: Rehearse full plan follow-through and signed isolation in a networkless Gateway
         run: |
           set -euo pipefail
           docker pull "$TOOLCHAIN"
@@ -91,4 +91,5 @@ jobs:
               install -d -m 0700 /tmp/candidate-package
               node scripts/package-candidate.mjs --output /tmp/candidate-package/artifact
               /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage profile-read-grant "$HOST_COMMIT"
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/candidate-package/artifact /host /fixture-storage full "$HOST_COMMIT"
             '
