@@ -1,5 +1,7 @@
 import { sourceError } from '../sources/errors.mjs';
+import { assertLogicalOperationId, isAmbiguousMutationError } from '../sources/operation-journal.mjs';
 import { createReminderAdapter } from '../sources/reminders.mjs';
+import { reminderOperationMarker } from '../sources/scheduler.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId } from './reminder-coordinator.mjs';
 
 function outcomeOf(error) {
@@ -45,6 +47,16 @@ function matchesOccurrence(job, occurrence, expected) {
     job.sessionTarget === expected.sessionTarget && job.payload?.kind === expected.payload.kind && job.payload.text === expected.payload.text;
 }
 
+function savedOneOffTime(metadata, job, occurrence, expected) {
+  if (matchesOccurrence(job, occurrence, expected)) return occurrence.at;
+  const operationId = /\[command-center:reminder-operation:([a-f0-9-]{36})\]$/iu.exec(job?.description ?? '')?.[1];
+  const operation = operationId && metadata.getOperation(operationId);
+  const at = job?.schedule?.at;
+  if (operation?.state === 'applied' && operation.operationKind === 'reminders.snooze' &&
+      operation.resultIdentity === occurrence.jobId && operation.observedRevision === job.configRevision &&
+      Number.isFinite(Date.parse(at)) && matchesOccurrence(job, { ...occurrence, at }, expected)) return at;
+}
+
 export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, { metadata, readJob, readRunChat, assertCurrent, clock = Date.now }) {
   assertCurrent();
   const loop = metadata.getOpenLoop(loopId);
@@ -68,14 +80,18 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
         assertCurrent();
         const job = result?.job ?? result;
         if (job?.id === occurrence.jobId) {
-          if (!matchesOccurrence(job, occurrence, declaration(loop, occurrence, facts))) row.schedule = 'changed';
+          const expected = declaration(loop, occurrence, facts);
+          const at = planned.kind === 'once' ? savedOneOffTime(metadata, job, occurrence, expected)
+            : matchesOccurrence(job, occurrence, expected) ? occurrence.at : undefined;
+          if (!at) row.schedule = 'changed';
           else {
+            row.at = at;
             row.schedule = job.enabled === true ? 'scheduled' : job.enabled === false ? 'disabled' : 'unknown';
             const state = job.state ?? {};
             const lastRun = state.lastRunAtMs ?? job.lastRunAtMs;
             const delivered = state.lastDeliveryStatus ?? job.lastDeliveryStatus;
             const lastDelivered = state.lastDelivered ?? job.lastDelivered;
-            if (Number.isFinite(lastRun) && lastRun >= Date.parse(occurrence.at) && lastRun <= clock()) {
+            if (Number.isFinite(lastRun) && lastRun >= Date.parse(at) && lastRun <= clock()) {
               const runStatus = state.lastRunStatus ?? state.lastStatus ?? job.lastRunStatus;
               if (runStatus === 'ok') row.execution = 'completed';
               if (runStatus === 'error') row.execution = 'failed';
@@ -92,8 +108,13 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
                     Array.isArray(message.content) && message.content.some(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim())));
                 if (posted) row.delivery = 'posted-in-chat';
               }
-            } else if (lastRun == null && state.runningAtMs == null && Date.parse(occurrence.at) > clock()) {
+            } else if (lastRun == null && state.runningAtMs == null && Date.parse(at) > clock()) {
               row.execution = 'not-run'; row.delivery = 'not-attempted';
+              const topicRevision = metadata.getTopic(loop.topicId)?.revision;
+              if (planned.kind === 'once' && row.schedule === 'scheduled' && Number.isSafeInteger(topicRevision) &&
+                  !['resolved', 'cancelled'].includes(loop.state) && typeof job.configRevision === 'string' && job.configRevision) {
+                row.reschedule = { expectedConfigRevision: job.configRevision, expectedRevision: loop.revision, expectedTopicRevision: topicRevision };
+              }
             }
           }
         }
@@ -141,6 +162,65 @@ function planAdapter(topicId, { metadata, coordinator, nativeRequest }, guard) {
     guard();
     return result;
   } } });
+}
+
+export async function rescheduleAttentionPlanReminder(input, binding, owners) {
+  const { metadata, assertCurrent, nativeRequest, clock = Date.now } = owners;
+  const logicalOperationId = assertLogicalOperationId(input.logicalOperationId);
+  const at = Date.parse(input.at);
+  if (typeof input.at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(input.at) ||
+      !Number.isFinite(at) || input.at !== new Date(at).toISOString()) throw sourceError('invalid-request', 'Choose an exact notification time in UTC.');
+  if (typeof nativeRequest !== 'function') throw sourceError('unauthenticated', 'Current native Reminder administrator authority is required.');
+  const assertBinding = () => {
+    assertCurrent();
+    const loop = metadata.getOpenLoop(input.loopId);
+    const topic = metadata.getTopic(binding.topicId);
+    const [origin, other] = planOrigins(metadata, loop);
+    const facts = origin?.facts;
+    if (loop?.topicId !== binding.topicId || !facts || other || facts.referenceId !== binding.referenceId || facts.sessionId !== binding.sessionId ||
+        facts.plannedReminder?.kind !== 'once' || facts.plannedReminder.channel !== 'main-session') {
+      throw sourceError('unavailable', 'The exact one-off Reminder is unavailable in this Conversation.');
+    }
+    if (topic?.revision !== input.expectedTopicRevision || loop.revision !== input.expectedRevision || ['resolved', 'cancelled'].includes(loop.state)) {
+      throw sourceError('conflict', 'The reviewed card or Topic revision changed.');
+    }
+    return { loop, facts };
+  };
+  const { loop, facts } = assertBinding();
+  const [occurrence] = planReminderOccurrences(loop.loopId, facts.plannedReminder);
+  const { jobId, referenceId } = occurrence;
+  if (!acceptedBinding(metadata, binding.topicId, occurrence)) throw sourceError('conflict', 'The exact native Reminder binding is unavailable.');
+  const result = await nativeRequest('cron.get', { id: jobId }, assertBinding);
+  assertBinding();
+  const job = result?.job ?? result;
+  const expected = declaration(loop, occurrence, facts);
+  const prior = metadata.getOperation(logicalOperationId);
+  const effect = prior && job?.description?.endsWith(reminderOperationMarker(logicalOperationId)) &&
+    matchesOccurrence(job, { ...occurrence, at: input.at }, expected);
+  const oldTime = savedOneOffTime(metadata, job, occurrence, expected);
+  if (!effect && (at <= clock() || !oldTime || Date.parse(oldTime) <= clock() || job.enabled !== true ||
+      job.state?.runningAtMs != null || (job.state?.lastRunAtMs ?? job.lastRunAtMs) != null)) {
+    throw sourceError('conflict', 'Only the exact pending one-off Reminder can be rescheduled.');
+  }
+  const adapter = planAdapter(binding.topicId, { ...owners, nativeRequest(method, params, guard, options) {
+    return nativeRequest(method, params, () => {
+      guard();
+      if (method === 'cron.update' && (!oldTime || at <= clock() || Date.parse(oldTime) <= clock())) {
+        throw sourceError('conflict', 'The selected notification time elapsed before the change could be saved.');
+      }
+    }, options);
+  } }, assertBinding);
+  const applied = await adapter.reschedule({
+    schemaVersion: 1, logicalOperationId, referenceId, expectedConfigRevision: input.expectedConfigRevision,
+    patch: { schedule: { kind: 'at', at: new Date(at).toISOString() } }
+  }).catch(error => {
+    if (isAmbiguousMutationError(error)) return { status: 'unknown' };
+    throw error;
+  });
+  const status = applied.status === 'applied' && applied.value?.job?.id === jobId &&
+    matchesOccurrence(applied.value.job, { ...occurrence, at: input.at }, expected) ? 'rescheduled'
+    : applied.status === 'not-applied' ? 'not-applied' : 'unknown';
+  return { schemaVersion: 1, status, topicId: binding.topicId, loopId: loop.loopId, at: new Date(at).toISOString() };
 }
 
 function summarizeOccurrences(occurrences, kind, channel) {
