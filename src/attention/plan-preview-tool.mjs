@@ -18,7 +18,7 @@ const object = (properties, required = Object.keys(properties)) =>
 const choice = (kind, properties = {}, required = Object.keys(properties)) =>
   object({ kind: { const: kind }, ...properties }, ['kind', ...required]);
 
-const due = {
+const taskTime = {
   oneOf: [
     choice('none'),
     choice('all-day', { date }),
@@ -34,7 +34,8 @@ const reminder = {
 };
 const step = object({
   stepId: stableId, title: text(300), completionCondition: text(500),
-  dependsOn: { type: 'array', items: stableId, maxItems: maxSteps - 1 }, deferReason: text(300), due, reminder
+  dependsOn: { type: 'array', items: stableId, maxItems: maxSteps - 1 }, deferReason: text(300),
+  planned: taskTime, due: taskTime, reminder
 }, ['stepId', 'title', 'completionCondition', 'due', 'reminder']);
 const parameters = object({
   planId: stableId, timeZone: text(80),
@@ -84,22 +85,22 @@ function resolveTime(day, clock, requestedOffset, timeZone, now) {
   return { localDateTime, timeZone, offset: match.offset, at: match.reviewAt };
 }
 
-function duePreview(value, timeZone, now, localToday) {
+function taskTimePreview(value, label, timeZone, now, localToday) {
   const dateFields = ['kind', 'date'];
   switch (value?.kind) {
     case 'none':
-      assertNoUnexpectedKeys(value, ['kind'], 'due date');
+      assertNoUnexpectedKeys(value, ['kind'], label);
       return { kind: 'none' };
     case 'all-day':
-      assertNoUnexpectedKeys(value, dateFields, 'due date');
-      readDate(value.date, 'due date');
-      if (value.date < localToday) invalid('The all-day due date must be today or later.', { reason: 'past-date' });
+      assertNoUnexpectedKeys(value, dateFields, label);
+      readDate(value.date, label);
+      if (value.date < localToday) invalid(`The all-day ${label} must be today or later.`, { reason: 'past-date' });
       return { kind: 'all-day', date: value.date, timeZone };
     case 'timed':
-      assertNoUnexpectedKeys(value, [...dateFields, 'time', 'offset'], 'due time');
+      assertNoUnexpectedKeys(value, [...dateFields, 'time', 'offset'], label);
       return { kind: 'timed', ...resolveTime(value.date, value.time, value.offset, timeZone, now) };
     default:
-      invalid('Choose none, all-day, or timed for the due date.');
+      invalid(`Choose none, all-day, or timed for the ${label}.`);
   }
 }
 
@@ -154,7 +155,8 @@ export function previewAttentionPlan(input, now) {
     try {
       steps.set(stepId, {
         stepId, title: readText(item.title, text(300), 'title'), completionCondition: readText(item.completionCondition, text(500), 'completion condition'),
-        dependsOn: dependencies, due: duePreview(item.due, timeZone, now, localToday), reminder: reminderPreview(item.reminder, timeZone, now),
+        dependsOn: dependencies, due: taskTimePreview(item.due, 'due date', timeZone, now, localToday), reminder: reminderPreview(item.reminder, timeZone, now),
+        ...(item.planned === undefined ? {} : { planned: taskTimePreview(item.planned, 'planned date', timeZone, now, localToday) }),
         ...(item.deferReason === undefined ? {} : { deferReason: readText(item.deferReason, text(300), 'deferral reason') }),
         readiness: item.deferReason !== undefined ? 'deferred' : dependencies.length ? 'blocked' : 'ready-for-review'
       });
@@ -186,7 +188,7 @@ export const attentionPlanPreviewToolName = 'command_center_preview_attention_pl
 export function attentionPlanPreviewToolFactory({ now = Date.now } = {}) {
   return (context = {}) => ({
     name: attentionPlanPreviewToolName,
-    description: 'Preview a bounded Attention plan from details in this conversation. Preserve step IDs on edits. Include completion conditions and dependencies, and choose due dates and reminders separately. The draft checks dates and dependencies only. It cannot inspect native cards, verify a delivery channel, confirm a plan, or schedule anything.',
+    description: 'Preview a bounded Attention plan from details in this conversation. Preserve step IDs on edits. Include completion conditions and dependencies. Keep planned work times, due dates and reminders separate. The draft checks dates and dependencies only. It cannot inspect native cards, verify a delivery channel, confirm a plan, or schedule anything.',
     parameters,
     async execute(_toolCallId, input, signal) {
       signal?.throwIfAborted();

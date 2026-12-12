@@ -7,10 +7,12 @@ To disable discovery, remove the tool from the agent policy.
 
 Ask the agent to preview a plan in a named timezone, then review the proposed steps. Use
 the same draft plan and step IDs when requesting edits. Each step has a title, a completion
-condition, an optional dependency or deferral reason, a due field, and a reminder field.
+condition, an optional dependency or deferral reason, an optional planned field, a due field,
+and a reminder field.
 The preview reads the draft in the current call and has no persistence or external effects.
 
-- A due field can have no date, a calendar date, or a local date and time.
+- Use the planned field for when to do the work and the due field for its deadline.
+  Each accepts a calendar date, a local date and time, or none.
 - A reminder field can have no reminder, one occurrence, or a daily range of up to
   90 calendar days with a proposed channel and an optional early stop condition.
   The channel and stop condition need verification before any future scheduling.

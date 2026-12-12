@@ -25,7 +25,8 @@ const plan = {
     { stepId: 'check', title: 'Check the pool', completionCondition: 'Record the fictional test observation.',
       due: { kind: 'all-day', date: '2032-02-28' }, reminder: { kind: 'none' } },
     { stepId: 'call', title: 'Decide whether to call', completionCondition: 'Record whether a call is needed.',
-      dependsOn: ['check'], due: { kind: 'timed', date: '2032-02-29', time: '18:00' },
+      dependsOn: ['check'], planned: { kind: 'timed', date: '2032-02-29', time: '17:30' },
+      due: { kind: 'timed', date: '2032-02-29', time: '18:00' },
       reminder: { kind: 'once', date: '2032-02-29', time: '17:00', channel: 'Fictional Inbox' } },
     { stepId: 'review', title: 'Review supplies', completionCondition: 'Record the owner decision.',
       deferReason: 'Wait for owner confirmation.', due: { kind: 'none' }, reminder: { kind: 'none' } }
@@ -110,6 +111,7 @@ await withIsolatedWorld(async outer => {
       assert.equal(preview?.status, 'draft-preview');
       assert.equal(preview.planId, plan.planId);
       assert.deepEqual(preview.steps.map(step => step.readiness), ['ready-for-review', 'blocked', 'deferred']);
+      assert.equal(preview.steps[1].planned.at, '2032-02-29T07:30:00Z');
       assert.equal(preview.steps[1].due.at, '2032-02-29T08:00:00Z');
       assert.equal(preview.steps[1].reminder.at, '2032-02-29T07:00:00Z');
       assert.equal(preview.commit.availability, 'unavailable');

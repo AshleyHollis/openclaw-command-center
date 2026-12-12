@@ -17,6 +17,7 @@ test('Brisbane plan retains completion conditions and blocks dependencies withou
   const steps = [
     item('inspect', { due: { kind: 'all-day', date: '2031-12-01' } }),
     item('call', { title: 'Call about an unexpected result', dependsOn: ['inspect'],
+      planned: { kind: 'timed', date: '2031-12-02', time: '15:45' },
       due: { kind: 'timed', date: '2031-12-02', time: '16:00' },
       reminder: { kind: 'once', date: '2031-12-02', time: '15:30', channel: 'Inbox' } }),
     item('review-supplies', { dependsOn: ['inspect'], deferReason: 'Wait for owner confirmation.' }),
@@ -35,6 +36,8 @@ test('Brisbane plan retains completion conditions and blocks dependencies withou
   assert.equal(review.commit.availability, 'unavailable');
   assert.deepEqual(review.steps.map(step => step.readiness), ['ready-for-review', 'blocked', 'deferred', 'ready-for-review']);
   assert.deepEqual(review.steps[0].due, { kind: 'all-day', date: '2031-12-01', timeZone: 'Australia/Brisbane' });
+  assert.equal(review.steps[0].planned, undefined);
+  assert.equal(review.steps[1].planned.at, '2031-12-02T05:45:00Z');
   assert.equal(review.steps[1].due.at, '2031-12-02T06:00:00Z');
   assert.equal(review.steps[1].reminder.at, '2031-12-02T05:30:00Z');
   assert.equal(review.steps[1].completionCondition, steps[1].completionCondition);
