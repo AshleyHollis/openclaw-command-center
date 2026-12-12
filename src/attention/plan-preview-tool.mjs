@@ -1,4 +1,5 @@
 import { resolveBillActionLocalTime } from '../native-ui/bill-action-time.mjs';
+import { digest } from './contracts.mjs';
 import { localFinanceDate } from '../metadata/finance-bills.mjs';
 import { assertNoUnexpectedKeys, sourceError } from '../sources/errors.mjs';
 
@@ -179,8 +180,9 @@ export function previewAttentionPlan(input, now) {
     visited.add(stepId);
   }
   for (const stepId of steps.keys()) checkDependencies(stepId);
-  return { schemaVersion: 1, status: 'draft-preview', planId, timeZone, nativeState: 'unchecked',
-    commit: { availability: 'unavailable', reason: 'native-plan-confirmation-unavailable' }, steps: [...steps.values()] };
+  const draft = { planId, timeZone, steps: [...steps.values()] };
+  return { schemaVersion: 1, status: 'draft-preview', ...draft, previewDigest: digest(draft), nativeState: 'unchecked',
+    commit: { availability: 'unavailable', reason: 'native-plan-confirmation-unavailable' } };
 }
 
 export const attentionPlanPreviewToolName = 'command_center_preview_attention_plan';
