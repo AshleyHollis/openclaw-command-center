@@ -19,6 +19,7 @@ export const CONVERSATION_RECOVERY_METHODS = Object.freeze({
 
 export const READ_METHODS = Object.freeze([
   'command-center.v1.attention.plan-preview',
+  'command-center.v1.attention.plan-reminder-status',
   'command-center.v1.sessions.creation.inspect',
   'command-center.v1.chat-capture.load',
   'command-center.v1.conversation-plans.messages',
@@ -504,7 +505,7 @@ function actionResultSchema(method) {
       properties: { loopId: string, revision: { type: 'integer' }, stopRecorded: { type: 'boolean' } }, required: ['loopId', 'revision', 'stopRecorded'] };
     const step = { type: 'object', additionalProperties: false, properties: { stepId: string, title: string,
       completionCondition: string, disposition: { enum: ['create', 'preserve', 'blocked', 'deferred'] }, reason: string,
-      dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string, series
+      dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string, series, loopId: string
     }, required: ['stepId', 'title', 'completionCondition', 'disposition', 'dependsOn', 'planned', 'due', 'notification'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'draft-preview' }, planId: string,
       previewDigest: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },
@@ -512,6 +513,17 @@ function actionResultSchema(method) {
       topic: { type: 'object', additionalProperties: false, properties: { topicId: string, revision: { type: 'integer', minimum: 0 } }, required: ['topicId', 'revision'] },
       notes: { type: 'array', items: { type: 'object', additionalProperties: false,
         properties: { stepId: string, note: reviewedPlanNote }, required: ['stepId', 'note'] } } };
+    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+  }
+  if (method === 'command-center.v1.attention.plan-reminder-status') {
+    const string = { type: 'string' };
+    const row = { type: 'object', additionalProperties: false, properties: { at: string,
+      schedule: { enum: ['scheduled', 'disabled', 'changed', 'not-scheduled', 'unknown'] },
+      execution: { enum: ['completed', 'failed', 'skipped', 'not-run', 'unknown'] },
+      delivery: { enum: ['delivered', 'posted-in-chat', 'not-delivered', 'not-attempted', 'unknown'] }
+    }, required: ['at', 'schedule', 'execution', 'delivery'] };
+    const fields = { schemaVersion: { const: 1 }, loopId: string, topicId: string, cardState: string,
+      occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };
     return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
   }
   if (method === 'command-center.v1.attention.plan-confirm') {
@@ -889,6 +901,7 @@ const required = Object.freeze({
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId'],
+  'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId'],
   'command-center.v1.search.query': ['topicId', 'query'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.metadata.write': ['operation', 'value'],
@@ -1038,6 +1051,7 @@ const fields = Object.freeze({
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
+  'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset'],
   'command-center.v1.search.query': ['topicId', 'query', 'limit'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.attention.list': ['topicId', 'limit'],

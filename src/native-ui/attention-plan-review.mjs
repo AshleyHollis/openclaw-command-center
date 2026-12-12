@@ -45,6 +45,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       row.append(times);
       const note = notes.get(step.stepId);
       if (note) row.append(el('p', [note.name, note.heading].filter(Boolean).join(' · ')));
+      if (step.loopId) addReminderStatus(row, step.loopId, reviewed.identity);
       if (step.series) addStopAction(row, step.series, reviewed.identity);
       return row;
     }));
@@ -73,6 +74,33 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     void review(draft);
   };
   editor.oninput = () => { reviewed = undefined; finished = false; attempt = undefined; preview.replaceChildren(); receipt.replaceChildren(); status.textContent = 'Preview the edited draft before confirming.'; syncControls(); };
+  function addReminderStatus(item, loopId, identity) {
+    const check = button('Check reminder status');
+    const summary = el('p'); summary.setAttribute('role', 'status');
+    const rows = el('ul');
+    const next = button('More occurrences'); next.hidden = true;
+    let offset = 0;
+    async function loadPage(start) {
+      if (!readable() || check.disabled) return;
+      check.disabled = true; next.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-reminder-status', { ...identity, loopId, offset: start });
+        if (!readable() || !item.isConnected) return;
+        if (result?.topicId !== topicId || result.loopId !== loopId) throw new Error('The exact reminder status is unavailable.');
+        summary.textContent = `Card status: ${result.cardState}${result.occurrences.length ? '' : '. No native reminder occurrences.'}`;
+        if (start === 0) rows.replaceChildren();
+        for (const row of result.occurrences) {
+          rows.append(el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`));
+        }
+        offset = result.nextOffset;
+        next.hidden = offset === null;
+      } catch (error) { if (readable()) summary.textContent = error?.message || 'Reminder status is unavailable.'; }
+      finally { check.disabled = false; next.disabled = false; }
+    }
+    check.onclick = () => void loadPage(0);
+    next.onclick = () => void loadPage(offset);
+    item.append(check, summary, rows, next);
+  }
   function addDailyReminderControls(item, step, identity) {
     const occurrences = step.reminder?.occurrences;
     if (!occurrences?.length || !step.loopId || !Number.isSafeInteger(step.revision)) return;
@@ -115,6 +143,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         const labels = { created: 'Card saved', preserved: 'Existing card kept', blocked: 'Blocked', deferred: 'Deferred' };
         const reminder = reminderStatuses[step.reminder?.status];
         const item = el('li', `${titles.get(step.stepId) ?? step.stepId} · ${labels[step.status]}${reminder ? ` · Reminder ${reminder.toLowerCase()}` : ''}`);
+        if (step.loopId) addReminderStatus(item, step.loopId, reviewed.identity);
         addDailyReminderControls(item, step, reviewed.identity);
         if (step.note) {
           const open = button(['Open', step.note.name, step.note.heading ? `· ${step.note.heading}` : ''].filter(Boolean).join(' '));

@@ -8,7 +8,7 @@ import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
@@ -185,6 +185,38 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.deepEqual(occurrences.map(row => row.at), ['2032-02-28T07:00:00Z', '2032-02-29T07:00:00Z', '2032-03-01T07:00:00Z', '2032-03-02T07:00:00Z']);
   assert.equal(additions, 4);
   const loopId = receipt.steps[1].loopId;
+  const [first, second, third] = occurrences;
+  const originalFirst = structuredClone(jobs.get(first.jobId));
+  const originalSecond = structuredClone(jobs.get(second.jobId));
+  jobs.set(first.jobId, { ...originalFirst, enabled: false, configRevision: 'fictional-fired', state: { lastRunAtMs: Date.parse(first.at), lastRunStatus: 'ok', lastDeliveryStatus: 'delivered' } });
+  jobs.set(second.jobId, { ...originalSecond, enabled: false, state: { lastRunAtMs: Date.parse(second.at), lastRunStatus: 'ok', lastDeliveryStatus: 'not-delivered' } });
+  const readOnly = { metadata: instance.metadata, clock: () => Date.parse(second.at) + 60_000, assertCurrent: authority.assertCurrent,
+    readJob(id) { if (id === third.jobId) throw sourceError('unavailable', 'Read unavailable'); return jobs.get(id); } };
+  const priorOps = instance.metadata.listOperations();
+  const priorRefs = instance.metadata.listSourceReferences();
+  const status = await readAttentionPlanReminderStatus({ loopId }, authority, readOnly);
+  assert.equal(status.cardState, 'confirmed');
+  assert.deepEqual(status.occurrences.map(row => [row.schedule, row.delivery]), [
+    ['disabled', 'delivered'], ['disabled', 'not-delivered'], ['unknown', 'unknown'], ['scheduled', 'not-attempted']
+  ]);
+  assert.deepEqual(status.occurrences.map(row => row.execution), ['completed', 'completed', 'unknown', 'not-run']);
+  jobs.get(second.jobId).state.lastDeliveryStatus = 'not-requested';
+  const runAt = Date.parse(second.at);
+  const checkPost = runId => readAttentionPlanReminderStatus({ loopId }, authority, { ...readOnly, readRunChat(id, at) {
+    assert.equal(id, second.jobId); assert.equal(at, runAt);
+    return { messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Fictional reminder reply' }],
+      openclawAutomation: { kind: 'cron', jobId: id, runId } }] };
+  } });
+  assert.equal((await checkPost('fictional-unrelated-run')).occurrences[1].delivery, 'unknown');
+  assert.equal((await checkPost(`cron:${second.jobId}:${runAt}`)).occurrences[1].delivery, 'posted-in-chat');
+  await assert.rejects(readAttentionPlanReminderStatus({ loopId }, { ...authority, sessionId: 'unrelated-incarnation' }, {
+    ...readOnly, readJob() { assert.fail('A different Conversation must not reach Cron'); }
+  }), { code: 'unavailable' });
+  assert.deepEqual((await applyAttentionPlanReminders(receipt, owners())).steps[1].reminder, result.steps[1].reminder);
+  assert.deepEqual(instance.metadata.listOperations(), priorOps);
+  assert.deepEqual(instance.metadata.listSourceReferences(), priorRefs);
+  jobs.set(first.jobId, originalFirst);
+  jobs.set(second.jobId, originalSecond);
   const stopInput = { loopId, expectedRevision: receipt.steps[1].revision, logicalOperationId: 'fictional-owner-stop' };
   assert.throws(() => instance.metadata.recordAttentionPlanReminderStop({ ...stopInput, expectedRevision: 999 }, authority), { code: 'conflict' });
   const stop = instance.metadata.recordAttentionPlanReminderStop(stopInput, authority);
