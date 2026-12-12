@@ -257,7 +257,8 @@ await withIsolatedWorld(async outer => {
           const topicId = 'fictional-discovery-topic';
           const otherTopicId = 'fictional-discovery-other-topic';
           const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true, notes: true } });
-          const fixedClock = () => Date.parse('2032-02-28T00:00:00Z');
+          // Seed both synthetic Topics before the all-day step in Brisbane.
+          const fixedClock = () => Date.parse('2032-02-26T00:00:00Z');
           const draft = { ...plan, planId: 'fictional-discovery-plan', steps: [plan.steps[0]] };
           const cardIds = new Map();
           try {
