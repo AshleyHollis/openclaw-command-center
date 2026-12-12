@@ -205,7 +205,10 @@ await withIsolatedWorld(async outer => {
         } finally { metadata.close(); }
       };
       async function chat(sessionKey, message, reply, requestAs = call) {
-        return requestAs('chat.send', { sessionKey, idempotencyKey: randomUUID(), message }, {
+        // agent.wait can settle before the prior reply owner finishes cleanup.
+        // The isolated authority proof needs a direct turn, not the default steer fallback.
+        return requestAs('chat.send', { sessionKey, idempotencyKey: randomUUID(), message,
+          ...(expectReadGrant ? { queueMode: 'interrupt' } : {}) }, {
           signal: AbortSignal.timeout(80_000),
           // Keep the connection that admitted the run alive through settlement.
           async afterResponse(accepted, request) {
@@ -232,12 +235,12 @@ await withIsolatedWorld(async outer => {
         await chat(authoritySessionKey, 'Inspect the fictional invocation context.', 'Fictional Attention authority probe finished.');
         assert.equal(model.attentionAuthorityResults.length, 1);
         const chatTool = model.attentionAuthorityResults[0];
+        console.log(JSON.stringify({ scenario: 'attention-individual-profile-probe', gatewayHandler, chatTool }));
         assert.equal(chatTool?.invocationCurrent, true);
         assert.equal(chatTool?.exactConversationRead, expectReadGrant,
           'The native SDK must provide the expected exact Conversation read grant for this isolated host build');
         assert.equal(model.requests.some(request => request.tools.includes('command_center_discover_attention')), expectReadGrant,
           'Discovery must only appear in the signed-in Chat catalog when the exact host grant is available');
-        console.log(JSON.stringify({ scenario: 'attention-individual-profile-probe', gatewayHandler, chatTool }));
         if (expectReadGrant) {
           const otherDevice = createGatewayDeviceIdentity();
           const callAsOther = (method, params, options) => requestAuthenticatedGateway({
