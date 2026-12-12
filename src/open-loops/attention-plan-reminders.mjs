@@ -47,14 +47,17 @@ function matchesOccurrence(job, occurrence, expected) {
     job.sessionTarget === expected.sessionTarget && job.payload?.kind === expected.payload.kind && job.payload.text === expected.payload.text;
 }
 
-function savedOneOffTime(metadata, job, occurrence, expected) {
-  if (matchesOccurrence(job, occurrence, expected)) return occurrence.at;
+function witnessedOneOffTime(metadata, job, occurrence, expected) {
   const operationId = /\[command-center:reminder-operation:([a-f0-9-]{36})\]$/iu.exec(job?.description ?? '')?.[1];
   const operation = operationId && metadata.getOperation(operationId);
   const at = job?.schedule?.at;
   if (operation?.state === 'applied' && operation.operationKind === 'reminders.snooze' &&
       operation.resultIdentity === occurrence.jobId && operation.observedRevision === job.configRevision &&
       Number.isFinite(Date.parse(at)) && matchesOccurrence(job, { ...occurrence, at }, expected)) return at;
+}
+
+function savedOneOffTime(metadata, job, occurrence, expected) {
+  return matchesOccurrence(job, occurrence, expected) ? occurrence.at : witnessedOneOffTime(metadata, job, occurrence, expected);
 }
 
 export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, binding, { metadata, readJob, readRunChat, assertCurrent, clock = Date.now }) {
@@ -324,11 +327,20 @@ export async function stopAttentionPlanReminders(stop, owners) {
           reference?.topicId !== stop.topicId || reference.externalSourceId !== jobId) {
         throw sourceError('conflict', 'The exact accepted Reminder binding changed.');
       }
-      if (!metadata.getOperation(logicalOperationId)) {
-        const { job } = await adapter.read({ schemaVersion: 1, referenceId });
-        if (job.enabled === false) { occurrences.push({ ...occurrence, status: 'inactive' }); continue; }
+      const { job } = await adapter.read({ schemaVersion: 1, referenceId });
+      if (job.enabled === false) {
+        const prior = metadata.getOperation(logicalOperationId);
+        const stopped = prior?.state === 'applied' && prior.resultIdentity === jobId && prior.observedRevision === job.configRevision;
+        occurrences.push({ ...occurrence, status: stopped ? 'stopped' : 'inactive' });
+        continue;
       }
-      const result = await adapter.complete({ schemaVersion: 1, referenceId, logicalOperationId, expectedConfigRevision: created.observedRevision });
+      const expected = declaration(loop, occurrence, origin);
+      const original = job.configRevision === created.observedRevision && matchesOccurrence(job, occurrence, expected);
+      const rescheduled = origin.plannedReminder.kind === 'once' && witnessedOneOffTime(metadata, job, occurrence, expected);
+      if (!original && !rescheduled) {
+        throw sourceError('conflict', 'The exact accepted Reminder configuration changed.');
+      }
+      const result = await adapter.complete({ schemaVersion: 1, referenceId, logicalOperationId, expectedConfigRevision: job.configRevision });
       if (result.status !== 'applied' || result.value?.job?.id !== jobId || result.value.job.enabled !== false) {
         throw sourceError('unknown', 'The native Reminder stop receipt is unavailable.');
       }

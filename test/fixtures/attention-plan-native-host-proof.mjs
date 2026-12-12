@@ -462,6 +462,18 @@ await withIsolatedWorld(async outer => {
       assert.equal(afterReschedule.jobs.find(job => job.id === reminder.jobId).schedule.at, newNotification);
       console.log(JSON.stringify({ scenario: 'attention-renewal-reminder-reschedule', exactNativeJob: true, dueDateUnchanged: true,
         noOtherChanges: true, exactReplay: true }));
+      const completeRenewal = { schemaVersion: 1, loopId: scheduled.steps[0].loopId, expectedRevision: revision.steps[0].revision,
+        logicalOperationId: randomUUID(), decision: 'resolve', rationale: 'The fictional renewal review is complete.' };
+      const inboxDecision = 'command-center.v1.open-loops.decide';
+      const completedRenewal = (await call(inboxDecision, completeRenewal)).result;
+      assert.equal(completedRenewal.loop.state, 'resolved');
+      assert.equal(completedRenewal.reminder.status, 'stopped');
+      assert.equal((await call(inboxDecision, completeRenewal)).result.reminder.status, 'stopped');
+      const retiredRenewal = await state();
+      assert.equal(retiredRenewal.jobs.find(job => job.id === reminder.jobId).enabled, false);
+      assert.deepEqual(unchangedJobs(retiredRenewal), unchangedJobs(afterReschedule));
+      console.log(JSON.stringify({ scenario: 'attention-inbox-completion-stops-reminder', exactRescheduledJob: true,
+        otherJobsUnchanged: true, replaySafe: true }));
 
       const folder = path.join(world.paths.vault, 'fictional-pool');
       const notePath = path.join(folder, 'Pool Log.md');

@@ -425,13 +425,16 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const stopPlanReminders = method === 'command-center.v1.attention.plan-reminders-stop';
         const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
         const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || recordPlanOutcome) {
+        const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method);
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || recordPlanOutcome ||
+            inboxDecision && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
           runtime = { ...authority, readSession: readConversation(authority.assertCurrent) };
-          if (!recordPlanOutcome && client.connect.scopes.includes('operator.admin')) {
+          if (client.connect.scopes.includes('operator.admin')) {
             runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
-              if (nativeMethod !== 'cron.get' && nativeMethod !== (stopPlanReminders || reschedulePlanReminder ? 'cron.update' : 'cron.add')) {
+              const writeMethod = method === 'command-center.v1.attention.plan-confirm' ? 'cron.add' : 'cron.update';
+              if (nativeMethod !== 'cron.get' && nativeMethod !== writeMethod) {
                 throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
               }
               const guard = () => { authority.assertCurrent(); assertCardCurrent(); };

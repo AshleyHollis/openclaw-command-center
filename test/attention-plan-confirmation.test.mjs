@@ -262,7 +262,8 @@ test('a one-off renewal notification reschedules the same Cron job and recovers 
     assert.equal(method, 'cron.update');
     assert.equal(params.expectedConfigRevision, job.configRevision);
     ++updates;
-    job = { ...job, ...structuredClone(params.patch), configRevision: 'fictional-changed-config' };
+    job = { ...job, ...structuredClone(params.patch), configRevision: `fictional-changed-config-${updates}` };
+    if (updates > 1) return job;
     hidden = true;
     throw sourceError('timeout', 'Fictional update response lost.');
   };
@@ -288,8 +289,44 @@ test('a one-off renewal notification reschedules the same Cron job and recovers 
   const [after] = (await status()).occurrences;
   assert.equal(after.at, change.at);
   assert.equal(after.schedule, 'scheduled');
+  const marked = structuredClone(job);
   job = { ...job, schedule: { kind: 'at', at: '2032-02-29T02:45:00.000Z' }, configRevision: 'fictional-out-of-band' };
   assert.equal((await status()).occurrences[0].schedule, 'changed');
+  const decision = instance.metadata.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: 'fictional-renewal-resolved',
+    loopId, expectedRevision: card.revision, decision: 'resolve', rationale: 'Fictional renewal review finished.',
+    actorId: authority.principalId, updatedAt: new Date(clock()).toISOString() });
+  assert.equal(decision.loop.state, 'resolved');
+  const stop = instance.metadata.getAttentionPlanReminderStop(loopId);
+  assert.equal(stop.loopId, loopId);
+  assert.equal((await stopAttentionPlanReminders(stop, owners())).status, 'partial');
+  assert.equal(updates, 1);
+  job = marked;
+  instance.restart();
+  const retired = await stopAttentionPlanReminders(instance.metadata.getAttentionPlanReminderStop(loopId), owners());
+  assert.equal(retired.status, 'stopped');
+  assert.equal(job.enabled, false);
+  assert.equal(updates, 2);
+  assert.deepEqual(await stopAttentionPlanReminders(stop, owners()), retired);
+  assert.equal(updates, 2);
+});
+
+test('a no-action report leaves a daily check active and completion commits a durable stop', async t => {
+  const instance = await fixture(t);
+  const input = structuredClone(draft);
+  input.steps[0].reminder = { kind: 'daily', from: '2032-02-28', through: '2032-03-02', time: '17:00', channel: 'main-session' };
+  const [card] = instance.metadata.confirmAttentionPlanCards(command('fictional-recurring-check-outcome', input), authority, { clock }).steps;
+  const report = (kind, logicalOperationId, expectedRevision) => {
+    const outcome = normalizeAttentionOutcome({ kind, detail: 'Fictional observation.' }, logicalOperationId);
+    return instance.metadata.recordAttentionPlanOutcome({ logicalOperationId, loopId: card.loopId, expectedRevision,
+      expectedTopicRevision: 0, outcome }, authority, undefined, { clock });
+  };
+  const check = report('checked-no-action', '926385d9-f901-4933-ac0f-a35c39707d84', card.revision);
+  assert.equal(check.state, 'confirmed');
+  assert.equal(instance.metadata.getAttentionPlanReminderStop(card.loopId), null);
+  const done = report('done', 'd979845f-d989-47f9-a4df-aaee6dbb8bc1', check.revision);
+  assert.equal(done.state, 'resolved');
+  instance.restart();
+  assert.equal(instance.metadata.getAttentionPlanReminderStop(card.loopId).stoppedAt, done.observedAt);
 });
 
 test('a bounded Brisbane reminder series recovers one occurrence at a time and stops exactly its own jobs', async t => {
