@@ -555,6 +555,67 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     return operation(db, input.logicalOperationId, CHANGE_OPERATION, attentionOutcomeDigest(input, authority));
   });
 
+  const outcomePoolHead = originalId => `attention-pool-save:${originalId}`;
+  function poolSaveHead(db, originalId) {
+    const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?')
+      .get(outcomePoolHead(originalId), CHANGE_OPERATION);
+    return row ? freeze(JSON.parse(row.result_json)) : null;
+  }
+  service.getAttentionPoolSaveHead = originalId => inspect(db => poolSaveHead(db, originalId));
+
+  function readAttentionPoolRecovery(db, input, authority) {
+    const { card, origin } = attentionOutcomeTarget(db, input, authority);
+    const candidates = db.prepare(`SELECT op.result_json FROM open_loop_evidence e
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      JOIN open_loop_operations op ON op.logical_operation_id = o.external_source_id AND op.operation_kind = ?
+      WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan-outcome'
+        AND json_extract(o.facts_json, '$.principalId') = ? AND json_extract(op.result_json, '$.revision') = ?
+        AND json_type(op.result_json, '$.poolIntent') = 'object' LIMIT 2`)
+      .all(CHANGE_OPERATION, input.loopId, authority.principalId, card.revision);
+    if (candidates.length !== 1) return null;
+    const recorded = JSON.parse(candidates[0].result_json);
+    const originalId = recorded.poolIntent.poolLogEntry.id;
+    const retained = poolSaveHead(db, originalId) ?? recorded.poolIntent;
+    const prior = db.prepare('SELECT state FROM operation_journal WHERE logical_operation_id = ?').get(retained.logicalOperationId);
+    if (prior && prior.state !== 'not-applied' || retained.referenceId !== origin.linkedNote?.referenceId) return null;
+    return { recorded, retained, originalId, topicRevision: card.topic_revision };
+  }
+  service.readAttentionPoolRecovery = (input, authority) => inspect(db => readAttentionPoolRecovery(db, input, authority));
+  const outcomePoolRetry = input => `attention-pool-retry:${input.logicalOperationId}`;
+  const outcomePoolRetryDigest = (input, authority) => digest({ input, principalId: authority.principalId, sessionId: authority.sessionId });
+  service.getAttentionPoolRecoveryReceipt = (input, authority) => inspect(db => {
+    attentionOutcomeTarget(db, input, authority);
+    return operation(db, outcomePoolRetry(input), CHANGE_OPERATION, outcomePoolRetryDigest(input, authority));
+  });
+
+  service.recordAttentionPoolRecovery = (input, authority, prepared) => mutate(null, db => {
+    attentionOutcomeTarget(db, input, authority);
+    const id = outcomePoolRetry(input);
+    const intentDigest = outcomePoolRetryDigest(input, authority);
+    const saved = operation(db, id, CHANGE_OPERATION, intentDigest);
+    if (saved) return saved;
+    const recovery = readAttentionPoolRecovery(db, input, authority);
+    if (!recovery || recovery.originalId !== input.originalId || recovery.retained.logicalOperationId !== input.supersedes ||
+        recovery.recorded.revision !== input.expectedRevision || recovery.topicRevision !== input.expectedTopicRevision ||
+        prepared?.topicId !== recovery.recorded.topicId || prepared.referenceId !== recovery.retained.referenceId ||
+        prepared.expectedRevision !== input.observedRevision || prepared.expectedTopicRevision !== input.expectedTopicRevision ||
+        prepared.logicalOperationId !== supportingNoteOperationId(input.logicalOperationId) ||
+        digest(prepared.poolLogEntry) !== digest(recovery.retained.poolLogEntry)) {
+      fail('conflict', 'The reviewed Pool Log or saved outcome changed.');
+    }
+    authority.assertNoteCurrent();
+    const at = new Date().toISOString();
+    const key = outcomePoolHead(recovery.originalId);
+    if (poolSaveHead(db, recovery.originalId)) {
+      db.prepare('UPDATE open_loop_operations SET result_json = ? WHERE logical_operation_id = ? AND operation_kind = ?')
+        .run(JSON.stringify(prepared), key, CHANGE_OPERATION);
+    } else receipt(db, key, CHANGE_OPERATION, digest(recovery.originalId), prepared, at);
+    const result = receipt(db, id, CHANGE_OPERATION, intentDigest, { ...recovery.recorded, poolIntent: prepared }, at);
+    authority.assertNoteCurrent();
+    authority.assertCurrent();
+    return result;
+  });
+
   service.recordAttentionPlanOutcome = (input, authority, poolIntent, { clock = Date.now } = {}) => {
     const { logicalOperationId, loopId, expectedRevision, expectedTopicRevision, outcome } = input;
     const { topicId, principalId } = authority;

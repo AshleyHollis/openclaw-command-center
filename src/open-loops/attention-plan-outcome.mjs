@@ -4,6 +4,7 @@ import { intentDigest, revisionForBytes } from '../sources/reference.mjs';
 import { readPoolLog, writePoolLogEntry } from '../native-ui/pool-log-format.mjs';
 import { withAttentionPlanNotes } from './attention-plan-notes.mjs';
 import { supportingNoteOperationId } from './supporting-note-annotation.mjs';
+import { withNoteFilesystemOwner } from '../sources/note-filesystem-owner.mjs';
 import { planOutcomeKinds } from '../attention/plan-outcome-contract.mjs';
 
 const invalid = () => sourceError('invalid-request', 'The Attention outcome or Pool Log entry is invalid.');
@@ -65,8 +66,20 @@ export async function withPreparedAttentionPoolLog(target, outcome, operationId,
 
 /** Keep the local decision even if independent Pool Log publication cannot be verified. */
 export async function publishAttentionPoolLog(receipt, { metadata, sources, assertCurrent }) {
+  const { poolIntent: original, ...result } = receipt;
+  if (!original) return { ...result, poolLog: { status: 'none' } };
+  return withNoteFilesystemOwner(metadata, () => {
+    assertCurrent();
+    const poolIntent = metadata.getAttentionPoolSaveHead(original.poolLogEntry.id) ?? original;
+    return writeAcceptedPoolLog({ ...receipt, poolIntent }, { metadata, sources, assertCurrent });
+  }).catch(() => {
+    assertCurrent();
+    return { ...result, poolLog: { status: 'unknown' } };
+  });
+}
+
+async function writeAcceptedPoolLog(receipt, { metadata, sources, assertCurrent }) {
   const { poolIntent, ...result } = receipt;
-  if (!poolIntent) return { ...result, poolLog: { status: 'none' } };
   const effect = metadata.getOperation(poolIntent.logicalOperationId);
   const { schemaVersion: _version, ...effectInput } = poolIntent;
   const exactIntent = intentDigest({ action: 'notes.pool-log.edit', topicId: null, referenceId: null, input: effectInput });

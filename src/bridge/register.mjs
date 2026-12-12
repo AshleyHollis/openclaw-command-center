@@ -281,6 +281,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.attention.plan-reminder-repair': (service, params, runtime) => service.attentionPlanReminderRepair(params, runtime),
   'command-center.v1.attention.plan-outcome-draft': (service, params, runtime) => service.attentionPlanOutcomeDraft(params, runtime),
   'command-center.v1.attention.plan-outcome': (service, params, runtime) => service.attentionPlanOutcome(params, runtime),
+  'command-center.v1.attention.plan-outcome-note-recovery': (service, params, runtime) => service.attentionPlanOutcomeNoteRecovery(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
   'command-center.v1.attention.get': (service, params) => service.attentionGet(params),
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
@@ -427,9 +428,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
         const repairPlanReminder = method === 'command-center.v1.attention.plan-reminder-repair';
         const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
+        const recoverPlanOutcomeNote = method === 'command-center.v1.attention.plan-outcome-note-recovery';
         const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
           method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
-        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || repairPlanReminder || recordPlanOutcome ||
+        if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || repairPlanReminder || recordPlanOutcome || recoverPlanOutcomeNote ||
             inboxDecision && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
@@ -633,6 +635,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
         } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
+        if (planOutcomeDraft) {
+          const authority = captureLifeAuthority();
+          runtime = { ...authority, assertCurrent() { authority.assertCurrent(); assertRead(); } };
+        }
         if (conversationRead) runtime.readSession = readConversation(assertRead);
         if (planReminderStatus) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });

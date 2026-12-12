@@ -142,6 +142,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.plan-reminder-reschedule',
   'command-center.v1.attention.plan-reminder-repair',
   'command-center.v1.attention.plan-outcome',
+  'command-center.v1.attention.plan-outcome-note-recovery',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.mailbox.record',
@@ -213,6 +214,11 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (method === 'command-center.v1.attention.plan-outcome-note-recovery') {
+    if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
+    if (field === 'originalId' || field === 'supersedes') return { type: 'string', pattern: '^[a-f0-9-]{36}$' };
+    if (field === 'observedRevision') return { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' };
+  }
   if (method === 'command-center.v1.attention.plan-reminder-repair' && field === 'expectedRevision') return { type: 'integer', minimum: 1 };
   if (method === 'command-center.v1.attention.plan-reminder-reschedule') {
     if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
@@ -302,12 +308,17 @@ const reminderOccurrence = { type: 'object', additionalProperties: false, proper
 function actionResultSchema(method) {
   if (method === 'command-center.v1.attention.plan-outcome-draft') {
     const string = { type: 'string' }, revision = { type: 'integer' };
+    const { observedRevision: _revision, ...entry } = attentionOutcomeReport.properties.pool.properties;
+    const recovery = { type: 'object', additionalProperties: false, properties: { originalId: string, supersedes: string,
+      observedRevision: string, expectedRevision: revision, expectedTopicRevision: revision, entry: {
+        type: 'object', additionalProperties: false, properties: entry, required: ['at', 'kind', 'additions']
+      } }, required: ['originalId', 'supersedes', 'observedRevision', 'expectedRevision', 'expectedTopicRevision', 'entry'] };
     return { type: 'object', additionalProperties: false, properties: { schemaVersion: { const: 1 }, topicId: string, loopId: string,
-      revision, topicRevision: revision, report: { ...attentionOutcomeReport, type: ['object', 'null'] }, note: { type: 'object', additionalProperties: false,
+      revision, topicRevision: revision, report: { ...attentionOutcomeReport, type: ['object', 'null'] }, recovery, note: { type: 'object', additionalProperties: false,
         properties: { name: string, observedRevision: string }, required: ['name', 'observedRevision'] } },
     required: ['schemaVersion', 'topicId', 'loopId', 'revision', 'topicRevision', 'report'] };
   }
-  if (method === 'command-center.v1.attention.plan-outcome') {
+  if (method === 'command-center.v1.attention.plan-outcome' || method === 'command-center.v1.attention.plan-outcome-note-recovery') {
     const string = { type: 'string' };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'outcome-recorded' }, topicId: string, loopId: string,
       revision: { type: 'integer' }, state: string, outcome: { enum: planOutcomeKinds }, observedAt: string,
@@ -958,6 +969,7 @@ const required = Object.freeze({
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId'],
   'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],
   'command-center.v1.attention.plan-outcome': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'report'],
+  'command-center.v1.attention.plan-outcome-note-recovery': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'observedRevision', 'originalId', 'supersedes', 'logicalOperationId'],
   'command-center.v1.search.query': ['topicId', 'query'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.metadata.write': ['operation', 'value'],
@@ -1112,6 +1124,7 @@ const fields = Object.freeze({
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset'],
   'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],
   'command-center.v1.attention.plan-outcome': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'report'],
+  'command-center.v1.attention.plan-outcome-note-recovery': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'observedRevision', 'originalId', 'supersedes', 'logicalOperationId'],
   'command-center.v1.search.query': ['topicId', 'query', 'limit'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.attention.list': ['topicId', 'limit'],
