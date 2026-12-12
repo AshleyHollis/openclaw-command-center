@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
@@ -18,6 +18,53 @@ const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.j
 const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
 assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must match the repository host pin');
+const probeId = 'fictional-attention-authority';
+const probeTool = 'fixture_attention_authority';
+const probeMethod = 'fixture-attention-authority.inspect';
+
+async function installProbe(world, config) {
+  const directory = path.join(world.root, probeId);
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({
+    name: probeId, version: '0.0.0', type: 'module', openclaw: { extensions: ['./probe.mjs'] }
+  }));
+  await writeFile(path.join(directory, 'openclaw.plugin.json'), JSON.stringify({
+    id: probeId, entry: 'probe.mjs', activation: { onStartup: true },
+    configSchema: { type: 'object', additionalProperties: false }, contracts: { tools: [probeTool] }
+  }));
+  await writeFile(path.join(directory, 'probe.mjs'), `
+    import { getPluginRuntimeGatewayRequestScope } from 'openclaw/plugin-sdk/plugin-runtime';
+    function describe(context) {
+      const scope = getPluginRuntimeGatewayRequestScope();
+      const authority = scope?.client && scope.readRequestAuthority?.(scope.client);
+      authority?.assertCurrent();
+      return {
+        requestClient: Boolean(scope?.client),
+        requestAuthority: Boolean(authority),
+        individualPrincipal: Boolean(authority?.personProfileId),
+        requesterAttribution: Boolean(context?.requesterProfile?.id),
+        operatorRead: authority?.scopes?.includes('operator.read') === true,
+        operatorWrite: authority?.scopes?.includes('operator.write') === true
+      };
+    }
+    export default { id: '${probeId}', register(api) {
+      api.registerGatewayMethod('${probeMethod}', ({ respond }) => respond(true, describe()), { scope: 'operator.read' });
+      api.registerTool({ contextVersion: 2, create: context => ({
+        name: '${probeTool}', description: 'Fictional isolated test of host-provided invocation authority.',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+        async execute() {
+          context.assertInvocationCurrent();
+          const details = { invocationCurrent: true, ...describe(context) };
+          return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
+        }
+      }) }, { name: '${probeTool}', optional: true, workspaceAccess: false });
+    } };
+  `, { mode: 0o600 });
+  config.plugins.allow.push(probeId);
+  config.plugins.load.paths.push(directory);
+  config.plugins.entries[probeId] = { enabled: true };
+  config.tools.alsoAllow.push(probeTool);
+}
 
 const plan = {
   planId: 'fictional-pool-review', timeZone: 'Australia/Brisbane',
@@ -38,7 +85,7 @@ await withIsolatedWorld(async outer => {
     archivePath: path.join(artifact, 'command-center.tgz'), expectedReceipt, destinationDirectory: path.join(outer.root, 'candidate')
   });
   await withIsolatedWorld(async world => {
-    const model = await startFictionalOpenAiModel({ attentionPlan: plan });
+    const model = await startFictionalOpenAiModel({ attentionPlan: plan, attentionAuthorityProbe: probeTool });
     let child, stopped;
     let output = '';
     try {
@@ -51,6 +98,7 @@ await withIsolatedWorld(async outer => {
       config.models.providers.fixture.request = { allowPrivateNetwork: true };
       config.models.providers.fixture.models[0].compat = { supportsTools: true };
       config.tools = { profile: 'coding', alsoAllow: ['command_center_preview_attention_plan'], codeMode: { enabled: false }, toolSearch: false };
+      await installProbe(world, config);
       await writeFile(world.manifest.configPath, JSON.stringify(config));
       const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT)$/iu.test(name)));
       Object.assign(env, world.environment, {
@@ -87,24 +135,25 @@ await withIsolatedWorld(async outer => {
         } finally { metadata.close(); }
       };
       const before = await state();
-      const sessionKey = 'agent:main:fictional-attention-preview';
-      await call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message: '[fixture:attention-plan] Preview the fictional pool plan.' }, {
-        signal: AbortSignal.timeout(80_000),
-        // Keep the signed connection which admitted the turn alive until the
-        // host reports its outcome. A fresh connection is not that authority.
-        async afterResponse(accepted, request) {
-          assert.ok(accepted?.runId, 'Chat did not return a run ID');
-          let settlement;
-          await waitForConsecutiveReadiness(async () => {
-            settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs: 5_000 }, 10_000);
-            return !['pending', 'timeout'].includes(settlement.status);
-          }, stopped, { required: 1, deadlineMs: 65_000, delayMs: 250 });
-          assert.equal(settlement.status, 'ok', `Fictional Chat run failed: ${String(settlement.error ?? settlement.status).slice(0, 250)}`);
-          const history = await request('chat.history', { sessionKey });
-          assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes('Fictional Attention draft ready.')),
-            'Chat did not show the verified fictional preview');
-        }
-      });
+      async function chat(sessionKey, message, reply) {
+        return call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message }, {
+          signal: AbortSignal.timeout(80_000),
+          // Keep the connection that admitted the run alive through settlement.
+          async afterResponse(accepted, request) {
+            assert.ok(accepted?.runId, 'Chat did not return a run ID');
+            let settlement;
+            await waitForConsecutiveReadiness(async () => {
+              settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs: 5_000 }, 10_000);
+              return !['pending', 'timeout'].includes(settlement.status);
+            }, stopped, { required: 1, deadlineMs: 65_000, delayMs: 250 });
+            assert.equal(settlement.status, 'ok', `Fictional Chat run failed: ${String(settlement.error ?? settlement.status).slice(0, 250)}`);
+            const history = await request('chat.history', { sessionKey });
+            assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(reply)),
+              'Chat did not show the verified fictional response');
+          }
+        });
+      }
+      await chat('agent:main:fictional-attention-preview', 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
       assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
       assert.equal(model.attentionPlanResults.length, 1);
       const preview = model.attentionPlanResults[0];
@@ -118,6 +167,13 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(await state(), before);
       console.log(JSON.stringify({ scenario: 'attention-plan-preview', version, commit, buildDigest: expectedReceipt.buildDigest,
         archiveSha256: expectedReceipt.archive.sha256, toolDispatchedThroughChat: true, ownerStateUnchanged: true }));
+      const gatewayHandler = await call(probeMethod, {});
+      assert.equal(typeof gatewayHandler?.requestClient, 'boolean');
+      await chat('agent:main:fictional-attention-authority', 'Inspect the fictional invocation context.', 'Fictional Attention authority probe finished.');
+      assert.equal(model.attentionAuthorityResults.length, 1);
+      const chatTool = model.attentionAuthorityResults[0];
+      assert.equal(chatTool?.invocationCurrent, true);
+      console.log(JSON.stringify({ scenario: 'attention-authority-probe', gatewayHandler, chatTool }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

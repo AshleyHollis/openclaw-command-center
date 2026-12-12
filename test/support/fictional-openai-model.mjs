@@ -156,10 +156,11 @@ function isWorkboardWorkerPrompt(messages) {
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan } = {}) {
+export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan, attentionAuthorityProbe } = {}) {
   const requests = [];
   const recallResults = [];
   const attentionPlanResults = [];
+  const attentionAuthorityResults = [];
   const ingress = [];
   const pendingToolCalls = new Set();
   const pendingToolActions = new Map();
@@ -229,7 +230,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     let recallCatalogOtherCommandCenterCount = null;
     const recallContinuation = completedCurrentTool && (completedToolAction === 'command_center_recall_topic_notes'
       || (noteRecallDiscovery && ['tool_search', 'tool_call'].includes(completedToolAction)));
-    if (attentionPlan && completedCurrentTool && completedToolAction === 'command_center_preview_attention_plan') {
+    if (attentionAuthorityProbe && completedCurrentTool && completedToolAction === attentionAuthorityProbe) {
+      attentionAuthorityResults.push(latestToolResult(messages, currentToolResultId));
+      frames = textCompletion({ id, model, text: 'Fictional Attention authority probe finished.' });
+    } else if (attentionPlan && completedCurrentTool && completedToolAction === 'command_center_preview_attention_plan') {
       const result = latestToolResult(messages, currentToolResultId);
       attentionPlanResults.push(result);
       frames = textCompletion({ id, model, text: result?.status === 'draft-preview' ? 'Fictional Attention draft ready.' : 'Fictional Attention draft unavailable.' });
@@ -239,6 +243,9 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       if (tools.has('command_center_preview_attention_plan') && !pendingToolCalls.size && !attentionPlanResults.length) {
         action = 'attention-preview';
         frames = toolCall({ id, model, name: 'command_center_preview_attention_plan', arguments: attentionPlan });
+      } else if (tools.has(attentionAuthorityProbe) && !pendingToolCalls.size && attentionPlanResults[0]?.status === 'draft-preview' && !attentionAuthorityResults.length) {
+        action = 'attention-authority';
+        frames = toolCall({ id, model, name: attentionAuthorityProbe, arguments: {} });
       } else frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
     } else if (savingsReviewWake) {
       frames = textCompletion({ id, model, text: 'Fictional Savings Review reminder received.' });
@@ -401,5 +408,5 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ host: '127.0.0.1', port: 0 }, resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
-  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, close: () => new Promise(resolve => server.close(resolve)) });
+  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults, close: () => new Promise(resolve => server.close(resolve)) });
 }

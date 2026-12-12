@@ -58,7 +58,8 @@ test('fictional isolated clarification proposal uses zero tools and only exact s
 
 test('dedicated Attention fixture calls the advertised tool across normalized Chat input and binds one result', async () => {
   const attentionPlan = { planId: 'fictional', timeZone: 'Australia/Brisbane', steps: [] };
-  const model = await startFictionalOpenAiModel({ attentionPlan });
+  const attentionAuthorityProbe = 'fixture_attention_authority';
+  const model = await startFictionalOpenAiModel({ attentionPlan, attentionAuthorityProbe });
   try {
     const tools = [{ type: 'function', function: { name: 'command_center_preview_attention_plan' } }];
     const user = { role: 'user', content: 'Normalized Chat input for this fixture.' };
@@ -72,6 +73,16 @@ test('dedicated Attention fixture calls the advertised tool across normalized Ch
     await completion(model, transcript, tools);
     assert.deepEqual(model.attentionPlanResults, [draft]);
     assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
+    const probeTools = [{ type: 'function', function: { name: attentionAuthorityProbe } }];
+    await completion(model, [user], probeTools);
+    const probe = model.requests.at(-1);
+    assert.equal(probe.action, 'attention-authority');
+    const authority = { invocationCurrent: true, requestClient: false };
+    const probeTranscript = [user, { role: 'assistant', tool_calls: [{ id: probe.issuedToolCallId }] },
+      { role: 'tool', tool_call_id: probe.issuedToolCallId, content: JSON.stringify(authority) }];
+    assert.match(await completion(model, probeTranscript, probeTools), /Fictional Attention authority probe finished/u);
+    await completion(model, probeTranscript, probeTools);
+    assert.deepEqual(model.attentionAuthorityResults, [authority]);
   } finally { await model.close(); }
 });
 
