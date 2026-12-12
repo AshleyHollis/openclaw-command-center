@@ -135,13 +135,14 @@ have no confirmed delivery. **Posted in Chat** requires a visible assistant repl
 with native provenance for that exact Cron occurrence. The status check uses the original Conversation and only
 reads the Cron occurrences owned by the card.
 If the card saved and a future notification is still unconfirmed after
-reopening the page, use **Check reminder status** and **Retry pending
-notifications**. The retry uses the exact approved occurrences and native job
-IDs.
+reopening the page, use **Check reminder status**. Review the full future count
+and date range before selecting **Approve notification repair**. The action
+checks the linked series and schedules only missing notifications. It uses the
+retained occurrence times and native job IDs.
 
 When the review shows **Card only**, confirmation saves the card and retains the
-proposed times. A scheduler administrator can review those exact times under
-**Check reminder status** and approve them with **Retry pending notifications**.
+proposed times. A scheduler administrator can review those times and approve
+scheduling under **Check reminder status**.
 
 For a pending one-off notification, open **Reschedule notification** within
 **Check reminder status**. Review the new UTC time and confirm it. The existing

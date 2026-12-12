@@ -90,7 +90,8 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const summary = el('p'); summary.setAttribute('role', 'status');
     const rows = el('ul');
     const next = button('More occurrences'); next.hidden = true;
-    const repair = button('Retry pending notifications'); repair.hidden = true;
+    const repair = button('Approve notification repair'); repair.hidden = true;
+    const repairScope = el('p'); repairScope.hidden = true;
     const repairStatus = el('p'); repairStatus.setAttribute('role', 'status');
     let repairBasis, stopBasis;
     let offset = 0;
@@ -115,10 +116,21 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         }
         offset = result.nextOffset;
         next.hidden = offset === null;
-        repairBasis = result.repair;
+        const scope = result.repairScope;
+        repairBasis = scope?.occurrenceCount > 0 ? result.repair : undefined;
         stopBasis = result.stop;
-        repair.textContent = stopBasis ? 'Retry reminder stop' : 'Retry pending notifications';
+        repair.textContent = stopBasis ? 'Retry reminder stop' : 'Approve notification repair';
         repair.hidden = !(repairBasis || stopBasis) || !writable();
+        repairScope.hidden = repair.hidden || Boolean(stopBasis);
+        if (!repairScope.hidden) {
+          const date = new Intl.DateTimeFormat(undefined, { timeZone: scope.timeZone || 'UTC',
+            dateStyle: 'medium', timeStyle: 'short' });
+          const first = date.format(new Date(scope.firstAt));
+          const last = date.format(new Date(scope.lastAt));
+          repairScope.textContent = scope.occurrenceCount === 1
+            ? `Check the notification for ${first} (${scope.timeZone}) and schedule it in Chat if missing.`
+            : `Check all ${scope.occurrenceCount} future notifications from ${first} to ${last} (${scope.timeZone}) and schedule any that are missing in Chat.`;
+        }
         repair.disabled = false;
       } catch (error) { if (readable()) summary.textContent = error?.message || 'Reminder status is unavailable.'; }
       finally { check.disabled = false; next.disabled = false; loadDraft.disabled = false; }
@@ -141,7 +153,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         if (readable()) repairStatus.textContent = error?.message || 'The pending notification could not be verified.';
       } finally { repair.disabled = false; }
     };
-    item.append(check, loadDraft, summary, rows, next, repair, repairStatus);
+    item.append(check, loadDraft, summary, rows, next, repairScope, repair, repairStatus);
   }
   function addReminderReschedule(item, row, identity, loopId, proposedAt) {
     const key = JSON.stringify(['reschedule', topicId, identity.sessionId, loopId, row.occurrenceAt ?? null]);

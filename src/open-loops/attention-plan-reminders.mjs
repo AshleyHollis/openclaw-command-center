@@ -181,12 +181,16 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0, noti
       Boolean(metadata.getAttentionPlanReminderStop(loopId)) !== stopped) {
     throw sourceError('conflict', 'The Attention card or Reminder changed during readback. Refresh its status.');
   }
+  const now = clock();
   const canRepair = loop.state === 'confirmed' && !stopped &&
-    rows.some(row => ['not-scheduled', 'unknown'].includes(row.schedule) && Date.parse(row.at) > clock()) &&
+    rows.some(row => ['not-scheduled', 'unknown'].includes(row.schedule) && Date.parse(row.at) > now) &&
     Number.isSafeInteger(topicRevision);
+  const future = canRepair ? occurrences.filter(item => Date.parse(item.at) > now) : [];
   return { schemaVersion: 1, loopId, topicId: loop.topicId, cardState: loop.state, occurrences: rows,
     nextOffset: offset + rows.length < occurrences.length ? offset + rows.length : null,
-    ...(canRepair ? { repair: { expectedRevision: loop.revision, expectedTopicRevision: topicRevision } } : {}),
+    ...(future.length ? { repair: { expectedRevision: loop.revision, expectedTopicRevision: topicRevision },
+      repairScope: { occurrenceCount: future.length, firstAt: future[0].at, lastAt: future.at(-1).at,
+        timeZone: planned.first?.timeZone ?? 'UTC' } } : {}),
     ...(stopped && rows.some(row => row.schedule !== 'disabled' && row.schedule !== 'not-scheduled')
       ? { stop: { expectedRevision: loop.revision } } : {}) };
 }

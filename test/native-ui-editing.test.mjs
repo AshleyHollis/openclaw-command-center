@@ -129,6 +129,14 @@ async function fixture(run, { viewport } = {}) {
             return { result: { status, topicId: topic.topicId, loopId: params.loopId, at: params.at,
               ...(params.occurrenceAt ? { occurrenceAt: params.occurrenceAt } : {}) } };
           }
+          if (method.endsWith('attention.plan-reminder-status') && window.repairAcceptance) {
+            const dates = Array.from({ length: 21 }, (_, index) => `2032-03-${String(index + 1).padStart(2, '0')}T07:00:00Z`);
+            const occurrences = dates.slice(0, 20).map(at => ({ at, schedule: 'not-scheduled', execution: 'not-run', delivery: 'not-attempted' }));
+            return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed', occurrences, nextOffset: 20,
+              repair: { expectedRevision: 1, expectedTopicRevision: topic.revision },
+              repairScope: { occurrenceCount: dates.length, firstAt: dates[0], lastAt: dates.at(-1), timeZone: 'Australia/Brisbane' } } };
+          }
+          if (method.endsWith('attention.plan-reminder-repair')) return { result: { status: 'scheduled', topicId: topic.topicId, loopId: params.loopId } };
           if (method.endsWith('attention.plan-reminder-status')) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
           if (method.endsWith('attention.plan-outcome-draft')) return { result: { topicId: topic.topicId, loopId: params.loopId,
@@ -411,6 +419,31 @@ test('Attention loads a Chat snooze into only the selected daily occurrence', ()
   assert.equal(saved.occurrenceAt, '2032-02-29T07:00:00Z');
   assert.equal(saved.expectedConfigRevision, 'fictional-config-1');
   assert.equal('dueAt' in saved, false);
+}));
+
+test('Attention reminder repair discloses the full series before scheduling any missing notifications', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.repairAcceptance = true;
+    window.attentionDraft = { planId: 'fictional-pending-series', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional daily notification', completionCondition: 'Check the fictional status.', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: '2032-03-01', through: '2032-03-21', time: '17:00', channel: 'main-session' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Check reminder status' }).click();
+  await page.getByRole('button', { name: 'More occurrences' }).waitFor();
+  await page.getByText(/Check all 21 future notifications from .*21.*Australia\/Brisbane.*schedule any that are missing in Chat/u).waitFor();
+  const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-repair')).map(x => x.params));
+  assert.deepEqual(await requests(), []);
+  await page.getByRole('button', { name: 'Approve notification repair' }).click();
+  await page.getByText('Notifications verified.', { exact: true }).waitFor();
+  const [saved] = await requests();
+  assert.equal(saved.loopId, 'fictional-series-card');
+  assert.equal(saved.expectedRevision, 1);
+  assert.equal(saved.expectedTopicRevision, 4);
 }));
 
 test('Attention review can confirm a selected revision when no new cards are requested', () => fixture(async page => {

@@ -957,7 +957,13 @@ await withIsolatedWorld(async outer => {
       console.log(JSON.stringify({ scenario: 'attention-inbox-completion-stops-reminder', exactRescheduledJob: true,
         otherJobsUnchanged: true, lateRescheduleRecovered: true, replaySafe: true }));
 
-      const repairDraft = { ...timedDraft, planId: 'fictional-pending-notification' };
+      const repairFrom = localTime(Date.now() + 4 * 86_400_000).date;
+      const repairDates = Array.from({ length: 21 }, (_, index) =>
+        new Date(Date.parse(`${repairFrom}T00:00:00Z`) + index * 86_400_000).toISOString().slice(0, 10));
+      const repairDraft = { ...timedDraft, planId: 'fictional-pending-notification', steps: [{
+        ...timedDraft.steps[0], reminder: { kind: 'daily', from: repairFrom, through: repairDates.at(-1),
+          time: '17:00', channel: 'main-session' }
+      }] };
       const withoutScheduler = ['operator.read', 'operator.write'];
       const cardOnlyReview = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: repairDraft },
         { scopes: withoutScheduler })).result;
@@ -978,6 +984,10 @@ await withIsolatedWorld(async outer => {
       const repairInput = { ...reviewRequest, loopId: savedFirst.loopId };
       const pendingRepair = (await call(statusMethod, repairInput)).result;
       assert.equal(pendingRepair.occurrences[0].schedule, 'not-scheduled');
+      assert.equal(pendingRepair.occurrences.length, 20);
+      assert.equal(pendingRepair.nextOffset, 20);
+      assert.deepEqual(pendingRepair.repairScope, { occurrenceCount: 21, firstAt: `${repairFrom}T07:00:00Z`,
+        lastAt: `${repairDates.at(-1)}T07:00:00Z`, timeZone: plan.timeZone });
       const repairMethod = 'command-center.v1.attention.plan-reminder-repair';
       const expectedRepair = { ...repairInput, ...pendingRepair.repair, logicalOperationId: randomUUID() };
       const beforeRepair = await state();
@@ -985,9 +995,13 @@ await withIsolatedWorld(async outer => {
       assert.equal(repaired.status, 'scheduled');
       assert.deepEqual((await call(repairMethod, expectedRepair)).result, repaired);
       const afterRepair = await state();
-      assert.equal(afterRepair.jobs.length, beforeRepair.jobs.length + 1);
+      const originalJobIds = new Set(beforeRepair.jobs.map(job => job.id));
+      const repairedJobs = afterRepair.jobs.filter(job => !originalJobIds.has(job.id));
+      assert.deepEqual(repairedJobs.map(job => Date.parse(job.schedule.at)).sort((a, b) => a - b),
+        repairDates.map(day => Date.parse(`${day}T07:00:00Z`)));
       assert.deepEqual(afterRepair.loops, beforeRepair.loops);
-      console.log(JSON.stringify({ scenario: 'attention-new-connection-reminder-recovery', sameSavedCard: true, exactJob: true, noDuplicate: true }));
+      console.log(JSON.stringify({ scenario: 'attention-new-connection-reminder-recovery', sameSavedCard: true,
+        fullSeriesDisclosedBeforeApproval: true, exactJobs: repairedJobs.length, noDuplicate: true }));
       const discarded = (await call('command-center.v1.open-loops.organize', { schemaVersion: 1, loopId: savedFirst.loopId,
         logicalOperationId: randomUUID(), expectedRevision: savedFirst.revision, action: 'drop' })).result;
       assert.equal(discarded.loop.state, 'cancelled');
