@@ -1,4 +1,4 @@
-name: Isolated native Chat diagnostic
+name: Isolated Command Center two-profile rehearsal
 
 on:
   push:
@@ -12,15 +12,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native-chat:
+  signed-discovery:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      HOST_COMMIT: f87ae461ca43aba7ac42dff02b330811a12e5939
+      HOST_COMMIT: 51b0e606fffadc7c96a77c85b448cdf73377893e
+      COMMAND_CENTER_SOURCE_COMMIT: d79e87700a45f76a6ab105b83d3bd2b8510d2586
       TOOLCHAIN: ghcr.io/ashleyhollis/openclaw@sha256:1154a8fdd314ddf2e87be56f8e33eef78c7bd2eb93d3bd325723d4e9ca03d9c0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ env.COMMAND_CENTER_SOURCE_COMMIT }}
           persist-credentials: false
           path: app
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -40,29 +42,52 @@ jobs:
           npm install --global --ignore-scripts pnpm@12.15.0
           pnpm install --frozen-lockfile
           pnpm build:runtime
-      - name: Install the fictional fixture's pinned dependencies
+      - name: Install the package toolchain and fixture dependencies
         working-directory: app
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMAND_CENTER_SOURCE_COMMIT"
+          dependencies="$RUNNER_TEMP/candidate-dependencies"
+          mkdir -p "$dependencies"
+          cp package.json package-lock.json "$dependencies/"
           node scripts/fetch-pinned-openclaw.mjs
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Verify signed and token Chat through a fictional Gateway
+          if [[ -f openclaw-current.tgz ]]; then
+            mv openclaw-current.tgz "$dependencies/"
+          fi
+          npm ci --prefix "$dependencies" --ignore-scripts --no-audit --no-fund
+      - name: Check two-profile discovery and public sharing in a networkless rehearsal
         run: |
           set -euo pipefail
           docker pull "$TOOLCHAIN"
+          if ! command -v mkfs.btrfs >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes btrfs-progs
+          fi
+          image="$RUNNER_TEMP/signed-discovery.btrfs"
+          fixture_storage="$RUNNER_TEMP/signed-discovery-storage"
+          truncate --size=1G "$image"
+          mkfs.btrfs --quiet --force "$image"
+          mkdir -p "$fixture_storage"
+          sudo mount -o loop,nosuid,nodev "$image" "$fixture_storage"
+          trap 'sudo umount "$fixture_storage"' EXIT
+          sudo chown 10001:10001 "$fixture_storage"
           node_binary="$(readlink -f "$(command -v node)")"
+          # The sealed plugin keeps its declared release pin. The fixture separately
+          # checks the exact review host commit and its matching package version.
           docker run --rm --init --network none --read-only \
             --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
             --cpus 2 --memory 8g --pids-limit 256 \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
-            --mount "type=bind,src=$GITHUB_WORKSPACE/app,dst=/fixture,readonly" \
+            --mount "type=tmpfs,dst=/workspace,tmpfs-size=1073741824,tmpfs-mode=1777" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/app,dst=/candidate,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/host,dst=/host,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/candidate-dependencies/node_modules,dst=/workspace/node_modules,readonly" \
+            --mount "type=bind,src=$fixture_storage,dst=/fixture-storage" \
             --mount "type=bind,src=$node_binary,dst=/fixture-node,readonly" \
-            --env HOST_COMMIT --env TMPDIR=/tmp --workdir /tmp \
+            --env HOST_COMMIT --env COMMAND_CENTER_SOURCE_COMMIT --env TMPDIR=/tmp \
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
-              signed_status=0
-              token_status=0
-              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" trusted-proxy || signed_status=$?
-              /fixture-node /fixture/test/fixtures/diagnostic-native-conversation-grant.mjs /fixture /host "$HOST_COMMIT" token || token_status=$?
-              test "$signed_status" -eq 0 && test "$token_status" -eq 0
+              cp -R /candidate/. /workspace/
+              cd /workspace
+              node scripts/package-candidate.mjs --output /tmp/sealed-plugin
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /tmp/sealed-plugin /host /fixture-storage profile-read-grant "$HOST_COMMIT"
             '
