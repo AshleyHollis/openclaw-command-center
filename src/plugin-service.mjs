@@ -1227,6 +1227,48 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
+    attentionDiscover({ kind, offset, limit, filters }, runtime) {
+      const { sessionKey, sessionId, assertCurrent } = runtime;
+      return withCurrentAttentionConversation({ sessionKey, sessionId }, {
+        assertCurrent,
+        // A native tool has the current incarnation from the host grant.
+        // It has no dispatcher and cannot describe a caller-selected Session.
+        readSession: key => key === sessionKey ? { key, sessionId } : undefined
+      }, async (binding, owners) => {
+        const { metadata, sources } = owners;
+        const topic = metadata.getTopic(binding.topicId);
+        const scope = { topicId: binding.topicId, revision: topic.revision, name: topic.name };
+        let data;
+        if (kind === 'notes') {
+          const page = await sources.notesBrowse({ topicId: scope.topicId, offset, limit, observe: false });
+          const notes = page.notes.flatMap(note => {
+            const { referenceId } = note.sourceReference;
+            const retained = metadata.getSourceReference(referenceId);
+            if (retained?.topicId !== scope.topicId || retained.sourceSystem !== 'obsidian' || retained.sourceKind !== 'note') return [];
+            return [{ referenceId, observedRevision: note.revision, name: note.path.split('/').at(-1) }];
+          });
+          data = { notes, nextOffset: page.nextOffset };
+        } else {
+          const page = metadata.listOpenLoopsPage({ offset, limit, filters: { ...filters, topicId: scope.topicId } });
+          const cards = page.loops.map(loop => {
+            const { loopId, revision, title, state, dueAt, dueDate, dueTimeZone } = loop;
+            const originId = loop.evidenceObservationIds.find(id => id.startsWith('attention-plan-observation:'));
+            const origin = originId && metadata.getOpenLoopObservation(originId);
+            const plan = origin?.source?.system === 'command-center' && origin.source.kind === 'attention-plan' &&
+              origin.topicId === scope.topicId && origin.facts.referenceId === binding.referenceId && origin.facts.sessionId === sessionId
+              ? { planId: origin.facts.planId, stepId: origin.facts.stepId }
+              : undefined;
+            return { loopId, revision, title, state, dueAt, dueDate, dueTimeZone, plan };
+          });
+          data = { cards, nextOffset: page.nextOffset };
+        }
+        await owners.revalidate();
+        if (metadata.getTopic(scope.topicId)?.revision !== scope.revision) {
+          throw new SourceServiceError('conflict', 'The Conversation Topic changed during discovery.');
+        }
+        return { schemaVersion: 1, topic: scope, ...data };
+      });
+    },
     attentionPlanPreview(input, runtime = {}) {
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
         let { draft } = input;

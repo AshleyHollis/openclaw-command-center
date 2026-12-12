@@ -3,7 +3,15 @@
 `command_center_preview_attention_plan` is optional. On a compatible installation, allow the
 exact tool name in the intended Chat agent's tool policy. The host must supply current V2
 tool invocation authority. The tool has no Topic, Note, workspace, or scheduler access.
-To disable discovery, remove the tool from the agent policy.
+To disable preview, remove the tool from the agent policy.
+
+On a host that supplies individual Conversation read authority,
+`command_center_discover_attention` can list existing cards or linkable Notes
+in the current Topic. Allow the exact tool name in the agent policy. Ask
+from the signed-in Topic Conversation. Card results support state, source kind,
+and due-time filters. Note results include the exact reference and current
+revision for review. For verified notification and delivery status, use the
+card's reminder review in Attention.
 
 Ask the agent to preview a plan in a named timezone, then review the proposed steps. Use
 the same draft plan and step IDs when requesting edits. Each step has a title, a completion
