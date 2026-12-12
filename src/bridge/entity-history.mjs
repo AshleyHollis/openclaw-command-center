@@ -1,6 +1,6 @@
 import { errorResult, sourceError } from '../sources/errors.mjs';
 import { createRequestScopedGatewayRequest } from './gateway-method-dispatch.mjs';
-import { captureOperatorReadAuthority } from './read-authority.mjs';
+import { assertWorkspaceAccess, captureOperatorReadAuthority } from './read-authority.mjs';
 
 const listMethod = 'command-center.v1.entity-history.list';
 const readMethod = 'command-center.v1.entity-history.read';
@@ -65,6 +65,7 @@ export function registerEntityHistoryBridge(api, sourceService, request = create
       const { client, context, signal, hasCurrentClientAuthority, params, respond } = frame;
       let published = false;
       try {
+        assertWorkspaceAccess();
         const captured = captureOperatorReadAuthority({ client, context, signal });
         const assertCurrent = () => {
           captured();

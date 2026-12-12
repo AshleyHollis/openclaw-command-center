@@ -74,6 +74,9 @@ from the scoped inventory, the reviewed draft and its `previewDigest`, and one s
 atomically. Blocked and deferred steps stay visible in the receipt.
 An invited reader can inspect the shared review. Applying a plan or changing
 its cards from Inbox requires full Conversation write access.
+When the Gateway requires a Session target for reads, use the authorized
+Conversation for Attention inventory and review. Workspace-wide Inbox,
+Dashboard, and other unscoped workspace views require workspace access.
 After an exact prerequisite card in the same Conversation is completed, review
 the plan again to release the dependent step. Reviewed completion does not
 create a dependent card until the operator confirms the refreshed plan. A

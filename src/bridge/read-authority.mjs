@@ -1,4 +1,15 @@
+import { getGatewayRequestAuthorityV1 } from 'openclaw/plugin-sdk/gateway-request-authority';
 import { SourceServiceError } from '../sources/errors.mjs';
+
+export function requiresSessionReadTarget() {
+  return getGatewayRequestAuthorityV1()?.requiresSessionReadTarget === true;
+}
+
+export function assertWorkspaceAccess() {
+  if (requiresSessionReadTarget()) {
+    throw new SourceServiceError('unauthenticated', 'This role can access Command Center through an authorized Conversation.');
+  }
+}
 
 // The native host supplies these connection facts, never request params. Keep
 // its captured respond path, which independently fences host auth generations.

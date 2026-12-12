@@ -2,6 +2,7 @@ import { readPublishedSessionRows } from './sources/service.mjs';
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
 import { registerEntityHistoryBridge } from './bridge/entity-history.mjs';
 import { registerBridgeMethods, registerNativeSessionNavigation } from './bridge/register.mjs';
+import { requiresSessionReadTarget } from './bridge/read-authority.mjs';
 import { createRequestScopedConversationRuntime, createRequestScopedOperatorAuthority } from './bridge/gateway-method-dispatch.mjs';
 import { pluginConfigSchema } from './plugin-config.mjs';
 import { createAttentionActionHandler } from './attention/http-route.mjs';
@@ -234,31 +235,40 @@ export default definePluginEntry({
         handler: unavailableFirstLiveFeature
       });
     }
-    api.registerHttpRoute({
+    const registerWorkspaceRoute = ({ handler, ...route }) => api.registerHttpRoute({
+      ...route,
+      handler(req, res) {
+        if (!requiresSessionReadTarget()) return handler(req, res);
+        res.statusCode = 403;
+        res.end('This role can access Command Center through an authorized Conversation.');
+        return true;
+      }
+    });
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/attention/actions',
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.dashboard ? createAttentionActionHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/dashboard',
       auth: 'gateway',
       match: 'exact',
       handler: FIRST_LIVE_FEATURES.dashboard ? createDashboardReadHttpHandler(serviceProxy) : unavailableFirstLiveFeature
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/dashboard/actions',
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.notifications ? createDashboardActionsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topics/actions',
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.topicProvisioning || FIRST_LIVE_FEATURES.structuralChanges ? createTopicsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic/actions',
       auth: 'gateway',
       match: 'exact',
@@ -268,19 +278,19 @@ export default definePluginEntry({
         createPoolLogAuthority: () => createRequestScopedOperatorAuthority()
       }), controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: searchRebuildRoute,
       auth: 'gateway',
       match: 'exact',
       handler: gateControlUiMutation(FIRST_LIVE_FEATURES.search ? createSearchRebuildHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic-analysis',
       auth: 'gateway',
       match: 'exact',
       handler: FIRST_LIVE_FEATURES.analysis ? createTopicAnalysisReadHttpHandler(serviceProxy) : unavailableFirstLiveFeature
     });
-    api.registerHttpRoute({
+    registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic-analysis/actions',
       auth: 'gateway',
       match: 'exact',

@@ -1,7 +1,7 @@
 import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
 import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
-import { captureOperatorReadAuthority } from './read-authority.mjs';
+import { assertWorkspaceAccess, captureOperatorReadAuthority } from './read-authority.mjs';
 import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
 import { dispatchTopicAttachmentAction, TOPIC_ATTACHMENT_ACTION_METHOD } from '../topics/page-http.mjs';
 import { CHAT_CAPTURE_METHODS, invokeAcceptedChatCommand } from './chat-capture-contracts.mjs';
@@ -30,6 +30,15 @@ const schedulerRuntimeMethods = new Set([
   'command-center.v1.open-loops.renovation-purchase-correction',
   'command-center.v1.open-loops.renovation-replacement',
   'command-center.v1.open-loops.renovation-fulfilment'
+]);
+
+const sessionScopedAttentionMethods = new Set([
+  'command-center.v1.attention.plan-preview', 'command-center.v1.attention.plan-confirm',
+  'command-center.v1.attention.plan-reminder-status', 'command-center.v1.attention.plan-reminder-repair',
+  'command-center.v1.attention.plan-reminder-skip', 'command-center.v1.attention.plan-reminder-reschedule',
+  'command-center.v1.attention.plan-reminders-stop', 'command-center.v1.attention.plan-outcome-draft',
+  'command-center.v1.attention.plan-outcome', 'command-center.v1.attention.plan-outcome-note-recovery',
+  'command-center.v1.attention.organization-preview', 'command-center.v1.attention.organization-confirm'
 ]);
 
 function gatewayError(error, method) {
@@ -371,6 +380,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       const requestId = req?.id ?? null;
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
+        if (!sessionScopedAttentionMethods.has(method) &&
+            !(method === 'command-center.v1.open-loops.list' && params?.sessionKey && params.sessionId)) {
+          assertWorkspaceAccess();
+        }
         if (!mutationsAllowed && (WRITE_METHODS.includes(method) || CHAT_CAPTURE_METHODS.includes(method) || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method))) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
         const nativeGateway = api.runtime?.gateway;
         assertFirstLiveCommand('bridge', method, { nativePlanAdmission: nativeGateway?.authenticatedSessionTranscriptSourceAdmissionVersion === 1
@@ -762,6 +775,7 @@ export function registerNativeSessionNavigation(api, service, { mutationsAllowed
   api.registerGatewayMethod('command-center.v1.sessions.resolve-native', async ({ req, params, context, respond }) => {
     try {
       if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
+      assertWorkspaceAccess();
       if (!mutationsAllowed) throw new SourceServiceError('capability-unavailable', 'Control UI mutation grant is unavailable.');
       assertNoUnexpectedKeys(params, ['schemaVersion', 'topicId', 'referenceId', 'expectedSessionId'], 'Native Chat target');
       nonBlank(params.expectedSessionId, 'expectedSessionId');

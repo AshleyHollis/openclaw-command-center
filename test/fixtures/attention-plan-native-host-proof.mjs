@@ -378,6 +378,13 @@ await withIsolatedWorld(async outer => {
           const shared = (await callAsOther(scopedInventory, identity)).result;
           assert.equal(shared.topic.topicId, topicId);
           assert.deepEqual(shared.loops.map(card => card.loopId), [cardIds.get(topicId)]);
+          for (const [method, input] of [
+            [scopedInventory, { schemaVersion: 1 }],
+            ['command-center.v1.open-loops.get', { schemaVersion: 1, loopId: cardIds.get(otherTopicId) }],
+            ['command-center.v1.dashboard.get', { schemaVersion: 1 }]
+          ]) {
+            await assert.rejects(callAsOther(method, input), /through an authorized Conversation/iu);
+          }
           const sharedDraft = { ...draft, planId: 'fictional-shared-review', steps: [{
             ...draft.steps[0], note: { referenceId: note.referenceId, observedRevision: note.observedRevision, heading: 'Fictional Pool Log' }
           }] };
@@ -390,13 +397,14 @@ await withIsolatedWorld(async outer => {
           await assert.rejects(callAsOther(confirmMethod, confirmation(guestReview)), /Conversation write authority/iu);
           await assert.rejects(callAsOther(inboxOrganize, { schemaVersion: 1, loopId: shared.loops[0].loopId,
             expectedRevision: shared.loops[0].revision, action: 'set-priority', importance: 'high', logicalOperationId: randomUUID() }),
-          /Conversation write authority/iu);
+          /missing scope: operator.admin/iu);
           assert.deepEqual(snapshot(), before);
           const ownerReview = (await call(reviewMethod, { ...identity, draft: sharedDraft })).result;
           assert.equal((await call(confirmMethod, confirmation(ownerReview))).result.steps[0].status, 'created');
           assert.deepEqual(await readFile(note.notePath), contents);
           console.log(JSON.stringify({ scenario: 'attention-signed-shared-topic', outsiderDenied: true, invitedReadScoped: true,
-            invitedConfirmationAndInboxDenied: true, embeddedNoteInstructionsWithheld: true, ownerConfirmationApplied: true }));
+            unscopedWorkspaceReadsDenied: true, invitedConfirmationAndInboxDenied: true,
+            embeddedNoteInstructionsWithheld: true, ownerConfirmationApplied: true }));
         }
         return;
       }
