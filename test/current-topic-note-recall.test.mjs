@@ -7,6 +7,8 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
 import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { withAttentionPlanNotes } from '../src/open-loops/attention-plan-notes.mjs';
+import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from '../src/open-loops/attention-plan-outcome.mjs';
+import { readPoolLog } from '../src/native-ui/pool-log-format.mjs';
 import { prepareTopicSearchSnapshot, publishTopicSearchSnapshot } from '../src/search/rebuild.mjs';
 import { createTopicSearchService } from '../src/search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy, topicContextLimits } from '../src/search/context.mjs';
@@ -148,6 +150,64 @@ test('plan links bind the exact Topic Note and heading and refuse a file changed
     await rm(original);
     await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
       () => assert.fail('Deleted Note reached review.')), error => ['not-found', 'source-recovery'].includes(error.code));
+  }, { count: 1, withProjection: false });
+});
+
+test('linked Pool Log outcomes preserve no-dose checks and confirmed treatment through lost save receipts', async () => {
+  await fixture(async ({ metadata, sources, root, notes }) => {
+    const source = notes.find(item => item.topicId === 'topic-one');
+    const filename = path.join(root, source.topicId, source.path);
+    const text = '# Fictional Pool\n\n## Observations\n\n```pool-log\n```\n';
+    await writeFile(filename, text);
+    const observedRevision = revisionForBytes(Buffer.from(text));
+    metadata.observeSourceReference({ referenceId: source.sourceReference.referenceId, observedRevision });
+    const note = { referenceId: source.sourceReference.referenceId, observedRevision, heading: 'Observations' };
+    const draft = { planId: 'fictional-pool-outcomes', timeZone: 'Australia/Brisbane', steps: ['check', 'treatment'].map(stepId => ({
+      stepId, title: `Fictional pool ${stepId}`, completionCondition: 'Record the owner’s observation.', due: { kind: 'none' }, reminder: { kind: 'none' }, note
+    })) };
+    const owners = { topicId: source.topicId, metadata, sources, expectedTopicRevision: 0, assertCurrent() {} };
+    const authority = { ...owners, principalId: 'fictional-operator', referenceId: 'session:recall', sessionId: 'fictional-incarnation' };
+    const preview = previewAttentionPlan(draft, Date.now());
+    const confirmed = await withAttentionPlanNotes(preview.steps, owners, ({ links, assertNotesCurrent }) => metadata.confirmAttentionPlanCards({
+      draft, previewDigest: preview.previewDigest, logicalOperationId: 'fixture-pool-outcomes-confirmed'
+    }, { ...authority, noteLinks: links, assertNotesCurrent }));
+    const checkId = '98aa17ed-638a-4234-9eef-20d80c2f8c83';
+    const treatmentId = 'a9a6c19b-bdfd-47ac-801c-80d3e7172a65';
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const save = async (step, logicalOperationId, report) => {
+      const outcome = normalizeAttentionOutcome(report, logicalOperationId);
+      const input = { loopId: step.loopId, expectedRevision: step.revision, expectedTopicRevision: 0, logicalOperationId, outcome };
+      const target = getAttentionOutcomeTarget(step.loopId, authority, metadata);
+      const receipt = await withPreparedAttentionPoolLog(target, outcome, logicalOperationId, owners, (poolIntent, assertNoteCurrent) =>
+        metadata.recordAttentionPlanOutcome(input, { ...authority, assertNoteCurrent }, poolIntent));
+      return { input, receipt };
+    };
+    const check = await save(confirmed.steps[0], checkId, { kind: 'checked-no-action', detail: 'Fictional readings independently verified.',
+      pool: { kind: 'check', at, observedRevision, readings: 'Fictional observation', additions: [] } });
+    assert.equal(metadata.getOpenLoop(check.receipt.loopId).state, 'resolved');
+    assert.equal(readPoolLog(await readFile(filename, 'utf8')).entries.length, 0);
+    const lost = await publishAttentionPoolLog(check.receipt, { ...owners, sources: { async poolLogNativeEdit(...args) {
+      const saved = await sources.poolLogNativeEdit(...args);
+      assert.equal(saved.status, 'applied');
+      throw new Error('Fictional response lost after Pool Log commit');
+    } } });
+    assert.equal(lost.poolLog.status, 'unknown');
+    const reopened = openCommandCenterMetadataService({ stateDir: path.join(root, 'state'), capabilities: { notes: true, sessions: true } });
+    try {
+      const exactReceipt = reopened.getAttentionPlanOutcomeReceipt(check.input, authority);
+      const recovered = await publishAttentionPoolLog(exactReceipt, { ...owners, metadata: reopened, sources: { poolLogNativeEdit() { assert.fail('A witnessed Pool Log save must not run twice'); } } });
+      assert.deepEqual(recovered.poolLog, { status: 'applied', revision: check.receipt.poolIntent.contentRevision, entryId: checkId });
+      assert.equal('poolIntent' in recovered, false);
+    } finally { reopened.close(); }
+    const treatment = await save(confirmed.steps[1], treatmentId, { kind: 'done', detail: 'The owner confirmed this fictional addition.',
+      pool: { kind: 'treatment', at, observedRevision: check.receipt.poolIntent.contentRevision,
+        readings: 'Fictional follow-up reading', additions: [{ product: 'Fictional fixture product', amount: 1, unit: 'fixture units' }] } });
+    assert.equal((await publishAttentionPoolLog(treatment.receipt, owners)).poolLog.status, 'applied');
+    const entries = readPoolLog(await readFile(filename, 'utf8')).entries;
+    assert.equal(entries.length, 2);
+    assert.deepEqual(entries.find(row => row.id === checkId).additions, []);
+    assert.deepEqual(entries.find(row => row.id === treatmentId).additions, [{ product: 'Fictional fixture product', amount: 1, unit: 'fixture units' }]);
+    assert.throws(() => metadata.getAttentionPlanOutcomeReceipt({ ...check.input, outcome: { ...check.input.outcome, detail: 'Changed report' } }, authority), { code: 'open-loop-intent-mismatch' });
   }, { count: 1, withProjection: false });
 });
 

@@ -8,6 +8,7 @@ import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { normalizeAttentionOutcome } from '../src/open-loops/attention-plan-outcome.mjs';
 import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
@@ -82,6 +83,25 @@ test('rejects changed preview and Session, and rolls back all cards if authority
   }, { clock }), /Fictional authority expired/u);
   assert.deepEqual(metadata.listOpenLoops(), []);
   assert.equal(metadata.confirmAttentionPlanCards(first, authority, { clock }).steps[0].status, 'created');
+});
+
+test('an approved outcome checks the exact card revision and replays once after restarting SQLite', async t => {
+  const instance = await fixture(t);
+  const [step] = instance.metadata.confirmAttentionPlanCards(command('fictional-outcome-plan'), authority, { clock }).steps;
+  const logicalOperationId = 'd7a5637c-3f07-4517-8ec4-8d20a50b4535';
+  const outcome = normalizeAttentionOutcome({ kind: 'checked-no-action', detail: 'Fictional check completed. No action taken.' }, logicalOperationId);
+  const input = { logicalOperationId, loopId: step.loopId, expectedRevision: step.revision, expectedTopicRevision: 0, outcome };
+  const record = (request, caller = authority) => instance.metadata.recordAttentionPlanOutcome(request, caller, undefined, { clock });
+  assert.throws(() => record({ ...input, expectedRevision: step.revision + 1 }), { code: 'conflict' });
+  assert.equal(instance.metadata.getOpenLoop(step.loopId).revision, step.revision);
+  const receipt = record(input);
+  assert.equal(receipt.state, 'resolved');
+  assert.equal(receipt.revision, step.revision + 1);
+  instance.restart();
+  assert.deepEqual(record(input), receipt);
+  assert.throws(() => record({ ...input, outcome: { ...outcome, detail: 'Changed report' } }), { code: 'open-loop-intent-mismatch' });
+  assert.throws(() => record(input, { ...authority, sessionId: 'fictional-different-session' }), { code: 'conflict' });
+  assert.equal(instance.metadata.getOpenLoop(step.loopId).evidenceObservationIds.length, 2);
 });
 
 test('a committed reminder with a lost response recovers after restart without creating another job', async t => {

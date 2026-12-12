@@ -230,7 +230,11 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     let recallCatalogOtherCommandCenterCount = null;
     const recallContinuation = completedCurrentTool && (completedToolAction === 'command_center_recall_topic_notes'
       || (noteRecallDiscovery && ['tool_search', 'tool_call'].includes(completedToolAction)));
-    if (attentionDelivery && serializedMessages.includes(attentionDelivery.eventText)) {
+    const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(currentUserText(messages));
+    if (fictionalOutcome) {
+      const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
+      frames = textCompletion({ id, model, text: `Fictional outcome ready.\n\n\`\`\`attention-outcome\n${JSON.stringify(draft)}\n\`\`\`` });
+    } else if (attentionDelivery && serializedMessages.includes(attentionDelivery.eventText)) {
       action = 'attention-reminder-delivery';
       frames = textCompletion({ id, model, text: attentionDelivery.reply });
     } else if (attentionAuthorityProbe && completedCurrentTool && completedToolAction === attentionAuthorityProbe) {

@@ -29,7 +29,8 @@ import { createCommitmentCaptureService } from './open-loops/commitment-capture.
 import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
-import { readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
+import { readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
+import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from './open-loops/attention-plan-outcome.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
@@ -1250,6 +1251,51 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
           nativeRequest: runtime.reminderRequest, assertCurrent: links.size ? assertNotesCurrent : assertCurrent });
       }));
+    },
+    attentionPlanOutcomeDraft(input, runtime = {}) {
+      if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const history = await runtime.readPlanHistory(binding.sessionKey);
+        await owners.revalidate();
+        const { loop, note } = getAttentionOutcomeTarget(input.loopId, binding, owners.metadata);
+        const topic = owners.metadata.getTopic(binding.topicId);
+        const proposal = readAttentionOutcomeProposal(history, binding, loop.loopId);
+        const reference = note && owners.metadata.getSourceReference(note.referenceId);
+        const observedRevision = reference?.topicId === binding.topicId ? reference?.observedRevision : null;
+        const report = proposal ? normalizeAttentionOutcome(proposal.pool && proposal.pool.observedRevision === undefined
+          ? { ...proposal, pool: { ...proposal.pool, observedRevision } } : proposal, '00000000-0000-4000-8000-000000000000') : null;
+        const editable = report && { kind: report.kind, detail: report.detail, ...(report.reviewAt ? { reviewAt: report.reviewAt } : {}),
+          ...(report.pool ? { pool: { observedRevision: report.pool.observedRevision, at: report.pool.entry.at, kind: report.pool.entry.kind,
+            additions: report.pool.entry.additions, ...(report.pool.entry.readings ? { readings: report.pool.entry.readings } : {}) } } : {}) };
+        return { schemaVersion: 1, topicId: binding.topicId, loopId: loop.loopId, revision: loop.revision, topicRevision: topic.revision,
+          ...(observedRevision ? { note: { name: note.name, observedRevision } } : {}), report: editable };
+      });
+    },
+    attentionPlanOutcome(input, runtime = {}) {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        const { metadata, sources, assertCurrent } = owners;
+        sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
+        const command = { loopId: input.loopId, logicalOperationId: assertLogicalOperationId(input.logicalOperationId),
+          expectedRevision: input.expectedRevision, expectedTopicRevision: input.expectedTopicRevision,
+          outcome: normalizeAttentionOutcome(input.report, input.logicalOperationId) };
+        const authority = { ...binding, principalId: runtime.principalId, assertCurrent };
+        try {
+          let recorded = metadata.getAttentionPlanOutcomeReceipt(command, authority);
+          if (!recorded) {
+            const target = getAttentionOutcomeTarget(input.loopId, binding, metadata);
+            recorded = await withPreparedAttentionPoolLog(target, command.outcome, command.logicalOperationId,
+              { ...owners, expectedTopicRevision: command.expectedTopicRevision }, async (poolIntent, assertNoteCurrent) => {
+                if (poolIntent) await owners.revalidate();
+                return metadata.recordAttentionPlanOutcome(command, { ...authority, assertNoteCurrent }, poolIntent);
+              });
+          }
+          return await publishAttentionPoolLog(recorded, { metadata, sources, assertCurrent });
+        } catch (error) {
+          if (error instanceof CommandCenterMetadataError && ['conflict', 'invalid-request'].includes(error.code)) throw new SourceServiceError(error.code, error.message);
+          if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This outcome ID belongs to different reviewed work.');
+          throw error;
+        }
+      });
     },
     attentionPlanReminderStatus(input, runtime = {}) {
       if (typeof runtime.readReminderJob !== 'function') throw new SourceServiceError('capability-unavailable', 'The native Reminder reader is unavailable.');

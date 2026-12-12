@@ -86,6 +86,14 @@ async function fixture(run, { viewport } = {}) {
           if (method.endsWith('attention.plan-reminders-stop')) return { result: { status: 'stopped', topicId: topic.topicId, loopId: params.loopId } };
           if (method.endsWith('attention.plan-reminder-status')) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'disabled', execution: 'completed', delivery: 'delivered' }], nextOffset: null } };
+          if (method.endsWith('attention.plan-outcome-draft')) return { result: { topicId: topic.topicId, loopId: params.loopId,
+            revision: 1, topicRevision: topic.revision, note: { name: 'Fictional Pool Log' },
+            report: { kind: 'checked-no-action', detail: 'Fictional readings were in range.' } } };
+          if (method.endsWith('attention.plan-outcome')) {
+            const poolStatus = window.losePoolLogAck ? 'unknown' : 'applied';
+            window.losePoolLogAck = false;
+            return { result: { status: 'outcome-recorded', topicId: topic.topicId, loopId: params.loopId, state: 'resolved', poolLog: { status: poolStatus } } };
+          }
           if (method.endsWith('notes.browse')) {
             if (window.notesUnavailable) throw new Error('Notes capability is unavailable.');
             const notes = structuredClone(window.notes);
@@ -233,6 +241,34 @@ test('Attention review stops the exact daily reminder series with a separate own
   assert.equal(request.loopId, 'fictional-series-card');
   assert.equal(request.expectedRevision, 1);
   assert.equal('draft' in request, false);
+}));
+
+test('Attention outcome review confirms explicitly and retries an unverified Pool Log save with the same report', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.seriesAcceptance = true;
+    window.losePoolLogAck = true;
+    window.attentionDraft = { planId: 'fictional-pool-outcome', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Fictional pool check', completionCondition: 'Record the observations.', due: { kind: 'none' }, reminder: { kind: 'none' } }
+    ] };
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Review outcome from Chat' }).click();
+  const report = page.getByRole('textbox', { name: 'Outcome report' });
+  await report.waitFor();
+  assert.equal(JSON.parse(await report.inputValue()).kind, 'checked-no-action');
+  const outcomeRequests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-outcome')).map(x => x.params));
+  assert.deepEqual(await outcomeRequests(), []);
+  await page.getByRole('button', { name: 'Confirm and record outcome' }).click();
+  await page.getByText('Card outcome recorded · resolved. Pool Log: unknown.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Retry same outcome' }).click();
+  await page.getByText('Card outcome recorded · resolved. Pool Log: entry saved.', { exact: true }).waitFor();
+  const requests = await outcomeRequests();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].sessionId, 'primary-session');
+  assert.equal(requests[0].expectedRevision, 1);
 }));
 
 test('a routine opens the exact Pool Log Note and keeps general Note authoring unavailable', () => fixture(async page => {

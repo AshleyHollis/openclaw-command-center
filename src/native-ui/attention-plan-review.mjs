@@ -45,7 +45,10 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       row.append(times);
       const note = notes.get(step.stepId);
       if (note) row.append(el('p', [note.name, note.heading].filter(Boolean).join(' · ')));
-      if (step.loopId) addReminderStatus(row, step.loopId, reviewed.identity);
+      if (step.loopId) {
+        addReminderStatus(row, step.loopId, reviewed.identity);
+        addOutcomeControl(row, step.loopId, reviewed.identity);
+      }
       if (step.series) addStopAction(row, step.series, reviewed.identity);
       return row;
     }));
@@ -101,6 +104,65 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     next.onclick = () => void loadPage(offset);
     item.append(check, summary, rows, next);
   }
+  function addOutcomeControl(item, loopId, identity) {
+    const open = button('Review outcome from Chat');
+    const panel = el('section'); panel.hidden = true; panel.setAttribute('aria-label', 'Attention outcome');
+    const label = el('label', 'Outcome report');
+    const editor = el('textarea'); editor.rows = 7; editor.maxLength = 10000; label.append(editor);
+    const target = el('p');
+    const feedback = el('p'); feedback.setAttribute('role', 'status');
+    const save = button('Confirm and record outcome');
+    panel.append(target, label, save, feedback); item.append(open, panel);
+    const key = JSON.stringify(['outcome', topicId, identity.sessionId, loopId]);
+    let draft, submitted = attempts.get(key);
+    open.onclick = async () => {
+      if (!readable() || open.disabled) return;
+      open.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-outcome-draft', { ...identity, loopId });
+        if (!readable() || !item.isConnected) return;
+        if (result?.loopId !== loopId || result.topicId !== topicId) throw new Error('The exact outcome draft is unavailable.');
+        draft = result;
+        editor.value = JSON.stringify(submitted?.report ?? result.report ?? { kind: 'done', detail: '' }, null, 2);
+        editor.disabled = Boolean(submitted); save.disabled = !writable();
+        save.textContent = submitted ? 'Retry same outcome' : 'Confirm and record outcome';
+        target.textContent = result.note ? `Linked Pool Log or Note: ${result.note.name}` : '';
+        panel.hidden = false;
+        editor.focus();
+      } catch (error) { if (readable()) { panel.hidden = false; save.disabled = true; feedback.textContent = error?.message || 'The outcome review is unavailable.'; } }
+      finally { open.disabled = false; }
+    };
+    save.onclick = async () => {
+      if (!writable() || save.disabled || !draft) return;
+      if (!submitted) {
+        let report;
+        try { report = JSON.parse(editor.value); }
+        catch { feedback.textContent = 'Enter valid outcome JSON before confirming.'; return; }
+        submitted = { ...identity, loopId, logicalOperationId: crypto.randomUUID(), expectedRevision: draft.revision,
+          expectedTopicRevision: draft.topicRevision, report };
+        attempts.set(key, submitted);
+      }
+      save.disabled = true; editor.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-outcome', submitted);
+        if (!readable() || !item.isConnected) return;
+        if (result?.loopId !== loopId || result.topicId !== topicId || result.status !== 'outcome-recorded') throw new Error('The outcome receipt is unavailable.');
+        const pool = result.poolLog.status;
+        feedback.textContent = pool === 'none' ? `Card outcome recorded · ${result.state}.`
+          : `Card outcome recorded · ${result.state}. Pool Log: ${pool === 'applied' ? 'entry saved' : pool.replaceAll('-', ' ')}.`;
+        if (pool === 'applied' || pool === 'none') { attempts.delete(key); submitted = undefined; save.hidden = true; }
+      } catch (error) {
+        if (!readable()) return;
+        if (['conflict', 'invalid-request'].includes(error?.code)) {
+          attempts.delete(key); submitted = undefined; editor.disabled = false;
+          feedback.textContent = error.message || 'Review the current card before recording the outcome.';
+        } else feedback.textContent = 'The outcome receipt is unavailable. Retry the same outcome.';
+      } finally {
+        save.disabled = !writable();
+        save.textContent = submitted ? 'Retry same outcome' : 'Confirm and record outcome';
+      }
+    };
+  }
   function addDailyReminderControls(item, step, identity) {
     const occurrences = step.reminder?.occurrences;
     if (!occurrences?.length || !step.loopId || !Number.isSafeInteger(step.revision)) return;
@@ -143,7 +205,10 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         const labels = { created: 'Card saved', preserved: 'Existing card kept', blocked: 'Blocked', deferred: 'Deferred' };
         const reminder = reminderStatuses[step.reminder?.status];
         const item = el('li', `${titles.get(step.stepId) ?? step.stepId} · ${labels[step.status]}${reminder ? ` · Reminder ${reminder.toLowerCase()}` : ''}`);
-        if (step.loopId) addReminderStatus(item, step.loopId, reviewed.identity);
+        if (step.loopId) {
+          addReminderStatus(item, step.loopId, reviewed.identity);
+          addOutcomeControl(item, step.loopId, reviewed.identity);
+        }
         addDailyReminderControls(item, step, reviewed.identity);
         if (step.note) {
           const open = button(['Open', step.note.name, step.note.heading ? `· ${step.note.heading}` : ''].filter(Boolean).join(' '));

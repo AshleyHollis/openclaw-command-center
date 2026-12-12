@@ -43,6 +43,7 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.schedules.set-enabled', 'command-center.v1.schedules.run',
     'command-center.v1.attention.list', 'command-center.v1.attention.get',
     'command-center.v1.attention.act', 'command-center.v1.attention.plan-preview', 'command-center.v1.attention.plan-confirm', 'command-center.v1.attention.plan-reminders-stop', 'command-center.v1.attention.plan-reminder-status', 'command-center.v1.activity.list',
+    'command-center.v1.attention.plan-outcome-draft', 'command-center.v1.attention.plan-outcome',
     'command-center.v1.activity.get', 'command-center.v1.dashboard.get',
     'command-center.v1.intake-resume.apply', 'command-center.v1.intake-resume.reconcile',
     'command-center.v1.intake-review.list', 'command-center.v1.intake-review.get',
