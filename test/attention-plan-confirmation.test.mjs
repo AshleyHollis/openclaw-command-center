@@ -85,6 +85,46 @@ test('rejects changed preview and Session, and rolls back all cards if authority
   assert.equal(metadata.confirmAttentionPlanCards(first, authority, { clock }).steps[0].status, 'created');
 });
 
+test('revising selected unfinished plan steps keeps concurrent manual edits and existing history', async t => {
+  const instance = await fixture(t);
+  const [inspection, appointment] = instance.metadata.confirmAttentionPlanCards(command('fictional-maintenance-initial'), authority, { clock }).steps;
+  const changed = structuredClone(draft);
+  Object.assign(changed.steps[0], { revise: true, title: 'Inspect revised equipment', due: { kind: 'none' } });
+  Object.assign(changed.steps[1], { revise: true, title: 'Call a different repairer' });
+  function review(logicalOperationId, input = changed) {
+    const { metadata } = instance;
+    const preview = previewAttentionPlan(input, clock(), {
+      preservedStepIds: metadata.readPreservedAttentionPlanSteps(topicId, input),
+      revisionTargets: metadata.readAttentionPlanRevisionTargets(input, authority)
+    });
+    return { logicalOperationId, previewDigest: preview.previewDigest, draft: input };
+  }
+  const stale = review('fictional-maintenance-stale');
+  const manuallyEdited = instance.metadata.getOpenLoop(appointment.loopId);
+  instance.metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'fictional-inbox-edit', expectedRevision: manuallyEdited.revision,
+    loop: { ...manuallyEdited, title: 'Manual appointment title', revision: manuallyEdited.revision + 1 } });
+  assert.throws(() => instance.metadata.confirmAttentionPlanCards(stale, authority, { clock }), { code: 'conflict' });
+  assert.equal(instance.metadata.getOpenLoop(inspection.loopId).title, draft.steps[0].title);
+  const approved = review('fictional-maintenance-reviewed');
+  const receipt = instance.metadata.confirmAttentionPlanCards(approved, authority, { clock });
+  assert.deepEqual(receipt.steps.map(step => step.status), ['revised', 'preserved', 'blocked']);
+  assert.equal(receipt.steps[1].reason, 'changed-outside-plan');
+  assert.equal(instance.metadata.getOpenLoop(appointment.loopId).title, 'Manual appointment title');
+  const revised = instance.metadata.getOpenLoop(inspection.loopId);
+  assert.equal(revised.title, changed.steps[0].title);
+  assert.equal(revised.dueDate, undefined);
+  instance.restart();
+  assert.deepEqual(instance.metadata.confirmAttentionPlanCards(approved, authority, { clock }), receipt);
+  const unchanged = instance.metadata.confirmAttentionPlanCards(review('fictional-maintenance-unchanged'), authority, { clock });
+  assert.equal(unchanged.steps[0].reason, 'unchanged');
+  const complete = instance.metadata.getOpenLoop(inspection.loopId);
+  instance.metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'fictional-inbox-finish', expectedRevision: complete.revision,
+    loop: { ...complete, state: 'resolved', revision: complete.revision + 1 } });
+  const later = instance.metadata.confirmAttentionPlanCards(review('fictional-maintenance-finished'), authority, { clock });
+  assert.equal(later.steps[0].reason, 'finished');
+  assert.equal(instance.metadata.getOpenLoop(inspection.loopId).state, 'resolved');
+});
+
 test('an approved outcome checks the exact card revision and replays once after restarting SQLite', async t => {
   const instance = await fixture(t);
   const [step] = instance.metadata.confirmAttentionPlanCards(command('fictional-outcome-plan'), authority, { clock }).steps;

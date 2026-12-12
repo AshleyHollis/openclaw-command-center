@@ -108,7 +108,7 @@ export function noteSelection(value) {
     ...(value.heading === undefined ? {} : { heading: readText(value.heading, fields.heading, 'Note heading') }) };
 }
 
-export function previewAttentionPlan(input, now, { preservedStepIds } = {}) {
+export function previewAttentionPlan(input, now, { preservedStepIds, revisionTargets } = {}) {
   assertNoUnexpectedKeys(input, Object.keys(attentionPlanDraftSchema.properties), 'plan preview');
   const planId = readText(input.planId, stableId, 'plan ID');
   const timeZone = readText(input.timeZone, text(80), 'timezone');
@@ -122,7 +122,8 @@ export function previewAttentionPlan(input, now, { preservedStepIds } = {}) {
   for (const item of input.steps) {
     assertNoUnexpectedKeys(item, Object.keys(step.properties), 'step');
     const stepId = readText(item.stepId, stableId, 'step ID');
-    const isPreserved = preservedStepIds?.has(stepId);
+    if (item.revise !== undefined && item.revise !== true) invalid(`Invalid revision selection for ${stepId}.`);
+    const isPreserved = preservedStepIds?.has(stepId) && revisionTargets?.get(stepId)?.status !== 'available';
     const stepNow = isPreserved ? -Infinity : now;
     const stepToday = isPreserved ? '0001-01-01' : localToday;
     if (steps.has(stepId)) invalid(`Duplicate step ID ${stepId}.`);
@@ -133,7 +134,9 @@ export function previewAttentionPlan(input, now, { preservedStepIds } = {}) {
     try {
       steps.set(stepId, {
         stepId, title: readText(item.title, text(300), 'title'), completionCondition: readText(item.completionCondition, text(500), 'completion condition'),
-        dependsOn: dependencies, due: taskTimePreview(item.due, 'due date', timeZone, stepNow, stepToday), reminder: reminderPreview(item.reminder, timeZone, stepNow),
+        ...(item.revise ? { revise: true } : {}),
+        dependsOn: dependencies, due: taskTimePreview(item.due, 'due date', timeZone, stepNow, stepToday),
+        reminder: reminderPreview(item.reminder, timeZone, preservedStepIds?.has(stepId) ? -Infinity : now),
         ...(item.planned === undefined ? {} : { planned: taskTimePreview(item.planned, 'planned date', timeZone, stepNow, stepToday) }),
         ...(item.note === undefined ? {} : { note: noteSelection(item.note) }),
         ...(item.deferReason === undefined ? {} : { deferReason: readText(item.deferReason, text(300), 'deferral reason') }),
@@ -159,7 +162,8 @@ export function previewAttentionPlan(input, now, { preservedStepIds } = {}) {
   }
   for (const stepId of steps.keys()) checkDependencies(stepId);
   const draft = { planId, timeZone, steps: [...steps.values()] };
-  return { schemaVersion: 1, status: 'draft-preview', ...draft, previewDigest: digest(draft), nativeState: 'unchecked',
+  const targets = draft.steps.filter(item => item.revise).map(item => [item.stepId, revisionTargets?.get(item.stepId) ?? null]);
+  return { schemaVersion: 1, status: 'draft-preview', ...draft, previewDigest: digest(targets.length ? { ...draft, targets } : draft), nativeState: 'unchecked',
     commit: { availability: 'unavailable', reason: 'native-plan-confirmation-unavailable' } };
 }
 

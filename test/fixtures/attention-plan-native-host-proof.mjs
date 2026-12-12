@@ -377,6 +377,21 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual((await state()).jobs, beforeOutcome.jobs);
       console.log(JSON.stringify({ scenario: 'attention-checked-no-action-outcome', exactChatDraft: true, explicitApproval: true,
         staleRevisionRejected: true, exactReplay: true, noSchedulerChange: true }));
+
+      const reviseDraft = structuredClone(timedDraft);
+      Object.assign(reviseDraft.steps[0], { revise: true, due: { kind: 'all-day', date: '2032-03-01' } });
+      const beforeRevision = await state();
+      const revisionReview = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: reviseDraft })).result;
+      assert.equal(revisionReview.steps[0].disposition, 'revise');
+      assert.deepEqual(await state(), beforeRevision);
+      const revisionCommand = { ...timed, draft: reviseDraft, previewDigest: revisionReview.previewDigest, logicalOperationId: randomUUID() };
+      const revision = (await call(confirmMethod, revisionCommand)).result;
+      assert.deepEqual(revision.steps.map(step => [step.status, step.loopId, step.revision]),
+        [['revised', scheduled.steps[0].loopId, scheduled.steps[0].revision + 1]]);
+      assert.deepEqual((await call(confirmMethod, revisionCommand)).result, revision);
+      assert.deepEqual((await state()).jobs, beforeRevision.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-plan-selected-revision', signedReviewNoWrites: true, sameCard: true,
+        exactReplay: true, nativeReminderUnchanged: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

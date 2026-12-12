@@ -28,7 +28,7 @@ The preview reads the draft in the current call and has no persistence or extern
 | --- | --- | --- |
 | Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. The receipt opens the exact Note revision and focuses the heading in Markdown Reading view. Scoped agent discovery still needs qualification. |
 | Review and capture | Attention Inbox, Quick capture, and Open Loops | The signed review shows ready, preserved, blocked and deferred steps and their exact timing. The explicit confirmation returns card and Reminder statuses separately. |
-| Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. Batch revision needs a per-step binding and protection for manual changes and completed history. |
+| Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. A signed review can revise selected unfinished Attention cards and preserve manual edits and completed history. |
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
 | Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | An operator can review and confirm an outcome from the original Conversation. The receipt reports the card decision and any linked Pool Log save separately. |
 
@@ -59,6 +59,14 @@ Conversation key and Session ID, the Topic revision
 from the scoped inventory, the reviewed draft and its `previewDigest`, and one stable
 `logicalOperationId` for retries. Command Center records ready cards and the receipt
 atomically. Blocked and deferred steps stay visible in the receipt.
+
+To revise a saved draft, keep its plan and step IDs and add `"revise": true`
+to each step you want to change. Preview the edits before confirming. An
+eligible step can change its title, completion condition, planned time and due
+date. The review preserves completed or skipped cards and cards changed
+outside the plan. If an Inbox edit lands after review, refresh the review
+before confirming. Use the linked Reminder controls to change notification
+times.
 
 The candidate schedules one-off and bounded daily reminders through native Cron for
 an authenticated operator with `operator.admin`. The available channel is `main-session`.

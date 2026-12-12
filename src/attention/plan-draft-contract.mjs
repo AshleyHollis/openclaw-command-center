@@ -25,6 +25,7 @@ export const planNoteSelection = object({ referenceId: text(300),
 }, ['referenceId', 'observedRevision']);
 export const step = object({
   stepId: stableId, title: text(300), completionCondition: text(500),
+  revise: { const: true },
   dependsOn: { type: 'array', items: stableId, maxItems: maxSteps - 1 }, deferReason: text(300),
   planned: taskTime, due: taskTime, reminder, note: planNoteSelection
 }, ['stepId', 'title', 'completionCondition', 'due', 'reminder']);
