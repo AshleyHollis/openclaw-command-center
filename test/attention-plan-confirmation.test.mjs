@@ -281,7 +281,7 @@ test('a one-off renewal notification reschedules the same Cron job and recovers 
   input.steps[1].reminder = { ...input.steps[1].reminder, time: '10:30', channel: 'main-session' };
   const receipt = instance.metadata.confirmAttentionPlanCards(command('fictional-renewal-notification', input), authority, { clock });
   const { loopId } = receipt.steps[1];
-  let job, hidden = false, updates = 0;
+  let job, hidden = false, updates = 0, loseNextUpdate = true;
   const nativeRequest = async (method, params, guard) => {
     guard();
     if (method === 'cron.add') {
@@ -297,7 +297,8 @@ test('a one-off renewal notification reschedules the same Cron job and recovers 
     assert.equal(params.expectedConfigRevision, job.configRevision);
     ++updates;
     job = { ...job, ...structuredClone(params.patch), configRevision: `fictional-changed-config-${updates}` };
-    if (updates > 1) return job;
+    if (!loseNextUpdate) return job;
+    loseNextUpdate = false;
     hidden = true;
     throw sourceError('timeout', 'Fictional update response lost.');
   };
@@ -323,7 +324,12 @@ test('a one-off renewal notification reschedules the same Cron job and recovers 
   const [after] = (await status()).occurrences;
   assert.equal(after.at, change.at);
   assert.equal(after.schedule, 'scheduled');
+  loseNextUpdate = true;
+  const secondChange = { ...change, ...after.reschedule, logicalOperationId: '78ac63b3-8871-4469-9e15-62761894ee8b',
+    at: '2032-02-29T01:50:00.000Z' };
+  assert.equal((await rescheduleAttentionPlanReminder(secondChange, authority, owners())).status, 'unknown');
   const marked = structuredClone(job);
+  hidden = false;
   job = { ...job, schedule: { kind: 'at', at: '2032-02-29T02:45:00.000Z' }, configRevision: 'fictional-out-of-band' };
   assert.equal((await status()).occurrences[0].schedule, 'changed');
   const decision = instance.metadata.recordOpenLoopDecision({ schemaVersion: 1, logicalOperationId: 'fictional-renewal-resolved',
@@ -333,15 +339,17 @@ test('a one-off renewal notification reschedules the same Cron job and recovers 
   const stop = instance.metadata.getAttentionPlanReminderStop(loopId);
   assert.equal(stop.loopId, loopId);
   assert.equal((await stopAttentionPlanReminders(stop, owners())).status, 'partial');
-  assert.equal(updates, 1);
+  assert.equal(updates, 2);
   job = marked;
   instance.restart();
+  assert.notEqual(instance.metadata.getOperation(secondChange.logicalOperationId).state, 'applied');
   const retired = await stopAttentionPlanReminders(instance.metadata.getAttentionPlanReminderStop(loopId), owners());
   assert.equal(retired.status, 'stopped');
   assert.equal(job.enabled, false);
-  assert.equal(updates, 2);
+  assert.equal(instance.metadata.getOperation(secondChange.logicalOperationId).state, 'applied');
+  assert.equal(updates, 3);
   assert.deepEqual(await stopAttentionPlanReminders(stop, owners()), retired);
-  assert.equal(updates, 2);
+  assert.equal(updates, 3);
 });
 
 test('a no-action report leaves a daily check active and completion commits a durable stop', async t => {

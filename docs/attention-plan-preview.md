@@ -107,6 +107,8 @@ and explicitly confirms it before the card changes.
 A daily check with no action records the observation and keeps the repeating
 card open. Completing or skipping the card records a stop for its linked
 notifications. The receipt reports whether the native jobs have stopped.
+If a stop remains unconfirmed, use **Check reminder status** and **Retry
+reminder stop**. Reopening a card preserves the earlier reminder history.
 
 For a card linked to a Pool Log, the operator can approve an entry for an
 observed check or a treatment already performed. A check with no action has

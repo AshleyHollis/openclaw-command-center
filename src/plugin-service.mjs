@@ -1367,7 +1367,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     attentionPlanReminderReschedule(input, runtime = {}) {
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
         owners.sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
-        return await rescheduleAttentionPlanReminder(input, binding, { ...owners,
+        return await rescheduleAttentionPlanReminder(input, { ...binding, principalId: runtime.principalId }, { ...owners,
           coordinator: owners.sources.coordinator, nativeRequest: runtime.reminderRequest });
       });
     },

@@ -11,7 +11,8 @@ import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs
 import { readPoolLog } from '../../src/native-ui/pool-log-format.mjs';
 import { verifyPluginArtifact } from '../../src/plugin-artifact.mjs';
 import { enrollNoteFolderIdentity, setHostFilesystemIdentityReader } from '../../src/sources/note-folder-identity.mjs';
-import { revisionForBytes } from '../../src/sources/reference.mjs';
+import { intentDigest, revisionForBytes } from '../../src/sources/reference.mjs';
+import { reminderOperationMarker } from '../../src/sources/scheduler.mjs';
 import { readAttentionControlUiBuildId } from '../support/attention-startup-readiness.mjs';
 import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
@@ -462,6 +463,27 @@ await withIsolatedWorld(async outer => {
       assert.equal(afterReschedule.jobs.find(job => job.id === reminder.jobId).schedule.at, newNotification);
       console.log(JSON.stringify({ scenario: 'attention-renewal-reminder-reschedule', exactNativeJob: true, dueDateUnchanged: true,
         noOtherChanges: true, exactReplay: true }));
+      // Model the durable boundary left by a process that stopped after the
+      // native CAS update and before recording its acknowledgement.
+      const pendingId = randomUUID();
+      const savedJob = afterReschedule.jobs.find(job => job.id === reminder.jobId);
+      const expectedConfigRevision = newStatus.occurrences[0].reschedule.expectedConfigRevision;
+      const patch = { schedule: { kind: 'at', at: '2032-02-29T08:30:00.000Z' } };
+      const pendingMetadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { sessions: true } });
+      try {
+        pendingMetadata.recordAttentionPlanReminderReschedule({ schemaVersion: 1, status: 'reschedule-accepted',
+          topicId: source.topicId, loopId: scheduled.steps[0].loopId, jobId: reminder.jobId, cardRevision: revision.steps[0].revision,
+          topicRevision: scoped.topic.revision, principalId: 'fictional-reschedule-recovery',
+          nativeIntent: { schemaVersion: 1, logicalOperationId: pendingId, referenceId: reminder.referenceId, expectedConfigRevision, patch }
+        }, () => {});
+        const operationTime = new Date().toISOString();
+        pendingMetadata.recordOperation({ operationKind: 'reminders.snooze', logicalOperationId: pendingId, transportRequestId: pendingId,
+          intentDigest: intentDigest({ action: 'reminders.snooze', topicId: null, referenceId: null, input: { jobId: reminder.jobId, expectedConfigRevision, patch } }),
+          state: 'pending', createdAt: operationTime, updatedAt: operationTime });
+      } finally { pendingMetadata.close(); }
+      const originalDescription = savedJob.description.split('\n')[0];
+      await call('cron.update', { id: reminder.jobId, expectedConfigRevision,
+        patch: { ...patch, description: `${originalDescription}\n${reminderOperationMarker(pendingId)}` } });
       const completeRenewal = { schemaVersion: 1, loopId: scheduled.steps[0].loopId, expectedRevision: revision.steps[0].revision,
         logicalOperationId: randomUUID(), decision: 'resolve', rationale: 'The fictional renewal review is complete.' };
       const inboxDecision = 'command-center.v1.open-loops.decide';
@@ -471,9 +493,10 @@ await withIsolatedWorld(async outer => {
       assert.equal((await call(inboxDecision, completeRenewal)).result.reminder.status, 'stopped');
       const retiredRenewal = await state();
       assert.equal(retiredRenewal.jobs.find(job => job.id === reminder.jobId).enabled, false);
+      assert.equal(retiredRenewal.operations.find(operation => operation.logicalOperationId === pendingId).state, 'applied');
       assert.deepEqual(unchangedJobs(retiredRenewal), unchangedJobs(afterReschedule));
       console.log(JSON.stringify({ scenario: 'attention-inbox-completion-stops-reminder', exactRescheduledJob: true,
-        otherJobsUnchanged: true, replaySafe: true }));
+        otherJobsUnchanged: true, lateRescheduleRecovered: true, replaySafe: true }));
 
       const repairDraft = { ...timedDraft, planId: 'fictional-pending-notification' };
       const repairConfirmation = { ...timed, draft: repairDraft, previewDigest: previewAttentionPlan(repairDraft, Date.now()).previewDigest,
@@ -495,6 +518,11 @@ await withIsolatedWorld(async outer => {
       assert.equal(afterRepair.jobs.length, beforeRepair.jobs.length + 1);
       assert.deepEqual(afterRepair.loops, beforeRepair.loops);
       console.log(JSON.stringify({ scenario: 'attention-new-connection-reminder-recovery', sameSavedCard: true, exactJob: true, noDuplicate: true }));
+      const discarded = (await call('command-center.v1.open-loops.organize', { schemaVersion: 1, loopId: savedFirst.loopId,
+        logicalOperationId: randomUUID(), expectedRevision: savedFirst.revision, action: 'drop' })).result;
+      assert.equal(discarded.loop.state, 'cancelled');
+      assert.equal(discarded.reminder.status, 'stopped');
+      assert.equal((await call(statusMethod, repairInput)).result.occurrences[0].schedule, 'disabled');
 
       const folder = path.join(world.paths.vault, 'fictional-pool');
       const notePath = path.join(folder, 'Pool Log.md');

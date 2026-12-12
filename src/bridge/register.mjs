@@ -427,7 +427,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const reschedulePlanReminder = method === 'command-center.v1.attention.plan-reminder-reschedule';
         const repairPlanReminder = method === 'command-center.v1.attention.plan-reminder-repair';
         const recordPlanOutcome = method === 'command-center.v1.attention.plan-outcome';
-        const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method);
+        const inboxDecision = ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.resume-follow-up'].includes(method) ||
+          method === 'command-center.v1.open-loops.organize' && ['complete', 'drop'].includes(params.action);
         if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || reschedulePlanReminder || repairPlanReminder || recordPlanOutcome ||
             inboxDecision && client.connect.scopes.includes('operator.admin')) {
           const authority = captureLifeAuthority();

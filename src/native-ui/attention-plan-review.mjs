@@ -91,7 +91,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const next = button('More occurrences'); next.hidden = true;
     const repair = button('Retry pending notifications'); repair.hidden = true;
     const repairStatus = el('p'); repairStatus.setAttribute('role', 'status');
-    let repairBasis;
+    let repairBasis, stopBasis;
     let offset = 0;
     async function loadPage(start) {
       if (!readable() || check.disabled) return;
@@ -110,7 +110,9 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         offset = result.nextOffset;
         next.hidden = offset === null;
         repairBasis = result.repair;
-        repair.hidden = !repairBasis || !writable();
+        stopBasis = result.stop;
+        repair.textContent = stopBasis ? 'Retry reminder stop' : 'Retry pending notifications';
+        repair.hidden = !(repairBasis || stopBasis) || !writable();
         repair.disabled = false;
       } catch (error) { if (readable()) summary.textContent = error?.message || 'Reminder status is unavailable.'; }
       finally { check.disabled = false; next.disabled = false; }
@@ -118,13 +120,16 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     check.onclick = () => void loadPage(0);
     next.onclick = () => void loadPage(offset);
     repair.onclick = async () => {
-      if (!writable() || !repairBasis || repair.disabled) return;
+      if (!writable() || !(repairBasis || stopBasis) || repair.disabled) return;
       repair.disabled = true;
       try {
-        const { result } = await host.request('command-center.v1.attention.plan-reminder-repair', { ...identity, ...repairBasis, loopId });
+        const { result } = stopBasis
+          ? await host.request('command-center.v1.attention.plan-reminders-stop', { ...identity, ...stopBasis, loopId, logicalOperationId: crypto.randomUUID() })
+          : await host.request('command-center.v1.attention.plan-reminder-repair', { ...identity, ...repairBasis, loopId });
         if (!readable() || !item.isConnected) return;
         if (result?.loopId !== loopId || result.topicId !== topicId) throw new Error('The Reminder receipt is unavailable.');
-        repairStatus.textContent = result.status === 'scheduled' ? 'Notifications verified.' : `Pending notifications: ${result.status.replaceAll('-', ' ')}.`;
+        repairStatus.textContent = result.status === 'stopped' ? 'Linked reminders stopped.'
+          : result.status === 'scheduled' ? 'Notifications verified.' : `Pending notifications: ${result.status.replaceAll('-', ' ')}.`;
         await loadPage(0);
       } catch (error) {
         if (readable()) repairStatus.textContent = error?.message || 'The pending notification could not be verified.';

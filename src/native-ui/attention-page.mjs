@@ -416,7 +416,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     operations.delete(key);
     if (method === 'command-center.v1.open-loops.clarify') drafts.delete(draftKey(card, 'clarification'));
     if (method === 'command-center.v1.open-loops.decide') drafts.delete(draftKey(card, 'decision'));
-    await load(success, card.loopId);
+    const stopPending = response.reminder?.reason === 'plan-card-reminder-stop' && response.reminder?.status !== 'stopped';
+    await load(stopPending ? 'Card saved. Retry the linked reminder stop from the Topic’s plan review.' : success, card.loopId);
     return true;
   }
 
