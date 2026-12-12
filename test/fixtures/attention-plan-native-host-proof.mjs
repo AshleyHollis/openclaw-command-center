@@ -93,6 +93,28 @@ async function installProbe(world, config) {
   config.tools.alsoAllow.push(probeTool);
 }
 
+async function enrollFixtureNote(world, topicId, folderLabel, openingBytes) {
+  const folder = path.join(world.paths.vault, folderLabel);
+  const notePath = path.join(folder, 'Pool Log.md');
+  const observedRevision = revisionForBytes(openingBytes);
+  const folderId = `${folderLabel}-folder`;
+  const referenceId = `${folderLabel}-log`;
+  const fixtureSdk = await import(pathToFileURL(path.join(runtime, 'dist/plugin-sdk/file-access-runtime.js')).href);
+  const releaseFolderOwner = setHostFilesystemIdentityReader(fixtureSdk.readDurableFilesystemIdentity);
+  await mkdir(folder);
+  await writeFile(notePath, openingBytes, { mode: 0o600 });
+  const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { notes: true, sessions: true } });
+  try {
+    const folderRevision = await enrollNoteFolderIdentity(folder);
+    metadata.createSourceReference({ version: 1, referenceId: folderId, topicId, sourceSystem: 'obsidian',
+      sourceKind: 'note_folder', externalSourceId: folder });
+    metadata.setSourceLocator({ referenceId: folderId, locator: folder, observedRevision: folderRevision, ownership: 'external' });
+    metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'obsidian',
+      sourceKind: 'note', externalSourceId: notePath, observedRevision });
+  } finally { metadata.close(); releaseFolderOwner(); }
+  return { folder, notePath, referenceId, observedRevision };
+}
+
 const plan = {
   planId: 'fictional-pool-review', timeZone: 'Australia/Brisbane',
   steps: [
@@ -112,7 +134,8 @@ await withIsolatedWorld(async outer => {
     archivePath: path.join(artifact, 'command-center.tgz'), expectedReceipt, destinationDirectory: path.join(outer.root, 'candidate')
   });
   await withIsolatedWorld(async world => {
-    const model = await startFictionalOpenAiModel({ attentionPlan: plan, attentionAuthorityProbe: probeTool, attentionDelivery: delivery });
+    const model = await startFictionalOpenAiModel({ attentionPlan: plan, attentionAuthorityProbe: probeTool,
+      attentionDelivery: delivery, attentionDiscovery: expectReadGrant });
     let child, stopped;
     let output = '';
     try {
@@ -133,6 +156,7 @@ await withIsolatedWorld(async outer => {
       config.models.providers.fixture.request = { allowPrivateNetwork: true };
       config.models.providers.fixture.models[0].compat = { supportsTools: true };
       config.tools = { profile: 'coding', alsoAllow: ['command_center_preview_attention_plan'], codeMode: { enabled: false }, toolSearch: false };
+      if (profileProbe) config.tools.alsoAllow.push('command_center_discover_attention');
       await installProbe(world, config);
       await writeFile(world.manifest.configPath, JSON.stringify(config));
       const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT)$/iu.test(name)));
@@ -202,7 +226,58 @@ await withIsolatedWorld(async outer => {
         assert.equal(chatTool?.invocationCurrent, true);
         assert.equal(chatTool?.exactConversationRead, expectReadGrant,
           'The native SDK must provide the expected exact Conversation read grant for this isolated host build');
+        assert.equal(model.requests.some(request => request.tools.includes('command_center_discover_attention')), expectReadGrant,
+          'Discovery must only appear in the signed-in Chat catalog when the exact host grant is available');
         console.log(JSON.stringify({ scenario: 'attention-individual-profile-probe', gatewayHandler, chatTool }));
+        if (expectReadGrant) {
+          const { session } = await call('sessions.describe', { key: fixtureSessionKey,
+            includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+          assert.equal(session.key, fixtureSessionKey);
+          const stateDir = path.dirname(world.manifest.configPath);
+          const topicId = 'fictional-discovery-topic';
+          const otherTopicId = 'fictional-discovery-other-topic';
+          const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true, notes: true } });
+          const fixedClock = () => Date.parse('2032-02-28T00:00:00Z');
+          const draft = { ...plan, planId: 'fictional-discovery-plan', steps: [plan.steps[0]] };
+          let cardId;
+          try {
+            for (const [id, sessionKey, sessionId] of [[topicId, session.key, session.sessionId],
+              [otherTopicId, 'agent:main:fictional-other-discovery', 'fictional-other-discovery-id']]) {
+              const referenceId = `${id}-session`;
+              metadata.createTopic({ topicId: id, name: 'Fictional pool', paraCategory: 'project', lifecycle: 'active' });
+              metadata.createSourceReference({ version: 1, referenceId, topicId: id, sourceSystem: 'openclaw',
+                sourceKind: 'session', externalSourceId: sessionKey });
+              metadata.setSessionState({ referenceId, sessionId, status: 'open', isPrimary: true });
+              const receipt = metadata.confirmAttentionPlanCards({ logicalOperationId: `${id}-review`, draft,
+                previewDigest: previewAttentionPlan(draft, fixedClock()).previewDigest },
+              { topicId: id, referenceId, sessionId, principalId: proxyUser, expectedTopicRevision: 0, assertCurrent() {} }, { clock: fixedClock });
+              if (id === topicId) cardId = receipt.steps[0].loopId;
+            }
+          } finally { metadata.close(); }
+          const contents = Buffer.from('# Fictional Pool Log\nBODY_MUST_NOT_BE_DISCLOSED\n');
+          const note = await enrollFixtureNote(world, topicId, 'fictional-discovery-note', contents);
+          await enrollFixtureNote(world, otherTopicId, 'fictional-other-discovery-note', contents);
+          const snapshot = () => {
+            const reader = openCommandCenterMetadataService({ stateDir, readOnly: true });
+            try { return { operations: reader.listOperations(), cards: reader.listOpenLoops(), references: reader.listSourceReferences() }; }
+            finally { reader.close(); }
+          };
+          const before = snapshot();
+          await chat(fixtureSessionKey, '[fixture:attention-discovery:cards]', 'Fictional Attention discovery finished.');
+          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.');
+          assert.equal(model.attentionDiscoveryResults.length, 2);
+          const [cards, notes] = model.attentionDiscoveryResults;
+          assert.equal(cards.topic.topicId, topicId);
+          assert.deepEqual(cards.cards.map(card => ({ loopId: card.loopId, plan: card.plan })), [
+            { loopId: cardId, plan: { planId: draft.planId, stepId: draft.steps[0].stepId } }
+          ]);
+          assert.equal(notes.topic.topicId, topicId);
+          assert.deepEqual(notes.notes, [{ referenceId: note.referenceId, observedRevision: note.observedRevision, name: 'Pool Log.md' }]);
+          assert.deepEqual(await readFile(note.notePath), contents);
+          assert.deepEqual(snapshot(), before);
+          console.log(JSON.stringify({ scenario: 'attention-signed-chat-discovery', exactCurrentCard: true,
+            exactLinkedNote: true, sameNamesOutsideTopicExcluded: true, ownerStateUnchanged: true }));
+        }
         return;
       }
       const before = await state();
@@ -542,25 +617,9 @@ await withIsolatedWorld(async outer => {
       assert.equal(discarded.reminder.status, 'stopped');
       assert.equal((await call(statusMethod, repairInput)).result.occurrences[0].schedule, 'disabled');
 
-      const folder = path.join(world.paths.vault, 'fictional-pool');
-      const notePath = path.join(folder, 'Pool Log.md');
       const openingBytes = Buffer.from('# Fictional Pool Log\n\n```pool-log\n```\n');
-      const noteRevision = revisionForBytes(openingBytes);
-      const folderId = 'fictional-pool-folder';
-      const noteId = 'fictional-pool-log';
-      const fixtureSdk = await import(pathToFileURL(path.join(runtime, 'dist/plugin-sdk/file-access-runtime.js')).href);
-      const releaseFolderOwner = setHostFilesystemIdentityReader(fixtureSdk.readDurableFilesystemIdentity);
-      await mkdir(folder);
-      await writeFile(notePath, openingBytes, { mode: 0o600 });
-      const noteMetadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { notes: true, sessions: true } });
-      try {
-        const folderRevision = await enrollNoteFolderIdentity(folder);
-        noteMetadata.createSourceReference({ version: 1, referenceId: folderId, topicId: source.topicId, sourceSystem: 'obsidian',
-          sourceKind: 'note_folder', externalSourceId: folder });
-        noteMetadata.setSourceLocator({ referenceId: folderId, locator: folder, observedRevision: folderRevision, ownership: 'external' });
-        noteMetadata.createSourceReference({ version: 1, referenceId: noteId, topicId: source.topicId, sourceSystem: 'obsidian',
-          sourceKind: 'note', externalSourceId: notePath, observedRevision: noteRevision });
-      } finally { noteMetadata.close(); releaseFolderOwner(); }
+      const { folder, notePath, referenceId: noteId, observedRevision: noteRevision } =
+        await enrollFixtureNote(world, source.topicId, 'fictional-pool', openingBytes);
       const linkedNote = { referenceId: noteId, observedRevision: noteRevision, heading: 'Fictional Pool Log' };
       const linkedPlan = { planId: 'fictional-linked-pool-log', timeZone: plan.timeZone, steps: [
         { ...plan.steps[0], note: linkedNote },

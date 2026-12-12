@@ -98,6 +98,25 @@ test('fictional model can complete an explicit no-Note fixture turn without invo
   }
 });
 
+test('fictional Attention discovery uses the current request and exact tool result', async () => {
+  const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
+  try {
+    const tools = [{ type: 'function', function: { name: 'command_center_discover_attention' } }];
+    const previous = { role: 'user', content: '[fixture:attention-discovery:cards]' };
+    const user = { role: 'user', content: '[fixture:attention-discovery:notes]' };
+    const issued = await completion(model, [previous, user], tools);
+    const call = model.requests.at(-1);
+    assert.equal(call.action, 'attention-discovery');
+    assert.match(issued, /notes/u);
+    const result = { notes: [{ referenceId: 'fictional-note', name: 'Pool Log.md' }] };
+    assert.match(await completion(model, [previous, user, { role: 'assistant', tool_calls: [{ id: call.issuedToolCallId }] },
+      { role: 'tool', tool_call_id: call.issuedToolCallId, content: JSON.stringify(result) }], tools), /Fictional Attention discovery finished/u);
+    assert.deepEqual(model.attentionDiscoveryResults, [result]);
+    await completion(model, [user, { role: 'user', content: 'A later unrelated message.' }], tools);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+  } finally { await model.close(); }
+});
+
 test('fictional model finds the newest unconsumed native attachment before its normalized user record', async () => {
   const model = await startFictionalOpenAiModel();
   try {

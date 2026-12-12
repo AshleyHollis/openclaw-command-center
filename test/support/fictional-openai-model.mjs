@@ -156,11 +156,12 @@ function isWorkboardWorkerPrompt(messages) {
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery } = {}) {
+export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery, attentionDiscovery = false } = {}) {
   const requests = [];
   const recallResults = [];
   const attentionPlanResults = [];
   const attentionAuthorityResults = [];
+  const attentionDiscoveryResults = [];
   const ingress = [];
   const pendingToolCalls = new Set();
   const pendingToolActions = new Map();
@@ -233,6 +234,8 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // The terminal fixture turn can arrive with a host-normalized transcript
     // envelope. Locate its synthetic marker in the submitted messages.
     const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
+    const discoveryKind = attentionDiscovery &&
+      /\[fixture:attention-discovery:(cards|notes)\]/u.exec(JSON.stringify(latestUserMessage(messages)?.content ?? ''))?.[1];
     if (fictionalOutcome) {
       action = 'attention-outcome';
       const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
@@ -243,6 +246,12 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     } else if (attentionAuthorityProbe && completedCurrentTool && completedToolAction === attentionAuthorityProbe) {
       attentionAuthorityResults.push(latestToolResult(messages, currentToolResultId));
       frames = textCompletion({ id, model, text: 'Fictional Attention authority probe finished.' });
+    } else if (attentionDiscovery && completedCurrentTool && completedToolAction === 'command_center_discover_attention') {
+      attentionDiscoveryResults.push(latestToolResult(messages, currentToolResultId));
+      frames = textCompletion({ id, model, text: 'Fictional Attention discovery finished.' });
+    } else if (discoveryKind && tools.has('command_center_discover_attention')) {
+      action = 'attention-discovery';
+      frames = toolCall({ id, model, name: 'command_center_discover_attention', arguments: { kind: discoveryKind } });
     } else if (attentionPlan && completedCurrentTool && completedToolAction === 'command_center_preview_attention_plan') {
       const result = latestToolResult(messages, currentToolResultId);
       attentionPlanResults.push(result);
@@ -420,5 +429,6 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ host: '127.0.0.1', port: 0 }, resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
-  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults, close: () => new Promise(resolve => server.close(resolve)) });
+  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
+    attentionDiscoveryResults, close: () => new Promise(resolve => server.close(resolve)) });
 }
