@@ -383,6 +383,19 @@ await withIsolatedWorld(async outer => {
       console.log(JSON.stringify({ scenario: 'attention-checked-no-action-outcome', exactChatDraft: true, explicitApproval: true,
         staleRevisionRejected: true, exactReplay: true, noSchedulerChange: true }));
 
+      const releasedPreview = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: plan })).result;
+      assert.deepEqual(releasedPreview.steps.map(step => step.disposition), ['preserve', 'create', 'deferred']);
+      assert.deepEqual(releasedPreview.steps[1].completedDependencies, ['check']);
+      const awaitingApproval = await state();
+      await assert.rejects(call(confirmMethod, { ...confirmed, logicalOperationId: randomUUID() }), /conflict/u);
+      assert.deepEqual(await state(), awaitingApproval);
+      const followThrough = (await call(confirmMethod, { ...confirmed, logicalOperationId: randomUUID(), previewDigest: releasedPreview.previewDigest })).result;
+      assert.deepEqual(followThrough.steps.map(step => step.status), ['preserved', 'created', 'deferred']);
+      assert.equal(followThrough.steps[0].loopId, outcomeCard.loopId);
+      assert.deepEqual((await state()).jobs, awaitingApproval.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-reviewed-dependency-completion', exactCompletedCard: true, staleDraftRejected: true,
+        releasedOnlyOnApproval: true, originalCardPreserved: true }));
+
       const reviseDraft = structuredClone(timedDraft);
       Object.assign(reviseDraft.steps[0], { revise: true, due: { kind: 'all-day', date: '2032-03-01' } });
       const beforeRevision = await state();

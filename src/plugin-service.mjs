@@ -1214,22 +1214,28 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         }
         const preservedStepIds = owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft);
         const revisionTargets = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
-        const preview = previewAttentionPlan(draft, Date.now(), { preservedStepIds, revisionTargets });
+        const completedDependencies = owners.metadata.readCompletedAttentionPlanDependencies(draft, binding);
+        const now = Date.now();
+        const preview = previewAttentionPlan(draft, now, { preservedStepIds, revisionTargets, completedDependencies });
         return withAttentionPlanNotes(preview.steps.filter(step => !preservedStepIds.has(step.stepId)), owners, async ({ links, assertNotesCurrent }) => {
           if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
           const topic = owners.metadata.getTopic(owners.topicId);
           if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
-          if (links.size && revisionTargets.size) {
-            const afterRead = owners.metadata.readAttentionPlanRevisionTargets(draft, binding);
-            if (JSON.stringify([...afterRead]) !== JSON.stringify([...revisionTargets])) {
-              throw new SourceServiceError('conflict', 'An Attention card changed while reading the draft.');
-            }
+          if (links.size) {
+            const afterRead = previewAttentionPlan(draft, now, {
+              preservedStepIds: owners.metadata.readPreservedAttentionPlanSteps(binding.topicId, draft),
+              revisionTargets: owners.metadata.readAttentionPlanRevisionTargets(draft, binding),
+              completedDependencies: owners.metadata.readCompletedAttentionPlanDependencies(draft, binding)
+            });
+            if (afterRead.previewDigest !== preview.previewDigest) throw new SourceServiceError('conflict', 'An Attention card changed while reading the draft.');
           }
           const steps = preview.steps.map(step => {
             const loop = owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId);
             const series = readAttentionPlanSeries(loop, binding, owners.metadata);
             const revisionReason = step.revise ? owners.metadata.readAttentionPlanRevisionReason(preview.planId, step, binding) : undefined;
-            return { ...reviewPlanStep(step, loop, revisionReason), ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
+            const completed = step.dependsOn.filter(id => completedDependencies.has(id));
+            return { ...reviewPlanStep(step, loop, revisionReason), ...(completed.length ? { completedDependencies: completed } : {}),
+              ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
           });
           return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
             topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };

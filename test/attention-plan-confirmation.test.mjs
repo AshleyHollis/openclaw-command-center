@@ -95,7 +95,8 @@ test('revising selected unfinished plan steps keeps concurrent manual edits and 
     const { metadata } = instance;
     const preview = previewAttentionPlan(input, clock(), {
       preservedStepIds: metadata.readPreservedAttentionPlanSteps(topicId, input),
-      revisionTargets: metadata.readAttentionPlanRevisionTargets(input, authority)
+      revisionTargets: metadata.readAttentionPlanRevisionTargets(input, authority),
+      completedDependencies: metadata.readCompletedAttentionPlanDependencies(input, authority)
     });
     return { logicalOperationId, previewDigest: preview.previewDigest, draft: input };
   }
@@ -123,6 +124,44 @@ test('revising selected unfinished plan steps keeps concurrent manual edits and 
   const later = instance.metadata.confirmAttentionPlanCards(review('fictional-maintenance-finished'), authority, { clock });
   assert.equal(later.steps[0].reason, 'finished');
   assert.equal(instance.metadata.getOpenLoop(inspection.loopId).state, 'resolved');
+});
+
+test('only a completed prerequisite in the original Conversation releases a dependent step for fresh review', async t => {
+  const { metadata } = await fixture(t);
+  const first = metadata.confirmAttentionPlanCards(command('fictional-prerequisites'), authority, { clock });
+  const [inspection, appointment] = first.steps;
+  assert.deepEqual(first.steps.map(item => item.status), ['created', 'created', 'blocked']);
+  const basis = () => ({
+    preservedStepIds: metadata.readPreservedAttentionPlanSteps(topicId, draft),
+    completedDependencies: metadata.readCompletedAttentionPlanDependencies(draft, authority)
+  });
+  const preview = logicalOperationId => ({ ...command(logicalOperationId),
+    previewDigest: previewAttentionPlan(draft, clock(), basis()).previewDigest });
+  const transition = (item, state) => {
+    const loop = metadata.getOpenLoop(item.loopId);
+    metadata.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: `fictional-${item.stepId}-${state}`,
+      expectedRevision: loop.revision, loop: { ...loop, state, revision: loop.revision + 1 } });
+  };
+  transition(inspection, 'cancelled');
+  assert.deepEqual([...basis().completedDependencies], []);
+  const draftBeforeCompletion = preview('fictional-review-before-completion');
+  transition(inspection, 'resolved');
+  assert.deepEqual([...basis().completedDependencies.keys()], ['inspect']);
+  assert.deepEqual([...metadata.readCompletedAttentionPlanDependencies(draft, { ...authority, sessionId: 'foreign-incarnation' })], []);
+  assert.throws(() => metadata.confirmAttentionPlanCards(draftBeforeCompletion, authority, { clock }), { code: 'conflict' });
+  const draftBeforeReopen = preview('fictional-review-before-reopen');
+  transition(inspection, 'confirmed');
+  assert.throws(() => metadata.confirmAttentionPlanCards(draftBeforeReopen, authority, { clock }), { code: 'conflict' });
+  assert.equal(metadata.listOpenLoops().length, 2);
+  const current = metadata.getOpenLoop(inspection.loopId);
+  const logicalOperationId = '8a47c432-392d-4786-9a48-785028e1d434';
+  const approved = normalizeAttentionOutcome({ kind: 'done', detail: 'Fictional inspection finished.' }, logicalOperationId);
+  metadata.recordAttentionPlanOutcome({ logicalOperationId, loopId: inspection.loopId, expectedRevision: current.revision,
+    expectedTopicRevision: 0, outcome: approved }, authority, undefined, { clock });
+  const second = metadata.confirmAttentionPlanCards(preview('fictional-review-completed'), authority, { clock });
+  assert.deepEqual(second.steps.map(item => item.status), ['preserved', 'preserved', 'created']);
+  assert.equal(second.steps[1].loopId, appointment.loopId);
+  assert.equal(metadata.listOpenLoops().length, 3);
 });
 
 test('an approved outcome checks the exact card revision and replays once after restarting SQLite', async t => {

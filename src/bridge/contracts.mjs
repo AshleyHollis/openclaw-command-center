@@ -533,7 +533,8 @@ function actionResultSchema(method) {
       properties: { loopId: string, revision: { type: 'integer' }, stopRecorded: { type: 'boolean' } }, required: ['loopId', 'revision', 'stopRecorded'] };
     const step = { type: 'object', additionalProperties: false, properties: { stepId: string, title: string,
       completionCondition: string, disposition: { enum: ['create', 'revise', 'preserve', 'blocked', 'deferred', 'unavailable'] }, reason: string,
-      dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string, series, loopId: string
+      dependsOn: { type: 'array', items: string }, completedDependencies: { type: 'array', items: string },
+      planned: string, due: string, notification: string, series, loopId: string
     }, required: ['stepId', 'title', 'completionCondition', 'disposition', 'dependsOn', 'planned', 'due', 'notification'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'draft-preview' }, planId: string,
       previewDigest: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },
