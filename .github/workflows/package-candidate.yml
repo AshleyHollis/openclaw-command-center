@@ -67,6 +67,7 @@ jobs:
               node --test test/graph-supplier-provider.test.mjs test/supplier-outbound.test.mjs
               node --test --test-name-pattern="selected-source plugin route composes the descriptor-backed document owner" test/plugin-integration.test.mjs
               node scripts/package-candidate.mjs --output /output/artifact
+              node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact
             '
           # Container output is private to its UID until the child has exited.
           # Transfer directory access before inspecting the fixed output files.

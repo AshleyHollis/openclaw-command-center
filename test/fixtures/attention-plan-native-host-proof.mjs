@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { withIsolatedWorld } from '../../src/fixtures.mjs';
+import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
+import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
+import { verifyPluginArtifact } from '../../src/plugin-artifact.mjs';
+import { readAttentionControlUiBuildId } from '../support/attention-startup-readiness.mjs';
+import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
+import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
+
+assert.equal(process.platform, 'linux', 'The sealed artifact admission and Gateway fixture require Linux');
+const artifact = path.resolve(process.argv[2] ?? '');
+const runtime = fileURLToPath(new URL('../../node_modules/openclaw/', import.meta.url));
+const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.json'), 'utf8'));
+const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
+const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
+assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must match the repository host pin');
+
+const plan = {
+  planId: 'fictional-pool-review', timeZone: 'Australia/Brisbane',
+  steps: [
+    { stepId: 'check', title: 'Check the pool', completionCondition: 'Record the fictional test observation.',
+      due: { kind: 'all-day', date: '2032-02-28' }, reminder: { kind: 'none' } },
+    { stepId: 'call', title: 'Decide whether to call', completionCondition: 'Record whether a call is needed.',
+      dependsOn: ['check'], due: { kind: 'timed', date: '2032-02-29', time: '18:00' },
+      reminder: { kind: 'once', date: '2032-02-29', time: '17:00', channel: 'Fictional Inbox' } },
+    { stepId: 'review', title: 'Review supplies', completionCondition: 'Record the owner decision.',
+      deferReason: 'Wait for owner confirmation.', due: { kind: 'none' }, reminder: { kind: 'none' } }
+  ]
+};
+
+await withIsolatedWorld(async outer => {
+  const candidateRoot = await verifyPluginArtifact({
+    archivePath: path.join(artifact, 'command-center.tgz'), expectedReceipt, destinationDirectory: path.join(outer.root, 'candidate')
+  });
+  await withIsolatedWorld(async world => {
+    const model = await startFictionalOpenAiModel({ attentionPlan: plan });
+    let child, stopped;
+    let output = '';
+    try {
+      const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+      config.gateway.mode = 'local';
+      config.discovery = { mdns: { mode: 'off' } };
+      config.agents.defaults.workspace = world.paths.session;
+      config.agents.defaults.skipBootstrap = true;
+      config.models.providers.fixture.baseUrl = model.baseUrl;
+      config.models.providers.fixture.request = { allowPrivateNetwork: true };
+      config.models.providers.fixture.models[0].compat = { supportsTools: true };
+      config.tools = { profile: 'coding', alsoAllow: ['command_center_preview_attention_plan'], codeMode: { enabled: false }, toolSearch: false };
+      await writeFile(world.manifest.configPath, JSON.stringify(config));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT)$/iu.test(name)));
+      Object.assign(env, world.environment, {
+        OPENCLAW_HOME: world.root,
+        OPENCLAW_STATE_DIR: path.dirname(world.manifest.configPath), OPENCLAW_CONFIG_PATH: world.manifest.configPath,
+        TMPDIR: world.tempRoot, TEMP: world.tempRoot, TMP: world.tempRoot, OPENCLAW_NO_RESPAWN: '1',
+        OPENCLAW_DISABLE_BONJOUR: '1', COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1'
+      });
+      const guard = new URL('../../src/isolated-child-guard.mjs', import.meta.url);
+      await world.gatewayReservation.release();
+      child = spawn(process.execPath, [`--import=${guard.href}`, path.join(runtime, 'openclaw.mjs'), 'gateway', 'run'],
+        { cwd: world.root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      stopped = new Promise(resolve => {
+        child.once('error', resolve);
+        child.once('close', code => resolve(new Error(`Isolated Gateway exited with code ${code}`)));
+      });
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output = (output + bytes).slice(-6000); });
+      await waitForConsecutiveReadiness(async signal => (await fetch(`${world.gateway.url}/readyz`, { signal })).ok,
+        stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
+      const controlUiBuildId = await readAttentionControlUiBuildId({ world });
+      const deviceIdentity = createGatewayDeviceIdentity();
+      const call = (method, params, signal) => requestAuthenticatedGateway({
+        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, signal,
+        deviceIdentity, controlUiBuildId, scopes: ['operator.admin', 'operator.read', 'operator.write']
+      });
+      const state = async () => {
+        const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), readOnly: true });
+        try {
+          const cron = await call('cron.list', { includeDisabled: true });
+          assert.ok(Array.isArray(cron?.jobs), 'Native Cron readback is required');
+          return { operations: metadata.listOperations(), loops: metadata.listOpenLoops(), plans: metadata.listConversationPlans(), jobs: cron.jobs };
+        } finally { metadata.close(); }
+      };
+      const before = await state();
+      const sessionKey = 'agent:main:fictional-attention-preview';
+      await call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message: '[fixture:attention-plan] Preview the fictional pool plan.' });
+      await waitForConsecutiveReadiness(async signal => {
+        const history = await call('chat.history', { sessionKey }, signal);
+        return history.messages.some(message => message.role === 'assistant' && /Fictional Attention (draft|tool)/u.test(JSON.stringify(message.content)));
+      }, stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
+      assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
+      assert.equal(model.attentionPlanResults.length, 1);
+      const preview = model.attentionPlanResults[0];
+      assert.equal(preview?.status, 'draft-preview');
+      assert.equal(preview.planId, plan.planId);
+      assert.deepEqual(preview.steps.map(step => step.readiness), ['ready-for-review', 'blocked', 'deferred']);
+      assert.equal(preview.steps[1].due.at, '2032-02-29T08:00:00Z');
+      assert.equal(preview.steps[1].reminder.at, '2032-02-29T07:00:00Z');
+      assert.equal(preview.commit.availability, 'unavailable');
+      assert.deepEqual(await state(), before);
+      console.log(JSON.stringify({ scenario: 'attention-plan-preview', version, commit, buildDigest: expectedReceipt.buildDigest,
+        archiveSha256: expectedReceipt.archive.sha256, toolDispatchedThroughChat: true, ownerStateUnchanged: true }));
+    } catch (error) {
+      const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
+      throw new Error(`Installed Attention preview verification failed. ${diagnostics}`, { cause: error });
+    } finally {
+      child?.kill();
+      try { await stopped; } finally { await model.close(); }
+    }
+  }, { candidateRoot });
+});

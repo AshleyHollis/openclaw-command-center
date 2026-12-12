@@ -156,9 +156,10 @@ function isWorkboardWorkerPrompt(messages) {
 }
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult } = {}) {
+export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan } = {}) {
   const requests = [];
   const recallResults = [];
+  const attentionPlanResults = [];
   const ingress = [];
   const pendingToolCalls = new Set();
   const pendingToolActions = new Map();
@@ -228,7 +229,16 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     let recallCatalogOtherCommandCenterCount = null;
     const recallContinuation = completedCurrentTool && (completedToolAction === 'command_center_recall_topic_notes'
       || (noteRecallDiscovery && ['tool_search', 'tool_call'].includes(completedToolAction)));
-    if (savingsReviewWake) {
+    if (attentionPlan && completedCurrentTool && completedToolAction === 'command_center_preview_attention_plan') {
+      const result = latestToolResult(messages, currentToolResultId);
+      attentionPlanResults.push(result);
+      frames = textCompletion({ id, model, text: result?.status === 'draft-preview' ? 'Fictional Attention draft ready.' : 'Fictional Attention draft unavailable.' });
+    } else if (attentionPlan && currentUserText(messages).includes('[fixture:attention-plan]')) {
+      if (tools.has('command_center_preview_attention_plan')) {
+        action = 'attention-preview';
+        frames = toolCall({ id, model, name: 'command_center_preview_attention_plan', arguments: attentionPlan });
+      } else frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
+    } else if (savingsReviewWake) {
       frames = textCompletion({ id, model, text: 'Fictional Savings Review reminder received.' });
     } else if (recallFixtureTurn || (noteRecall && recallContinuation)) {
       let result;
@@ -389,5 +399,5 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ host: '127.0.0.1', port: 0 }, resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
-  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, close: () => new Promise(resolve => server.close(resolve)) });
+  return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, close: () => new Promise(resolve => server.close(resolve)) });
 }
