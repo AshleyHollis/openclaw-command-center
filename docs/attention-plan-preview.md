@@ -87,6 +87,10 @@ native schedule state and delivery evidence separately. A completed native run c
 have no confirmed delivery. **Posted in Chat** requires a visible assistant reply
 with native provenance for that exact Cron occurrence. The status check uses the original Conversation and only
 reads the Cron occurrences owned by the card.
+If the card saved and a future notification is still unconfirmed after
+reopening the page, use **Check reminder status** and **Retry pending
+notifications**. The retry uses the exact approved occurrences and native job
+IDs.
 
 For a pending one-off notification, open **Reschedule notification** within
 **Check reminder status**. Review the new UTC time and confirm it. The existing
