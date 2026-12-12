@@ -172,6 +172,7 @@ export default definePluginEntry({
         if (property === 'briefingSetRead') return (input) => service.briefingSetRead(input);
         if (property === 'routineDecide') return (input) => service.routineDecide(input);
         if (property === 'attentionPlanConfirm') return (input, runtime) => service.attentionPlanConfirm(input, runtime);
+        if (property === 'attentionPlanPreview') return (input, runtime) => service.attentionPlanPreview(input, runtime);
         if (property === 'openLoopsList') return (input, runtime) => service.openLoopsList(input, runtime);
         if (property === 'openLoopsGet') return (input) => service.openLoopsGet(input);
         if (property === 'openLoopsCapture') return (input) => service.openLoopsCapture(input);

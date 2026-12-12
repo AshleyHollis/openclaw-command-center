@@ -68,6 +68,7 @@ jobs:
                 test/historical-backfill-store.test.mjs test/reconcile-cli.test.mjs
               node --test test/graph-supplier-provider.test.mjs test/supplier-outbound.test.mjs
               node --test --test-name-pattern="selected-source plugin route composes the descriptor-backed document owner" test/plugin-integration.test.mjs
+              node --test --test-name-pattern="plan links bind the exact Topic Note" test/current-topic-note-recall.test.mjs
               node scripts/package-candidate.mjs --output /output/artifact
               # The SDK is installed with scripts suppressed in the read-only dependency mount.
               # Give the pinned launcher a disposable writable copy to finish its own lifecycle.

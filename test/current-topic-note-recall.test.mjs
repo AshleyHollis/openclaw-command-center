@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
+import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { withAttentionPlanNotes } from '../src/open-loops/attention-plan-notes.mjs';
 import { prepareTopicSearchSnapshot, publishTopicSearchSnapshot } from '../src/search/rebuild.mjs';
 import { createTopicSearchService } from '../src/search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy, topicContextLimits } from '../src/search/context.mjs';
@@ -96,6 +98,57 @@ test('CRLF citation offsets preserve exact original bytes and existing navigatio
       assert.equal(opened.text.slice(item.citation.start, item.citation.end), item.excerpt);
     }
   }, { crlf: true });
+});
+
+test('plan links bind the exact Topic Note and heading and refuse a file changed during card commit', async () => {
+  await fixture(async ({ metadata, sources, root, notes }) => {
+    const note = notes.find(item => item.topicId === 'topic-one');
+    const original = path.join(root, note.topicId, note.path);
+    const originalBytes = await readFile(original);
+    const source = { referenceId: note.sourceReference.referenceId, observedRevision: note.revision, heading: note.heading };
+    const draft = { planId: 'fictional-pool-plan', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'retest', title: 'Retest the fictional pool', completionCondition: 'Record the observed result.',
+        due: { kind: 'none' }, reminder: { kind: 'none' }, note: source }
+    ] };
+    const before = { operations: metadata.listOperations(), references: metadata.listSourceReferences(), loops: metadata.listOpenLoops() };
+    const owners = { topicId: note.topicId, metadata, sources, assertCurrent() {} };
+    const preview = previewAttentionPlan(draft, Date.now());
+    const review = await withAttentionPlanNotes(preview.steps, owners, ({ links }) => links.get('retest'));
+    assert.deepEqual(review, { kind: 'note', ...source, name: 'shared.md' });
+    assert.deepEqual(metadata.listSourceReferences(), before.references);
+    assert.deepEqual(metadata.listOperations(), before.operations);
+    const other = notes.find(item => item.topicId === 'topic-two');
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, referenceId: other.sourceReference.referenceId } }], owners,
+      () => assert.fail('Foreign Note reached review.')), { code: 'source-recovery' });
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, heading: 'Unknown section' } }], owners,
+      () => assert.fail('Missing heading reached review.')), { code: 'conflict' });
+    const confirmation = { draft, previewDigest: preview.previewDigest, logicalOperationId: 'fictional-pool-plan-confirmed' };
+    const authority = { ...owners, principalId: 'fictional-operator', referenceId: 'session:recall', sessionId: 'fictional-incarnation', expectedTopicRevision: 0 };
+    assert.throws(() => metadata.confirmAttentionPlanCards(confirmation, authority), { code: 'unauthenticated' });
+    const confirm = ({ links, assertNotesCurrent }) => metadata.confirmAttentionPlanCards(confirmation, { ...authority, noteLinks: links, assertNotesCurrent });
+    await assert.rejects(withAttentionPlanNotes(draft.steps, owners, async prepared => {
+      await writeFile(original, `${note.text}\n## An intervening edit`);
+      return confirm(prepared);
+    }), { code: 'conflict' });
+    assert.deepEqual(metadata.listOpenLoops(), before.loops);
+    await writeFile(original, originalBytes);
+    const receipt = await withAttentionPlanNotes(draft.steps, owners, confirm);
+    assert.deepEqual(receipt.steps[0].note, review);
+    const [loop] = metadata.listOpenLoops();
+    assert.deepEqual(metadata.getOpenLoopObservation(loop.evidenceObservationIds[0]).facts.linkedNote, review);
+    assert.deepEqual(await withAttentionPlanNotes(draft.steps, owners, confirm), receipt);
+    assert.equal(metadata.listOpenLoops().length, 1);
+
+    const duplicateHeading = `${originalBytes.toString('utf8')}\n# ${note.heading}\nFictional duplicate section.\n`;
+    await writeFile(original, duplicateHeading);
+    const duplicateRevision = revisionForBytes(Buffer.from(duplicateHeading));
+    metadata.observeSourceReference({ referenceId: source.referenceId, observedRevision: duplicateRevision });
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
+      () => assert.fail('Ambiguous heading reached review.')), { code: 'conflict' });
+    await rm(original);
+    await assert.rejects(withAttentionPlanNotes([{ ...draft.steps[0], note: { ...source, observedRevision: duplicateRevision } }], owners,
+      () => assert.fail('Deleted Note reached review.')), error => ['not-found', 'source-recovery'].includes(error.code));
+  }, { count: 1, withProjection: false });
 });
 
 test('recall respects eight excerpts, Unicode excerpt bounds and serialized output bounds', async () => {

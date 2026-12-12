@@ -220,6 +220,11 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(await state(), beforeInventory);
       console.log(JSON.stringify({ scenario: 'attention-conversation-inventory', exactLinkedTopicOnly: true,
         replacedSessionRejected: true, forgedTopicRejected: true, ownerStateUnchanged: true }));
+      const reviewRequest = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, draft: plan };
+      const signedReview = (await call('command-center.v1.attention.plan-preview', reviewRequest)).result;
+      assert.deepEqual(signedReview.topic, scoped.topic);
+      assert.equal(signedReview.previewDigest, preview.previewDigest);
+      assert.deepEqual(await state(), beforeInventory);
       const confirmMethod = 'command-center.v1.attention.plan-confirm';
       const confirmed = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId,
         expectedTopicRevision: scoped.topic.revision, logicalOperationId: randomUUID(), previewDigest: preview.previewDigest, draft: plan };

@@ -26,7 +26,7 @@ The preview reads the draft in the current call and has no persistence or extern
 
 | Path | Existing owner | Preview scope and remaining work |
 | --- | --- | --- |
-| Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | The preview accepts draft content only. Authorized source discovery, exact source links and revision checks need a scoped read command. |
+| Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. Chat discovery and opening the selected section from the card still need qualification. |
 | Review and capture | Attention Inbox, Quick capture, and Open Loops | Draft timing and dependencies are validated. The preview does not compare native rows. Confirmation needs an owner that binds each stable draft step to its native card and returns verifiable receipts. |
 | Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. Batch revision needs a per-step binding and protection for manual changes and completed history. |
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
@@ -41,6 +41,14 @@ both the Conversation key and its current Session ID. OpenClaw must admit the Se
 read for that caller. Command Center then derives the exact linked Topic and pages
 only that Topic's rows. In this mode the request cannot supply a Topic filter.
 Chat tool lookup still needs caller-bound admission.
+
+For signed review, call `command-center.v1.attention.plan-preview` with the exact
+Conversation key, current Session ID, and draft. A step can name an existing Note
+by its `referenceId` and `observedRevision`, optionally with an exact heading.
+The response includes the reviewed digest, Topic revision and verified Note labels.
+The Note data stays in its existing owner. Heading names must identify one top-level
+Markdown heading in that revision. Missing, foreign or changed sources prevent a
+new confirmation. A linked Note may be up to 256 KiB.
 
 A signed Gateway operator with current read and write access can submit
 `command-center.v1.attention.plan-confirm` after review. Include the original

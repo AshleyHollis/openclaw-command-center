@@ -294,8 +294,12 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const referenceId = text(authority.referenceId, 'referenceId');
     const expectedTopicRevision = authority.expectedTopicRevision;
     if (!Number.isSafeInteger(expectedTopicRevision) || expectedTopicRevision < 0) fail('invalid-request', 'The original Topic revision is required.');
+    const hasNoteLinks = Array.isArray(value.draft?.steps) && value.draft.steps.some(step => step?.note !== undefined);
     const assertCurrent = () => {
       if (authority.assertCurrent()?.then) fail('unauthenticated', 'Plan confirmation authority must be synchronous.');
+      if (hasNoteLinks && (typeof authority.assertNotesCurrent !== 'function' || authority.assertNotesCurrent()?.then)) {
+        fail('unauthenticated', 'Current linked Note revision authority is required.');
+      }
     };
     const assertBinding = db => {
       const retained = db.prepare(`SELECT t.revision FROM topics t
@@ -323,6 +327,10 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
       if (replay) return replay;
       const steps = preview.steps.map(step => {
+        const note = step.note && authority.noteLinks?.get(step.stepId);
+        if (step.note && (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading)) {
+          fail('conflict', 'The linked Note differs from the reviewed preview.');
+        }
         const stepKey = digest([topicId, preview.planId, step.stepId]);
         const stableSubjectId = `attention-plan:${stepKey}`;
         const existingLoop = db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId);
@@ -334,6 +342,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           source: { system: 'command-center', kind: 'attention-plan', externalId: stepKey, version: value.previewDigest },
           type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId, entityRefs: [],
           facts: { planId: preview.planId, stepId: step.stepId, referenceId, sessionId, completionCondition: step.completionCondition,
+            ...(note ? { linkedNote: note } : {}),
             ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder }),
             ...(step.planned ? { planned: step.planned } : {}),
             ...(step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}) }
@@ -348,7 +357,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           evidenceObservationIds: [observation.observationId]
         });
         const { loop: applied } = storeLoop(db, loop, 0, {}, confirmedAt);
-        return { stepId: step.stepId, status: 'created', loopId: applied.loopId, revision: applied.revision,
+        return { stepId: step.stepId, status: 'created', loopId: applied.loopId, revision: applied.revision, ...(note ? { note } : {}),
           reminder: step.reminder.kind === 'none' ? { status: 'none' } : { status: 'unavailable', reason: 'native-plan-reminder-not-connected' } };
       });
       const result = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, {
