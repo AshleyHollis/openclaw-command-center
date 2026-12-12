@@ -44,7 +44,8 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const titles = new Map(result.steps.map(step => [step.stepId, step.title]));
     preview.replaceChildren(...result.steps.map(step => {
       const row = el('li'); row.append(el('h4', step.title), el('p', dispositions[step.disposition]), el('p', `Complete when ${step.completionCondition}`));
-      if (step.dependsOn.length) row.append(el('p', `Depends on ${step.dependsOn.map(id => titles.get(id) ?? id).join(', ')}`));
+      if (step.dependsOn.length) row.append(el('p', `Depends on ${step.dependsOn.map(id =>
+        `${titles.get(id) ?? id}${step.completedDependencies?.includes(id) ? ' (completed)' : ''}`).join(', ')}`));
       if (step.reason) row.append(el('p', revisionReasons[step.reason] ?? step.reason));
       const times = el('dl');
       for (const [name, value] of [['Planned', step.planned], ['Due', step.due], ['Proposed notification', step.notification]]) times.append(el('dt', name), el('dd', value));

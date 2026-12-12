@@ -59,6 +59,10 @@ Conversation key and Session ID, the Topic revision
 from the scoped inventory, the reviewed draft and its `previewDigest`, and one stable
 `logicalOperationId` for retries. Command Center records ready cards and the receipt
 atomically. Blocked and deferred steps stay visible in the receipt.
+After an exact prerequisite card in the same Conversation is completed, review
+the plan again to release the dependent step. Reviewed completion does not
+create a dependent card until the operator confirms the refreshed plan. A
+skipped or reopened prerequisite keeps its dependents blocked.
 
 To revise a saved draft, keep its plan and step IDs and add `"revise": true`
 to each step you want to change. Preview the edits before confirming. An

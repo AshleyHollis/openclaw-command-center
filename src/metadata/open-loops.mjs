@@ -314,6 +314,26 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     })));
   };
 
+  function completedAttentionPlanDependencies(db, draft, binding) {
+    if (typeof draft?.planId !== 'string' || !Array.isArray(draft.steps) || draft.steps.length > maxSteps) return new Map();
+    const requested = new Set();
+    for (const step of draft.steps) {
+      if (!Array.isArray(step?.dependsOn) || step.dependsOn.length >= maxSteps) continue;
+      for (const dependency of step.dependsOn) {
+        if (typeof dependency === 'string' && dependency.length <= 64) requested.add(dependency.trim());
+      }
+    }
+    const completed = new Map();
+    for (const id of requested) {
+      const target = planRevisionTarget(db, planStepKey(binding.topicId, draft.planId.trim(), id), binding);
+      if (target.card?.state === 'resolved') completed.set(id, target.revision);
+    }
+    return completed;
+  }
+
+  service.readCompletedAttentionPlanDependencies = (draft, binding) =>
+    inspect(db => completedAttentionPlanDependencies(db, draft, binding));
+
   function planRevisionReason(db, target, step) {
     const { card, origin, status } = target;
     if (status !== 'available') return status;
@@ -393,8 +413,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     if (existing) return existing;
     const confirmedAt = new Date(clock()).toISOString();
     const revisionTargets = service.readAttentionPlanRevisionTargets(value.draft, authority);
+    const completedDependencies = service.readCompletedAttentionPlanDependencies(value.draft, authority);
     const preview = previewAttentionPlan(value.draft, Date.parse(confirmedAt), {
-      preservedStepIds: service.readPreservedAttentionPlanSteps(topicId, value.draft), revisionTargets
+      preservedStepIds: service.readPreservedAttentionPlanSteps(topicId, value.draft), revisionTargets, completedDependencies
     });
     if (preview.previewDigest !== value.previewDigest) fail('conflict', 'The draft differs from the reviewed preview.');
     return mutate(null, db => {
@@ -402,6 +423,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       assertBinding(db);
       const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
       if (replay) return replay;
+      if (digest([...completedAttentionPlanDependencies(db, value.draft, authority)]) !== digest([...completedDependencies])) {
+        fail('conflict', 'A reviewed plan dependency changed.');
+      }
       const steps = preview.steps.map(step => {
         const note = step.note && authority.noteLinks?.get(step.stepId);
         if (step.note && (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading)) {

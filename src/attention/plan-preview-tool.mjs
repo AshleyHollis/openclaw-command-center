@@ -108,7 +108,7 @@ export function noteSelection(value) {
     ...(value.heading === undefined ? {} : { heading: readText(value.heading, fields.heading, 'Note heading') }) };
 }
 
-export function previewAttentionPlan(input, now, { preservedStepIds, revisionTargets } = {}) {
+export function previewAttentionPlan(input, now, { preservedStepIds, revisionTargets, completedDependencies } = {}) {
   assertNoUnexpectedKeys(input, Object.keys(attentionPlanDraftSchema.properties), 'plan preview');
   const planId = readText(input.planId, stableId, 'plan ID');
   const timeZone = readText(input.timeZone, text(80), 'timezone');
@@ -140,7 +140,8 @@ export function previewAttentionPlan(input, now, { preservedStepIds, revisionTar
         ...(item.planned === undefined ? {} : { planned: taskTimePreview(item.planned, 'planned date', timeZone, stepNow, stepToday) }),
         ...(item.note === undefined ? {} : { note: noteSelection(item.note) }),
         ...(item.deferReason === undefined ? {} : { deferReason: readText(item.deferReason, text(300), 'deferral reason') }),
-        readiness: item.deferReason !== undefined ? 'deferred' : dependencies.length ? 'blocked' : 'ready-for-review'
+        readiness: item.deferReason !== undefined ? 'deferred'
+          : dependencies.some(id => !completedDependencies?.has(id)) ? 'blocked' : 'ready-for-review'
       });
     } catch (error) {
       if (error.code !== 'invalid-request') throw error;
@@ -163,7 +164,9 @@ export function previewAttentionPlan(input, now, { preservedStepIds, revisionTar
   for (const stepId of steps.keys()) checkDependencies(stepId);
   const draft = { planId, timeZone, steps: [...steps.values()] };
   const targets = draft.steps.filter(item => item.revise).map(item => [item.stepId, revisionTargets?.get(item.stepId) ?? null]);
-  return { schemaVersion: 1, status: 'draft-preview', ...draft, previewDigest: digest(targets.length ? { ...draft, targets } : draft), nativeState: 'unchecked',
+  const dependencies = [...(completedDependencies ?? [])].sort(([left], [right]) => left.localeCompare(right));
+  const basis = { ...draft, ...(targets.length ? { targets } : {}), ...(dependencies.length ? { completedDependencies: dependencies } : {}) };
+  return { schemaVersion: 1, status: 'draft-preview', ...draft, previewDigest: digest(basis), nativeState: 'unchecked',
     commit: { availability: 'unavailable', reason: 'native-plan-confirmation-unavailable' } };
 }
 
