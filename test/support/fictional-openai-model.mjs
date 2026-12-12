@@ -245,7 +245,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // The terminal fixture turn can arrive with a host-normalized transcript
     // envelope. Locate its synthetic marker in the submitted messages.
     const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
-    const discoveryKind = attentionDiscovery &&
+    const discoveryKind = attentionDiscovery === 'cards' ? 'cards' : attentionDiscovery &&
       /\[fixture:attention-discovery:(cards|notes)\]/u.exec(currentUserText(messages))?.[1];
     if (fictionalOutcome) {
       action = 'attention-outcome';

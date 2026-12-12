@@ -62,7 +62,7 @@ await withIsolatedWorld(async world => {
         }
       }) }, { name: ${JSON.stringify(tool)}, optional: true, workspaceAccess: false });
     } };`.trim());
-  const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
+  const model = await startFictionalOpenAiModel({ attentionDiscovery: 'cards' });
   let child, stopped, output = '';
   const nativeDiagnostics = [];
   try {
