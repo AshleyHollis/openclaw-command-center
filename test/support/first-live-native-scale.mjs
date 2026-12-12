@@ -1,6 +1,7 @@
 import { openTopicDetails } from './native-topic-workspace.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { buildControlUiSessionPath, parseControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import { RELEASE_FIXTURE_COUNTS, RELEASE_MEASUREMENTS } from '../../src/performance-baseline.mjs';
 import { fetchJsonWithDeadline, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { requestAuthenticatedGateway, readAuthenticatedHistory, createGatewayDeviceIdentity } from './real-host-runtime.mjs';
@@ -341,10 +342,40 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   const table = roster.locator('.data-table-container');
   const rowCount = table.getByRole('table');
   const pageRange = roster.locator('.data-table-pagination__info');
-  const rowsInWindow = () => table.locator('tr.session-data-row').evaluateAll(rows => rows.map(row => ({
-    index: Number(row.getAttribute('aria-rowindex')) - 2,
-    key: row.querySelector('input[type="checkbox"]').getAttribute('aria-label').replace(/^Select session: /, '')
-  })));
+  // The native checkbox describes the display title. The Session link carries
+  // the exact literal key or the full compact UUID used by the host router.
+  const expectedByRouteId = new Map();
+  for (const key of expectedSessions.keys()) {
+    const pathname = buildControlUiSessionPath({ namespace: 'chat', sessionKey: key, shortIdLength: 32 });
+    const route = pathname && parseControlUiSessionPath(pathname);
+    assert.ok(route?.kind === 'literal' || route?.kind === 'short', 'Expected an exact route for the authorized raw Session key');
+    if (route.kind === 'literal') {
+      assert.equal(route.sessionKey, key);
+      continue;
+    }
+    assert.match(route.shortId, /^[a-f0-9]{32}$/);
+    const routeId = `${route.agentId}:${route.shortId}`;
+    assert.equal(expectedByRouteId.has(routeId), false);
+    expectedByRouteId.set(routeId, key);
+  }
+  const rowsInWindow = async () => {
+    const rows = await table.locator('tr.session-data-row').evaluateAll(elements => elements.map(row => {
+      const link = row.querySelector('a.session-link');
+      return {
+        index: Number(row.getAttribute('aria-rowindex')) - 2,
+        pathname: link?.origin === window.location.origin ? link.pathname : null
+      };
+    }));
+    return rows.map(({ index, pathname }) => {
+      const route = pathname && parseControlUiSessionPath(pathname);
+      const key = route?.kind === 'literal'
+        ? route.sessionKey
+        : route?.kind === 'short' && /^[a-f0-9]{32}$/.test(route.shortId)
+          ? expectedByRouteId.get(`${route.agentId}:${route.shortId}`)
+          : undefined;
+      return { index, key };
+    });
+  };
   const scrollWindow = (move) => table.evaluate((element, shouldAdvance) => {
     element.scrollTop = shouldAdvance ? element.scrollTop + Math.max(1, element.clientHeight * 0.7) : 0;
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
