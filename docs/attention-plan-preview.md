@@ -36,7 +36,11 @@ The existing authenticated Open Loop inventory RPC accepts optional filters for 
 Topic ID, lifecycle state, linked evidence kind, and a due-instant range. The range
 includes its start and excludes its end. Send the same filters with the next cursor.
 Calendar-only due dates retain their existing representation. This RPC uses the same
-operator policy as the existing inventory. Chat lookup still needs caller-bound admission.
+operator policy as the existing inventory. A signed native request can instead supply
+both the Conversation key and its current Session ID. OpenClaw must admit the Session
+read for that caller. Command Center then derives the exact linked Topic and pages
+only that Topic's rows. In this mode the request cannot supply a Topic filter.
+Chat tool lookup still needs caller-bound admission.
 
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.
 The working source still uses the repository's pinned host build. Any installed qualification

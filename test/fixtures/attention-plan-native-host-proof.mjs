@@ -8,6 +8,7 @@ import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
 import { verifyPluginArtifact } from '../../src/plugin-artifact.mjs';
 import { readAttentionControlUiBuildId } from '../support/attention-startup-readiness.mjs';
+import { seedNativeExistingTopic } from '../support/first-live-native-journey.mjs';
 import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
@@ -174,6 +175,37 @@ await withIsolatedWorld(async outer => {
       const chatTool = model.attentionAuthorityResults[0];
       assert.equal(chatTool?.invocationCurrent, true);
       console.log(JSON.stringify({ scenario: 'attention-authority-probe', gatewayHandler, chatTool }));
+
+      // Bind a real native Session to one Topic and keep a second Topic's
+      // fictional obligation outside the scoped RPC result.
+      const source = await seedNativeExistingTopic({ world, host: { earlyExit: stopped } });
+      const otherTopicId = 'fictional-unrelated-attention-topic';
+      const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath) });
+      try {
+        metadata.createTopic({ topicId: otherTopicId, paraCategory: 'project', lifecycle: 'active' });
+        for (const [topicId, label] of [[source.topicId, 'linked'], [otherTopicId, 'unrelated']]) {
+          metadata.ingestIncomingMessage({ schemaVersion: 1, logicalOperationId: `fictional-attention-inventory-${label}`, message: {
+            schemaVersion: 1, channel: 'email', topicId, source: { system: 'fictional-mail', externalId: label, version: 'v1' },
+            occurredAt: '2032-02-28T00:00:00Z', observedAt: '2032-02-28T00:00:00Z', historicalBaseline: false,
+            disposition: 'confirmed-obligation', requestKind: 'payment', explicitRequest: true, summary: `Fictional ${label} renewal`,
+            payee: 'Fictional Supplier', purpose: 'Fictional equipment renewal', amount: 1000, currency: 'AUD',
+            dueAt: '2032-02-29T07:00:00Z', invoiceId: `FICTIONAL-${label}`, authorityId: 'fictional-inventory-owner',
+            evidenceSelectors: ['subject']
+          } });
+        }
+      } finally { metadata.close(); }
+      const inventoryMethod = 'command-center.v1.open-loops.list';
+      const inventory = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, limit: 1,
+        filters: { sourceKind: 'email', dueFrom: '2032-02-29T17:00:00+10:00', dueBefore: '2032-02-29T08:00:00Z' } };
+      const beforeInventory = await state();
+      const scoped = (await call(inventoryMethod, inventory)).result;
+      assert.equal(scoped.total, 1);
+      assert.deepEqual(scoped.loops.map(loop => loop.topicId), [source.topicId]);
+      await assert.rejects(call(inventoryMethod, { ...inventory, sessionId: 'fictional-replaced' }), /unavailable/u);
+      await assert.rejects(call(inventoryMethod, { ...inventory, filters: { topicId: otherTopicId } }), /invalid-request/u);
+      assert.deepEqual(await state(), beforeInventory);
+      console.log(JSON.stringify({ scenario: 'attention-conversation-inventory', exactLinkedTopicOnly: true,
+        replacedSessionRejected: true, forgedTopicRejected: true, ownerStateUnchanged: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

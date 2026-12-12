@@ -990,7 +990,7 @@ const fields = Object.freeze({
   'command-center.v1.pool-log.edit': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
   'command-center.v1.pool-log.edit.reconcile': ['topicId', 'referenceId', 'path', 'expectedRevision', 'expectedTopicRevision', 'poolLogEntry', 'contentRevision'],
   'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
-  'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor', 'filters'],
+  'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor', 'filters', 'sessionKey', 'sessionId'],
   'command-center.v1.open-loops.get': ['loopId'],
   'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title'],
   'command-center.v1.open-loops.intake-selected': ['authorization', 'baselineThrough', 'selections', 'logicalOperationId'],
@@ -1051,6 +1051,10 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
   if (method === 'command-center.v1.open-loops.list' && params.filters !== undefined) {
     try { normalizeLoopInventoryFilters(params.filters); }
     catch (error) { throw sourceError('invalid-request', error.message); }
+  }
+  if (method === 'command-center.v1.open-loops.list' && (params.sessionKey !== undefined || params.sessionId !== undefined) &&
+      (!params.sessionKey || !params.sessionId || params.filters?.topicId !== undefined)) {
+    throw sourceError('invalid-request', 'Conversation inventory requires both Session identities and derives its Topic.');
   }
   for (const [key, schema] of Object.entries(contract.paramsSchema.properties)) {
     if (params[key] === undefined) continue;

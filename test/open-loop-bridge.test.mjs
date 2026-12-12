@@ -41,6 +41,43 @@ test('native Open Loop inventory validates exact filters and forwards the closed
   }
 });
 
+test('Conversation inventory RPC retains signed read authority and the host Session selector', async () => {
+  const methods = new Map();
+  const selector = async (selection, read) => {
+    assert.deepEqual(selection, { sessionKeys: ['agent:main:fictional-chat'] });
+    return read({ sessions: [] });
+  };
+  let ownerRuntime;
+  registerBridgeMethods({
+    registerGatewayMethod: (name, handler) => methods.set(name, handler), runtime: { gateway: { withSessionFacts: selector } }
+  }, {
+    async openLoopsList(input, runtime) {
+      ownerRuntime = runtime;
+      runtime.assertCurrent();
+      assert.equal(input.sessionId, 'fictional-session');
+      await runtime.withSessionFacts({ sessionKeys: [input.sessionKey] }, async snapshot => snapshot);
+      return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false };
+    }
+  });
+  const name = 'command-center.v1.open-loops.list';
+  const params = { schemaVersion: 1, sessionKey: 'agent:main:fictional-chat', sessionId: 'fictional-session' };
+  assert.throws(() => validateBridgeRequest(name, { ...params, sessionId: undefined }), { code: 'invalid-request' });
+  assert.throws(() => validateBridgeRequest(name, { ...params, filters: { topicId: 'forged-topic' } }), { code: 'invalid-request' });
+  let current = true, response;
+  const client = { connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
+  const handler = methods.get(name);
+  const request = { req: { id: 'fictional-inventory' }, params, context: { authenticated: true },
+    hasCurrentClientAuthority: () => current, respond: (ok, result, error) => { response = { ok, result, error }; } };
+  await handler(request);
+  assert.equal(response.ok, false);
+  assert.equal(response.error.code, 'unauthenticated');
+  assert.equal(ownerRuntime, undefined);
+  await handler({ ...request, client });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  current = false;
+  assert.throws(() => ownerRuntime.assertCurrent(), { code: 'unauthenticated' });
+});
+
 test('open-loop bridge contracts use read and native-Reminder admin scopes with closed lifecycle inputs', () => {
   assert.equal(BRIDGE_CONTRACTS['command-center.v1.open-loops.list'].scope, 'operator.read');
   assert.equal(BRIDGE_CONTRACTS['command-center.v1.open-loops.capture'].scope, 'operator.write');

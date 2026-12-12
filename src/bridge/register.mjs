@@ -313,7 +313,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.pool-log.edit': (service, params, runtime) => service.poolLogNativeEdit(params, runtime),
   'command-center.v1.pool-log.edit.reconcile': (service, params, runtime) => service.poolLogNativeEdit(params, runtime, { reconcileOnly: true }),
   'command-center.v1.pool-log.restock': (service, params, runtime) => service.poolLogRestock(params, runtime),
-  'command-center.v1.open-loops.list': (service, params) => service.openLoopsList(params),
+  'command-center.v1.open-loops.list': (service, params, runtime) => service.openLoopsList(params, runtime),
   'command-center.v1.open-loops.get': (service, params) => service.openLoopsGet(params),
   'command-center.v1.open-loops.capture': (service, params) => service.openLoopsCapture(params),
   'command-center.v1.open-loops.intake-selected': (service, params) => service.openLoopsIngestSelected(params),
@@ -574,10 +574,18 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
             };
           }
         }
-        const requiresCurrentRead = method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+        const conversationInventory = method === 'command-center.v1.open-loops.list' && params.sessionKey !== undefined;
+        const requiresCurrentRead = conversationInventory || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
           ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
-        const assertRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal }) : null;
+        const assertRead = conversationInventory ? () => {
+          currentRead();
+          if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
+        } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
+        if (conversationInventory && typeof api.runtime?.gateway?.withSessionFacts === 'function') {
+          runtime.withSessionFacts = (selection, read) => api.runtime.gateway.withSessionFacts(selection, read);
+        }
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }
