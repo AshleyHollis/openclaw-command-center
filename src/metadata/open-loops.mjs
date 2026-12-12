@@ -463,11 +463,11 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}) };
         const note = step.note && authority.noteLinks?.get(step.stepId);
         if (step.note) {
-          if (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading) {
-            fail('conflict', 'The linked Note differs from the reviewed preview.');
-          }
           if (typeof authority.assertNotesCurrent !== 'function' || authority.assertNotesCurrent()?.then) {
             fail('unauthenticated', 'Current linked Note revision authority is required.');
+          }
+          if (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading) {
+            fail('conflict', 'The linked Note differs from the reviewed preview.');
           }
         }
         const observation = normalizeObservation({
