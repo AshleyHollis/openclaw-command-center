@@ -30,6 +30,7 @@ const profileProbe = mode === 'profile-probe';
 const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
 const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser } : undefined;
+const buildIdentityPath = path.join(tmpRoot, 'attention-fixture-ui-build');
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
 const fixtureSessionKey = 'agent:main:fictional-attention-preview';
@@ -142,11 +143,12 @@ await withIsolatedWorld(async outer => {
       for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output = (output + bytes).slice(-6000); });
       await waitForConsecutiveReadiness(async signal => (await fetch(`${world.gateway.url}/readyz`, { signal })).ok,
         stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
-      const controlUiBuildId = await readAttentionControlUiBuildId({ world }, profileProbe ? {
-        fetchImpl: (url, options) => fetch(url, { ...options, headers: {
-          ...options.headers, ...fixtureProxyHeaders, origin: world.gateway.url, 'sec-fetch-site': 'same-origin'
-        } })
-      } : {});
+      // Both modes launch the same immutable runtime. Reuse its public UI
+      // build ID so this probe tests WS Chat authority independently of the
+      // different trusted-proxy browser bootstrap flow.
+      const controlUiBuildId = profileProbe ? (await readFile(buildIdentityPath, 'utf8')).trim()
+        : await readAttentionControlUiBuildId({ world });
+      if (!profileProbe) await writeFile(buildIdentityPath, controlUiBuildId, { mode: 0o600 });
       const deviceIdentity = createGatewayDeviceIdentity();
       const call = (method, params, options) => requestAuthenticatedGateway({
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
