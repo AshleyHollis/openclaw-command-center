@@ -5,7 +5,7 @@ export function workspaceReadAllowed(authority, legacyClient) {
   authority.assertCurrent();
   if (typeof authority.requiresSessionReadTarget === 'boolean') return !authority.requiresSessionReadTarget;
   // The pinned predecessor attests a system owner separately from display attribution.
-  return !authority.personProfileId && authority.scopes.includes('operator.admin') &&
+  return !authority.personProfileId && authority.scopes.some(scope => ['operator.read', 'operator.write', 'operator.admin'].includes(scope)) &&
     legacyClient?.connect?.role === 'operator' && legacyClient.internal?.operatorRoleActor?.kind === 'system' &&
     !legacyClient.internal.syntheticClient;
 }

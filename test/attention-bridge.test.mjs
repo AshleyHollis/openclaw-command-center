@@ -12,6 +12,8 @@ test('an older Gateway must attest a system owner before workspace access', asyn
   const client = { connect: { role: 'operator' }, internal: { operatorRoleActor: { kind: 'system' } } };
   const inspect = (facts, caller = client) => withFixtureGatewayAuthority(hasWorkspaceReadAccess, { authority: facts, client: caller });
   assert.equal(await inspect(authority), true);
+  assert.equal(await inspect({ ...authority, scopes: ['operator.write'] }), true);
+  assert.equal(await inspect({ ...authority, scopes: ['operator.sessions.read'] }), false);
   assert.equal(await inspect({ ...authority, personProfileId: 'fixture-individual', attributionProfileId: 'gateway-owner' }), false);
   assert.equal(await inspect(authority, { ...client, internal: { operatorRoleActor: { kind: 'operator' } } }), false);
   assert.equal(await inspect({ ...authority, requiresSessionReadTarget: true }), false);

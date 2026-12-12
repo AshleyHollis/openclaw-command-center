@@ -85,6 +85,14 @@ test('the activated inventory derives its Topic from SQLite and rejects a Note c
   ]);
   const otherResult = await create(context(() => otherSession)).execute('call', { kind: 'cards' });
   assert.deepEqual(otherResult.details.cards.map(card => card.loopId), [otherCard]);
+  const tool = create(context(() => identity));
+  assert.deepEqual((await tool.execute('call', { kind: 'topics' })).details,
+    { schemaVersion: 1, topics: [result.details.topic], nextOffset: null });
+  assert.deepEqual((await tool.execute('call', { kind: 'plans', planId: draft.planId })).details.plans,
+    [{ planId: draft.planId, cardCount: 1, unfinishedCount: 1 }]);
+  assert.deepEqual((await tool.execute('call', { kind: 'plans', planId: 'another-fictional-plan' })).details.plans, []);
+  assert.deepEqual((await tool.execute('call', { kind: 'plans', offset: 1 })).details.plans, []);
+  await assert.rejects(tool.execute('call', { kind: 'plans', topicId: 'other-topic' }), { code: 'invalid-request' });
   assert.equal(metadata.listOpenLoops().length, 3);
   const stale = create(context(() => ({ ...identity, sessionId: 'other-incarnation' })));
   await assert.rejects(stale.execute('call', { kind: 'cards' }), { code: 'unavailable' });
@@ -137,7 +145,6 @@ test('the activated inventory derives its Topic from SQLite and rejects a Note c
   sourceService.notesBrowse = async () => ({
     notes: [{ sourceReference: source, revision: 'read-revision', path: 'Fixture Note.md' }], nextOffset: null
   });
-  const tool = create(context(() => identity));
   const notePage = await tool.execute('call', { kind: 'notes' });
   assert.deepEqual(notePage.details.notes, [{ referenceId: source.referenceId, observedRevision: 'read-revision', name: 'Fixture Note.md' }]);
 

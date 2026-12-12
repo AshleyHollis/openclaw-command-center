@@ -309,19 +309,26 @@ await withIsolatedWorld(async outer => {
             await chat(key, '[fixture:attention-discovery:cards]', 'Fictional Attention discovery finished.', requestAs);
             model.expectAttentionDiscovery('notes');
             await chat(key, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.', requestAs);
-            const [cards, notes] = model.attentionDiscoveryResults.slice(start);
-            assert.equal(model.attentionDiscoveryResults.length, start + 2);
+            model.expectAttentionDiscovery('topics');
+            await chat(key, '[fixture:attention-discovery:topics]', 'Fictional Attention discovery finished.', requestAs);
+            model.expectAttentionDiscovery('plans');
+            await chat(key, '[fixture:attention-discovery:plans]', 'Fictional Attention discovery finished.', requestAs);
+            const [cards, notes, topics, plans] = model.attentionDiscoveryResults.slice(start);
+            assert.equal(model.attentionDiscoveryResults.length, start + 4);
             assert.equal(cards.topic.topicId, id);
             assert.deepEqual(cards.cards.map(card => ({ loopId: card.loopId, plan: card.plan })), [
               { loopId: cardIds.get(id), plan: { planId: draft.planId, stepId: draft.steps[0].stepId } }
             ]);
             assert.equal(notes.topic.topicId, id);
             assert.deepEqual(notes.notes, [{ referenceId: source.referenceId, observedRevision: source.observedRevision, name: 'Pool Log.md' }]);
+            assert.deepEqual(topics.topics, [cards.topic]);
+            assert.equal(plans.topic.topicId, id);
+            assert.deepEqual(plans.plans, [{ planId: draft.planId, cardCount: 1, unfinishedCount: 1 }]);
           }
           assert.deepEqual(await readFile(note.notePath), contents);
           assert.deepEqual(await readFile(otherNote.notePath), contents);
           assert.deepEqual(snapshot(), before);
-          console.log(JSON.stringify({ scenario: 'attention-signed-topic-isolation', exactCardsAndNotes: true,
+          console.log(JSON.stringify({ scenario: 'attention-signed-topic-isolation', exactCardsAndNotes: true, exactTopicsAndPlans: true,
             sameNamesOutsideTopicExcluded: true, ownerStateUnchanged: true }));
           const share = { sessionKey: fixtureSessionKey, expectedSessionId: session.sessionId, enabled: true };
           const providerStarted = Promise.withResolvers();

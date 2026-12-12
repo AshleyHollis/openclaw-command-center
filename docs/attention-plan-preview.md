@@ -6,8 +6,11 @@ tool invocation authority. The tool has no Topic, Note, workspace, or scheduler 
 To disable preview, remove the tool from the agent policy.
 
 On a host that supplies individual Conversation read authority,
-`command_center_discover_attention` can list existing cards or linkable Notes
-in the current Topic. Allow the exact tool name in the agent policy. Ask
+`command_center_discover_attention` can identify the current Topic, list its
+linkable Notes and Attention cards, and find plans saved from this Conversation.
+Use `planId` to look up a particular plan. Operators with workspace access can
+find other Topics through Topics and open the intended Conversation there.
+Allow the exact tool name in the agent policy. Ask
 in a direct turn in the signed-in Topic Conversation. The host requires a
 current Conversation grant and a transcript without an active public share. A shared
 token alone does not establish individual Conversation authority. OpenClaw may
@@ -57,7 +60,7 @@ mode the request cannot supply a Topic filter.
 The Chat tool uses the read authority granted to the signed-in Conversation.
 Install a Gateway with native Session read registration and request-scoped
 Session management to use the full workflow. The pinned predecessor can attest
-its shared-credential administrator for workspace access. Individual workspace
+its shared-credential system owner for workspace access. Individual workspace
 access requires the newer Gateway's role decision. Maintaining a plan card from
 Inbox requires a current native management grant for its original Conversation.
 

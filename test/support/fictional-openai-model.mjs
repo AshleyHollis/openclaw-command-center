@@ -257,7 +257,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const discovery = nextAttentionDiscovery;
     nextAttentionDiscovery = undefined;
     const discoveryKind = attentionDiscovery && (discovery?.kind ??
-      /\[fixture:attention-discovery:(cards|notes)\]/u.exec(currentUserText(messages))?.[1]);
+      /\[fixture:attention-discovery:(topics|notes|plans|cards)\]/u.exec(currentUserText(messages))?.[1]);
     if (nextAttentionOrganization) {
       action = 'attention-organization';
       frames = textCompletion({ id, model, text: `Fictional batch ready.\n\n\`\`\`attention-organization\n${JSON.stringify(nextAttentionOrganization)}\n\`\`\`` });

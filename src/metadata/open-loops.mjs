@@ -1246,6 +1246,25 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       ORDER BY l.loop_id LIMIT ?`).all(text(system, 'source.system', 80), text(kind, 'source.kind', 80), text(externalId, 'source.externalId', 500), boundedLimit).map(row => mapLoop(db, row)));
   };
   service.listOpenLoops = () => inspect(db => db.prepare('SELECT * FROM open_loops ORDER BY updated_at, loop_id').all().map(row => mapLoop(db, row)));
+  service.listAttentionPlansPage = ({ offset, limit, planId }, { topicId, referenceId, sessionId }) => inspect(db => {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > maxSteps) {
+      fail('invalid-request', 'Plan inventory requires a bounded page.');
+    }
+    const rows = db.prepare(`SELECT json_extract(o.facts_json, '$.planId') AS planId,
+        COUNT(*) AS cardCount, SUM(l.state NOT IN ('resolved', 'cancelled')) AS unfinishedCount
+      FROM open_loops l JOIN open_loop_evidence e ON e.loop_id = l.loop_id
+      JOIN source_observations o ON o.observation_id = e.observation_id
+      WHERE l.topic_id = ? AND o.topic_id = l.topic_id
+        AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'
+        AND l.stable_subject_id = 'attention-plan:' || o.external_source_id
+        AND json_extract(o.facts_json, '$.referenceId') = ? AND json_extract(o.facts_json, '$.sessionId') = ?
+        AND json_type(o.facts_json, '$.planId') = 'text'
+        AND (? IS NULL OR json_extract(o.facts_json, '$.planId') = ?)
+      GROUP BY planId ORDER BY planId LIMIT ? OFFSET ?`)
+      .all(topicId, referenceId, sessionId, planId ?? null, planId ?? null, limit + 1, offset);
+    const plans = rows.slice(0, limit).map(({ planId, cardCount, unfinishedCount }) => ({ planId, cardCount, unfinishedCount }));
+    return freeze({ plans, nextOffset: rows.length > limit ? offset + limit : null });
+  });
   service.listPendingOpenLoopClarificationsPage = ({ cursor, limit = 10 } = {}) => {
     if (cursor !== undefined && (typeof cursor !== 'string' || !cursor.trim())
       || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) fail('open-loop-intent-invalid');

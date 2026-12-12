@@ -1254,7 +1254,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
-    attentionDiscover({ kind, offset, limit, filters }, runtime) {
+    attentionDiscover({ kind, offset, limit, filters, planId }, runtime) {
       const { sessionKey, sessionId, assertCurrent } = runtime;
       return withCurrentAttentionConversation({ sessionKey, sessionId }, {
         assertCurrent,
@@ -1274,6 +1274,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         if (metadata.getTopic(scope.topicId)?.revision !== scope.revision) {
           throw new SourceServiceError('conflict', 'The Conversation Topic changed during discovery.');
         }
+        if (kind === 'topics') return { schemaVersion: 1, topics: offset === 0 ? [scope] : [], nextOffset: null };
+        if (kind === 'plans') return { schemaVersion: 1, topic: scope,
+          ...metadata.listAttentionPlansPage({ offset, limit, planId }, binding) };
         if (notePage) {
           const notes = notePage.notes.flatMap(note => {
             const { referenceId } = note.sourceReference;
