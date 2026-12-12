@@ -486,6 +486,50 @@ await withIsolatedWorld(async outer => {
         [['disabled', 'completed', 'posted-in-chat'], ['disabled', 'not-run', 'not-attempted']]);
       console.log(JSON.stringify({ scenario: 'attention-plan-reminder-delivery', nativeTimerRan: true, replyReadInMainChat: true, laterOccurrenceStopped: true }));
 
+      // Use one real scheduled failure and an untouched future occurrence to
+      // prove that a provider failure is neither a delivered notice nor a card outcome.
+      const failAt = Math.ceil((Date.now() + 20_000) / 60_000) * 60_000;
+      const failLocal = localTime(failAt);
+      const failTomorrow = localTime(failAt + 86_400_000);
+      const failureDraft = { planId: 'fictional-reminder-provider-failure', timeZone: plan.timeZone, steps: [{
+        ...plan.steps[0], title: 'Verify fictional provider failure', due: { kind: 'none' },
+        reminder: { kind: 'daily', from: failLocal.date, through: failTomorrow.date, time: failLocal.time, channel: 'main-session' }
+      }] };
+      const failureCommand = { ...confirmed, draft: failureDraft, previewDigest: previewAttentionPlan(failureDraft, Date.now()).previewDigest,
+        logicalOperationId: randomUUID() };
+      const failureStep = (await call(confirmMethod, failureCommand)).result.steps[0];
+      assert.equal(failureStep.reminder.status, 'scheduled');
+      model.failReminder(failureStep.loopId);
+      const [failureJob, futureJob] = failureStep.reminder.occurrences;
+      assert.equal(Date.parse(failureJob.at), failAt);
+      await waitForConsecutiveReadiness(async () => {
+        const result = await call('cron.get', { id: failureJob.jobId });
+        const job = result.job ?? result;
+        if ((job.state?.lastRunAtMs ?? 0) < failAt) return false;
+        assert.equal(job.state.lastRunStatus ?? job.state.lastStatus, 'error');
+        return true;
+      }, stopped, { required: 1, deadlineMs: 120_000, delayMs: 950 });
+      assert.ok(model.rejectedReminders.includes(failureStep.loopId));
+      const failureStatusInput = { ...statusInput, loopId: failureStep.loopId };
+      const failed = (await call(statusMethod, failureStatusInput)).result;
+      assert.equal(failed.cardState, 'confirmed');
+      assert.equal(failed.occurrences[0].execution, 'failed');
+      assert.ok(['unknown', 'not-delivered'].includes(failed.occurrences[0].delivery));
+      assert.deepEqual(failed.occurrences.slice(1).map(row => [row.schedule, row.execution, row.delivery]), [
+        ['scheduled', 'not-run', 'not-attempted']
+      ]);
+      const beforeFailureReplay = await state();
+      assert.deepEqual((await call(confirmMethod, failureCommand)).result.steps[0].reminder, failureStep.reminder);
+      assert.deepEqual(await state(), beforeFailureReplay);
+      const failedStop = (await call(stopMethod, { ...stopInput, loopId: failureStep.loopId, expectedRevision: failureStep.revision,
+        logicalOperationId: randomUUID() })).result;
+      assert.equal(failedStop.status, 'stopped');
+      const stoppedFuture = (await state()).jobs.find(job => job.id === futureJob.jobId);
+      assert.equal(stoppedFuture.enabled, false);
+      assert.equal(Number.isFinite(stoppedFuture.state?.lastRunAtMs), false);
+      console.log(JSON.stringify({ scenario: 'attention-reminder-provider-failure', failedRunVisible: true, cardStillOpen: true,
+        noSuccessfulDeliveryReported: true, replayDidNotDuplicate: true, futureOccurrenceStopped: true }));
+
       const outcomeCard = applied.steps[0];
       await chat(source.sessionKey, `[fixture:attention-outcome:${outcomeCard.loopId.slice('open-loop:'.length)}]`, 'Fictional outcome ready.');
       const outcomeInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: outcomeCard.loopId };

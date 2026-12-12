@@ -117,6 +117,26 @@ test('fictional Attention discovery uses the current request and exact tool resu
   } finally { await model.close(); }
 });
 
+test('fictional reminder provider rejects only the selected reminder event', async () => {
+  const attentionDelivery = { eventText: 'Fictional scheduled notice.', reply: 'Fictional notice delivered.' };
+  const model = await startFictionalOpenAiModel({ attentionDelivery });
+  try {
+    model.failReminder('fictional-selected-card');
+    const unrelated = { role: 'user', content: `${attentionDelivery.eventText} Card ID fictional-other-card.` };
+    assert.match(await completion(model, [unrelated], []), /Fictional notice delivered/u);
+    assert.deepEqual(model.rejectedReminders, []);
+    const response = await fetch(`${model.baseUrl}/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'fixture-model', messages: [
+        { role: 'user', content: `${attentionDelivery.eventText} Card ID fictional-selected-card.` }
+      ] })
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.message, 'Fictional reminder provider failure.');
+    assert.deepEqual(model.rejectedReminders, ['fictional-selected-card']);
+  } finally { await model.close(); }
+});
+
 test('fictional model finds the newest unconsumed native attachment before its normalized user record', async () => {
   const model = await startFictionalOpenAiModel();
   try {

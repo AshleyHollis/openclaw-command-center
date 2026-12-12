@@ -162,6 +162,8 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const attentionPlanResults = [];
   const attentionAuthorityResults = [];
   const attentionDiscoveryResults = [];
+  const reminderFailures = new Set();
+  const rejectedReminders = [];
   const ingress = [];
   const pendingToolCalls = new Set();
   const pendingToolActions = new Map();
@@ -201,6 +203,15 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // production tool selection remains entirely host/model owned.
     const noNoteFixtureTurn = JSON.stringify(latestUserMessage(messages)?.content ?? '').includes('[fixture:no-note]');
     const serializedMessages = JSON.stringify(messages);
+    if (attentionDelivery && serializedMessages.includes(attentionDelivery.eventText)) {
+      const rejected = [...reminderFailures].find(loopId => serializedMessages.includes(`Card ID ${loopId}.`));
+      if (rejected) {
+        rejectedReminders.push(rejected);
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Fictional reminder provider failure.' } }));
+        return;
+      }
+    }
     const savingsReviewWake = serializedMessages.includes('Savings Review is due. Open Savings reviews in the Command Center dashboard or Planner.');
     const isolatedClarificationProposal = tools.size === 0 && serializedMessages.includes('acceptedObligation') && serializedMessages.includes('userWords');
     const captureFixtureTurn = serializedMessages.includes('[fixture:capture-laundry]');
@@ -430,5 +441,6 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
   return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
-    attentionDiscoveryResults, close: () => new Promise(resolve => server.close(resolve)) });
+    attentionDiscoveryResults, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
+    close: () => new Promise(resolve => server.close(resolve)) });
 }
