@@ -35,17 +35,21 @@ export function planReminderOccurrences(loopId, reminder) {
   });
 }
 
-function declaration(loop, occurrence) {
-  return { name: `Attention: ${loop.title}`,
+function declaration(loop, occurrence, origin) {
+  const title = origin.reminderTitle ?? loop.title;
+  const text = origin.reminderPayloadVersion === 1
+    ? `Tell the owner their Attention card is ready for review. Card ID ${loop.loopId}. Wait for their report. Do not use tools or perform work on the card.`
+    : `Review the Attention card: ${title}`;
+  return { name: `Attention: ${title}`,
     description: `Command Center plan reminder (${loop.loopId})`,
     enabled: true, deleteAfterRun: false, schedule: { kind: 'at', at: new Date(occurrence.at).toISOString() },
-    payload: { kind: 'systemEvent', text: `Review the Attention card: ${loop.title}` },
+    payload: { kind: 'systemEvent', text },
     sessionTarget: 'main', wakeMode: 'next-heartbeat' };
 }
 
-function boundIntent(loop, occurrence) {
+function boundIntent(loop, occurrence, origin) {
   return { schemaVersion: 1, logicalOperationId: occurrence.jobId, referenceId: occurrence.referenceId,
-    declaration: declaration(loop, occurrence) };
+    declaration: declaration(loop, occurrence, origin) };
 }
 
 function planAdapter(topicId, { metadata, coordinator, nativeRequest }, guard) {
@@ -105,7 +109,7 @@ export async function applyAttentionPlanReminders(receipt, owners) {
               commit();
               return nativeRequest(method, params, commit, options);
             } }, assertCardCurrent);
-            const result = await adapter.createBound(boundIntent({ ...loop, title: origin.reminderTitle ?? loop.title }, occurrence));
+            const result = await adapter.createBound(boundIntent(loop, occurrence, origin));
             if (result.status !== 'applied' || result.value?.job?.id !== jobId || result.value?.sourceReference?.referenceId !== occurrence.referenceId) {
               throw sourceError('unknown', 'The native Reminder receipt is unavailable.');
             }
@@ -140,7 +144,7 @@ export async function stopAttentionPlanReminders(stop, owners) {
       assertStopCurrent();
       let created = metadata.getOperation(jobId);
       if (created && created.state !== 'applied') {
-        const recovered = await adapter.recoverBound(boundIntent({ ...loop, title: origin.reminderTitle ?? loop.title }, occurrence));
+        const recovered = await adapter.recoverBound(boundIntent(loop, occurrence, origin));
         if (recovered.status !== 'not-applied') created = metadata.getOperation(jobId);
         else created = null;
       }

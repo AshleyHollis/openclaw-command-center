@@ -23,6 +23,8 @@ const probeId = 'fictional-attention-authority';
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
 const fixtureSessionKey = 'agent:main:fictional-attention-preview';
+const deliveryStepTitle = 'Verify fictional scheduled delivery';
+const delivery = { eventText: 'Tell the owner their Attention card is ready for review.', reply: 'Fictional scheduled Attention notice received.' };
 
 async function installProbe(world, config) {
   const directory = path.join(world.root, probeId);
@@ -87,7 +89,7 @@ await withIsolatedWorld(async outer => {
     archivePath: path.join(artifact, 'command-center.tgz'), expectedReceipt, destinationDirectory: path.join(outer.root, 'candidate')
   });
   await withIsolatedWorld(async world => {
-    const model = await startFictionalOpenAiModel({ attentionPlan: plan, attentionAuthorityProbe: probeTool });
+    const model = await startFictionalOpenAiModel({ attentionPlan: plan, attentionAuthorityProbe: probeTool, attentionDelivery: delivery });
     let child, stopped;
     let output = '';
     try {
@@ -285,9 +287,9 @@ await withIsolatedWorld(async outer => {
       const stopInput = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, loopId: series.loopId,
         expectedRevision: series.revision, logicalOperationId: randomUUID() };
       await assert.rejects(call(stopMethod, { ...stopInput, expectedRevision: series.revision + 1 }), /conflict/u);
-      const stopped = (await call(stopMethod, stopInput)).result;
-      assert.equal(stopped.status, 'stopped', JSON.stringify(stopped));
-      assert.deepEqual((await call(stopMethod, stopInput)).result, stopped);
+      const stoppedSeries = (await call(stopMethod, stopInput)).result;
+      assert.equal(stoppedSeries.status, 'stopped', JSON.stringify(stoppedSeries));
+      assert.deepEqual((await call(stopMethod, stopInput)).result, stoppedSeries);
       const afterStop = await state();
       assert.deepEqual(afterStop.loops, beforeStop.loops);
       assert.equal(afterStop.jobs.filter(item => ids.has(item.id) && item.enabled === false).length, 4);
@@ -295,6 +297,45 @@ await withIsolatedWorld(async outer => {
       assert.equal((await call(confirmMethod, daily)).result.steps[0].reminder.status, 'not-applied');
       console.log(JSON.stringify({ scenario: 'attention-plan-bounded-daily', exactOccurrences: 4, stoppedNativeJobsOnly: true,
         duplicateFreeReplay: true, stoppedSeriesCannotBeReenabled: true }));
+
+      // Let a real timer dispatch one synthetic occurrence, then verify the
+      // destination transcript before stopping tomorrow's occurrence.
+      const scheduledAt = Math.ceil((Date.now() + 20_000) / 60_000) * 60_000;
+      const local = new Intl.DateTimeFormat('en-CA', { timeZone: plan.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      function localTime(instant) {
+        const parts = Object.fromEntries(local.formatToParts(instant).map(({ type, value }) => [type, value]));
+        return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+      }
+      const first = localTime(scheduledAt);
+      const tomorrow = localTime(scheduledAt + 86_400_000);
+      const deliveryDraft = { planId: 'fictional-timer-delivery', timeZone: plan.timeZone, steps: [{
+        ...plan.steps[0], title: deliveryStepTitle, due: { kind: 'none' }, reminder: { kind: 'daily', from: first.date,
+          through: tomorrow.date, time: first.time, channel: 'main-session' }
+      }] };
+      const deliveryCommand = { ...confirmed, draft: deliveryDraft, previewDigest: previewAttentionPlan(deliveryDraft, Date.now()).previewDigest,
+        logicalOperationId: randomUUID() };
+      const deliveredStep = (await call(confirmMethod, deliveryCommand)).result.steps[0];
+      assert.equal(deliveredStep.reminder.status, 'scheduled');
+      const [firstJob, secondJob] = deliveredStep.reminder.occurrences;
+      assert.equal(Date.parse(firstJob.at), scheduledAt);
+      let history;
+      await waitForConsecutiveReadiness(async () => {
+        const result = await call('cron.get', { id: firstJob.jobId });
+        const job = result.job ?? result;
+        if ((job.state?.lastRunAtMs ?? 0) < scheduledAt) return false;
+        if ((job.state.lastRunStatus ?? job.state.lastStatus) !== 'ok') throw new Error(`Scheduled fictional Cron result: ${job.state.lastRunStatus ?? job.state.lastStatus}`);
+        history = await call('chat.history', { sessionKey: 'agent:main:main', limit: 20 });
+        return history.messages?.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(delivery.reply));
+      }, stopped, { required: 1, deadlineMs: 120_000, delayMs: 950 });
+      assert.equal(model.requests.filter(request => request.action === 'attention-reminder-delivery').length, 1);
+      const deliveryStop = (await call(stopMethod, { ...stopInput, loopId: deliveredStep.loopId, expectedRevision: deliveredStep.revision,
+        logicalOperationId: randomUUID() })).result;
+      assert.equal(deliveryStop.status, 'stopped');
+      const unused = (await state()).jobs.find(item => item.id === secondJob.jobId);
+      assert.equal(unused.enabled, false);
+      assert.equal(Number.isFinite(unused.state?.lastRunAtMs), false);
+      console.log(JSON.stringify({ scenario: 'attention-plan-reminder-delivery', nativeTimerRan: true, replyReadInMainChat: true, laterOccurrenceStopped: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

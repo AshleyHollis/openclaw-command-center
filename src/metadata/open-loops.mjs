@@ -346,7 +346,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
           type: 'general', occurredAt: confirmedAt, observedAt: confirmedAt, historicalBaseline: false, topicId, entityRefs: [],
           facts: { planId: preview.planId, stepId: step.stepId, referenceId, sessionId, completionCondition: step.completionCondition,
             ...(note ? { linkedNote: note } : {}),
-            ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder, reminderTitle: step.title }),
+            ...(step.reminder.kind === 'none' ? {} : { plannedReminder: step.reminder, reminderTitle: step.title, reminderPayloadVersion: 1 }),
             ...(step.planned ? { planned: step.planned } : {}),
             ...(step.due.kind === 'all-day' ? { dueDate: step.due.date, dueTimeZone: step.due.timeZone } : {}) }
         });
