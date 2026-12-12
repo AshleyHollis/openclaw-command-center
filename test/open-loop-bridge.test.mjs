@@ -52,7 +52,8 @@ test('Conversation inventory RPC describes only the selected Session using the o
       runtime.assertCurrent();
       assert.equal(input.sessionId, 'fictional-session');
       assert.equal(await runtime.readSession(input.sessionKey), null);
-      return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false };
+      return { schemaVersion: 1, loops: [], total: 0, offset: 0, nextOffset: null, nextCursor: null, hasMore: false,
+        topic: { topicId: 'fictional-linked-topic', revision: 0, privateField: 'withheld' } };
     }
   });
   const name = 'command-center.v1.open-loops.list';
@@ -78,6 +79,7 @@ test('Conversation inventory RPC describes only the selected Session using the o
   assert.equal(ownerRuntime, undefined);
   await handler({ ...request, client });
   assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.deepEqual(response.result.result.topic, { topicId: 'fictional-linked-topic', revision: 0 });
   current = false;
   assert.throws(() => ownerRuntime.assertCurrent(), { code: 'unauthenticated' });
 });

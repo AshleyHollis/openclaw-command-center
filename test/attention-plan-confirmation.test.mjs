@@ -174,7 +174,8 @@ test('confirmation RPC requires current signed operator write authority and clos
       runtime.assertCurrent();
       const session = await runtime.readSession(request.sessionKey);
       assert.equal(session.sessionId, request.sessionId);
-      return { status: 'cards-recorded', steps: [] };
+      return { schemaVersion: 1, status: 'cards-recorded', planId: draft.planId, topicId, confirmedAt: new Date(clock()).toISOString(),
+        steps: [{ stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none', privateField: 'withheld' } }] };
     }
   });
   const method = 'command-center.v1.attention.plan-confirm';
@@ -209,6 +210,7 @@ test('confirmation RPC requires current signed operator write authority and clos
   client.connect.scopes = ['operator.read', 'operator.write'];
   await methods.get(method)({ ...request, client });
   assert.equal(reply.ok, true, JSON.stringify(reply.error));
+  assert.deepEqual(reply.result.result.steps[0], { stepId: 'inspect', status: 'created', loopId: 'fictional-loop', revision: 1, reminder: { status: 'none' } });
   assert.equal(runtime.principalId, client.authenticatedUserProfile.profileId);
   current = false;
   assert.throws(() => runtime.assertCurrent(), { code: 'unauthenticated' });
