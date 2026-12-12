@@ -42,6 +42,13 @@ read for that caller. Command Center then derives the exact linked Topic and pag
 only that Topic's rows. In this mode the request cannot supply a Topic filter.
 Chat tool lookup still needs caller-bound admission.
 
+A signed Gateway operator can submit `command-center.v1.attention.plan-confirm`
+after review. Include the original Conversation key and Session ID, the Topic revision
+from the scoped inventory, the reviewed draft and its `previewDigest`, and one stable
+`logicalOperationId` for retries. Command Center records ready cards and the receipt
+atomically. Blocked and deferred steps stay visible in the receipt. Reminder scheduling
+has a separate status and is unavailable through this confirmation command today.
+
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.
 The working source still uses the repository's pinned host build. Any installed qualification
 requires the target Gateway's exact host package and receipt, followed by the applicable

@@ -7,6 +7,7 @@ import { sourceError } from '../sources/errors.mjs';
 import { validateFilesSyncStatus } from '../sources/files-sync-status.mjs';
 import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sources/scheduler-input.mjs';
 import { parseLexicalQuery } from '../search/query.mjs';
+import { attentionPlanDraftSchema } from '../attention/plan-draft-contract.mjs';
 import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters } from '../open-loops/contracts.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
@@ -132,6 +133,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.schedules.run',
   'command-center.v1.metadata.write',
   'command-center.v1.attention.act',
+  'command-center.v1.attention.plan-confirm',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
   'command-center.v1.mailbox.record',
@@ -200,6 +202,10 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (method === 'command-center.v1.attention.plan-confirm') {
+    if (field === 'draft') return attentionPlanDraftSchema;
+    if (field === 'previewDigest') return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
+  }
   if (field === 'filters' && method === 'command-center.v1.open-loops.list') {
     return Object.freeze({ type: 'object', additionalProperties: false,
       properties: Object.freeze(Object.fromEntries(LOOP_INVENTORY_FIELDS.map(name => [
@@ -830,6 +836,7 @@ const required = Object.freeze({
   'command-center.v1.analysis.read': ['topicId'],
   'command-center.v1.analysis.run': ['topicId', 'input'],
   'command-center.v1.attention.act': ['topicId', 'sourceReferenceId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'actionId'],
+  'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
   'command-center.v1.search.query': ['topicId', 'query'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.metadata.write': ['operation', 'value'],
@@ -976,6 +983,7 @@ const fields = Object.freeze({
   'command-center.v1.analysis.read': ['topicId'],
   'command-center.v1.analysis.run': ['topicId', 'input', 'logicalOperationId'],
   'command-center.v1.attention.act': ['topicId', 'sourceCapabilityId', 'stableSubjectId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'sourceReferenceId', 'actionId', 'input', 'approvalId', 'logicalOperationId'],
+  'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
   'command-center.v1.search.query': ['topicId', 'query', 'limit'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.attention.list': ['topicId', 'limit'],

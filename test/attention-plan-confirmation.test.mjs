@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
+import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
 const clock = () => Date.parse('2032-02-27T00:00:00Z');
 const topicId = 'fictional-maintenance';
@@ -97,4 +100,54 @@ test('an interrupted writer publishes neither cards nor a confirmation receipt',
   assert.deepEqual(instance.metadata.listOpenLoops(), []);
   const receipt = instance.metadata.confirmAttentionPlanCards(first, authority, { clock });
   assert.deepEqual(receipt.steps.map(step => step.status), ['created', 'created', 'blocked']);
+});
+
+test('confirmation RPC requires current signed operator write authority and closed reviewed input', async () => {
+  const methods = new Map();
+  let runtime;
+  registerBridgeMethods({
+    registerGatewayMethod: (name, handler) => methods.set(name, handler),
+    runtime: { gateway: { withSessionFacts() {} } }
+  }, {
+    attentionPlanConfirm(_request, authority) {
+      runtime = authority;
+      runtime.assertCurrent();
+      return { status: 'cards-recorded', steps: [] };
+    }
+  });
+  const method = 'command-center.v1.attention.plan-confirm';
+  assert.equal(BRIDGE_CONTRACTS[method].scope, 'operator.write');
+  const params = { schemaVersion: 1, ...command('a771227c-b3dd-48ca-aae4-c574b7644d70'),
+    sessionKey: 'agent:main:fictional-confirmation', sessionId, expectedTopicRevision: 0 };
+  validateBridgeRequest(method, params);
+  for (const forged of [{ ...params, topicId }, { ...params, principalId: 'forged-owner' }, { ...params, expectedTopicRevision: undefined }]) {
+    assert.throws(() => validateBridgeRequest(method, forged), { code: 'invalid-request' });
+  }
+  const client = { authenticatedUserProfile: { profileId: 'fictional-native-operator' },
+    connId: 'fictional-connection', connect: { role: 'operator', scopes: ['operator.read'] } };
+  let current = true, reply;
+  const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []) };
+  const request = { req: { id: 'fictional-confirmation' }, params, context, hasCurrentClientAuthority: () => current,
+    respond: (ok, result, error) => { reply = { ok, result, error }; } };
+  await methods.get(method)(request);
+  assert.equal(reply.error.code, 'unauthenticated');
+  await methods.get(method)({ ...request, client });
+  assert.equal(reply.error.code, 'unauthenticated');
+  assert.equal(runtime, undefined);
+  client.connect.scopes = ['operator.write'];
+  await methods.get(method)({ ...request, client });
+  assert.equal(reply.ok, true, JSON.stringify(reply.error));
+  assert.equal(runtime.principalId, client.authenticatedUserProfile.profileId);
+  current = false;
+  assert.throws(() => runtime.assertCurrent(), { code: 'unauthenticated' });
+});
+
+test('the Topic owner checks the exact admitted Session without using a service Session catalog', async t => {
+  const { metadata } = await fixture(t);
+  const source = new AuthoritativeSourceService({ metadata, capabilities: { sessions: false } });
+  const admitted = { sessionKey: 'agent:main:fictional-maintenance', sessionId };
+  assert.deepEqual(source.resolveAdmittedSessionTopic(admitted), { ...admitted, status: 'bound', topicId, referenceId });
+  assert.throws(() => source.resolveAdmittedSessionTopic({ ...admitted, sessionId: 'fictional-stale-session' }), { code: 'unavailable' });
+  metadata.updateTopic({ topicId, expectedRevision: 0, paraCategory: 'archive' });
+  assert.throws(() => source.resolveAdmittedSessionTopic(admitted), { code: 'unavailable' });
 });

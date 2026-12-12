@@ -273,6 +273,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.analysis.read': (service, params) => service.analysisRead(params),
   'command-center.v1.analysis.run': (service, params) => service.analysisRun(params),
   'command-center.v1.attention.act': async (service, params, runtime) => { const result = await service.attentionAct(params, runtime); if (FIRST_LIVE_FEATURES.notifications) await service.notificationReconcile?.(runtime); return result; },
+  'command-center.v1.attention.plan-confirm': (service, params, runtime) => service.attentionPlanConfirm(params, runtime),
   'command-center.v1.attention.list': (service, params) => service.attentionList(params),
   'command-center.v1.attention.get': (service, params) => service.attentionGet(params),
   'command-center.v1.activity.list': (service, params) => service.activityList(params),
@@ -400,6 +401,12 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           };
           assertCurrent();
           return { ...authority, assertCurrent };
+        }
+        if (method === 'command-center.v1.attention.plan-confirm') {
+          const authority = captureLifeAuthority();
+          if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
+          if (typeof nativeGateway?.withSessionFacts !== 'function') throw new SourceServiceError('capability-unavailable', 'Caller-scoped Conversation lookup is unavailable.', { capability: 'caller-scoped-session-facts' });
+          runtime = { ...authority, withSessionFacts: (selection, read) => nativeGateway.withSessionFacts(selection, read) };
         }
         function readLifeKnowledge(gateway, authority) {
           const assertKnowledgeCurrent = () => {
@@ -639,6 +646,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (method === 'command-center.v1.sessions.group' || method === 'command-center.v1.sessions.assign-topic') runtime.creationAuthority.assertCurrent();
         if (method.startsWith('command-center.v1.bill-actions.') || (method === 'command-center.v1.dashboard.get' && FIRST_LIVE_FEATURES.billActions)) runtime.assertCurrent();
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
+        if (method === 'command-center.v1.attention.plan-confirm') runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
         if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();

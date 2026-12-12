@@ -267,7 +267,9 @@ export async function requestAuthenticatedGateway({ gatewayUrl, credential, meth
       socket.send(JSON.stringify({ type: 'req', id: requestId, method: name, params: input }));
       const response = await waitForFrame((frame) => frame?.type === 'res' && frame.id === requestId, timeout, 'method-response');
       if (!response.ok) {
-        const detail = redactBrowserEvidence(response.error?.message ?? 'no bounded detail');
+        const capability = response.error?.details?.capability;
+        const detail = redactBrowserEvidence((response.error?.message ?? 'no bounded detail') +
+          (typeof capability === 'string' && /^[a-z0-9-]{1,100}$/u.test(capability) ? ` [${capability}]` : ''));
         throw new Error(`Authenticated ${name} failed: ${response.error?.code ?? 'unknown'} (${detail})`);
       }
       return response.payload;

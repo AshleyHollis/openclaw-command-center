@@ -208,11 +208,25 @@ await withIsolatedWorld(async outer => {
       const scoped = (await call(inventoryMethod, inventory)).result;
       assert.equal(scoped.total, 1);
       assert.deepEqual(scoped.loops.map(loop => loop.topicId), [source.topicId]);
+      assert.deepEqual(scoped.topic, { topicId: source.topicId, revision: 0 });
       await assert.rejects(call(inventoryMethod, { ...inventory, sessionId: 'fictional-replaced' }), /unavailable/u);
       await assert.rejects(call(inventoryMethod, { ...inventory, filters: { topicId: otherTopicId } }), /invalid-request/u);
       assert.deepEqual(await state(), beforeInventory);
       console.log(JSON.stringify({ scenario: 'attention-conversation-inventory', exactLinkedTopicOnly: true,
         replacedSessionRejected: true, forgedTopicRejected: true, ownerStateUnchanged: true }));
+      const confirmMethod = 'command-center.v1.attention.plan-confirm';
+      const confirmed = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId,
+        expectedTopicRevision: scoped.topic.revision, logicalOperationId: randomUUID(), previewDigest: preview.previewDigest, draft: plan };
+      await assert.rejects(call(confirmMethod, { ...confirmed, previewDigest: `sha256:${'0'.repeat(64)}` }), /conflict/u);
+      assert.deepEqual(await state(), beforeInventory);
+      const applied = (await call(confirmMethod, confirmed)).result;
+      assert.deepEqual(applied.steps.map(step => step.status), ['created', 'blocked', 'deferred']);
+      assert.deepEqual((await call(confirmMethod, confirmed)).result, applied);
+      const afterConfirm = await state();
+      assert.equal(afterConfirm.loops.length, beforeInventory.loops.length + 1);
+      assert.deepEqual(afterConfirm.jobs, beforeInventory.jobs);
+      console.log(JSON.stringify({ scenario: 'attention-plan-confirmation', signedCardReceipt: true,
+        changedPreviewRejected: true, blockedDependenciesPreserved: true, duplicateFreeReplay: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));
