@@ -89,6 +89,9 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const summary = el('p'); summary.setAttribute('role', 'status');
     const rows = el('ul');
     const next = button('More occurrences'); next.hidden = true;
+    const repair = button('Retry pending notifications'); repair.hidden = true;
+    const repairStatus = el('p'); repairStatus.setAttribute('role', 'status');
+    let repairBasis;
     let offset = 0;
     async function loadPage(start) {
       if (!readable() || check.disabled) return;
@@ -106,12 +109,28 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         }
         offset = result.nextOffset;
         next.hidden = offset === null;
+        repairBasis = result.repair;
+        repair.hidden = !repairBasis || !writable();
+        repair.disabled = false;
       } catch (error) { if (readable()) summary.textContent = error?.message || 'Reminder status is unavailable.'; }
       finally { check.disabled = false; next.disabled = false; }
     }
     check.onclick = () => void loadPage(0);
     next.onclick = () => void loadPage(offset);
-    item.append(check, summary, rows, next);
+    repair.onclick = async () => {
+      if (!writable() || !repairBasis || repair.disabled) return;
+      repair.disabled = true;
+      try {
+        const { result } = await host.request('command-center.v1.attention.plan-reminder-repair', { ...identity, ...repairBasis, loopId });
+        if (!readable() || !item.isConnected) return;
+        if (result?.loopId !== loopId || result.topicId !== topicId) throw new Error('The Reminder receipt is unavailable.');
+        repairStatus.textContent = result.status === 'scheduled' ? 'Notifications verified.' : `Pending notifications: ${result.status.replaceAll('-', ' ')}.`;
+        await loadPage(0);
+      } catch (error) {
+        if (readable()) repairStatus.textContent = error?.message || 'The pending notification could not be verified.';
+      } finally { repair.disabled = false; }
+    };
+    item.append(check, summary, rows, next, repair, repairStatus);
   }
   function addReminderReschedule(item, row, identity, loopId) {
     const section = el('details');

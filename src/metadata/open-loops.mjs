@@ -387,7 +387,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
 
   // A signed confirmation adapter supplies this authority. The model-facing
   // preview has no access to the command or to the operation journal.
-  service.confirmAttentionPlanCards = (input, authority, { clock = Date.now } = {}) => {
+  function preparePlanConfirmation(input, authority) {
     const value = closed(input, ['logicalOperationId', 'previewDigest', 'draft']);
     const logicalOperationId = text(value.logicalOperationId, 'logicalOperationId');
     if (typeof value.previewDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(value.previewDigest)) fail('invalid-request', 'The exact preview digest is required.');
@@ -398,12 +398,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     const referenceId = text(authority.referenceId, 'referenceId');
     const expectedTopicRevision = authority.expectedTopicRevision;
     if (!Number.isSafeInteger(expectedTopicRevision) || expectedTopicRevision < 0) fail('invalid-request', 'The original Topic revision is required.');
-    const hasNoteLinks = Array.isArray(value.draft?.steps) && value.draft.steps.some(step => step?.note !== undefined);
     const assertCurrent = () => {
       if (authority.assertCurrent()?.then) fail('unauthenticated', 'Plan confirmation authority must be synchronous.');
-      if (hasNoteLinks && (typeof authority.assertNotesCurrent !== 'function' || authority.assertNotesCurrent()?.then)) {
-        fail('unauthenticated', 'Current linked Note revision authority is required.');
-      }
     };
     const assertBinding = db => {
       const retained = db.prepare(`SELECT t.revision FROM topics t
@@ -415,12 +411,20 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       if (retained?.revision !== expectedTopicRevision) fail('conflict', 'The original Topic or Conversation binding changed.');
     };
     const intentDigest = digest({ operationKind: CONFIRM_PLAN_OPERATION, principalId, topicId, sessionId, referenceId, expectedTopicRevision, previewDigest: value.previewDigest, draft: canonical(value.draft) });
+    return { value, logicalOperationId, principalId, topicId, sessionId, referenceId, assertCurrent, assertBinding, intentDigest };
+  }
+  function replayPlanConfirmation(command) {
+    const { assertCurrent, assertBinding, logicalOperationId, intentDigest } = command;
     assertCurrent();
-    const existing = inspect(db => {
-      assertBinding(db);
-      return operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
-    });
+    const existing = inspect(db => { assertBinding(db); return operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest); });
     assertCurrent();
+    return existing;
+  }
+  service.getAttentionPlanConfirmationReceipt = (input, authority) => replayPlanConfirmation(preparePlanConfirmation(input, authority));
+  service.confirmAttentionPlanCards = (input, authority, { clock = Date.now } = {}) => {
+    const command = preparePlanConfirmation(input, authority);
+    const { value, logicalOperationId, principalId, topicId, sessionId, referenceId, assertCurrent, assertBinding, intentDigest } = command;
+    const existing = replayPlanConfirmation(command);
     if (existing) return existing;
     const confirmedAt = new Date(clock()).toISOString();
     const revisionTargets = service.readAttentionPlanRevisionTargets(value.draft, authority);
@@ -438,10 +442,6 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         fail('conflict', 'A reviewed plan dependency changed.');
       }
       const steps = preview.steps.map(step => {
-        const note = step.note && authority.noteLinks?.get(step.stepId);
-        if (step.note && (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading)) {
-          fail('conflict', 'The linked Note differs from the reviewed preview.');
-        }
         const stepKey = planStepKey(topicId, preview.planId, step.stepId);
         const stableSubjectId = `attention-plan:${stepKey}`;
         const existingLoop = db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId);
@@ -461,6 +461,15 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         if (existingLoop) return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision };
         if (step.readiness !== 'ready-for-review') return { stepId: step.stepId, status: step.readiness,
           dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}) };
+        const note = step.note && authority.noteLinks?.get(step.stepId);
+        if (step.note) {
+          if (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading) {
+            fail('conflict', 'The linked Note differs from the reviewed preview.');
+          }
+          if (typeof authority.assertNotesCurrent !== 'function' || authority.assertNotesCurrent()?.then) {
+            fail('unauthenticated', 'Current linked Note revision authority is required.');
+          }
+        }
         const observation = normalizeObservation({
           schemaVersion: 1, observationId: `attention-plan-observation:${stepKey}`,
           source: { system: 'command-center', kind: 'attention-plan', externalId: stepKey, version: value.previewDigest },
@@ -488,6 +497,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         schemaVersion: 1, status: 'cards-recorded', planId: preview.planId, topicId, confirmedAt, steps
       }, confirmedAt);
       assertCurrent();
+      if (steps.some(step => step.status === 'created' && step.note)) authority.assertNotesCurrent();
       return result;
     });
   };

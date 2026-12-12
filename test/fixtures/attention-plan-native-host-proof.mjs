@@ -150,7 +150,7 @@ await withIsolatedWorld(async outer => {
       const deviceIdentity = createGatewayDeviceIdentity();
       const call = (method, params, options) => requestAuthenticatedGateway({
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
-        deviceIdentity, controlUiBuildId, scopes: ['operator.admin', 'operator.read', 'operator.write'], fixtureProxyHeaders
+        deviceIdentity, controlUiBuildId, scopes: options?.scopes ?? ['operator.admin', 'operator.read', 'operator.write'], fixtureProxyHeaders
       });
       const state = async () => {
         const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), readOnly: true });
@@ -473,6 +473,27 @@ await withIsolatedWorld(async outer => {
       console.log(JSON.stringify({ scenario: 'attention-inbox-completion-stops-reminder', exactRescheduledJob: true,
         otherJobsUnchanged: true, replaySafe: true }));
 
+      const repairDraft = { ...timedDraft, planId: 'fictional-pending-notification' };
+      const repairConfirmation = { ...timed, draft: repairDraft, previewDigest: previewAttentionPlan(repairDraft, Date.now()).previewDigest,
+        logicalOperationId: randomUUID() };
+      const withoutScheduler = ['operator.read', 'operator.write'];
+      const savedFirst = (await call(confirmMethod, repairConfirmation, { scopes: withoutScheduler })).result.steps[0];
+      assert.equal(savedFirst.status, 'created');
+      assert.equal(savedFirst.reminder.status, 'unavailable');
+      const repairInput = { ...reviewRequest, loopId: savedFirst.loopId };
+      const pendingRepair = (await call(statusMethod, repairInput)).result;
+      assert.equal(pendingRepair.occurrences[0].schedule, 'not-scheduled');
+      const repairMethod = 'command-center.v1.attention.plan-reminder-repair';
+      const expectedRepair = { ...repairInput, ...pendingRepair.repair };
+      const beforeRepair = await state();
+      const repaired = (await call(repairMethod, expectedRepair)).result;
+      assert.equal(repaired.status, 'scheduled');
+      assert.deepEqual((await call(repairMethod, expectedRepair)).result, repaired);
+      const afterRepair = await state();
+      assert.equal(afterRepair.jobs.length, beforeRepair.jobs.length + 1);
+      assert.deepEqual(afterRepair.loops, beforeRepair.loops);
+      console.log(JSON.stringify({ scenario: 'attention-new-connection-reminder-recovery', sameSavedCard: true, exactJob: true, noDuplicate: true }));
+
       const folder = path.join(world.paths.vault, 'fictional-pool');
       const notePath = path.join(folder, 'Pool Log.md');
       const openingBytes = Buffer.from('# Fictional Pool Log\n\n```pool-log\n```\n');
@@ -502,8 +523,9 @@ await withIsolatedWorld(async outer => {
       const reviewedPool = (await call(previewMethod, { ...reviewRequest, draft: linkedPlan })).result;
       assert.deepEqual(reviewedPool.steps.map(step => step.disposition), ['create', 'create', 'blocked']);
       assert.equal(reviewedPool.notes[0].note.heading, linkedNote.heading);
-      const acceptedPool = (await call(confirmMethod, { ...reviewRequest, draft: linkedPlan, previewDigest: reviewedPool.previewDigest,
-        expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID() })).result;
+      const linkedApproval = { ...reviewRequest, draft: linkedPlan, previewDigest: reviewedPool.previewDigest,
+        expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID() };
+      const acceptedPool = (await call(confirmMethod, linkedApproval)).result;
       assert.deepEqual(acceptedPool.steps.map(step => step.status), ['created', 'created', 'blocked']);
       assert.deepEqual(await readFile(notePath), openingBytes);
       const [checkCard, treatmentCard] = acceptedPool.steps;
@@ -519,6 +541,10 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual((await call(recordOutcome, checkOnly)).result, checked);
       const checkBytes = await readFile(notePath);
       assert.deepEqual(readPoolLog(checkBytes.toString()).entries.map(entry => entry.additions), [[]]);
+      const savedPool = (await call(confirmMethod, linkedApproval)).result;
+      assert.deepEqual(savedPool.steps.map(step => [step.status, step.loopId]),
+        acceptedPool.steps.map(step => [step.status, step.loopId]));
+      assert.equal(savedPool.steps[0].note, undefined);
       const treatment = poolCommand(treatmentCard, { kind: 'done', detail: 'The fictional owner explicitly reported a treatment already performed.',
         pool: { observedRevision: noteRevision, at, kind: 'treatment', additions: [{ product: 'Fictional treatment', amount: 1.25, unit: 'mL' }] } });
       await assert.rejects(call(recordOutcome, treatment), /conflict/u);

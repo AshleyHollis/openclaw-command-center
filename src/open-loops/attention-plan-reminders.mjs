@@ -71,6 +71,7 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
   }
   const planned = facts.plannedReminder;
   const occurrences = planned?.channel === 'main-session' ? planReminderOccurrences(loopId, planned) : [];
+  const topicRevision = metadata.getTopic(loop.topicId)?.revision;
   const rows = [];
   for (const occurrence of occurrences.slice(offset, offset + 20)) {
     assertCurrent();
@@ -113,7 +114,6 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
               }
             } else if (lastRun == null && state.runningAtMs == null && Date.parse(at) > clock()) {
               row.execution = 'not-run'; row.delivery = 'not-attempted';
-              const topicRevision = metadata.getTopic(loop.topicId)?.revision;
               if (planned.kind === 'once' && row.schedule === 'scheduled' && Number.isSafeInteger(topicRevision) &&
                   !['resolved', 'cancelled'].includes(loop.state) && typeof job.configRevision === 'string' && job.configRevision) {
                 row.reschedule = { expectedConfigRevision: job.configRevision, expectedRevision: loop.revision, expectedTopicRevision: topicRevision };
@@ -125,8 +125,30 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
     }
     rows.push(row);
   }
+  const canRepair = loop.state === 'confirmed' && !metadata.getAttentionPlanReminderStop(loopId) &&
+    rows.some(row => ['not-scheduled', 'unknown'].includes(row.schedule) && Date.parse(row.at) > clock()) &&
+    Number.isSafeInteger(topicRevision);
   return { schemaVersion: 1, loopId, topicId: loop.topicId, cardState: loop.state, occurrences: rows,
-    nextOffset: offset + rows.length < occurrences.length ? offset + rows.length : null };
+    nextOffset: offset + rows.length < occurrences.length ? offset + rows.length : null,
+    ...(canRepair ? { repair: { expectedRevision: loop.revision, expectedTopicRevision: topicRevision } } : {}) };
+}
+
+export async function repairAttentionPlanReminder(input, binding, owners) {
+  const { metadata, assertCurrent } = owners;
+  assertCurrent();
+  const loop = metadata.getOpenLoop(input.loopId);
+  const [origin, other] = planOrigins(metadata, loop);
+  const facts = origin?.facts;
+  if (loop?.topicId !== binding.topicId || other || facts?.referenceId !== binding.referenceId || facts.sessionId !== binding.sessionId ||
+      facts.plannedReminder?.channel !== 'main-session') throw sourceError('unavailable', 'The exact linked Reminder is unavailable.');
+  if (loop.revision !== input.expectedRevision || loop.state !== 'confirmed' || metadata.getAttentionPlanReminderStop(loop.loopId)) {
+    throw sourceError('conflict', 'The reviewed card or Reminder changed.');
+  }
+  const result = await applyAttentionPlanReminders({ planId: facts.planId, topicId: binding.topicId, steps: [
+    { status: 'created', stepId: facts.stepId, loopId: loop.loopId, revision: loop.revision }
+  ] }, owners);
+  const { reminder } = result.steps[0];
+  return { schemaVersion: 1, topicId: loop.topicId, loopId: loop.loopId, status: reminder.status };
 }
 
 export function planReminderOccurrences(loopId, reminder) {

@@ -140,6 +140,7 @@ export const WRITE_METHODS = Object.freeze([
   'command-center.v1.attention.plan-confirm',
   'command-center.v1.attention.plan-reminders-stop',
   'command-center.v1.attention.plan-reminder-reschedule',
+  'command-center.v1.attention.plan-reminder-repair',
   'command-center.v1.attention.plan-outcome',
   'command-center.v1.analysis.run',
   'command-center.v1.search.prepare-rebuild',
@@ -182,6 +183,7 @@ export const WRITE_METHODS = Object.freeze([
 export const ADMIN_METHODS = Object.freeze([
   'command-center.v1.attention.plan-reminders-stop',
   'command-center.v1.attention.plan-reminder-reschedule',
+  'command-center.v1.attention.plan-reminder-repair',
   'command-center.v1.reminders.create',
   'command-center.v1.reminders.snooze',
   'command-center.v1.reminders.complete',
@@ -211,6 +213,7 @@ const objectFields = new Set(['patch', 'declaration', 'input', 'value', 'preview
 const arrayFields = new Set(['expectedRevisions', 'selections', 'contexts', 'dependencies', 'linkedIds']);
 
 function parameterSchema(field, method) {
+  if (method === 'command-center.v1.attention.plan-reminder-repair' && field === 'expectedRevision') return { type: 'integer', minimum: 1 };
   if (method === 'command-center.v1.attention.plan-reminder-reschedule') {
     if (field === 'expectedRevision') return { type: 'integer', minimum: 1 };
     if (field === 'at') return { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$' };
@@ -557,7 +560,9 @@ function actionResultSchema(method) {
     }, required: ['at', 'schedule', 'execution', 'delivery'] };
     const fields = { schemaVersion: { const: 1 }, loopId: string, topicId: string, cardState: string,
       occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };
-    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    return { type: 'object', additionalProperties: false, properties: { ...fields, repair: { type: 'object', additionalProperties: false,
+      properties: { expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
+      required: ['expectedRevision', 'expectedTopicRevision'] } }, required: Object.keys(fields) };
   }
   if (method === 'command-center.v1.attention.plan-confirm') {
     const string = { type: 'string' }, revision = { type: 'integer', minimum: 0 };
@@ -578,6 +583,12 @@ function actionResultSchema(method) {
     const string = { type: 'string' };
     const fields = { schemaVersion: { const: 1 }, status: { enum: ['rescheduled', 'not-applied', 'unknown'] },
       topicId: string, loopId: string, at: string };
+    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+  }
+  if (method === 'command-center.v1.attention.plan-reminder-repair') {
+    const string = { type: 'string' };
+    const fields = { schemaVersion: { const: 1 }, topicId: string, loopId: string,
+      status: { enum: ['scheduled', 'unavailable', 'conflict', 'unknown', 'not-applied', 'partial'] } };
     return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
   }
   if (method === 'command-center.v1.attention.plan-reminders-stop') {
@@ -940,6 +951,7 @@ const required = Object.freeze({
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
+  'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId'],
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId'],
   'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],
@@ -1093,6 +1105,7 @@ const fields = Object.freeze({
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
+  'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
   'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset'],
   'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],

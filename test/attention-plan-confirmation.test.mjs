@@ -9,7 +9,7 @@ import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { normalizeAttentionOutcome } from '../src/open-loops/attention-plan-outcome.mjs';
-import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { applyAttentionPlanReminders, isAttentionPlanReminder, readAttentionPlanReminderStatus, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
@@ -222,6 +222,40 @@ test('a committed reminder with a lost response recovers after restart without c
   assert.deepEqual(calls, ['cron.add', 'cron.get', 'cron.get', 'cron.get']);
   assert.equal(instance.metadata.getOperation(job.id).resultIdentity, job.id);
   assert.equal(instance.metadata.listOpenLoops().length, 2);
+});
+
+test('a fresh signed status can repair the exact future notification after losing the confirmation page', async t => {
+  const instance = await fixture(t);
+  const input = structuredClone(draft);
+  input.steps[1].reminder = { ...input.steps[1].reminder, channel: 'main-session' };
+  const receipt = instance.metadata.confirmAttentionPlanCards(command('fictional-card-before-schedule', input), authority, { clock });
+  const { loopId, revision } = receipt.steps[1];
+  instance.restart();
+  const savedCard = instance.metadata.getOpenLoop(loopId);
+  let calls = 0;
+  let job;
+  const owners = () => ({ metadata: instance.metadata, clock, assertCurrent: authority.assertCurrent,
+    coordinator: new AuthoritativeSourceService({ metadata: instance.metadata }).coordinator,
+    async nativeRequest(method, params, guard) {
+      guard();
+      if (method === 'cron.get') return job;
+      assert.equal(method, 'cron.add');
+      ++calls;
+      job = { ...params, configRevision: 'fictional-recovered-notification' };
+      return job;
+    } });
+  const read = () => readAttentionPlanReminderStatus({ loopId }, authority, { ...owners(), readJob() { return job; } });
+  const initial = await read();
+  assert.deepEqual(initial.repair, { expectedRevision: revision, expectedTopicRevision: 0 });
+  const repair = { ...initial.repair, loopId };
+  await assert.rejects(repairAttentionPlanReminder({ ...repair, expectedRevision: revision + 1 }, authority, owners()), { code: 'conflict' });
+  await assert.rejects(repairAttentionPlanReminder(repair, { ...authority, sessionId: 'fictional-unrelated' }, owners()), { code: 'unavailable' });
+  assert.equal(calls, 0);
+  assert.equal((await repairAttentionPlanReminder(repair, authority, owners())).status, 'scheduled');
+  assert.equal((await repairAttentionPlanReminder(repair, authority, owners())).status, 'scheduled');
+  assert.equal(calls, 1);
+  assert.equal((await read()).repair, undefined);
+  assert.deepEqual(instance.metadata.getOpenLoop(loopId), savedCard);
 });
 
 test('unsupported channels, elapsed times, and revoked caller authority cannot schedule a job', async t => {
