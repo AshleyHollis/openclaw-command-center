@@ -204,6 +204,8 @@ await withIsolatedWorld(async outer => {
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
         deviceIdentity, controlUiBuildId, scopes: options?.scopes ?? (profileProbe ? profileScopes : ['operator.admin', ...profileScopes]), fixtureProxyHeaders
       });
+      const describe = (key, requestAs = call) => requestAs('sessions.describe', { key,
+        includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
       const state = async () => {
         const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), readOnly: true });
         try {
@@ -262,8 +264,6 @@ await withIsolatedWorld(async outer => {
           });
           const otherKey = 'agent:main:fictional-other-discovery';
           await chat(otherKey, 'Open a separate fictional Conversation.', 'Fictional Attention tool unavailable.', callAsOther);
-          const describe = (key, requestAs) => requestAs('sessions.describe', { key,
-            includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
           const [{ session }, { session: otherSession }] = await Promise.all([
             describe(fixtureSessionKey, call), describe(otherKey, callAsOther)
           ]);
@@ -465,7 +465,7 @@ await withIsolatedWorld(async outer => {
       const active = listing.sessions.filter(session => session.key === sessionKey);
       assert.equal(active.length, 1, 'Expected the settled Chat Conversation in the native Session inventory');
       assert.ok(active[0].sessionId);
-      const described = await call('sessions.describe', { key: sessionKey, includeDerivedTitles: false, includeLastMessage: false, includeNativeSubagents: false });
+      const described = await describe(sessionKey);
       assert.equal(described.session?.key, sessionKey);
       assert.equal(described.session?.sessionId, active[0].sessionId);
       const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: active[0].sessionId };
