@@ -677,7 +677,12 @@ await withIsolatedWorld(async outer => {
         selection: [inspection, filter].map(({ loopId }) => ({
           loopId, expectedRevision: afterHome.loops.find(card => card.loopId === loopId).revision
         })), organization: { action: 'set-priority', importance: 'high' } };
-      const bulkPreview = (await call('command-center.v1.attention.organization-preview', bulkReview)).result;
+      model.proposeAttentionOrganization({ selection: bulkReview.selection, organization: bulkReview.organization });
+      await chat(source.sessionKey, 'Propose a priority change for these two fictional cards.', 'Fictional batch ready.');
+      const bulkPreview = (await call('command-center.v1.attention.organization-preview', reviewRequest)).result;
+      assert.deepEqual(bulkPreview.selection, bulkReview.selection);
+      assert.deepEqual(bulkPreview.organization, bulkReview.organization);
+      assert.equal(bulkPreview.expectedTopicRevision, bulkReview.expectedTopicRevision);
       assert.deepEqual(bulkPreview.items.map(item => [item.status, item.reminderEffect]), [['ready', 'unchanged'], ['ready', 'unchanged']]);
       assert.deepEqual(await state(), afterHome);
       const manualPriority = await organizeHome({ loopId: inspection.loopId, revision: bulkReview.selection[0].expectedRevision },
@@ -691,7 +696,7 @@ await withIsolatedWorld(async outer => {
       assert.equal(afterBulk.loops.find(card => card.loopId === inspection.loopId).attention.importance, manualPriority.loop.attention.importance);
       assert.equal(afterBulk.loops.find(card => card.loopId === filter.loopId).attention.importance, 'high');
       assert.deepEqual(afterBulk.jobs, afterHome.jobs);
-      console.log(JSON.stringify({ scenario: 'attention-bulk-organization', readOnlyPreview: true,
+      console.log(JSON.stringify({ scenario: 'attention-bulk-organization', exactChatDraft: true, readOnlyPreview: true,
         competingInboxEditPreserved: true, exactPerItemReplay: true, existingRemindersUnchanged: true }));
 
       const renewalStatusInput = { ...reviewRequest, loopId: scheduled.steps[0].loopId };

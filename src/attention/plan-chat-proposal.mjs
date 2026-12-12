@@ -26,6 +26,10 @@ export function readAttentionPlanProposal(history, binding) {
   return readAttentionProposal(history, binding, /^```attention-plan[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gmu, () => true);
 }
 
+export function readAttentionOrganizationProposal(history, binding) {
+  return readAttentionProposal(history, binding, /^```attention-organization[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gmu, () => true);
+}
+
 export function readAttentionOutcomeProposal(history, binding, loopId) {
   try {
     return readAttentionProposal(history, binding, /^```attention-outcome[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gmu,

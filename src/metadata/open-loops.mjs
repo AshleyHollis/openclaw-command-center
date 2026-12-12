@@ -949,6 +949,12 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     for (const [action, field] of [['plan', 'plannedAt'], ['set-priority', 'importance'], ['review-later', 'reviewAt']]) {
       if ((request.action === action) !== (request[field] !== undefined)) fail('invalid-request', 'Supply the requested action value only.');
     }
+    const time = request.plannedAt ?? request.reviewAt;
+    if (time !== undefined && (typeof time !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(time) ||
+        !Number.isFinite(Date.parse(time)) || !new Date(`${time.slice(0, 10)}T00:00:00Z`).toISOString().startsWith(time.slice(0, 10)))) {
+      fail('invalid-request', 'Use a valid date and time with an explicit UTC offset.');
+    }
     const intentDigest = digest({ operationKind: ORGANIZE_BATCH_OPERATION, scope, selected, request });
     return { scope, selected, request, intentDigest };
   }
@@ -987,7 +993,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         if (!next) return row;
         return { ...row, title: loop.title, expectedRevision: loop.revision, currentState: loop.state, nextState: next.state };
       });
-      return freeze({ schemaVersion: 1, organization: { ...batch.request }, items,
+      return freeze({ schemaVersion: 1, selection: batch.selected, organization: { ...batch.request },
+        expectedTopicRevision: batch.scope.expectedTopicRevision, items,
         ...(items.every(item => item.status === 'ready') ? { previewDigest: `sha256:${batch.intentDigest}` } : {}) });
     });
   };

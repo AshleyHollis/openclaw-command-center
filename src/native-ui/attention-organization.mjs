@@ -34,11 +34,12 @@ export function mountAttentionOrganization(container, { host, signal, topicId, c
   fields.style.minInlineSize = cards.style.minInlineSize = '0';
   const list = el('ul'); cards.append(list);
   const more = button('Next cards'), first = button('First cards'), preview = button('Preview selected cards');
+  const loadChat = button('Load batch from Chat');
   const checked = el('p'); checked.setAttribute('role', 'status');
   const reviewAction = el('p');
   const reviewRows = el('ol'), receiptRows = el('ul');
   const confirm = button('Confirm selected changes'), reset = button('Start another batch');
-  section.append(heading, el('p', conversation.displayName), status, fields, cards, first, more, checked,
+  section.append(heading, el('p', conversation.displayName), status, loadChat, fields, cards, first, more, checked,
     preview, reviewAction, reviewRows, confirm, receiptRows, reset);
   container.append(section);
 
@@ -59,8 +60,9 @@ export function mountAttentionOrganization(container, { host, signal, topicId, c
     const editing = canEdit();
     const timed = ['plan', 'review-later'].includes(action.value);
     timeLabel.hidden = !timed; priorityLabel.hidden = action.value !== 'set-priority';
-    fields.hidden = cards.hidden = checked.hidden = preview.hidden = Boolean(attempt);
+    fields.hidden = cards.hidden = checked.hidden = preview.hidden = loadChat.hidden = Boolean(attempt);
     fields.disabled = cards.disabled = !editing;
+    loadChat.disabled = !editing;
     first.hidden = Boolean(attempt) || offset === 0; first.disabled = !editing;
     more.hidden = Boolean(attempt) || !nextCursor; more.disabled = !editing;
     checked.textContent = `${selected.size} selected · Up to 20 cards per batch`;
@@ -108,6 +110,7 @@ export function mountAttentionOrganization(container, { host, signal, topicId, c
       list.replaceChildren(...result.loops.map(card => {
         const item = el('li'), label = el('label'), box = el('input');
         box.type = 'checkbox';
+        box.value = card.loopId;
         const itemSelection = { loopId: card.loopId, expectedRevision: card.revision };
         box.checked = selected.has(card.loopId);
         label.append(box, document.createTextNode(` ${card.title} · ${card.state}`));
@@ -141,6 +144,39 @@ export function mountAttentionOrganization(container, { host, signal, topicId, c
       reminderLabel[item.reminderEffect]
     ].filter(Boolean).join(' · '))));
   }
+  function showPreview(input, result) {
+    if (result?.schemaVersion !== 1 || !matchesSelection(input, result.items)) throw new Error('The batch preview is unavailable.');
+    review = { input, digest: result.previewDigest, items: result.items };
+    renderReview();
+    status.textContent = review.digest ? 'Review the selected changes before confirming.' : 'Refresh the cards and review the items that could not be selected.';
+  }
+  loadChat.onclick = async () => {
+    if (!canEdit()) return;
+    busy = true; invalidateReview();
+    try {
+      const { sessionKey } = await resolveConversation();
+      if (!readable()) return;
+      const identity = { schemaVersion: 1, sessionKey, sessionId: conversation.sessionId };
+      const { result } = await host.request('command-center.v1.attention.organization-preview', identity);
+      if (!readable()) return;
+      if (!Number.isSafeInteger(result?.expectedTopicRevision) || !Array.isArray(result.selection) || !result.organization) {
+        throw new Error('The Chat batch preview is unavailable.');
+      }
+      const nextBasis = { ...identity, expectedTopicRevision: result.expectedTopicRevision };
+      showPreview({ ...nextBasis, selection: result.selection, organization: result.organization }, result);
+      if (basis && (basis.sessionKey !== sessionKey || basis.expectedTopicRevision !== result.expectedTopicRevision)) {
+        list.replaceChildren(); nextCursor = undefined; offset = 1;
+      }
+      basis = nextBasis;
+      selected.clear();
+      for (const item of result.selection) selected.set(item.loopId, item);
+      for (const box of list.querySelectorAll('input[type=checkbox]')) box.checked = selected.has(box.value);
+      action.value = result.organization.action;
+      priority.value = result.organization.importance ?? 'high';
+      time.value = result.organization.plannedAt ?? result.organization.reviewAt ?? '';
+    } catch (error) { if (readable()) status.textContent = host.redact(error?.message || 'The Chat batch is unavailable.'); }
+    finally { busy = false; sync(); }
+  };
   preview.onclick = async () => {
     if (!canEdit() || !basis || selected.size === 0) return;
     const organization = { action: action.value };
@@ -160,10 +196,7 @@ export function mountAttentionOrganization(container, { host, signal, topicId, c
       const input = { ...basis, selection: [...selected.values()], organization };
       const { result } = await host.request('command-center.v1.attention.organization-preview', input);
       if (!readable()) return;
-      if (result?.schemaVersion !== 1 || !matchesSelection(input, result.items)) throw new Error('The batch preview is unavailable.');
-      review = { input, digest: result.previewDigest, items: result.items };
-      renderReview();
-      status.textContent = review.digest ? 'Review the selected changes before confirming.' : 'Refresh the cards and review the items that could not be selected.';
+      showPreview(input, result);
     } catch (error) { if (readable()) status.textContent = host.redact(error?.message || 'The batch preview is unavailable.'); }
     finally { busy = false; sync(); }
   };

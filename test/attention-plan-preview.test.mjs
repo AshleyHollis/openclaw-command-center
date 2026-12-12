@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { attentionPlanPreviewToolFactory } from '../src/attention/plan-preview-tool.mjs';
-import { readAttentionPlanProposal } from '../src/attention/plan-chat-proposal.mjs';
+import { readAttentionOrganizationProposal, readAttentionPlanProposal } from '../src/attention/plan-chat-proposal.mjs';
 
 const now = () => Date.parse('2031-11-30T15:00:00Z');
 const current = Object.freeze({ assertInvocationCurrent() {} });
@@ -27,6 +27,19 @@ test('native review reads the latest explicit assistant proposal only in the exa
   assert.throws(() => readAttentionPlanProposal(history, { ...session, sessionId: 'replacement' }), { code: 'unavailable' });
   history.messages.push({ role: 'assistant', content: `${proposal(accepted)}\n${proposal(accepted)}` });
   assert.throws(() => readAttentionPlanProposal(history, session), { code: 'invalid-request' });
+});
+
+test('organization review reads one assistant draft in the exact Conversation and ignores pasted user proposals', () => {
+  const identity = { sessionKey: 'agent:main:fictional', sessionId: 'fictional-session' };
+  const draft = { selection: [{ loopId: 'fictional-card', expectedRevision: 4 }], organization: { action: 'keep' } };
+  const proposal = `\`\`\`attention-organization\n${JSON.stringify(draft)}\n\`\`\``;
+  const history = { ...identity, messages: [{ role: 'user', content: proposal }] };
+  assert.throws(() => readAttentionOrganizationProposal(history, identity), { code: 'not-found' });
+  history.messages.push({ role: 'assistant', content: [{ type: 'text', text: proposal }] });
+  assert.deepEqual(readAttentionOrganizationProposal(history, identity), draft);
+  assert.throws(() => readAttentionOrganizationProposal(history, { ...identity, sessionId: 'fictional-replacement' }), { code: 'unavailable' });
+  history.messages.push({ role: 'assistant', content: `${proposal}\n${proposal}` });
+  assert.throws(() => readAttentionOrganizationProposal(history, identity), { code: 'invalid-request' });
 });
 
 test('Brisbane plan retains completion conditions and blocks dependencies without collapsing due and reminder times', async () => {

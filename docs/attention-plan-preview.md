@@ -38,7 +38,7 @@ The preview reads the draft in the current call and has no persistence or extern
 | Path | Existing owner | Preview scope and remaining work |
 | --- | --- | --- |
 | Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. The receipt opens the exact Note revision and focuses the heading in Markdown Reading view. Scoped agent discovery still needs qualification. |
-| Review and capture | Attention Inbox, Quick capture, and Open Loops | Signed review shows ready, preserved, blocked and deferred steps and their exact timing. Batch organization previews and confirms selected existing cards from the Topic Conversation. Chat-driven batch review still needs qualification. |
+| Review and capture | Attention Inbox, Quick capture, and Open Loops | Signed review shows ready, preserved, blocked and deferred steps and their exact timing. Batch organization previews the operator's selection or a draft from the original Topic Conversation. |
 | Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. A signed review can revise selected unfinished Attention cards and preserve manual edits and completed history. |
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
 | Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | An operator can review and confirm an outcome from the original Conversation. The receipt reports the card decision and any linked Pool Log save separately. |
@@ -90,6 +90,12 @@ Choose one action and up to 20 cards, then select **Preview selected cards**.
 Review the card states and linked reminder effects before confirming. For planned
 work and review times, enter a UTC time or a date and time with an explicit
 offset. Use **Reschedule notification** for a notification time change.
+
+To start in Chat, ask the agent for a batch change in the original Topic
+Conversation. The assistant can propose an `attention-organization` JSON block
+with a `selection` of exact card IDs and revisions and one `organization`
+action. Choose **Load batch from Chat** to review that proposal against the
+current cards. Select **Confirm selected changes** to apply the reviewed batch.
 
 The batch receipt gives each card's result. If another edit changed a reviewed
 card, refresh and review that card again. If the reply was lost or a reminder

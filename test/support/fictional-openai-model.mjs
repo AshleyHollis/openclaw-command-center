@@ -172,6 +172,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   const accounted = { phaseOneStep: 0, phaseTwoStep: 0, resolved: null, saved: null, captured: null, clarification: null };
   let sequence = 0;
   let initialTurnCompleted = false;
+  let nextAttentionOrganization;
   const server = createServer(async (request, response) => {
     ingress.push(Object.freeze({ method: request.method ?? null, path: request.url ?? null }));
     if (request.method === 'GET' && request.url === '/v1/models') {
@@ -247,7 +248,11 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
     const discoveryKind = attentionDiscovery &&
       /\[fixture:attention-discovery:(cards|notes)\]/u.exec(currentUserText(messages))?.[1];
-    if (fictionalOutcome) {
+    if (nextAttentionOrganization) {
+      action = 'attention-organization';
+      frames = textCompletion({ id, model, text: `Fictional batch ready.\n\n\`\`\`attention-organization\n${JSON.stringify(nextAttentionOrganization)}\n\`\`\`` });
+      nextAttentionOrganization = undefined;
+    } else if (fictionalOutcome) {
       action = 'attention-outcome';
       const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
       frames = textCompletion({ id, model, text: `Fictional outcome ready.\n\n\`\`\`attention-outcome\n${JSON.stringify(draft)}\n\`\`\`` });
@@ -442,5 +447,6 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   if (!address || typeof address === 'string') throw new Error('Fictional model did not bind a loopback endpoint.');
   return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
     attentionDiscoveryResults, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
+    proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
     close: () => new Promise(resolve => server.close(resolve)) });
 }

@@ -28,7 +28,7 @@ import { createCommitmentCaptureService } from './open-loops/commitment-capture.
 import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
-import { readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
+import { readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
 import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from './open-loops/attention-plan-outcome.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
@@ -1354,10 +1354,19 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     attentionOrganizationPreview(input, runtime = {}) {
       const { selection, organization, expectedTopicRevision } = input;
-      return withCurrentAttentionConversation(input, runtime, (binding, { metadata, assertCurrent }) => {
+      return withCurrentAttentionConversation(input, runtime, async (binding, { metadata, assertCurrent, revalidate }) => {
+        let draft = { selection, organization };
+        let revision = expectedTopicRevision;
+        if (selection === undefined && organization === undefined) {
+          if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+          const history = await runtime.readPlanHistory(binding.sessionKey);
+          await revalidate();
+          draft = readAttentionOrganizationProposal(history, binding);
+          revision = metadata.getTopic(binding.topicId)?.revision;
+        }
         try {
-          return metadata.previewAttentionOrganization({ selection, organization },
-            { ...binding, principalId: runtime.principalId, expectedTopicRevision, assertCurrent });
+          return metadata.previewAttentionOrganization(draft,
+            { ...binding, principalId: runtime.principalId, expectedTopicRevision: revision, assertCurrent });
         } catch (error) {
           if (error instanceof CommandCenterMetadataError && ['invalid-request', 'unauthenticated', 'conflict', 'open-loop-intent-invalid'].includes(error.code)) {
             throw new SourceServiceError(error.code === 'open-loop-intent-invalid' ? 'invalid-request' : error.code, error.message);

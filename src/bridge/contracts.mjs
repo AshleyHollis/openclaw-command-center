@@ -573,9 +573,10 @@ function actionResultSchema(method) {
         : { revision, state, reminderStatus: string })
     }, required: ['loopId', 'status'] };
     const properties = { schemaVersion: { const: 1 }, items: { type: 'array', maxItems: 20, items: item },
-      ...(preview ? { organization: organizationActionSchema, previewDigest: string } : { confirmedAt: string }) };
+      ...(preview ? { organization: organizationActionSchema, previewDigest: string,
+        selection: parameterSchema('selection', method), expectedTopicRevision: { type: 'integer', minimum: 0 } } : { confirmedAt: string }) };
     return { type: 'object', additionalProperties: false, properties,
-      required: ['schemaVersion', 'items', preview ? 'organization' : 'confirmedAt'] };
+      required: ['schemaVersion', 'items', ...(preview ? ['organization', 'selection', 'expectedTopicRevision'] : ['confirmedAt'])] };
   }
   if (method === 'command-center.v1.attention.plan-preview') {
     const string = { type: 'string' };
@@ -997,7 +998,7 @@ const required = Object.freeze({
   'command-center.v1.analysis.run': ['topicId', 'input'],
   'command-center.v1.attention.act': ['topicId', 'sourceReferenceId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'actionId'],
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
-  'command-center.v1.attention.organization-preview': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization'],
+  'command-center.v1.attention.organization-preview': ['sessionKey', 'sessionId'],
   'command-center.v1.attention.organization-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'selection', 'organization', 'previewDigest'],
   'command-center.v1.attention.plan-reminders-stop': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision'],
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
@@ -1265,6 +1266,10 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     const type = contract.paramsSchema.properties[key]?.type;
     const nullable = Array.isArray(type) && type.includes('null');
     if (params[key] === undefined || params[key] === null && !nullable || params[key] === '') throw sourceError('invalid-request', ['referenceId'].includes(key) && method.includes('.sessions.') ? 'Bridge Session request requires an exact Source Reference.' : `Bridge request requires ${key}.`);
+  }
+  if (method === 'command-center.v1.attention.organization-preview') {
+    const manual = [params.selection, params.organization, params.expectedTopicRevision].filter(value => value !== undefined);
+    if (manual.length !== 0 && manual.length !== 3) throw sourceError('invalid-request', 'Supply the full reviewed selection or load it from Chat.');
   }
   if (params.expectedRevisions !== undefined) {
     const seen = new Set();

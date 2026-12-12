@@ -69,8 +69,10 @@ async function fixture(run, { viewport } = {}) {
               loops: window.batchCards, nextCursor: null } };
           }
           if (method.endsWith('attention.organization-preview')) {
-            return { result: { schemaVersion: 1, organization: params.organization, previewDigest: `sha256:${'b'.repeat(64)}`,
-              items: params.selection.map(({ loopId }) => ({
+            const selected = params.selection ?? window.chatBatch.selection;
+            return { result: { schemaVersion: 1, organization: params.organization ?? window.chatBatch.organization,
+              expectedTopicRevision: topic.revision, selection: selected, previewDigest: `sha256:${'b'.repeat(64)}`,
+              items: selected.map(({ loopId }) => ({
                 loopId, title: window.batchCards.find(card => card.loopId === loopId).title,
                 status: 'ready', currentState: 'confirmed', nextState: 'confirmed', reminderEffect: 'unchanged'
               })) } };
@@ -285,6 +287,32 @@ test('Attention bulk controls preview exact selections and recover a partial rec
   assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), true);
   if (process.env.COMMAND_CENTER_BULK_SCREENSHOT) await panel.screenshot({ path: process.env.COMMAND_CENTER_BULK_SCREENSHOT });
 }, { viewport: { width: 390, height: 844 } }));
+
+test('a Chat organization proposal only becomes a signed write after the owner confirms', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.batchCards = [
+      { loopId: 'fictional-first-card', revision: 4, title: 'Fictional first card', state: 'confirmed' },
+      { loopId: 'fictional-second-card', revision: 7, title: 'Fictional second card', state: 'confirmed' }
+    ];
+    window.chatBatch = { selection: window.batchCards.map(card => ({ loopId: card.loopId, expectedRevision: card.revision })),
+      organization: { action: 'plan', plannedAt: '2032-02-29T04:00:00.000Z' } };
+    window.navigate('topic', { returnTo: 'organize-attention' });
+  });
+  await page.getByRole('button', { name: 'Organize Attention cards' }).first().click();
+  const panel = page.getByRole('region', { name: 'Organize Attention cards' });
+  await panel.getByRole('button', { name: 'Load batch from Chat' }).click();
+  await panel.getByText('Plan work time · 2032-02-29T04:00:00.000Z').waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(row => row.method.endsWith('organization-confirm')).length), 0);
+  await panel.getByRole('button', { name: 'Confirm selected changes' }).click();
+  await panel.getByText(/Fictional first card · Card saved/u).waitFor();
+  const preview = await page.evaluate(() => window.requests.find(row => row.method.endsWith('organization-preview')).params);
+  assert.deepEqual(Object.keys(preview).sort(), ['schemaVersion', 'sessionId', 'sessionKey']);
+  const applied = await page.evaluate(() => window.requests.find(row => row.method.endsWith('organization-confirm')).params);
+  assert.deepEqual(applied.selection, [{ loopId: 'fictional-first-card', expectedRevision: 4 }, { loopId: 'fictional-second-card', expectedRevision: 7 }]);
+  assert.deepEqual(applied.organization, { action: 'plan', plannedAt: '2032-02-29T04:00:00.000Z' });
+  assert.equal(applied.sessionId, preview.sessionId);
+  assert.equal(applied.expectedTopicRevision, 4);
+}));
 
 test('Attention review stops the exact daily reminder series with a separate owner click', () => fixture(async page => {
   await page.evaluate(() => {
