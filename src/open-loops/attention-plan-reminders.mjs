@@ -59,9 +59,9 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
   const rows = [];
   for (const occurrence of occurrences.slice(offset, offset + 20)) {
     assertCurrent();
-    const row = { at: occurrence.at, schedule: 'unknown', delivery: 'unknown' };
+    const row = { at: occurrence.at, schedule: 'unknown', execution: 'unknown', delivery: 'unknown' };
     if (!metadata.getOperation(occurrence.jobId)) {
-      row.schedule = 'not-scheduled'; row.delivery = 'not-attempted';
+      row.schedule = 'not-scheduled'; row.execution = 'not-run'; row.delivery = 'not-attempted';
     } else if (acceptedBinding(metadata, loop.topicId, occurrence)) {
       try {
         const result = await readJob(occurrence.jobId);
@@ -76,9 +76,15 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
             const delivered = state.lastDeliveryStatus ?? job.lastDeliveryStatus;
             const lastDelivered = state.lastDelivered ?? job.lastDelivered;
             if (Number.isFinite(lastRun) && lastRun >= Date.parse(occurrence.at) && lastRun <= clock()) {
+              const runStatus = state.lastRunStatus ?? state.lastStatus ?? job.lastRunStatus;
+              if (runStatus === 'ok') row.execution = 'completed';
+              if (runStatus === 'error') row.execution = 'failed';
+              if (runStatus === 'skipped') row.execution = 'skipped';
               if (delivered === 'delivered' || delivered === undefined && lastDelivered === true) row.delivery = 'delivered';
               if (delivered === 'not-delivered' || delivered === undefined && lastDelivered === false) row.delivery = 'not-delivered';
-            } else if (lastRun == null && state.runningAtMs == null && Date.parse(occurrence.at) > clock()) row.delivery = 'not-attempted';
+            } else if (lastRun == null && state.runningAtMs == null && Date.parse(occurrence.at) > clock()) {
+              row.execution = 'not-run'; row.delivery = 'not-attempted';
+            }
           }
         }
       } catch { assertCurrent(); }

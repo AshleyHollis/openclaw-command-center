@@ -188,7 +188,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   const [first, second, third] = occurrences;
   const originalFirst = structuredClone(jobs.get(first.jobId));
   const originalSecond = structuredClone(jobs.get(second.jobId));
-  jobs.set(first.jobId, { ...originalFirst, enabled: false, configRevision: 'fictional-fired', state: { lastRunAtMs: Date.parse(first.at), lastDeliveryStatus: 'delivered' } });
+  jobs.set(first.jobId, { ...originalFirst, enabled: false, configRevision: 'fictional-fired', state: { lastRunAtMs: Date.parse(first.at), lastRunStatus: 'ok', lastDeliveryStatus: 'delivered' } });
   jobs.set(second.jobId, { ...originalSecond, enabled: false, state: { lastRunAtMs: Date.parse(second.at), lastRunStatus: 'ok', lastDeliveryStatus: 'not-delivered' } });
   const readOnly = { metadata: instance.metadata, clock: () => Date.parse(second.at) + 60_000, assertCurrent: authority.assertCurrent,
     readJob(id) { if (id === third.jobId) throw sourceError('unavailable', 'Read unavailable'); return jobs.get(id); } };
@@ -199,6 +199,7 @@ test('a bounded Brisbane reminder series recovers one occurrence at a time and s
   assert.deepEqual(status.occurrences.map(row => [row.schedule, row.delivery]), [
     ['disabled', 'delivered'], ['disabled', 'not-delivered'], ['unknown', 'unknown'], ['scheduled', 'not-attempted']
   ]);
+  assert.deepEqual(status.occurrences.map(row => row.execution), ['completed', 'completed', 'unknown', 'not-run']);
   await assert.rejects(readAttentionPlanReminderStatus({ loopId }, { ...authority, sessionId: 'unrelated-incarnation' }, {
     ...readOnly, readJob() { assert.fail('A different Conversation must not reach Cron'); }
   }), { code: 'unavailable' });

@@ -90,7 +90,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         summary.textContent = `Card status: ${result.cardState}${result.occurrences.length ? '' : '. No native reminder occurrences.'}`;
         if (start === 0) rows.replaceChildren();
         for (const row of result.occurrences) {
-          rows.append(el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`));
+          rows.append(el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`));
         }
         offset = result.nextOffset;
         next.hidden = offset === null;
