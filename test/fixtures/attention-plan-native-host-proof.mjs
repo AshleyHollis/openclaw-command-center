@@ -17,7 +17,7 @@ import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
 assert.equal(process.platform, 'linux', 'The sealed artifact admission and Gateway fixture require Linux');
-const [artifact, runtime, tmpRoot] = process.argv.slice(2);
+const [artifact, runtime, tmpRoot, mode] = process.argv.slice(2);
 assert.ok([artifact, runtime, tmpRoot].every(directory => directory && path.isAbsolute(directory)),
   'Supply absolute candidate, isolated host and disposable Btrfs directories');
 const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.json'), 'utf8'));
@@ -25,6 +25,11 @@ const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/b
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
 assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must match the repository host pin');
 const probeId = 'fictional-attention-authority';
+assert.ok(mode === undefined || mode === 'profile-probe', 'Use the normal fixture or the profile probe');
+const profileProbe = mode === 'profile-probe';
+const proxyUserHeader = 'x-fixture-openclaw-user';
+const proxyUser = 'fictional-profile-operator';
+const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser } : undefined;
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
 const fixtureSessionKey = 'agent:main:fictional-attention-preview';
@@ -52,6 +57,9 @@ async function installProbe(world, config) {
         requestAuthority: Boolean(authority),
         individualPrincipal: Boolean(authority?.personProfileId),
         requesterAttribution: Boolean(context?.requesterProfile?.id),
+        attachedProfile: Boolean(scope?.client?.authenticatedUserProfile?.profileId),
+        matchingAttribution: Boolean(context?.requesterProfile?.id && context.requesterProfile.id === scope?.client?.authenticatedUserProfile?.profileId),
+        toolOperator: Boolean(context?.authenticatedOperator?.profileId),
         operatorRead: authority?.scopes?.includes('operator.read') === true,
         operatorWrite: authority?.scopes?.includes('operator.write') === true
       };
@@ -100,6 +108,10 @@ await withIsolatedWorld(async outer => {
     try {
       const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
       config.gateway.mode = 'local';
+      if (profileProbe) {
+        config.gateway.trustedProxies = ['127.0.0.1/32', '::1/128'];
+        config.gateway.auth = { mode: 'trusted-proxy', trustedProxy: { userHeader: proxyUserHeader, allowLoopback: true, allowUsers: [proxyUser] } };
+      }
       config.discovery = { mdns: { mode: 'off' } };
       config.agents.defaults.workspace = world.paths.session;
       config.agents.defaults.skipBootstrap = true;
@@ -129,11 +141,13 @@ await withIsolatedWorld(async outer => {
       for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output = (output + bytes).slice(-6000); });
       await waitForConsecutiveReadiness(async signal => (await fetch(`${world.gateway.url}/readyz`, { signal })).ok,
         stopped, { required: 1, deadlineMs: 60_000, delayMs: 250 });
-      const controlUiBuildId = await readAttentionControlUiBuildId({ world });
+      const controlUiBuildId = await readAttentionControlUiBuildId({ world }, profileProbe ? {
+        fetchImpl: (url, options) => fetch(url, { ...options, headers: { ...options.headers, ...fixtureProxyHeaders } })
+      } : {});
       const deviceIdentity = createGatewayDeviceIdentity();
       const call = (method, params, options) => requestAuthenticatedGateway({
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
-        deviceIdentity, controlUiBuildId, scopes: ['operator.admin', 'operator.read', 'operator.write']
+        deviceIdentity, controlUiBuildId, scopes: ['operator.admin', 'operator.read', 'operator.write'], fixtureProxyHeaders
       });
       const state = async () => {
         const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), readOnly: true });
@@ -143,7 +157,6 @@ await withIsolatedWorld(async outer => {
           return { operations: metadata.listOperations(), loops: metadata.listOpenLoops(), plans: metadata.listConversationPlans(), jobs: cron.jobs };
         } finally { metadata.close(); }
       };
-      const before = await state();
       async function chat(sessionKey, message, reply) {
         return call('chat.send', { sessionKey, idempotencyKey: randomUUID(), message }, {
           signal: AbortSignal.timeout(80_000),
@@ -162,6 +175,18 @@ await withIsolatedWorld(async outer => {
           }
         });
       }
+      if (profileProbe) {
+        const gatewayHandler = await call(probeMethod, {});
+        assert.equal(gatewayHandler.attachedProfile, true, 'The synthetic signed request must have an attached native profile');
+        await chat(fixtureSessionKey, 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
+        await chat('agent:main:fictional-attention-authority', 'Inspect the fictional invocation context.', 'Fictional Attention authority probe finished.');
+        assert.equal(model.attentionAuthorityResults.length, 1);
+        const chatTool = model.attentionAuthorityResults[0];
+        assert.equal(chatTool?.invocationCurrent, true);
+        console.log(JSON.stringify({ scenario: 'attention-individual-profile-probe', gatewayHandler, chatTool }));
+        return;
+      }
+      const before = await state();
       const sessionKey = fixtureSessionKey;
       await chat(sessionKey, 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
       assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
