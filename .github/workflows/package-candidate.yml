@@ -67,7 +67,11 @@ jobs:
               node --test test/graph-supplier-provider.test.mjs test/supplier-outbound.test.mjs
               node --test --test-name-pattern="selected-source plugin route composes the descriptor-backed document owner" test/plugin-integration.test.mjs
               node scripts/package-candidate.mjs --output /output/artifact
-              node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact
+              # The SDK is installed with scripts suppressed in the read-only dependency mount.
+              # Give the pinned launcher a disposable writable copy to finish its own lifecycle.
+              mkdir -p /workspace/.preview-runtime/node_modules
+              cp -R node_modules/openclaw /workspace/.preview-runtime/node_modules/openclaw
+              node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw
             '
           # Container output is private to its UID until the child has exited.
           # Transfer directory access before inspecting the fixed output files.

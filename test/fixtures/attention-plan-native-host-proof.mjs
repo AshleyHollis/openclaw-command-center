@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
@@ -13,8 +12,8 @@ import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
 assert.equal(process.platform, 'linux', 'The sealed artifact admission and Gateway fixture require Linux');
-const artifact = path.resolve(process.argv[2] ?? '');
-const runtime = fileURLToPath(new URL('../../node_modules/openclaw/', import.meta.url));
+const [artifact, runtime] = process.argv.slice(2);
+assert.ok(artifact && path.isAbsolute(artifact) && runtime && path.isAbsolute(runtime), 'Supply absolute candidate and isolated host directories');
 const expectedReceipt = JSON.parse(await readFile(path.join(artifact, 'receipt.json'), 'utf8'));
 const { version, commit } = JSON.parse(await readFile(path.join(runtime, 'dist/build-info.json'), 'utf8'));
 const pin = JSON.parse(await readFile(new URL('../../package.json', import.meta.url))).commandCenter.compatibilityTuple.host;
