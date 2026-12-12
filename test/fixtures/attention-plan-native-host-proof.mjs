@@ -29,7 +29,8 @@ assert.ok(mode === undefined || mode === 'profile-probe', 'Use the normal fixtur
 const profileProbe = mode === 'profile-probe';
 const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
-const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser } : undefined;
+const profileScopes = ['operator.read', 'operator.write'];
+const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser, 'x-forwarded-for': '192.0.2.10' } : undefined;
 const buildIdentityPath = path.join(tmpRoot, 'attention-fixture-ui-build');
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
@@ -111,7 +112,10 @@ await withIsolatedWorld(async outer => {
       config.gateway.mode = 'local';
       if (profileProbe) {
         config.gateway.trustedProxies = ['127.0.0.1/32', '::1/128'];
-        config.gateway.auth = { mode: 'trusted-proxy', trustedProxy: { userHeader: proxyUserHeader, allowLoopback: true, allowUsers: [proxyUser] } };
+        config.gateway.auth = { mode: 'trusted-proxy', trustedProxy: {
+          userHeader: proxyUserHeader, allowLoopback: true, allowUsers: [proxyUser],
+          deviceAutoApprove: { enabled: true, scopes: profileScopes }
+        } };
         config.gateway.controlUi.allowedOrigins = [world.gateway.url];
       }
       config.discovery = { mdns: { mode: 'off' } };
@@ -152,7 +156,7 @@ await withIsolatedWorld(async outer => {
       const deviceIdentity = createGatewayDeviceIdentity();
       const call = (method, params, options) => requestAuthenticatedGateway({
         gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, ...options,
-        deviceIdentity, controlUiBuildId, scopes: options?.scopes ?? ['operator.admin', 'operator.read', 'operator.write'], fixtureProxyHeaders
+        deviceIdentity, controlUiBuildId, scopes: options?.scopes ?? (profileProbe ? profileScopes : ['operator.admin', ...profileScopes]), fixtureProxyHeaders
       });
       const state = async () => {
         const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), readOnly: true });
