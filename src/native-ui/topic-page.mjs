@@ -448,7 +448,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
           if (!presented || !readable() || !catalogConversations.includes(conversation)) return;
           planWorkspace?.dispose();
           const originalTopic = topicId;
-          planWorkspace = mountAttentionPlanReview(planHost, { host, signal, topicId, conversation,
+          planWorkspace = mountAttentionPlanReview(planHost, { host, signal, topicId, conversation, attempts: state.attentionPlanAttempts,
             current: () => presented && readable() && topicId === originalTopic && catalogConversations.includes(conversation),
             resolveConversation: () => navigation.resolve({ topicId: originalTopic,
               referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId }) });

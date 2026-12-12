@@ -2,7 +2,7 @@ const dispositions = { create: 'New card', preserve: 'Keep existing card', block
 const reminderStatuses = { scheduled: 'Scheduled', unavailable: 'Unavailable', unknown: 'Outcome unknown',
   conflict: 'Needs review', 'not-applied': 'Unscheduled' };
 
-export function mountAttentionPlanReview(container, { host, signal, topicId, conversation, resolveConversation, current }) {
+export function mountAttentionPlanReview(container, { host, signal, topicId, conversation, resolveConversation, current, attempts }) {
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
   const document = container.ownerDocument;
@@ -19,7 +19,9 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
   section.append(title, el('p', conversation.displayName), load, status, preview, details, confirm, receipt);
   container.append(section);
 
-  let reviewed, attempt, busy = false, finished = false;
+  const scope = JSON.stringify([topicId, conversation.referenceId, conversation.sessionId]);
+  const previous = attempts.get(scope);
+  let reviewed = previous?.reviewed, attempt = previous?.input, busy = false, finished = false;
   const readable = () => !active.aborted && current() && host.connection.connected && host.connection.canRead;
   const writable = () => readable() && host.connection.canWrite;
   const syncControls = () => {
@@ -27,6 +29,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     load.disabled = locked || !readable(); editor.disabled = locked; update.disabled = locked || !readable();
     confirm.hidden = !reviewed || finished;
     confirm.disabled = busy || !writable() || !reviewed?.steps.some(step => step.disposition === 'create');
+    confirm.textContent = attempt && !finished ? 'Retry same confirmation' : 'Confirm cards and reminders';
   };
   const unsubscribe = host.subscribe(syncControls);
   active.addEventListener('abort', () => { unsubscribe(); section.remove(); }, { once: true });
@@ -73,6 +76,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     if (!writable() || busy || !reviewed || finished) return;
     attempt ??= { ...reviewed.identity, expectedTopicRevision: reviewed.topic.revision, draft: reviewed.draft,
       previewDigest: reviewed.previewDigest, logicalOperationId: crypto.randomUUID() };
+    attempts.set(scope, { input: attempt, reviewed });
     busy = true; syncControls(); status.textContent = 'Confirming the reviewed plan…';
     try {
       const { result } = await host.request('command-center.v1.attention.plan-confirm', attempt);
@@ -93,19 +97,25 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         return item;
       }));
       finished = !result.steps.some(step => step.reminder?.status === 'unknown');
+      if (finished) attempts.delete(scope);
       status.textContent = finished ? 'Confirmation received.' : 'Cards are saved. Check the same confirmation to recover the reminder receipt.';
     } catch (error) {
       if (!readable()) return;
       if (['conflict', 'invalid-request'].includes(error?.code)) {
+        attempts.delete(scope);
         reviewed = undefined; attempt = undefined;
         status.textContent = error.message || 'The plan changed. Review it again to confirm.';
       } else status.textContent = 'Confirmation could not be verified. Retry the same confirmation to recover its receipt.';
     } finally {
       busy = false;
-      confirm.textContent = attempt && !finished ? 'Retry same confirmation' : 'Confirm cards and reminders';
       syncControls();
     }
   };
-  syncControls(); title.focus(); void review();
+  syncControls(); title.focus();
+  if (previous) {
+    editor.value = JSON.stringify(reviewed.draft, null, 2);
+    showReview(reviewed);
+    status.textContent = 'Retry the same confirmation to recover its receipt.';
+  } else void review();
   return { dispose: () => lifetime.abort() };
 }

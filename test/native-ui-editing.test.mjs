@@ -180,6 +180,10 @@ test('Attention review refreshes edited drafts, confirms by explicit click and r
   await page.getByRole('button', { name: 'Preview edits' }).click();
   await page.getByRole('heading', { name: 'Retest the fictional pool' }).waitFor();
   await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Retry same confirmation' }).waitFor();
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
   await page.getByRole('button', { name: 'Retry same confirmation' }).click();
   await page.getByText(/Card saved · Reminder unavailable/u).waitFor();
   const confirmations = await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-confirm')).map(x => x.params));
