@@ -53,7 +53,9 @@ await withIsolatedWorld(async outer => {
       await writeFile(world.manifest.configPath, JSON.stringify(config));
       const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT)$/iu.test(name)));
       Object.assign(env, world.environment, {
-        OPENCLAW_HOME: world.root,
+        // The isolated numeric container user has no passwd entry. Node's
+        // os.homedir() must resolve to the same disposable home as OpenClaw.
+        HOME: world.root, OPENCLAW_HOME: world.root,
         OPENCLAW_STATE_DIR: path.dirname(world.manifest.configPath), OPENCLAW_CONFIG_PATH: world.manifest.configPath,
         TMPDIR: world.tempRoot, TEMP: world.tempRoot, TMP: world.tempRoot, OPENCLAW_NO_RESPAWN: '1',
         OPENCLAW_DISABLE_BONJOUR: '1', COMMAND_CENTER_DISABLE_HOSTED_PLUGIN_CATALOG: '1'
