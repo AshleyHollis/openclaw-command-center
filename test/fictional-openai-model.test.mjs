@@ -104,7 +104,8 @@ test('fictional Attention discovery uses the current request and exact tool resu
     const tools = [{ type: 'function', function: { name: 'command_center_discover_attention' } }];
     const previous = { role: 'user', content: '[fixture:attention-discovery:cards]' };
     const user = { role: 'user', content: '[fixture:attention-discovery:notes]' };
-    const issued = await completion(model, [previous, user], tools);
+    const runtime = { role: 'user', content: '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nFictional native turn metadata\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>' };
+    const issued = await completion(model, [previous, user, runtime], tools);
     const call = model.requests.at(-1);
     assert.equal(call.action, 'attention-discovery');
     assert.match(issued, /notes/u);
@@ -112,7 +113,7 @@ test('fictional Attention discovery uses the current request and exact tool resu
     assert.match(await completion(model, [previous, user, { role: 'assistant', tool_calls: [{ id: call.issuedToolCallId }] },
       { role: 'tool', tool_call_id: call.issuedToolCallId, content: JSON.stringify(result) }], tools), /Fictional Attention discovery finished/u);
     assert.deepEqual(model.attentionDiscoveryResults, [result]);
-    await completion(model, [user, { role: 'user', content: 'A later unrelated message.' }], tools);
+    await completion(model, [user, { role: 'user', content: 'A later unrelated message.' }, runtime], tools);
     assert.equal(model.requests.at(-1).issuedToolCallId, null);
   } finally { await model.close(); }
 });
