@@ -420,6 +420,14 @@ await withIsolatedWorld(async outer => {
         }
         return;
       }
+      if (predecessorCompatibility) {
+        const dashboard = await fetch(`${world.gateway.url}/plugins/command-center/api/dashboard`, {
+          headers: { authorization: `Bearer ${world.gatewayCredential}` }
+        });
+        assert.equal(dashboard.status, 200, 'The predecessor system owner can use workspace HTTP');
+        assert.equal((await dashboard.json()).status, 'applied');
+        console.log(JSON.stringify({ scenario: 'attention-predecessor-owner-http', workspaceAvailable: true }));
+      }
       const before = await state();
       const sessionKey = fixtureSessionKey;
       await chat(sessionKey, 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
@@ -522,6 +530,14 @@ await withIsolatedWorld(async outer => {
       }] };
       const timed = { ...confirmed, draft: timedDraft, previewDigest: previewAttentionPlan(timedDraft, Date.now()).previewDigest,
         logicalOperationId: randomUUID() };
+      const unconfigured = structuredClone(timedDraft);
+      unconfigured.steps[0].reminder.channel = 'Fictional unsupported channel';
+      const unsupported = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: unconfigured })).result;
+      assert.match(unsupported.steps[0].notification, /Choose Main Chat or None/u);
+      const noScheduler = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: timedDraft },
+        { scopes: ['operator.read', 'operator.write'] })).result;
+      assert.match(noScheduler.steps[0].notification, /requires an administrator/u);
+      assert.deepEqual(await state(), afterConfirm);
       const scheduled = (await call(confirmMethod, timed)).result;
       const reminder = scheduled.steps[0].reminder;
       assert.equal(reminder.status, 'scheduled', JSON.stringify(reminder));
@@ -976,22 +992,45 @@ await withIsolatedWorld(async outer => {
       const { folder, notePath, referenceId: noteId, observedRevision: noteRevision } =
         await enrollFixtureNote(world, source.topicId, 'fictional-pool', openingBytes);
       const linkedNote = { referenceId: noteId, observedRevision: noteRevision, heading: 'Fictional Pool Log' };
+      const poolClock = Date.now();
+      const poolFirst = localTime(poolClock + 86_400_000).date;
+      const poolLast = localTime(poolClock + 2 * 86_400_000).date;
       const linkedPlan = { planId: 'fictional-linked-pool-log', timeZone: plan.timeZone, steps: [
         { ...plan.steps[0], note: linkedNote },
         { ...plan.steps[0], stepId: 'treatment-report', title: 'Record a treatment already reported by the fictional owner', note: linkedNote },
         { ...plan.steps[0], stepId: 'salt', title: 'Review fictional salt decision', dependsOn: ['check'], note: linkedNote },
-        { ...plan.steps[0], stepId: 'later-check', title: 'Record an additional fictional observation', note: linkedNote }
+        { ...plan.steps[0], stepId: 'later-check', title: 'Record an additional fictional observation', note: linkedNote },
+        { ...plan.steps[0], stepId: 'daily-check', title: 'Check the fictional Pool Log at 5 pm', note: linkedNote,
+          due: { kind: 'none' }, reminder: { kind: 'daily', from: poolFirst, through: poolLast, time: '17:00',
+            channel: 'main-session', stopWhen: 'The fictional owner confirms manual dosing has ended' } }
       ] };
       const previewMethod = 'command-center.v1.attention.plan-preview';
       const reviewedPool = (await call(previewMethod, { ...reviewRequest, draft: linkedPlan })).result;
-      assert.deepEqual(reviewedPool.steps.map(step => step.disposition), ['create', 'create', 'blocked', 'create']);
+      assert.deepEqual(reviewedPool.steps.map(step => step.disposition), ['create', 'create', 'blocked', 'create', 'create']);
       assert.equal(reviewedPool.notes[0].note.heading, linkedNote.heading);
       const linkedApproval = { ...reviewRequest, draft: linkedPlan, previewDigest: reviewedPool.previewDigest,
         expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID() };
       const acceptedPool = (await call(confirmMethod, linkedApproval)).result;
-      assert.deepEqual(acceptedPool.steps.map(step => step.status), ['created', 'created', 'blocked', 'created']);
+      assert.deepEqual(acceptedPool.steps.map(step => step.status), ['created', 'created', 'blocked', 'created', 'created']);
       assert.deepEqual(await readFile(notePath), openingBytes);
-      const [checkCard, treatmentCard] = acceptedPool.steps;
+      const [, treatmentCard, , , checkCard] = acceptedPool.steps;
+      assert.equal(checkCard.reminder.status, 'scheduled');
+      const [firstPoolJob, lastPoolJob] = checkCard.reminder.occurrences;
+      assert.deepEqual([firstPoolJob.at, lastPoolJob.at], [poolFirst, poolLast].map(day => `${day}T07:00:00Z`));
+      assert.equal(checkCard.note.referenceId, noteId);
+      // Run the exact future 5 pm occurrence now in the disposable Gateway. The
+      // earlier live timer proves scheduling independently of this controlled run.
+      await call('cron.run', { id: firstPoolJob.jobId, mode: 'if-enabled', waitTimeoutMs: 5_000 });
+      await waitForConsecutiveReadiness(async () => {
+        const response = await call('cron.get', { id: firstPoolJob.jobId });
+        const job = response.job ?? response;
+        const runAtMs = job.state?.lastRunAtMs;
+        if (!Number.isFinite(runAtMs)) return false;
+        assert.equal(job.state.lastRunStatus ?? job.state.lastStatus, 'ok');
+        const transcript = await call('cron.history', { id: firstPoolJob.jobId, runAtMs, limit: 20 });
+        return transcript.messages?.some(message => message.role === 'assistant' &&
+          message.openclawAutomation?.runId === `cron:${firstPoolJob.jobId}:${runAtMs}` && JSON.stringify(message.content).includes(delivery.reply));
+      }, stopped, { required: 1, deadlineMs: 30_000, delayMs: 500 });
       const recordOutcome = 'command-center.v1.attention.plan-outcome';
       const poolCommand = (card, report) => ({ ...reviewRequest, loopId: card.loopId, expectedRevision: card.revision,
         expectedTopicRevision: reviewedPool.topic.revision, logicalOperationId: randomUUID(), report });
@@ -999,7 +1038,7 @@ await withIsolatedWorld(async outer => {
       const checkOnly = poolCommand(checkCard, { kind: 'checked-no-action', detail: 'The fictional owner observed no action was needed.',
         pool: { observedRevision: noteRevision, at, kind: 'check', additions: [] } });
       const checked = (await call(recordOutcome, checkOnly)).result;
-      assert.equal(checked.state, 'resolved');
+      assert.equal(checked.state, 'confirmed');
       assert.equal(checked.poolLog.status, 'applied');
       assert.deepEqual((await call(recordOutcome, checkOnly)).result, checked);
       const checkBytes = await readFile(notePath);
@@ -1020,6 +1059,12 @@ await withIsolatedWorld(async outer => {
       const entries = readPoolLog((await readFile(notePath)).toString()).entries;
       assert.deepEqual(entries.map(entry => entry.id).sort(), [checked.poolLog.entryId, treated.poolLog.entryId].sort());
       assert.equal(entries.find(entry => entry.id === treated.poolLog.entryId).additions[0].product, 'Fictional treatment');
+      const stoppedPool = (await call(stopMethod, { ...stopInput, loopId: checkCard.loopId, expectedRevision: checked.revision,
+        logicalOperationId: randomUUID() })).result;
+      assert.equal(stoppedPool.status, 'stopped');
+      const nextPoolJob = (await state()).jobs.find(job => job.id === lastPoolJob.jobId);
+      assert.equal(nextPoolJob.enabled, false);
+      assert.equal(Number.isFinite(nextPoolJob.state?.lastRunAtMs), false);
       // Model a saved card outcome before the Note owner's first effect. An
       // independent editor then publishes a newer revision of the same Note.
       const original = poolCommand(acceptedPool.steps[3], { kind: 'checked-no-action', detail: 'Another fictional observation.',
@@ -1059,7 +1104,8 @@ await withIsolatedWorld(async outer => {
       assert.ok(recoveredText.includes('Fictional independent edit.'));
       assert.equal(readPoolLog(recoveredText).entries.filter(entry => entry.id === original.logicalOperationId).length, 1);
       console.log(JSON.stringify({ scenario: 'attention-linked-pool-log', exactNoteAndHeading: true, checkWithoutAddition: true, reportedTreatmentOnly: true,
-        staleNoteRejected: true, blockedSalt: true, duplicateFreeReplay: true, sameEntryAfterFreshReview: true }));
+        staleNoteRejected: true, blockedSalt: true, duplicateFreeReplay: true, sameEntryAfterFreshReview: true,
+        brisbaneFivePm: true, exactControlledDelivery: true, futureOccurrenceStopped: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

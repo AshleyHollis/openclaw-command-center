@@ -1,4 +1,9 @@
 export const maxSteps = 20;
+export function attentionPlanReminderUnavailable(reminder, canSchedule) {
+  if (reminder.kind === 'none') return undefined;
+  if (reminder.channel !== 'main-session') return 'unsupported-delivery-channel';
+  if (canSchedule === false) return 'native-reminder-admin-authority-required';
+}
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/u;
 const timePattern = /^\d{2}:\d{2}$/u;
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;

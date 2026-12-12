@@ -9,11 +9,11 @@ import { fixtureGatewayApi, withFixtureGatewayAuthority } from './support/gatewa
 test('an older Gateway must attest a system owner before workspace access', async () => {
   assert.equal(await hasWorkspaceReadAccess(), false);
   const authority = { scopes: ['operator.admin'], assertCurrent() {} };
-  const client = { internal: { authenticatedOperator: true, operatorRoleActor: { kind: 'system' } } };
+  const client = { connect: { role: 'operator' }, internal: { operatorRoleActor: { kind: 'system' } } };
   const inspect = (facts, caller = client) => withFixtureGatewayAuthority(hasWorkspaceReadAccess, { authority: facts, client: caller });
   assert.equal(await inspect(authority), true);
   assert.equal(await inspect({ ...authority, personProfileId: 'fixture-individual', attributionProfileId: 'gateway-owner' }), false);
-  assert.equal(await inspect(authority, { internal: { authenticatedOperator: true, operatorRoleActor: { kind: 'operator' } } }), false);
+  assert.equal(await inspect(authority, { ...client, internal: { operatorRoleActor: { kind: 'operator' } } }), false);
   assert.equal(await inspect({ ...authority, requiresSessionReadTarget: true }), false);
 });
 

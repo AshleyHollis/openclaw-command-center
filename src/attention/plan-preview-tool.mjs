@@ -2,7 +2,7 @@ import { resolveBillActionLocalTime } from '../native-ui/bill-action-time.mjs';
 import { digest } from './contracts.mjs';
 import { localFinanceDate } from '../metadata/finance-bills.mjs';
 import { assertNoUnexpectedKeys, sourceError } from '../sources/errors.mjs';
-import { attentionPlanDraftSchema, date, maxSteps, offset, planNoteSelection, stableId, step, text, time } from './plan-draft-contract.mjs';
+import { attentionPlanDraftSchema, attentionPlanReminderUnavailable, date, maxSteps, offset, planNoteSelection, stableId, step, text, time } from './plan-draft-contract.mjs';
 
 const dayMs = 86_400_000;
 const maxReminderDays = 90;
@@ -183,6 +183,10 @@ export function attentionPlanPreviewToolFactory({ now = Date.now } = {}) {
         throw sourceError('unauthenticated', 'Current native tool invocation is required.');
       }
       const details = previewAttentionPlan(input, now());
+      details.steps = details.steps.map(item => {
+        const reason = attentionPlanReminderUnavailable(item.reminder);
+        return reason ? { ...item, reminderAvailability: { status: 'unavailable', reason } } : item;
+      });
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
     }
   });

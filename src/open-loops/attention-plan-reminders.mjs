@@ -1,3 +1,4 @@
+import { attentionPlanReminderUnavailable } from '../attention/plan-draft-contract.mjs';
 import { localFinanceDate } from '../metadata/finance-bills.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { assertLogicalOperationId, isAmbiguousMutationError } from '../sources/operation-journal.mjs';
@@ -420,8 +421,8 @@ export async function applyAttentionPlanReminders(receipt, owners) {
       const origin = readPlanReminderOrigin(metadata, loop);
       if (origin.planId !== receipt.planId || origin.stepId !== step.stepId) throw sourceError('unknown', 'The accepted Reminder belongs to another plan step.');
       const planned = origin.plannedReminder;
-      if (planned.channel !== 'main-session') reminder = { status: 'unavailable', reason: 'unsupported-delivery-channel' };
-      else if (!nativeRequest) reminder = { status: 'unavailable', reason: 'native-reminder-admin-authority-required' };
+      const unavailable = attentionPlanReminderUnavailable(planned, !!nativeRequest);
+      if (unavailable) reminder = { status: 'unavailable', reason: unavailable };
       else {
         const occurrences = [];
         for (const occurrence of planReminderOccurrences(loop.loopId, planned)) {

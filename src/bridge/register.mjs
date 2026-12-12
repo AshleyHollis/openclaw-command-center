@@ -379,6 +379,10 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
     const handler = handlerMap[method];
     const scopedAttention = sessionScopedAttentionMethods.has(method);
     const scopedWrite = scopedAttention && WRITE_METHODS.includes(method);
+    const scopedAdmin = scopedWrite && contract.scope === 'operator.admin';
+    // The pinned predecessor only registers Session-bound writes at operator.write.
+    // Keep the administrator check inside these handlers through that transition.
+    const scope = scopedAdmin && !nativeSessionRead ? 'operator.write' : contract.scope;
     const optionalSessionRead = method === 'command-center.v1.open-loops.list';
     const sessionAccess = scopedWrite ? { mode: 'write' }
       : nativeSessionRead && (scopedAttention || optionalSessionRead) ? { mode: 'read', ...(optionalSessionRead ? { optional: true } : {}) }
@@ -387,6 +391,9 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       const requestId = req?.id ?? null;
       try {
         if (!context || context.authenticated === false) throw new SourceServiceError('unauthenticated', 'Authenticated Gateway request context is required.');
+        if (scopedAdmin && !client?.connect?.scopes?.includes('operator.admin')) {
+          throw new SourceServiceError('unauthenticated', 'Administrator authority is required to change the native Reminder.');
+        }
         if (!scopedAttention &&
             !(method === 'command-center.v1.open-loops.list' && params?.sessionKey && params.sessionId)) {
           await assertWorkspaceAccess();
@@ -693,6 +700,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           runtime = { ...authority, assertCurrent() { authority.assertCurrent(); assertRead(); } };
         }
         if (conversationRead) runtime.readSession = readConversation(assertRead);
+        if (attentionPreview) runtime.canScheduleReminder = client.connect.scopes.includes('operator.admin') &&
+          typeof context.getGatewayMethodRegistry?.()?.getHandler?.('cron.add') === 'function';
         if (planReminderStatus) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };
@@ -786,7 +795,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
       } catch (error) {
         respond(false, null, errorResult(error, { requestId, logicalOperationId: params?.logicalOperationId ?? null }));
       }
-    }, { scope: contract.scope, ...(sessionAccess ? { sessionAccess } : {}) });
+    }, { scope, ...(sessionAccess ? { sessionAccess } : {}) });
     registered.push(method);
   }
   return Object.freeze(registered);

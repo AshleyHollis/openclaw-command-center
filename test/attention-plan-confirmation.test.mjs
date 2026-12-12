@@ -688,6 +688,26 @@ test('confirmation RPC requires current signed operator write authority and clos
   assert.throws(() => runtime.assertCurrent(), { code: 'unauthenticated' });
 });
 
+test('Session-bound Reminder mutations keep administrator authority across host versions', async () => {
+  const protectedMethods = ['plan-reminders-stop', 'plan-reminder-reschedule', 'plan-reminder-skip', 'plan-reminder-repair'];
+  for (const modern of [false, true]) {
+    const registered = new Map();
+    registerBridgeMethods({
+      runtime: { gateway: modern ? { sessionReadMethodAdmissionVersion: 1 } : {} },
+      registerGatewayMethod(method, handler, options) { registered.set(method, { handler, options }); }
+    }, {});
+    for (const action of protectedMethods) {
+      const { handler, options } = registered.get(`command-center.v1.attention.${action}`);
+      assert.deepEqual(options, { scope: modern ? 'operator.admin' : 'operator.write', sessionAccess: { mode: 'write' } });
+      let response;
+      await handler({ params: {}, context: { authenticated: true }, client: { connect: { scopes: ['operator.write'] } },
+        respond: (...args) => { response = args; } });
+      assert.equal(response[0], false);
+      assert.match(response[2].message, /Administrator authority/u);
+    }
+  }
+});
+
 test('a Session-only reader can preview a plan only on the admitted native target', async () => {
   const method = 'command-center.v1.attention.plan-preview';
   const sessionKey = 'agent:main:fictional-session-read';

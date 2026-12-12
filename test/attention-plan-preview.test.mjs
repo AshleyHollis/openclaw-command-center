@@ -14,6 +14,15 @@ const item = (stepId, fields = {}) => ({
 const plan = (steps, timeZone = 'Australia/Brisbane') => ({ planId: 'december-review', timeZone, steps });
 const preview = async (...args) => (await tool.execute('fictional-call', plan(...args))).details;
 
+test('the read-only tool flags an unsupported delivery channel before owner review', async () => {
+  const reminder = { kind: 'once', date: '2032-02-29', time: '17:00', channel: 'Fictional unsupported channel' };
+  const unavailable = (await preview([item('inspect', { reminder })])).steps[0];
+  assert.deepEqual(unavailable.reminderAvailability, { status: 'unavailable', reason: 'unsupported-delivery-channel' });
+  assert.equal(unavailable.reminder.at, '2032-02-29T07:00:00Z');
+  const supported = (await preview([item('inspect', { reminder: { ...reminder, channel: 'main-session' } })])).steps[0];
+  assert.equal(supported.reminderAvailability, undefined);
+});
+
 test('notification draft requires the exact Conversation and card, a reviewed revision, and canonical UTC minutes', () => {
   const session = { sessionKey: 'agent:main:fictional', sessionId: 'fictional-session' };
   const draft = { loopId: 'fictional-card', expectedRevision: 3, at: '2032-02-29T07:30:00.000Z' };

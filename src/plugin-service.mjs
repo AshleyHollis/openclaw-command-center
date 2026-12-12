@@ -28,6 +28,7 @@ import { createCommitmentCaptureService } from './open-loops/commitment-capture.
 import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
+import { attentionPlanReminderUnavailable } from './attention/plan-draft-contract.mjs';
 import { readAttentionNotificationProposal, readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
 import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from './open-loops/attention-plan-outcome.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
@@ -134,11 +135,18 @@ function formatPlanTime(time) {
   return `${time.localDateTime.replace('T', ' ')} (${time.timeZone}, UTC${time.offset})`;
 }
 
-function reviewPlanStep(step, current, revisionReason) {
+function reviewPlanStep(step, current, revisionReason, canScheduleReminder) {
   const reminder = step.reminder;
-  const notification = reminder.kind === 'daily'
+  let notification = reminder.kind === 'daily'
     ? `${reminder.occurrenceCount} daily, ${formatPlanTime(reminder.first)} through ${formatPlanTime(reminder.last)} · ${reminder.channel}${reminder.stopWhen ? ` · Stop when ${reminder.stopWhen}` : ''}`
     : reminder.kind === 'once' ? `${formatPlanTime(reminder)} · ${reminder.channel}` : 'None';
+  const unavailable = attentionPlanReminderUnavailable(reminder, canScheduleReminder);
+  if (current) notification = 'Keep current notification settings.';
+  else if (reminder.kind !== 'none') {
+    if (unavailable === 'unsupported-delivery-channel') notification += ' · Choose Main Chat or None.';
+    else if (unavailable) notification += ' · Scheduling requires an administrator with native Reminder access.';
+    if (step.readiness !== 'ready-for-review') notification += ' · Held with this step.';
+  }
   return { stepId: step.stepId, title: step.title, completionCondition: step.completionCondition,
     disposition: step.revise ? current ? revisionReason ? 'preserve' : 'revise' : 'unavailable'
       : current ? 'preserve' : step.readiness === 'ready-for-review' ? 'create' : step.readiness,
@@ -1324,7 +1332,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
             const series = readAttentionPlanSeries(loop, binding, owners.metadata);
             const revisionReason = step.revise ? owners.metadata.readAttentionPlanRevisionReason(preview.planId, step, binding) : undefined;
             const completed = step.dependsOn.filter(id => completedDependencies.has(id));
-            return { ...reviewPlanStep(step, loop, revisionReason), ...(completed.length ? { completedDependencies: completed } : {}),
+            return { ...reviewPlanStep(step, loop, revisionReason, runtime.canScheduleReminder), ...(completed.length ? { completedDependencies: completed } : {}),
               ...(loop ? { loopId: loop.loopId } : {}), ...(series ? { series } : {}) };
           });
           return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
