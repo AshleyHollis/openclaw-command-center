@@ -171,7 +171,8 @@ export default definePluginEntry({
         if (property === 'intakeReviewGet') return (input, runtime) => service.intakeReviewGet(input, runtime);
         if (property === 'briefingSetRead') return (input) => service.briefingSetRead(input);
         if (property === 'routineDecide') return (input) => service.routineDecide(input);
-        if (property === 'openLoopsList') return (input) => service.openLoopsList(input);
+        if (property === 'attentionPlanConfirm') return (input, runtime) => service.attentionPlanConfirm(input, runtime);
+        if (property === 'openLoopsList') return (input, runtime) => service.openLoopsList(input, runtime);
         if (property === 'openLoopsGet') return (input) => service.openLoopsGet(input);
         if (property === 'openLoopsCapture') return (input) => service.openLoopsCapture(input);
         if (property === 'acceptedChatCaptureAccept') return (input, runtime) => service.acceptedChatCaptureAccept(input, runtime);

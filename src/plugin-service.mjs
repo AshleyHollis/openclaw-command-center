@@ -26,6 +26,7 @@ import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from '
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
 import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
+import { applyAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
@@ -1172,10 +1173,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         assertCurrent, withSessionFacts: runtime.withSessionFacts, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
       }, binding => {
         sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
-        return metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
+        const receipt = metadata.confirmAttentionPlanCards({ logicalOperationId, previewDigest, draft }, {
           principalId: runtime.principalId, topicId: binding.topicId, referenceId: binding.referenceId,
           sessionId: binding.sessionId, expectedTopicRevision, assertCurrent
         });
+        return applyAttentionPlanReminders(receipt, { metadata, coordinator: sources.coordinator,
+          nativeRequest: runtime.reminderRequest, assertCurrent });
       });
     },
     openLoopsList(input = {}, runtime = {}) {

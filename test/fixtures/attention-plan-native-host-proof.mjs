@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { previewAttentionPlan } from '../../src/attention/plan-preview-tool.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { openCommandCenterMetadataService } from '../../src/metadata/service.mjs';
@@ -227,6 +228,23 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(afterConfirm.jobs, beforeInventory.jobs);
       console.log(JSON.stringify({ scenario: 'attention-plan-confirmation', signedCardReceipt: true,
         changedPreviewRejected: true, blockedDependenciesPreserved: true, duplicateFreeReplay: true }));
+      const timedDraft = { planId: 'fictional-pool-notification', timeZone: plan.timeZone, steps: [{
+        ...plan.steps[0], reminder: { kind: 'once', date: '2032-02-29', time: '17:00', channel: 'main-session' }
+      }] };
+      const timed = { ...confirmed, draft: timedDraft, previewDigest: previewAttentionPlan(timedDraft, Date.now()).previewDigest,
+        logicalOperationId: randomUUID() };
+      const scheduled = (await call(confirmMethod, timed)).result;
+      const reminder = scheduled.steps[0].reminder;
+      assert.equal(reminder.status, 'scheduled', JSON.stringify(reminder));
+      assert.equal(reminder.at, '2032-02-29T07:00:00Z');
+      assert.deepEqual((await call(confirmMethod, timed)).result, scheduled);
+      const afterReminder = await state();
+      assert.equal(afterReminder.loops.length, afterConfirm.loops.length + 1);
+      assert.equal(afterReminder.jobs.length, afterConfirm.jobs.length + 1);
+      const job = afterReminder.jobs.find(item => item.id === reminder.jobId);
+      assert.deepEqual(job.schedule, { kind: 'at', at: '2032-02-29T07:00:00.000Z' });
+      assert.equal(job.sessionTarget, 'main');
+      console.log(JSON.stringify({ scenario: 'attention-plan-one-off-reminder', exactCronJob: true, duplicateFreeReplay: true }));
     } catch (error) {
       const diagnostics = output.replaceAll(world.gatewayCredential, '[redacted]').replaceAll(world.root, '[fixture]').slice(-2800);
       const provider = model.requests.map(request => ({ action: request.action, previewOffered: request.tools.includes('command_center_preview_attention_plan') }));

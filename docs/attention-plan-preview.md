@@ -46,8 +46,14 @@ A signed Gateway operator can submit `command-center.v1.attention.plan-confirm`
 after review. Include the original Conversation key and Session ID, the Topic revision
 from the scoped inventory, the reviewed draft and its `previewDigest`, and one stable
 `logicalOperationId` for retries. Command Center records ready cards and the receipt
-atomically. Blocked and deferred steps stay visible in the receipt. Reminder scheduling
-has a separate status and is unavailable through this confirmation command today.
+atomically. Blocked and deferred steps stay visible in the receipt.
+
+The candidate supports one-off reminders routed to `main-session` through native Cron
+for an authenticated operator with `operator.admin`. The separate reminder result
+reports whether Cron accepted the schedule. Retrying uses the same native job ID and
+reads the existing job to recover an interrupted response. Other channels and bounded
+daily schedules report unavailable. Installed qualification and the Attention projection
+for plan-linked reminders are still pending.
 
 This change adds no data migration or backfill. Disabling the tool requires no cleanup.
 The working source still uses the repository's pinned host build. Any installed qualification

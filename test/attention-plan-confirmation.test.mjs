@@ -8,6 +8,8 @@ import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { BRIDGE_CONTRACTS, validateBridgeRequest } from '../src/bridge/contracts.mjs';
 import { registerBridgeMethods } from '../src/bridge/register.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { applyAttentionPlanReminders } from '../src/open-loops/attention-plan-reminders.mjs';
+import { sourceError } from '../src/sources/errors.mjs';
 import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
 const clock = () => Date.parse('2032-02-27T00:00:00Z');
@@ -28,7 +30,8 @@ const authority = { principalId: 'fictional-operator', topicId, referenceId, ses
 
 async function fixture(t) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'cc-plan-confirmation-'));
-  let metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true } });
+  const capabilities = { sessions: true, scheduler: true };
+  let metadata = openCommandCenterMetadataService({ stateDir, capabilities });
   t.after(async () => { metadata.close(); await rm(stateDir, { recursive: true, force: true }); });
   metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
   metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: 'agent:main:fictional-maintenance' });
@@ -36,7 +39,7 @@ async function fixture(t) {
   return {
     stateDir,
     get metadata() { return metadata; },
-    restart() { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true } }); }
+    restart() { metadata.close(); metadata = openCommandCenterMetadataService({ stateDir, capabilities }); }
   };
 }
 
@@ -79,6 +82,64 @@ test('rejects changed preview and Session, and rolls back all cards if authority
   }, { clock }), /Fictional authority expired/u);
   assert.deepEqual(metadata.listOpenLoops(), []);
   assert.equal(metadata.confirmAttentionPlanCards(first, authority, { clock }).steps[0].status, 'created');
+});
+
+test('a committed reminder with a lost response recovers after restart without creating another job', async t => {
+  const instance = await fixture(t);
+  const input = structuredClone(draft);
+  input.steps[1].reminder = { ...input.steps[1].reminder, time: '10:30', channel: 'main-session' };
+  const request = command('fictional-reminder-confirmation', input);
+  const receipt = instance.metadata.confirmAttentionPlanCards(request, authority, { clock });
+  const calls = [];
+  let job, canRead = false;
+  const schedule = () => applyAttentionPlanReminders(receipt, {
+    metadata: instance.metadata, coordinator: new AuthoritativeSourceService({ metadata: instance.metadata }).coordinator,
+    assertCurrent: authority.assertCurrent, clock,
+    async nativeRequest(method, params, assertCommitCurrent) {
+      calls.push(method);
+      assertCommitCurrent();
+      if (method === 'cron.get') {
+        if (!canRead) throw sourceError('unknown', 'Fictional Cron is temporarily unreachable.');
+        assert.equal(params.id, job.id);
+        return structuredClone(job);
+      }
+      assert.equal(method, 'cron.add');
+      assert.equal(job, undefined);
+      job = { ...structuredClone(params), configRevision: 'fictional-config-revision' };
+      throw sourceError('timeout', 'Fictional Cron response lost after commit.');
+    }
+  });
+  assert.equal((await schedule()).steps[1].reminder.status, 'unknown');
+  assert.deepEqual(calls, ['cron.add', 'cron.get']);
+  instance.restart();
+  canRead = true;
+  assert.deepEqual(instance.metadata.confirmAttentionPlanCards(request, authority, { clock }), receipt);
+  const recovered = await schedule();
+  assert.equal(recovered.steps[1].reminder.status, 'scheduled');
+  assert.equal(recovered.steps[1].reminder.jobId, job.id);
+  assert.equal(recovered.steps[2].status, 'blocked');
+  assert.deepEqual(job.schedule, { kind: 'at', at: '2032-02-29T00:30:00.000Z' });
+  assert.deepEqual(await schedule(), recovered);
+  assert.deepEqual(calls, ['cron.add', 'cron.get', 'cron.get', 'cron.get']);
+  assert.equal(instance.metadata.getOperation(job.id).resultIdentity, job.id);
+  assert.equal(instance.metadata.listOpenLoops().length, 2);
+});
+
+test('unsupported channels, elapsed times, and revoked caller authority cannot schedule a job', async t => {
+  const { metadata } = await fixture(t);
+  const rejected = metadata.confirmAttentionPlanCards(command('fictional-unsupported-reminder'), authority, { clock });
+  const options = { metadata, coordinator: new AuthoritativeSourceService({ metadata }).coordinator,
+    assertCurrent: authority.assertCurrent, clock, nativeRequest: () => assert.fail('Cron must not be called') };
+  assert.equal((await applyAttentionPlanReminders(rejected, options)).steps[1].reminder.reason, 'unsupported-delivery-channel');
+  const input = structuredClone(draft);
+  input.planId = 'fictional-elapsed-reminder-plan';
+  input.steps[1].reminder.channel = 'main-session';
+  const elapsed = metadata.confirmAttentionPlanCards(command('fictional-elapsed-reminder', input), authority, { clock });
+  assert.equal((await applyAttentionPlanReminders(elapsed, { ...options, clock: () => Date.parse('2032-02-29T00:00:00Z') })).steps[1].reminder.status, 'not-applied');
+  assert.equal((await applyAttentionPlanReminders(elapsed, { ...options, nativeRequest: undefined })).steps[1].reminder.reason,
+    'native-reminder-admin-authority-required');
+  const revoked = { ...options, assertCurrent() { throw sourceError('unauthenticated', 'Fictional authority revoked.'); } };
+  assert.equal((await applyAttentionPlanReminders(elapsed, revoked)).steps[1].reminder.status, 'unavailable');
 });
 
 test('an interrupted writer publishes neither cards nor a confirmation receipt', async t => {

@@ -407,6 +407,15 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           if (authority.principalId !== authenticatedOperatorId) throw new SourceServiceError('unauthenticated', 'The signed confirmation operator changed.');
           if (typeof nativeGateway?.withSessionFacts !== 'function') throw new SourceServiceError('capability-unavailable', 'Caller-scoped Conversation lookup is unavailable.', { capability: 'caller-scoped-session-facts' });
           runtime = { ...authority, withSessionFacts: (selection, read) => nativeGateway.withSessionFacts(selection, read) };
+          if (client.connect.scopes.includes('operator.admin')) {
+            runtime.reminderRequest = (nativeMethod, nativeParams, assertCardCurrent, options) => {
+              if (!['cron.get', 'cron.add'].includes(nativeMethod)) throw new SourceServiceError('invalid-request', 'Use the exact native Reminder owner.');
+              const guard = () => { authority.assertCurrent(); assertCardCurrent(); };
+              guard();
+              return createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal,
+                sessionMutationAuthorization, sessionMutationCommitGuard: guard }).request(nativeMethod, nativeParams, options);
+            };
+          }
         }
         function readLifeKnowledge(gateway, authority) {
           const assertKnowledgeCurrent = () => {
