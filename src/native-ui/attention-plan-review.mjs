@@ -121,7 +121,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       if (!writable() || !repairBasis || repair.disabled) return;
       repair.disabled = true;
       try {
-        const { result } = await host.request('command-center.v1.attention.plan-reminder-repair', { ...identity, ...repairBasis, loopId });
+        const { result } = await host.request('command-center.v1.attention.plan-reminder-repair', { ...identity, ...repairBasis, loopId, logicalOperationId: crypto.randomUUID() });
         if (!readable() || !item.isConnected) return;
         if (result?.loopId !== loopId || result.topicId !== topicId) throw new Error('The Reminder receipt is unavailable.');
         repairStatus.textContent = result.status === 'scheduled' ? 'Notifications verified.' : `Pending notifications: ${result.status.replaceAll('-', ' ')}.`;

@@ -486,7 +486,7 @@ await withIsolatedWorld(async outer => {
       const pendingRepair = (await call(statusMethod, repairInput)).result;
       assert.equal(pendingRepair.occurrences[0].schedule, 'not-scheduled');
       const repairMethod = 'command-center.v1.attention.plan-reminder-repair';
-      const expectedRepair = { ...repairInput, ...pendingRepair.repair };
+      const expectedRepair = { ...repairInput, ...pendingRepair.repair, logicalOperationId: randomUUID() };
       const beforeRepair = await state();
       const repaired = (await call(repairMethod, expectedRepair)).result;
       assert.equal(repaired.status, 'scheduled');
