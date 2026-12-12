@@ -233,8 +233,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       const result = latestToolResult(messages, currentToolResultId);
       attentionPlanResults.push(result);
       frames = textCompletion({ id, model, text: result?.status === 'draft-preview' ? 'Fictional Attention draft ready.' : 'Fictional Attention draft unavailable.' });
-    } else if (attentionPlan && currentUserText(messages).includes('[fixture:attention-plan]')) {
-      if (tools.has('command_center_preview_attention_plan')) {
+    } else if (attentionPlan) {
+      // This provider belongs to one dedicated acceptance turn. Native Chat can
+      // normalize the user record, so select the exact advertised tool once.
+      if (tools.has('command_center_preview_attention_plan') && !pendingToolCalls.size && !attentionPlanResults.length) {
         action = 'attention-preview';
         frames = toolCall({ id, model, name: 'command_center_preview_attention_plan', arguments: attentionPlan });
       } else frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
