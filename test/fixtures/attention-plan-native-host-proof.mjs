@@ -30,7 +30,7 @@ assert.ok(mode === undefined || mode === 'profile-probe', 'Use the normal fixtur
 const profileProbe = mode === 'profile-probe';
 const proxyUserHeader = 'x-fixture-openclaw-user';
 const proxyUser = 'fictional-profile-operator';
-const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser } : undefined;
+const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser, 'x-forwarded-for': '192.0.2.10' } : undefined;
 const buildIdentityPath = path.join(tmpRoot, 'attention-fixture-ui-build');
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
