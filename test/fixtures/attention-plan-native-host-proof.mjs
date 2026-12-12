@@ -22,6 +22,7 @@ assert.deepEqual({ range: `=${version}`, commit }, pin, 'The isolated SDK must m
 const probeId = 'fictional-attention-authority';
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
+const fixtureSessionKey = 'agent:main:fictional-attention-preview';
 
 async function installProbe(world, config) {
   const directory = path.join(world.root, probeId);
@@ -49,7 +50,19 @@ async function installProbe(world, config) {
       };
     }
     export default { id: '${probeId}', register(api) {
-      api.registerGatewayMethod('${probeMethod}', ({ respond }) => respond(true, describe()), { scope: 'operator.read' });
+      api.registerGatewayMethod('${probeMethod}', async ({ params, respond }) => {
+        if (params?.inspectSession !== true) { respond(true, describe()); return; }
+        try {
+          const facts = await api.runtime.gateway.withSessionFacts({ sessionKeys: ['${fixtureSessionKey}'] }, async ({ sessions }) => ({
+            selected: sessions.length === 1 && sessions[0].key === '${fixtureSessionKey}',
+            sessionIdPresent: typeof sessions[0]?.sessionId === 'string',
+            active: sessions[0]?.archived === false && !sessions[0]?.unavailable
+          }));
+          respond(true, facts);
+        } catch {
+          respond(true, { lookupFailed: true });
+        }
+      }, { scope: 'operator.read' });
       api.registerTool({ contextVersion: 2, create: context => ({
         name: '${probeTool}', description: 'Fictional isolated test of host-provided invocation authority.',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
@@ -154,7 +167,8 @@ await withIsolatedWorld(async outer => {
           }
         });
       }
-      await chat('agent:main:fictional-attention-preview', 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
+      const sessionKey = fixtureSessionKey;
+      await chat(sessionKey, 'Preview the fictional pool plan.', 'Fictional Attention draft ready.');
       assert.equal(model.requests.filter(request => request.action === 'attention-preview').length, 1);
       assert.equal(model.attentionPlanResults.length, 1);
       const preview = model.attentionPlanResults[0];
@@ -176,13 +190,15 @@ await withIsolatedWorld(async outer => {
       assert.equal(chatTool?.invocationCurrent, true);
       console.log(JSON.stringify({ scenario: 'attention-authority-probe', gatewayHandler, chatTool }));
 
-      // Bind a real native Session to one Topic and keep a second Topic's
-      // fictional obligation outside the scoped RPC result.
-      const sessionKey = 'agent:main:fictional-attention-linked-topic';
-      const created = await call('sessions.create', { agentId: 'main', key: sessionKey, label: 'Fictional linked Topic' });
-      assert.equal(created?.key, sessionKey);
-      assert.ok(created.sessionId);
-      const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: created.sessionId };
+      // Bind the exact Conversation that already admitted and settled a Chat
+      // turn. A newly reserved draft Session may be absent from visible facts.
+      const listing = await call('sessions.list', { agentId: 'main' });
+      const active = listing.sessions.filter(session => session.key === sessionKey);
+      assert.equal(active.length, 1, 'Expected the settled Chat Conversation in the native Session inventory');
+      assert.ok(active[0].sessionId);
+      const facts = await call(probeMethod, { inspectSession: true });
+      assert.deepEqual(facts, { selected: true, sessionIdPresent: true, active: true });
+      const source = { topicId: 'fictional-linked-attention-topic', sessionKey, sessionId: active[0].sessionId };
       const referenceId = 'fictional-linked-attention-session';
       const otherTopicId = 'fictional-unrelated-attention-topic';
       const metadata = openCommandCenterMetadataService({ stateDir: path.dirname(world.manifest.configPath), capabilities: { sessions: true } });
