@@ -5,6 +5,7 @@ import createDOMPurify from './vendor/purify.es.mjs';
 // HTML and DOMPurify is a second, independently maintained browser boundary
 // before the rendered value reaches the DOM.
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+const frontmatter = /^(?:\uFEFF)?---\r?\n([\s\S]{0,16384}?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/u;
 
 export const largeNoteRenderThreshold = 256 * 1024;
 
@@ -40,7 +41,7 @@ export function renderReadOnlyMarkdown(container, text) {
   // text in a collapsed disclosure: no YAML evaluation or stored-file rewrite.
   // Unterminated/oversized envelopes remain ordinary source rather than being
   // silently discarded. Source mode always receives the untouched input.
-  const envelope = /^(?:\uFEFF)?---\r?\n([\s\S]{0,16384}?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/u.exec(text);
+  const envelope = frontmatter.exec(text);
   const body = envelope ? text.slice(envelope[0].length) : text;
   const clean = sanitiser(container.ownerDocument).sanitize(markdown.render(body), {
     USE_PROFILES: { html: true },
@@ -81,4 +82,18 @@ export function renderReadOnlyMarkdown(container, text) {
     const source = container.ownerDocument.createElement('pre'); source.textContent = envelope[1];
     metadata.append(summary, source); container.prepend(metadata);
   }
+}
+
+export function focusReadOnlyMarkdownHeading(container, text, heading) {
+  if (text.length > largeNoteRenderThreshold) return false;
+  const envelope = frontmatter.exec(text);
+  const tokens = markdown.parse(envelope ? text.slice(envelope[0].length) : text, {});
+  const headings = tokens.flatMap((token, index) => token.type === 'heading_open' && token.level === 0 ? [tokens[index + 1].content.trim()] : []);
+  const rendered = [...container.children].filter(node => /^H[1-6]$/u.test(node.tagName));
+  if (headings.length !== rendered.length || headings.indexOf(heading) !== headings.lastIndexOf(heading)) return false;
+  const selected = rendered[headings.indexOf(heading)];
+  if (!selected) return false;
+  selected.tabIndex = -1;
+  selected.focus();
+  return true;
 }

@@ -6,6 +6,7 @@ import { encodeNoteText, beginNativeNoteOperation, settleNativeNoteOperation, cr
 import { createNativeCreationForm, createNativeNoteCreationForm } from './creation-form.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountConversationPlanWorkspace } from './conversation-plan-workspace.mjs';
+import { mountAttentionPlanReview } from './attention-plan-review.mjs';
 import { readerStyles } from './reader-layout.mjs';
 import { loadTopicCatalog, topicCatalogPageSize } from './topic-catalog.mjs';
 import { createTopicFileTree } from './topic-file-tree.mjs';
@@ -91,7 +92,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     return Object.freeze({ referenceId: target.params.sourceReferenceId, path: target.params.sourcePath, evidenceSourceVersion: target.params.evidenceSourceVersion });
   };
   const sourceRequestKey = props => JSON.stringify([props?.topicId ?? null, props?.sourceReferenceId ?? null, props?.sourcePath ?? null,
-    props?.evidenceSourceVersion ?? null, props?.routineSourceReferenceId ?? null, props?.poolLogSourceReferenceId ?? null, props?.poolLogEntryId ?? null]);
+    props?.evidenceSourceVersion ?? null, props?.routineSourceReferenceId ?? null, props?.poolLogSourceReferenceId ?? null, props?.poolLogEntryId ?? null,
+    props?.attentionNoteReferenceId ?? null, props?.attentionNoteRevision ?? null, props?.attentionNoteHeading ?? null]);
   const heading = element('h1', 'Topic'); heading.tabIndex = -1;
   const status = element('p'); status.setAttribute('role', 'status');
   const announcement = element('p'); announcement.className = 'reader-announcement'; announcement.setAttribute('role', 'status');
@@ -204,7 +206,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const details = element('details'); details.className = 'reader-topic-details';
     const conversationSection = element('section');
     conversationSection.append(conversationsLabel, conversationStatus, conversations, creationActions);
-    if (FIRST_LIVE_FEATURES.conversationPlans) conversationSection.append(planHost);
+    conversationSection.append(planHost);
     const historySection = element('section');
     historySection.append(historiesLabel, historyStatus, histories);
     const detailBody = element('div'); detailBody.className = 'reader-topic-detail-body';
@@ -439,6 +441,18 @@ export function mountTopicPage(container, context, state = createNativeState(), 
           const originalTopic = topicId;
           planWorkspace = mountConversationPlanWorkspace(planHost, { host, signal, topicId, referenceId: conversation.referenceId, current: () => presented && readable() && topicId === originalTopic });
         }, { signal }); row.append(plan);
+      }
+      if (!panel) {
+        const review = element('button', 'Review Attention draft'); review.type = 'button';
+        review.addEventListener('click', () => {
+          if (!presented || !readable() || !catalogConversations.includes(conversation)) return;
+          planWorkspace?.dispose();
+          const originalTopic = topicId;
+          planWorkspace = mountAttentionPlanReview(planHost, { host, signal, topicId, conversation,
+            current: () => presented && readable() && topicId === originalTopic && catalogConversations.includes(conversation),
+            resolveConversation: () => navigation.resolve({ topicId: originalTopic,
+              referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId }) });
+        }, { signal }); row.append(review);
       }
       fragment.append(row);
     }
@@ -848,6 +862,23 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       status.textContent = catalogTotal ? '' : 'No Notes or filed attachments in this Topic.';
       const requested = sourceRequest(activeContext.props);
       const requestedKey = sourceRequestKey(activeContext.props);
+      const { attentionNoteReferenceId, attentionNoteRevision, attentionNoteHeading } = activeContext.props ?? {};
+      if (attentionNoteReferenceId !== undefined && requestedKey !== handledSourceRequest) {
+        handledSourceRequest = requestedKey;
+        const matches = catalogAllNotes.filter(note => note.sourceReference?.topicId === topicId &&
+          note.sourceReference.referenceId === attentionNoteReferenceId && note.revision === attentionNoteRevision && sourceKindFor(note) === 'note');
+        if (matches.length !== 1) { status.textContent = 'The Note revision linked to this plan is unavailable.'; return; }
+        noteView = 'reading';
+        if (await openNote(matches[0], { userInitiated: true }) && currentCatalog(pending) &&
+            selected?.referenceId === attentionNoteReferenceId && selected?.observedRevision === attentionNoteRevision && typeof attentionNoteHeading === 'string') {
+          const { focusReadOnlyMarkdownHeading } = await import('./note-render.mjs');
+          if (!currentCatalog(pending) || selected?.referenceId !== attentionNoteReferenceId || selected?.observedRevision !== attentionNoteRevision) return;
+          if (!focusReadOnlyMarkdownHeading(content, noteText, attentionNoteHeading)) {
+            status.textContent = `Linked section: ${attentionNoteHeading}. The exact Note is open.`;
+          }
+        }
+        return;
+      }
       const routineReference = activeContext.props?.routineSourceReferenceId;
       const poolLogReference = activeContext.props?.poolLogSourceReferenceId;
       const currentNoteReference = poolLogReference ?? routineReference;

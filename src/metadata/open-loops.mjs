@@ -28,6 +28,7 @@ function canonical(value) {
   return value;
 }
 const digest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+const planStepKey = (topicId, planId, stepId) => digest([topicId, planId, stepId]);
 const freeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
   return value;
@@ -331,7 +332,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         if (step.note && (note?.referenceId !== step.note.referenceId || note.observedRevision !== step.note.observedRevision || note.heading !== step.note.heading)) {
           fail('conflict', 'The linked Note differs from the reviewed preview.');
         }
-        const stepKey = digest([topicId, preview.planId, step.stepId]);
+        const stepKey = planStepKey(topicId, preview.planId, step.stepId);
         const stableSubjectId = `attention-plan:${stepKey}`;
         const existingLoop = db.prepare("SELECT * FROM open_loops WHERE loop_kind = 'general' AND stable_subject_id = ?").get(stableSubjectId);
         if (existingLoop) return { stepId: step.stepId, status: 'preserved', loopId: existingLoop.loop_id, revision: existingLoop.revision };
@@ -751,6 +752,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     });
   };
   service.findOpenLoopBySubject = (kind, stableSubjectId) => inspect(db => mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_kind = ? AND stable_subject_id = ?').get(text(kind, 'kind', 80), text(stableSubjectId, 'stableSubjectId', 500))));
+  service.inspectAttentionPlanStep = (topicId, planId, stepId) => service.getOpenLoop(`open-loop:${planStepKey(topicId, planId, stepId)}`);
   service.findCommitmentLoopsByLegacyObligation = (topicId, obligationId) => inspect(db => {
     const rows = db.prepare(`SELECT DISTINCT l.* FROM source_observations o
       JOIN open_loop_evidence e ON e.observation_id = o.observation_id

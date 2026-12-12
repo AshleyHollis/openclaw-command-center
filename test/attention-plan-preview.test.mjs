@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { attentionPlanPreviewToolFactory } from '../src/attention/plan-preview-tool.mjs';
+import { readAttentionPlanProposal } from '../src/attention/plan-chat-proposal.mjs';
 
 const now = () => Date.parse('2031-11-30T15:00:00Z');
 const current = Object.freeze({ assertInvocationCurrent() {} });
@@ -12,6 +13,21 @@ const item = (stepId, fields = {}) => ({
 });
 const plan = (steps, timeZone = 'Australia/Brisbane') => ({ planId: 'december-review', timeZone, steps });
 const preview = async (...args) => (await tool.execute('fictional-call', plan(...args))).details;
+
+test('native review reads the latest explicit assistant proposal only in the exact Conversation', () => {
+  const session = { sessionKey: 'agent:main:fictional', sessionId: 'fictional-session' };
+  const proposal = draft => `\`\`\`attention-plan\n${JSON.stringify(draft)}\n\`\`\``;
+  const accepted = plan([item('inspect')]);
+  const history = { ...session, messages: [
+    { role: 'assistant', content: proposal(plan([item('formerly-proposed')])) },
+    { role: 'assistant', content: [{ type: 'text', text: proposal(accepted) }] },
+    { role: 'user', content: proposal(plan([item('not-an-assistant-proposal')])) }
+  ] };
+  assert.deepEqual(readAttentionPlanProposal(history, session), accepted);
+  assert.throws(() => readAttentionPlanProposal(history, { ...session, sessionId: 'replacement' }), { code: 'unavailable' });
+  history.messages.push({ role: 'assistant', content: `${proposal(accepted)}\n${proposal(accepted)}` });
+  assert.throws(() => readAttentionPlanProposal(history, session), { code: 'invalid-request' });
+});
 
 test('Brisbane plan retains completion conditions and blocks dependencies without collapsing due and reminder times', async () => {
   const steps = [
