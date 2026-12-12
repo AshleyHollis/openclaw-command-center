@@ -1,0 +1,121 @@
+const dispositions = { create: 'New card', preserve: 'Keep existing card', blocked: 'Blocked', deferred: 'Deferred' };
+const reminderStatuses = { scheduled: 'Scheduled', unavailable: 'Unavailable', unknown: 'Outcome unknown',
+  conflict: 'Needs review', 'not-applied': 'Unscheduled' };
+
+export function mountAttentionPlanReview(container, { host, signal, topicId, conversation, resolveConversation, current, attempts }) {
+  const lifetime = new AbortController();
+  const active = AbortSignal.any([signal, lifetime.signal]);
+  const document = container.ownerDocument;
+  const el = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; };
+  const button = text => { const node = el('button', text); node.type = 'button'; node.className = 'btn btn--sm'; return node; };
+  const section = el('section'); section.setAttribute('aria-label', 'Attention plan review');
+  const title = el('h3', 'Attention plan review'); title.tabIndex = -1;
+  const status = el('p'); status.setAttribute('role', 'status');
+  const preview = el('ol'), receipt = el('ul');
+  const load = button('Load plan from Chat'), confirm = button('Confirm cards and reminders'), update = button('Preview edits');
+  const details = el('details'); const label = el('label', 'Attention draft JSON');
+  const editor = el('textarea'); editor.rows = 8; editor.maxLength = 65536; label.append(editor);
+  details.append(el('summary', 'Edit draft'), label, update);
+  section.append(title, el('p', conversation.displayName), load, status, preview, details, confirm, receipt);
+  container.append(section);
+
+  const scope = JSON.stringify([topicId, conversation.referenceId, conversation.sessionId]);
+  const previous = attempts.get(scope);
+  let reviewed = previous?.reviewed, attempt = previous?.input, busy = false, finished = false;
+  const readable = () => !active.aborted && current() && host.connection.connected && host.connection.canRead;
+  const writable = () => readable() && host.connection.canWrite;
+  const syncControls = () => {
+    const locked = busy || Boolean(attempt && !finished);
+    load.disabled = locked || !readable(); editor.disabled = locked; update.disabled = locked || !readable();
+    confirm.hidden = !reviewed || finished;
+    confirm.disabled = busy || !writable() || !reviewed?.steps.some(step => step.disposition === 'create');
+    confirm.textContent = attempt && !finished ? 'Retry same confirmation' : 'Confirm cards and reminders';
+  };
+  const unsubscribe = host.subscribe(syncControls);
+  active.addEventListener('abort', () => { unsubscribe(); section.remove(); }, { once: true });
+  function showReview(result) {
+    const notes = new Map(result.notes.map(row => [row.stepId, row.note]));
+    const titles = new Map(result.steps.map(step => [step.stepId, step.title]));
+    preview.replaceChildren(...result.steps.map(step => {
+      const row = el('li'); row.append(el('h4', step.title), el('p', dispositions[step.disposition]), el('p', `Complete when ${step.completionCondition}`));
+      if (step.dependsOn.length) row.append(el('p', `Depends on ${step.dependsOn.map(id => titles.get(id) ?? id).join(', ')}`));
+      if (step.reason) row.append(el('p', step.reason));
+      const times = el('dl');
+      for (const [name, value] of [['Planned', step.planned], ['Due', step.due], ['Proposed notification', step.notification]]) times.append(el('dt', name), el('dd', value));
+      row.append(times);
+      const note = notes.get(step.stepId);
+      if (note) row.append(el('p', [note.name, note.heading].filter(Boolean).join(' · ')));
+      return row;
+    }));
+  }
+  async function review(draft) {
+    if (!readable() || busy || attempt && !finished) return;
+    busy = true; finished = false; attempt = undefined; reviewed = undefined; preview.replaceChildren(); receipt.replaceChildren();
+    syncControls(); status.textContent = 'Reading the Attention draft…';
+    try {
+      const target = await resolveConversation();
+      if (!readable()) return;
+      const identity = { schemaVersion: 1, sessionKey: target.sessionKey, sessionId: conversation.sessionId };
+      const { result } = await host.request('command-center.v1.attention.plan-preview', { ...identity, ...(draft === undefined ? {} : { draft }) });
+      if (!readable()) return;
+      if (result?.status !== 'draft-preview' || result.topic?.topicId !== topicId) throw new Error('The reviewed Topic changed.');
+      reviewed = { ...result, identity }; editor.value = JSON.stringify(result.draft, null, 2); showReview(result);
+      status.textContent = '';
+    } catch (error) { if (readable()) status.textContent = error?.message || 'The Attention draft is unavailable.'; }
+    finally { busy = false; syncControls(); }
+  }
+  load.onclick = () => void review();
+  update.onclick = () => {
+    let draft;
+    try { draft = JSON.parse(editor.value); }
+    catch { status.textContent = 'Enter valid draft JSON before previewing.'; return; }
+    void review(draft);
+  };
+  editor.oninput = () => { reviewed = undefined; finished = false; attempt = undefined; preview.replaceChildren(); receipt.replaceChildren(); status.textContent = 'Preview the edited draft before confirming.'; syncControls(); };
+  confirm.onclick = async () => {
+    if (!writable() || busy || !reviewed || finished) return;
+    attempt ??= { ...reviewed.identity, expectedTopicRevision: reviewed.topic.revision, draft: reviewed.draft,
+      previewDigest: reviewed.previewDigest, logicalOperationId: crypto.randomUUID() };
+    attempts.set(scope, { input: attempt, reviewed });
+    busy = true; syncControls(); status.textContent = 'Confirming the reviewed plan…';
+    try {
+      const { result } = await host.request('command-center.v1.attention.plan-confirm', attempt);
+      if (!readable()) return;
+      if (result?.status !== 'cards-recorded' || result.topicId !== topicId || result.planId !== reviewed.planId) throw new Error('The confirmation receipt is unavailable.');
+      const titles = new Map(reviewed.steps.map(step => [step.stepId, step.title]));
+      receipt.replaceChildren(...result.steps.map(step => {
+        const labels = { created: 'Card saved', preserved: 'Existing card kept', blocked: 'Blocked', deferred: 'Deferred' };
+        const reminder = reminderStatuses[step.reminder?.status];
+        const item = el('li', `${titles.get(step.stepId) ?? step.stepId} · ${labels[step.status]}${reminder ? ` · Reminder ${reminder.toLowerCase()}` : ''}`);
+        if (step.note) {
+          const open = button(['Open', step.note.name, step.note.heading ? `· ${step.note.heading}` : ''].filter(Boolean).join(' '));
+          open.onclick = () => { if (readable()) host.navigation.openPage({ id: 'topic', params: { topicId,
+            attentionNoteReferenceId: step.note.referenceId, attentionNoteRevision: step.note.observedRevision,
+            ...(step.note.heading ? { attentionNoteHeading: step.note.heading } : {}) } }); };
+          item.append(' ', open);
+        }
+        return item;
+      }));
+      finished = !result.steps.some(step => step.reminder?.status === 'unknown');
+      if (finished) attempts.delete(scope);
+      status.textContent = finished ? 'Confirmation received.' : 'Cards are saved. Check the same confirmation to recover the reminder receipt.';
+    } catch (error) {
+      if (!readable()) return;
+      if (['conflict', 'invalid-request'].includes(error?.code)) {
+        attempts.delete(scope);
+        reviewed = undefined; attempt = undefined;
+        status.textContent = error.message || 'The plan changed. Review it again to confirm.';
+      } else status.textContent = 'Confirmation could not be verified. Retry the same confirmation to recover its receipt.';
+    } finally {
+      busy = false;
+      syncControls();
+    }
+  };
+  syncControls(); title.focus();
+  if (previous) {
+    editor.value = JSON.stringify(reviewed.draft, null, 2);
+    showReview(reviewed);
+    status.textContent = 'Retry the same confirmation to recover its receipt.';
+  } else void review();
+  return { dispose: () => lifetime.abort() };
+}

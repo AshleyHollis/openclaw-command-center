@@ -65,6 +65,7 @@ export function createNativeTopicNavigation(host) {
   }
   return Object.freeze({
     cancel() { generation += 1; },
+    resolve: (input) => resolve(input),
     open: (input) => open(input),
     async openPrimary(topicId) {
       requireIdentity(topicId);

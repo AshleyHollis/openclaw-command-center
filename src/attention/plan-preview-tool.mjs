@@ -163,7 +163,7 @@ export const attentionPlanPreviewToolName = 'command_center_preview_attention_pl
 export function attentionPlanPreviewToolFactory({ now = Date.now } = {}) {
   return (context = {}) => ({
     name: attentionPlanPreviewToolName,
-    description: 'Preview a bounded Attention plan from details in this conversation. Preserve step IDs on edits. Include completion conditions and dependencies. Keep planned work times, due dates and reminders separate. The draft checks dates and dependencies only. It cannot inspect native cards, verify a delivery channel, confirm a plan, or schedule anything.',
+    description: 'Preview a bounded Attention plan from details in this conversation. Preserve step IDs on edits. Keep planned times, due dates and reminders separate. To offer the plan for owner review, include the exact submitted draft JSON in one fenced attention-plan block in your reply. The preview does not schedule or confirm anything.',
     parameters: attentionPlanDraftSchema,
     async execute(_toolCallId, input, signal) {
       signal?.throwIfAborted();

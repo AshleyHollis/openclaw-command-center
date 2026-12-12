@@ -26,8 +26,8 @@ The preview reads the draft in the current call and has no persistence or extern
 
 | Path | Existing owner | Preview scope and remaining work |
 | --- | --- | --- |
-| Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. Chat discovery and opening the selected section from the card still need qualification. |
-| Review and capture | Attention Inbox, Quick capture, and Open Loops | Draft timing and dependencies are validated. The preview does not compare native rows. Confirmation needs an owner that binds each stable draft step to its native card and returns verifiable receipts. |
+| Topic, Conversation and Notes | Topics, native Sessions, and the Topic Notes reader | Signed preview verifies the exact retained Note reference, revision and optional unique heading in the Conversation’s Topic. The receipt opens the exact Note revision and focuses the heading in Markdown Reading view. Scoped agent discovery still needs qualification. |
+| Review and capture | Attention Inbox, Quick capture, and Open Loops | The signed review shows ready, preserved, blocked and deferred steps and their exact timing. The explicit confirmation returns card and Reminder statuses separately. |
 | Conversation Plan tracking | A reviewed transcript message bound to a native Workboard card | Existing tracking is independent of the preview. Batch revision needs a per-step binding and protection for manual changes and completed history. |
 | Reminders and schedules | Native Cron-backed Reminder and Schedule adapters | Timing is proposed independently from the due date. Delivery, channel availability, stop conditions, and card/reminder recovery still require installed qualification. |
 | Completion and observations | Existing Inbox actions, Open Loop decisions and Pool Log edits | Chat outcome recording and linked note edits require separate authorized commands and exact readback. |
@@ -43,7 +43,10 @@ only that Topic's rows. In this mode the request cannot supply a Topic filter.
 Chat tool lookup still needs caller-bound admission.
 
 For signed review, call `command-center.v1.attention.plan-preview` with the exact
-Conversation key, current Session ID, and draft. A step can name an existing Note
+Conversation key and current Session ID. Without a draft, it loads the latest
+assistant proposal in a fenced `attention-plan` block from the signed native Chat
+history. The Topic’s Conversation row offers **Review Attention draft**. Expand
+**Edit draft** and run **Preview edits** before confirming any changes. A step can name an existing Note
 by its `referenceId` and `observedRevision`, optionally with an exact heading.
 The response includes the reviewed digest, Topic revision and verified Note labels.
 The Note data stays in its existing owner. Heading names must identify one top-level

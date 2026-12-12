@@ -615,6 +615,15 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         } : currentRead;
         if (assertRead) runtime = { assertCurrent: assertRead };
         if (conversationInventory || attentionPreview) runtime.readSession = readConversation(assertRead);
+        if (attentionPreview && params.draft === undefined) {
+          const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
+          runtime.readPlanHistory = async sessionKey => {
+            assertRead();
+            const history = await gateway.request('chat.history', { sessionKey, limit: 30 });
+            assertRead();
+            return history;
+          };
+        }
         if (schedulerRuntimeMethods.has(method) && client?.connect) {
           runtime = { ...runtime, gateway: createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal }) };
         }

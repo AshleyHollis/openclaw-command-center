@@ -494,8 +494,13 @@ function actionResultSchema(method) {
   if (method === 'command-center.v1.routines.decide') return Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ schemaVersion: { const: 1 }, routineId: { type: 'string' }, occurrenceDate: { type: 'string' }, action: { enum: ['complete', 'defer'] }, until: { type: 'string' }, revision: { type: 'integer' }, decidedAt: { type: 'string' } }), required: ['schemaVersion', 'routineId', 'occurrenceDate', 'action', 'revision', 'decidedAt'] });
   if (method === 'command-center.v1.attention.plan-preview') {
     const string = { type: 'string' };
+    const step = { type: 'object', additionalProperties: false, properties: { stepId: string, title: string,
+      completionCondition: string, disposition: { enum: ['create', 'preserve', 'blocked', 'deferred'] }, reason: string,
+      dependsOn: { type: 'array', items: string }, planned: string, due: string, notification: string
+    }, required: ['stepId', 'title', 'completionCondition', 'disposition', 'dependsOn', 'planned', 'due', 'notification'] };
     const fields = { schemaVersion: { const: 1 }, status: { const: 'draft-preview' }, planId: string,
       previewDigest: { type: 'string', pattern: '^sha256:[a-f0-9]{64}$' },
+      draft: attentionPlanDraftSchema, steps: { type: 'array', items: step },
       topic: { type: 'object', additionalProperties: false, properties: { topicId: string, revision: { type: 'integer', minimum: 0 } }, required: ['topicId', 'revision'] },
       notes: { type: 'array', items: { type: 'object', additionalProperties: false,
         properties: { stepId: string, note: reviewedPlanNote }, required: ['stepId', 'note'] } } };
@@ -867,7 +872,7 @@ const required = Object.freeze({
   'command-center.v1.analysis.run': ['topicId', 'input'],
   'command-center.v1.attention.act': ['topicId', 'sourceReferenceId', 'episodeId', 'expectedEpisodeRevision', 'expectedSourceRevision', 'actionId'],
   'command-center.v1.attention.plan-confirm': ['sessionKey', 'sessionId', 'expectedTopicRevision', 'previewDigest', 'draft'],
-  'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
+  'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId'],
   'command-center.v1.search.query': ['topicId', 'query'],
   'command-center.v1.search.prepare-rebuild': ['topicId', 'logicalOperationId'],
   'command-center.v1.metadata.write': ['operation', 'value'],

@@ -220,11 +220,18 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(await state(), beforeInventory);
       console.log(JSON.stringify({ scenario: 'attention-conversation-inventory', exactLinkedTopicOnly: true,
         replacedSessionRejected: true, forgedTopicRejected: true, ownerStateUnchanged: true }));
-      const reviewRequest = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId, draft: plan };
+      const reviewRequest = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId };
       const signedReview = (await call('command-center.v1.attention.plan-preview', reviewRequest)).result;
       assert.deepEqual(signedReview.topic, scoped.topic);
       assert.equal(signedReview.previewDigest, preview.previewDigest);
+      assert.deepEqual(signedReview.draft, plan);
+      assert.deepEqual(signedReview.steps.map(step => step.disposition), ['create', 'blocked', 'deferred']);
+      const editedDraft = structuredClone(signedReview.draft);
+      editedDraft.steps[0].completionCondition = 'Record both fictional test observations.';
+      const editedReview = (await call('command-center.v1.attention.plan-preview', { ...reviewRequest, draft: editedDraft })).result;
+      assert.notEqual(editedReview.previewDigest, signedReview.previewDigest);
       assert.deepEqual(await state(), beforeInventory);
+      console.log(JSON.stringify({ scenario: 'attention-signed-owner-review', exactChatDraft: true, editedDigestChanged: true, ownerStateUnchanged: true }));
       const confirmMethod = 'command-center.v1.attention.plan-confirm';
       const confirmed = { schemaVersion: 1, sessionKey: source.sessionKey, sessionId: source.sessionId,
         expectedTopicRevision: scoped.topic.revision, logicalOperationId: randomUUID(), previewDigest: preview.previewDigest, draft: plan };
@@ -233,6 +240,8 @@ await withIsolatedWorld(async outer => {
       const applied = (await call(confirmMethod, confirmed)).result;
       assert.deepEqual(applied.steps.map(step => step.status), ['created', 'blocked', 'deferred']);
       assert.deepEqual((await call(confirmMethod, confirmed)).result, applied);
+      const readbackReview = (await call('command-center.v1.attention.plan-preview', reviewRequest)).result;
+      assert.equal(readbackReview.steps[0].disposition, 'preserve');
       const afterConfirm = await state();
       assert.equal(afterConfirm.loops.length, beforeInventory.loops.length + 1);
       assert.deepEqual(afterConfirm.jobs, beforeInventory.jobs);

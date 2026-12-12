@@ -64,6 +64,18 @@ async function fixture(run, { viewport } = {}) {
             return { result: { topic } };
           }
           if (method.endsWith('topics.list')) return { result: { activeGroups: { project: [topic], area: [], resource: [] } } };
+          if (method.endsWith('attention.plan-preview')) {
+            const draft = params.draft ?? window.attentionDraft;
+            const previewDigest = `sha256:${(params.draft ? 'e' : 'd').repeat(64)}`;
+            return { result: { status: 'draft-preview', topic: { topicId: topic.topicId, revision: topic.revision }, planId: draft.planId, previewDigest, draft, notes: [],
+              steps: draft.steps.map(step => ({ ...step, disposition: 'create', dependsOn: [], planned: 'None', due: 'None', notification: 'None' })) } };
+          }
+          if (method.endsWith('attention.plan-confirm')) {
+            if (window.loseAttentionAck) { window.loseAttentionAck = false; throw new Error('Fictional response lost'); }
+            return { result: { status: 'cards-recorded', topicId: topic.topicId, planId: params.draft.planId,
+              steps: [{ stepId: 'check', status: 'created', reminder: { status: 'unavailable' },
+                note: { referenceId: 'note:brief', name: 'brief.md', heading: 'Test result', observedRevision: 'r1' } }] } };
+          }
           if (method.endsWith('notes.browse')) {
             if (window.notesUnavailable) throw new Error('Notes capability is unavailable.');
             const notes = structuredClone(window.notes);
@@ -146,6 +158,44 @@ async function fixture(run, { viewport } = {}) {
     await page.evaluate(() => window.dispose());
   } finally { await browser?.close(); await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); }
 }
+
+test('Attention review refreshes edited drafts, confirms by explicit click and retries the same operation', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.notes[0].text = '# Fictional Pool\n\n## Test result\n\nFictional test observation.';
+    window.attentionDraft = { planId: 'fictional-pool-review', timeZone: 'Australia/Brisbane', steps: [
+      { stepId: 'check', title: 'Check the fictional pool', completionCondition: 'Record the fictional check.', due: { kind: 'none' }, reminder: { kind: 'none' } }
+    ] };
+    window.loseAttentionAck = true;
+  });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('heading', { name: 'Check the fictional pool' }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-confirm')).length), 0);
+  await page.getByText('Edit draft', { exact: true }).click();
+  const editor = page.getByLabel('Attention draft JSON');
+  const draft = JSON.parse(await editor.inputValue());
+  draft.steps[0].title = 'Retest the fictional pool';
+  await editor.fill(JSON.stringify(draft));
+  assert.equal(await page.getByRole('button', { name: 'Confirm cards and reminders' }).count(), 0);
+  await page.getByRole('button', { name: 'Preview edits' }).click();
+  await page.getByRole('heading', { name: 'Retest the fictional pool' }).waitFor();
+  await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
+  await page.getByRole('button', { name: 'Retry same confirmation' }).waitFor();
+  await page.evaluate(() => window.navigate('topic'));
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByRole('button', { name: 'Retry same confirmation' }).click();
+  await page.getByText(/Card saved · Reminder unavailable/u).waitFor();
+  const confirmations = await page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-confirm')).map(x => x.params));
+  assert.equal(confirmations.length, 2);
+  assert.deepEqual(confirmations[0], confirmations[1]);
+  assert.equal(confirmations[0].expectedTopicRevision, 4);
+  assert.equal(confirmations[0].previewDigest, `sha256:${'e'.repeat(64)}`);
+  await page.getByRole('button', { name: 'Open brief.md · Test result' }).click();
+  const target = page.getByRole('heading', { name: 'Test result' });
+  await target.waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Test result');
+}));
 
 test('a routine opens the exact Pool Log Note and keeps general Note authoring unavailable', () => fixture(async page => {
   const entries = Array.from({ length: 53 }, (_, index) => ({

@@ -29,6 +29,7 @@ import { createCommitmentCaptureService } from './open-loops/commitment-capture.
 import { applyAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
+import { readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
 import { createEmailIntakeResumeOwner } from './open-loops/intake-resume.mjs';
@@ -125,6 +126,23 @@ export function runNoteMaintenance() { return unavailable('noteMaintenance'); }
 async function readVisibleTranscript(input) {
   const { readVisibleSessionTranscriptMessageEntries } = await import('openclaw/plugin-sdk/session-transcript-runtime');
   return readVisibleSessionTranscriptMessageEntries(input);
+}
+
+function formatPlanTime(time) {
+  if (!time || time.kind === 'none') return 'None';
+  if (time.kind === 'all-day') return `${time.date} (all day, ${time.timeZone})`;
+  return `${time.localDateTime.replace('T', ' ')} (${time.timeZone}, UTC${time.offset})`;
+}
+
+function reviewPlanStep(step, current) {
+  const reminder = step.reminder;
+  const notification = reminder.kind === 'daily'
+    ? `${reminder.occurrenceCount} daily, ${formatPlanTime(reminder.first)} through ${formatPlanTime(reminder.last)} · ${reminder.channel}${reminder.stopWhen ? ` · Stop when ${reminder.stopWhen}` : ''}`
+    : reminder.kind === 'once' ? `${formatPlanTime(reminder)} · ${reminder.channel}` : 'None';
+  return { stepId: step.stepId, title: step.title, completionCondition: step.completionCondition,
+    disposition: current ? 'preserve' : step.readiness === 'ready-for-review' ? 'create' : step.readiness,
+    dependsOn: step.dependsOn, ...(step.deferReason ? { reason: step.deferReason } : {}),
+    planned: formatPlanTime(step.planned), due: formatPlanTime(step.due), notification };
 }
 
 export function createMetadataService(api, { supplierProvider, mailboxReader = createGraphMailboxReader(), graphOutboundTransport } = {}) {
@@ -470,9 +488,18 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         throw new SourceServiceError('unauthenticated', 'Current signed plan authority is required.');
       }
     };
-    return withAdmittedAttentionConversation({ sessionKey, sessionId }, {
+    const conversation = { sessionKey, sessionId };
+    const authority = {
       assertCurrent, readSession: runtime.readSession, resolveBinding: input => sources.resolveAdmittedSessionTopic(input)
-    }, binding => useConversation(binding, { metadata, sources, assertCurrent, topicId: binding.topicId }));
+    };
+    return withAdmittedAttentionConversation(conversation, authority, binding => useConversation(binding, {
+      metadata, sources, assertCurrent, topicId: binding.topicId,
+      revalidate: () => withAdmittedAttentionConversation(conversation, authority, latest => {
+        if (latest.topicId !== binding.topicId || latest.referenceId !== binding.referenceId) {
+          throw new SourceServiceError('conflict', 'The reviewed Conversation changed its Topic binding.');
+        }
+      })
+    }));
   }
   function commitDecisionWithNoteFence(input, commit) {
     const loop = metadataService.getOpenLoop(input.loopId);
@@ -1175,12 +1202,21 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     briefingSetRead(input = {}) { requireOperational(); return dailyWorkspace.setBriefingRead(input); },
     routineDecide(input = {}) { requireOperational(); return dailyWorkspace.decideRoutine(input); },
     attentionPlanPreview(input, runtime = {}) {
-      return withCurrentAttentionConversation(input, runtime, (_binding, owners) => {
-        const preview = previewAttentionPlan(input.draft, Date.now());
-        return withAttentionPlanNotes(preview.steps, owners, ({ links }) => {
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        let { draft } = input;
+        if (draft === undefined) {
+          if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+          const history = await runtime.readPlanHistory(binding.sessionKey);
+          owners.assertCurrent();
+          draft = readAttentionPlanProposal(history, binding);
+        }
+        const preview = previewAttentionPlan(draft, Date.now());
+        return withAttentionPlanNotes(preview.steps, owners, async ({ links, assertNotesCurrent }) => {
+          if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
           const topic = owners.metadata.getTopic(owners.topicId);
           if (topic?.lifecycle !== 'active' || topic.paraCategory === 'archive') throw new SourceServiceError('unavailable', 'The current Conversation Topic is unavailable.');
-          return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest,
+          const steps = preview.steps.map(step => reviewPlanStep(step, owners.metadata.inspectAttentionPlanStep(topic.topicId, preview.planId, step.stepId)));
+          return { schemaVersion: 1, status: 'draft-preview', planId: preview.planId, previewDigest: preview.previewDigest, draft, steps,
             topic: { topicId: topic.topicId, revision: topic.revision }, notes: [...links].map(([stepId, note]) => ({ stepId, note })) };
         });
       });
@@ -1189,6 +1225,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const { draft, previewDigest, logicalOperationId, expectedTopicRevision } = input;
       return withCurrentAttentionConversation(input, runtime, (binding, owners) => withAttentionPlanNotes(draft.steps, owners, async ({ links, assertNotesCurrent }) => {
         const { metadata, sources, assertCurrent } = owners;
+        if (links.size) { await owners.revalidate(); assertNotesCurrent(); }
         sources.requireTopicService({ topicId: binding.topicId }, { write: true, requiredSourceKinds: ['session'] });
         let receipt;
         try {
