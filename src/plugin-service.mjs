@@ -24,7 +24,6 @@ import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-an
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
-import { planOrganizationChange } from './open-loops/capacity-workspace.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
@@ -1760,16 +1759,22 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     openLoopsOrganize(input = {}, runtime = {}) {
       requireOperational();
-      requireOperator(input, 'open-loop organization');
-      const loop = metadataService.getOpenLoop(input.loopId);
-      if (!loop) throw new SourceServiceError('not-found', 'The exact open loop is unavailable.');
-      if (loop.revision !== input.expectedRevision) throw new SourceServiceError('conflict', 'The open loop changed. Refresh before organizing it.');
-      const updatedAt = new Date().toISOString();
-      let next;
-      try { next = planOrganizationChange(loop, { schemaVersion: 1, action: input.action, ...(input.importance === undefined ? {} : { importance: input.importance }), ...(input.plannedAt === undefined ? {} : { plannedAt: input.plannedAt }), ...(input.reviewAt === undefined ? {} : { reviewAt: input.reviewAt }), ...(input.effortMinutes === undefined ? {} : { effortMinutes: input.effortMinutes }), ...(input.contexts === undefined ? {} : { contexts: input.contexts }), ...(input.dependencies === undefined ? {} : { dependencies: input.dependencies }), updatedAt }); }
-      catch (error) { throw new SourceServiceError('invalid-request', error.message); }
-      const result = metadataService.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: input.logicalOperationId, expectedRevision: loop.revision, loop: next, evidenceRoles: {}, updatedAt });
-      return reconcileOpenLoopReminder(result, input.logicalOperationId, runtime);
+      const actorId = requireOperator(input, 'open-loop organization');
+      const { logicalOperationId, loopId, expectedRevision, action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } = input;
+      let result;
+      try {
+        result = metadataService.organizeOpenLoop({ logicalOperationId, loopId, expectedRevision, actorId,
+          organization: { action, importance, plannedAt, reviewAt, effortMinutes, contexts, dependencies } });
+      } catch (error) {
+        if (error?.code === 'open-loop-intent-invalid') throw new SourceServiceError('invalid-request', error.message);
+        if (error?.code === 'not-found') throw new SourceServiceError('not-found', error.message);
+        if (['open-loop-stale-revision', 'open-loop-intent-mismatch'].includes(error?.code)) throw new SourceServiceError('conflict', error.message);
+        throw error;
+      }
+      if (result.disposition === 'duplicate' && metadataService.getOpenLoop(loopId)?.revision !== result.loop.revision) {
+        throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
+      }
+      return reconcileOpenLoopReminder(result, logicalOperationId, runtime);
     },
     openLoopsRenovationRequirement(input = {}, runtime = {}) {
       requireOperational(); const actorId = requireOperator(input, 'renovation requirement records');

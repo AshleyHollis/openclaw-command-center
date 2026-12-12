@@ -633,7 +633,12 @@ await withIsolatedWorld(async outer => {
       changedHome.steps[2].title = 'Chat revision of the fictional vent';
       const staleHome = approveHome(changedHome, await reviewHome(changedHome));
       const manualTime = '2032-11-09T15:00:00Z';
-      const manual = await organizeHome(inspection, { action: 'plan', plannedAt: manualTime });
+      const manualReview = { action: 'plan', plannedAt: manualTime, logicalOperationId: randomUUID() };
+      const manual = await organizeHome(inspection, manualReview);
+      const manualReplay = await organizeHome(inspection, manualReview);
+      assert.equal(manualReplay.disposition, 'duplicate');
+      assert.deepEqual(manualReplay.loop, manual.loop);
+      await assert.rejects(organizeHome(inspection, { ...manualReview, plannedAt: '2032-11-10T15:00:00Z' }), /conflict/u);
       const completed = await organizeHome(vent, { action: 'complete' });
       assert.equal(Date.parse(manual.loop.attention.plannedAt), Date.parse(manualTime));
       assert.equal(completed.loop.state, 'resolved');
@@ -656,7 +661,8 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual((await call(confirmMethod, homeChange)).result, revisedHome);
       assert.deepEqual(await state(), afterHome);
       console.log(JSON.stringify({ scenario: 'attention-home-maintenance', blockedDependencyPreserved: true,
-        inboxEditAndCompletedHistoryPreserved: true, onlySelectedUnfinishedCardRevised: true, dstFoldAndAllDayVerified: true }));
+        inboxEditAndCompletedHistoryPreserved: true, onlySelectedUnfinishedCardRevised: true, dstFoldAndAllDayVerified: true,
+        inboxEditReplayMatchedExactReceipt: true }));
 
       const renewalStatusInput = { ...reviewRequest, loopId: scheduled.steps[0].loopId };
       const renewalStatus = (await call(statusMethod, renewalStatusInput)).result;

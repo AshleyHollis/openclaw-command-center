@@ -85,6 +85,32 @@ test('immutable source versions, optimistic revisions and append-only evidence f
   });
 });
 
+test('organization receipts replay the exact reviewed action after reopening the store', async () => {
+  await withService(async (service, stateDir) => {
+    service.ingestOpenLoopObservation({ schemaVersion: 1, logicalOperationId: 'observe-organization-fixture', observation: bill() });
+    service.reconcileOpenLoop({ schemaVersion: 1, logicalOperationId: 'seed-organization-fixture', expectedRevision: 0,
+      loop: paymentLoop(), updatedAt: at });
+    const intent = { logicalOperationId: 'organize-verified-action', loopId: 'loop-electricity', expectedRevision: 1,
+      actorId: 'fictional-operator', organization: { action: 'plan', plannedAt: '2026-09-20T00:00:00.000Z' }, updatedAt: at };
+    const applied = service.organizeOpenLoop(intent);
+    assert.equal(applied.loop.revision, 2);
+    assert.equal(applied.loop.paymentState, 'unpaid');
+    service.close();
+    const reopened = openCommandCenterMetadataService({ stateDir });
+    try {
+      const replay = reopened.organizeOpenLoop({ ...intent, updatedAt: '2026-09-19T03:00:00.000Z' });
+      assert.deepEqual(replay, { ...applied, disposition: 'duplicate' });
+      assert.deepEqual(reopened.getOpenLoop(intent.loopId), applied.loop);
+      assert.throws(() => reopened.organizeOpenLoop({ ...intent, actorId: 'another-fictional-operator' }),
+        { code: 'open-loop-intent-mismatch' });
+      assert.throws(() => reopened.organizeOpenLoop({ ...intent, organization: { action: 'keep' } }),
+        { code: 'open-loop-intent-mismatch' });
+      assert.throws(() => reopened.organizeOpenLoop({ ...intent, logicalOperationId: 'different-review' }),
+        { code: 'open-loop-stale-revision' });
+    } finally { reopened.close(); }
+  });
+});
+
 test('historical bill evidence remains out of Attention until current evidence activates it', async () => {
   await withService(async service => {
     service.ingestOpenLoopObservation({ schemaVersion: 1, logicalOperationId: 'observe-history', observation: bill({ historicalBaseline: true }) });

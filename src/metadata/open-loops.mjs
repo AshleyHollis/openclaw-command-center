@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { previewAttentionPlan } from '../attention/plan-preview-tool.mjs';
 import { maxSteps } from '../attention/plan-draft-contract.mjs';
 import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs';
+import { planOrganizationChange } from '../open-loops/capacity-workspace.mjs';
 import { normalizeLoop, normalizeLoopInventoryFilters, normalizeObservation } from '../open-loops/contracts.mjs';
 import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
 import { inspectEmailIntakeResumeSelection } from '../open-loops/intake-accounting.mjs';
@@ -889,6 +890,30 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       const changed = storeLoop(db, loop, value.expectedRevision, roles, updatedAt);
       const result = { schemaVersion: 1, disposition: changed.disposition, loop: changed.loop };
       return receipt(db, logicalOperationId, RECONCILE_OPERATION, intentDigest, result, updatedAt);
+    });
+  };
+
+  service.organizeOpenLoop = input => {
+    const { logicalOperationId, loopId, expectedRevision, actorId, organization, updatedAt } =
+      closed(input, ['logicalOperationId', 'loopId', 'expectedRevision', 'actorId', 'organization', 'updatedAt']);
+    const id = text(logicalOperationId, 'logicalOperationId');
+    const cardId = text(loopId, 'loopId');
+    const actor = text(actorId, 'actorId');
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) fail('open-loop-intent-invalid', 'The reviewed open loop revision is required.');
+    const request = closed(organization, ['action', 'importance', 'plannedAt', 'reviewAt', 'effortMinutes', 'contexts', 'dependencies']);
+    const intentDigest = digest({ schemaVersion: 1, operationKind: 'open-loop.organize.v1', cardId, expectedRevision, actor, request });
+    const at = now(updatedAt);
+    return mutate(null, db => {
+      const replay = operation(db, id, RECONCILE_OPERATION, intentDigest);
+      if (replay) return freeze({ ...replay, disposition: 'duplicate' });
+      const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(cardId));
+      if (!loop) fail('not-found', 'The exact open loop is unavailable.');
+      if (loop.revision !== expectedRevision) fail('open-loop-stale-revision', 'The open loop changed. Refresh before organizing it.');
+      let next;
+      try { next = planOrganizationChange(loop, { schemaVersion: 1, ...request, updatedAt: at }); }
+      catch (error) { fail('open-loop-intent-invalid', error.message); }
+      const changed = storeLoop(db, next, expectedRevision, {}, at);
+      return receipt(db, id, RECONCILE_OPERATION, intentDigest, { schemaVersion: 1, ...changed }, at);
     });
   };
 
