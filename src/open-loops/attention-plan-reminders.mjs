@@ -119,7 +119,7 @@ export async function readAttentionPlanReminderStatus({ loopId, offset = 0 }, bi
               }
             } else if (lastRun == null && state.runningAtMs == null && Date.parse(at) > clock()) {
               row.execution = 'not-run'; row.delivery = 'not-attempted';
-              if (planned.kind === 'once' && row.schedule === 'scheduled' && Number.isSafeInteger(topicRevision) &&
+              if (!stopped && planned.kind === 'once' && row.schedule === 'scheduled' && Number.isSafeInteger(topicRevision) &&
                   !['resolved', 'cancelled'].includes(loop.state) && typeof job.configRevision === 'string' && job.configRevision) {
                 row.reschedule = { expectedConfigRevision: job.configRevision, expectedRevision: loop.revision, expectedTopicRevision: topicRevision };
               }

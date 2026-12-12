@@ -86,6 +86,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
   editor.oninput = () => { reviewed = undefined; finished = false; attempt = undefined; preview.replaceChildren(); receipt.replaceChildren(); status.textContent = 'Preview the edited draft before confirming.'; syncControls(); };
   function addReminderStatus(item, loopId, identity) {
     const check = button('Check reminder status');
+    const loadDraft = button('Load notification change from Chat'); loadDraft.hidden = !writable();
     const summary = el('p'); summary.setAttribute('role', 'status');
     const rows = el('ul');
     const next = button('More occurrences'); next.hidden = true;
@@ -93,18 +94,19 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const repairStatus = el('p'); repairStatus.setAttribute('role', 'status');
     let repairBasis, stopBasis;
     let offset = 0;
-    async function loadPage(start) {
+    async function loadPage(start, fromChat = false) {
       if (!readable() || check.disabled) return;
-      check.disabled = true; next.disabled = true;
+      check.disabled = true; next.disabled = true; loadDraft.disabled = true;
       try {
-        const { result } = await host.request('command-center.v1.attention.plan-reminder-status', { ...identity, loopId, offset: start });
+        const { result } = await host.request('command-center.v1.attention.plan-reminder-status',
+          { ...identity, loopId, offset: start, ...(fromChat ? { fromChat } : {}) });
         if (!readable() || !item.isConnected) return;
         if (result?.topicId !== topicId || result.loopId !== loopId) throw new Error('The exact reminder status is unavailable.');
         summary.textContent = `Card status: ${result.cardState}${result.occurrences.length ? '' : '. No native reminder occurrences.'}`;
         if (start === 0) rows.replaceChildren();
         for (const row of result.occurrences) {
           const occurrence = el('li', `${row.at} · Schedule: ${row.schedule.replaceAll('-', ' ')} · Run: ${row.execution.replaceAll('-', ' ')} · Delivery: ${row.delivery.replaceAll('-', ' ')}`);
-          if (row.reschedule && writable()) addReminderReschedule(occurrence, row, identity, loopId);
+          if (row.reschedule && writable()) addReminderReschedule(occurrence, row, identity, loopId, result.proposedAt);
           rows.append(occurrence);
         }
         offset = result.nextOffset;
@@ -115,9 +117,10 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         repair.hidden = !(repairBasis || stopBasis) || !writable();
         repair.disabled = false;
       } catch (error) { if (readable()) summary.textContent = error?.message || 'Reminder status is unavailable.'; }
-      finally { check.disabled = false; next.disabled = false; }
+      finally { check.disabled = false; next.disabled = false; loadDraft.disabled = false; }
     }
     check.onclick = () => void loadPage(0);
+    loadDraft.onclick = () => { if (writable()) void loadPage(0, true); };
     next.onclick = () => void loadPage(offset);
     repair.onclick = async () => {
       if (!writable() || !(repairBasis || stopBasis) || repair.disabled) return;
@@ -134,15 +137,15 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         if (readable()) repairStatus.textContent = error?.message || 'The pending notification could not be verified.';
       } finally { repair.disabled = false; }
     };
-    item.append(check, summary, rows, next, repair, repairStatus);
+    item.append(check, loadDraft, summary, rows, next, repair, repairStatus);
   }
-  function addReminderReschedule(item, row, identity, loopId) {
+  function addReminderReschedule(item, row, identity, loopId, proposedAt) {
     const section = el('details');
     const label = el('label', 'New notification time (UTC)');
     const time = el('input'); time.type = 'datetime-local'; label.append(time);
     const save = button('Confirm notification time');
     const status = el('p'); status.setAttribute('role', 'status');
-    section.append(el('summary', 'Reschedule notification'), label, save, status);
+    section.append(el('summary', 'Reschedule notification'), el('p', 'The card keeps its due date.'), label, save, status);
     item.append(section);
     const key = JSON.stringify(['reschedule', topicId, identity.sessionId, loopId]);
     let pending = attempts.get(key);
@@ -150,8 +153,8 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       time.disabled = Boolean(pending);
       save.textContent = pending ? 'Retry same reschedule' : 'Confirm notification time';
     }
-    time.value = new Date(pending?.at ?? row.at).toISOString().slice(0, 16);
-    section.open = Boolean(pending);
+    time.value = new Date(pending?.at ?? proposedAt ?? row.at).toISOString().slice(0, 16);
+    section.open = Boolean(pending || proposedAt);
     showPending();
     save.onclick = async () => {
       if (!writable() || save.disabled) return;

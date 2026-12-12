@@ -28,7 +28,7 @@ import { createCommitmentCaptureService } from './open-loops/commitment-capture.
 import { applyAttentionPlanReminders, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
 import { previewAttentionPlan } from './attention/plan-preview-tool.mjs';
-import { readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
+import { readAttentionNotificationProposal, readAttentionOrganizationProposal, readAttentionOutcomeProposal, readAttentionPlanProposal } from './attention/plan-chat-proposal.mjs';
 import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from './open-loops/attention-plan-outcome.mjs';
 import { readConversationOpenLoopInventory, withAdmittedAttentionConversation } from './open-loops/conversation-inventory.mjs';
 import { createAcceptedChatReplayService } from './open-loops/accepted-chat-replay.mjs';
@@ -1522,8 +1522,23 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     },
     attentionPlanReminderStatus(input, runtime = {}) {
       if (typeof runtime.readReminderJob !== 'function') throw new SourceServiceError('capability-unavailable', 'The native Reminder reader is unavailable.');
-      return withCurrentAttentionConversation(input, runtime, (binding, owners) =>
-        readAttentionPlanReminderStatus(input, binding, { ...owners, readJob: runtime.readReminderJob, readRunChat: runtime.readReminderRunChat }));
+      return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {
+        let draft;
+        if (input.fromChat) {
+          if (typeof runtime.readPlanHistory !== 'function') throw new SourceServiceError('capability-unavailable', 'The signed Conversation history reader is unavailable.');
+          const history = await runtime.readPlanHistory(binding.sessionKey);
+          await owners.revalidate();
+          draft = readAttentionNotificationProposal(history, binding, input.loopId);
+        }
+        const result = await readAttentionPlanReminderStatus(input, binding, {
+          ...owners, readJob: runtime.readReminderJob, readRunChat: runtime.readReminderRunChat
+        });
+        if (!draft) return result;
+        if (!result.occurrences.some(row => row.reschedule?.expectedRevision === draft.expectedRevision) || Date.parse(draft.at) <= Date.now()) {
+          throw new SourceServiceError('conflict', 'The notification draft is out of date or the linked reminder is no longer pending.');
+        }
+        return { ...result, proposedAt: draft.at };
+      });
     },
     attentionPlanReminderReschedule(input, runtime = {}) {
       return withCurrentAttentionConversation(input, runtime, async (binding, owners) => {

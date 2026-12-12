@@ -288,6 +288,7 @@ function parameterSchema(field, method) {
   if (field === 'expectedMembership' && method === 'command-center.v1.sessions.assign-topic') return Object.freeze({ type: 'string', enum: ['unassigned'] });
   if (field === 'expectedLifecycleRevision') return Object.freeze({ type: ['string', 'null'], minLength: 1 });
   if (field === 'schemaVersion') return Object.freeze({ const: 1 });
+  if (field === 'fromChat' && method === 'command-center.v1.attention.plan-reminder-status') return Object.freeze({ type: 'boolean' });
   if (field === 'includeClosed' && method === 'command-center.v1.sessions.browse') return Object.freeze({ type: 'boolean' });
   if (field === 'includeDocuments' && method === 'command-center.v1.notes.browse') return Object.freeze({ type: 'boolean' });
   if (field === 'sourceKind' && method === 'command-center.v1.notes.read') return Object.freeze({ type: 'string', enum: ['note', 'document'] });
@@ -607,7 +608,7 @@ function actionResultSchema(method) {
     }, required: ['at', 'schedule', 'execution', 'delivery'] };
     const fields = { schemaVersion: { const: 1 }, loopId: string, topicId: string, cardState: string,
       occurrences: { type: 'array', items: row }, nextOffset: { type: ['integer', 'null'] } };
-    return { type: 'object', additionalProperties: false, properties: { ...fields, repair: { type: 'object', additionalProperties: false,
+    return { type: 'object', additionalProperties: false, properties: { ...fields, proposedAt: string, repair: { type: 'object', additionalProperties: false,
       properties: { expectedRevision: { type: 'integer', minimum: 1 }, expectedTopicRevision: { type: 'integer', minimum: 0 } },
       required: ['expectedRevision', 'expectedTopicRevision'] },
       stop: { type: 'object', additionalProperties: false, properties: { expectedRevision: { type: 'integer', minimum: 1 } }, required: ['expectedRevision'] }
@@ -1161,7 +1162,7 @@ const fields = Object.freeze({
   'command-center.v1.attention.plan-reminder-reschedule': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'expectedConfigRevision', 'at', 'logicalOperationId'],
   'command-center.v1.attention.plan-reminder-repair': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'logicalOperationId'],
   'command-center.v1.attention.plan-preview': ['sessionKey', 'sessionId', 'draft'],
-  'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset'],
+  'command-center.v1.attention.plan-reminder-status': ['sessionKey', 'sessionId', 'loopId', 'offset', 'fromChat'],
   'command-center.v1.attention.plan-outcome-draft': ['sessionKey', 'sessionId', 'loopId'],
   'command-center.v1.attention.plan-outcome': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'report'],
   'command-center.v1.attention.plan-outcome-note-recovery': ['sessionKey', 'sessionId', 'loopId', 'expectedRevision', 'expectedTopicRevision', 'observedRevision', 'originalId', 'supersedes', 'logicalOperationId'],

@@ -30,6 +30,19 @@ export function readAttentionOrganizationProposal(history, binding) {
   return readAttentionProposal(history, binding, /^```attention-organization[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gmu, () => true);
 }
 
+export function readAttentionNotificationProposal(history, binding, loopId) {
+  const draft = readAttentionProposal(history, binding, /^```attention-notification[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gmu,
+    value => value?.loopId === loopId);
+  const { expectedRevision, at } = draft;
+  const time = typeof at === 'string' ? Date.parse(at) : NaN;
+  if (Object.keys(draft).some(key => !['loopId', 'expectedRevision', 'at'].includes(key)) ||
+      !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
+      !Number.isFinite(time) || at !== new Date(time).toISOString() || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/u.test(at)) {
+    throw sourceError('invalid-request', 'The notification draft requires the reviewed card revision and a UTC time to the minute.');
+  }
+  return { expectedRevision, at };
+}
+
 export function readAttentionOutcomeProposal(history, binding, loopId) {
   try {
     return readAttentionProposal(history, binding, /^```attention-outcome[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gmu,

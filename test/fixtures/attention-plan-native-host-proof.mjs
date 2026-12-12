@@ -729,8 +729,21 @@ await withIsolatedWorld(async outer => {
       assert.equal(oldNotification.at, '2032-02-29T07:00:00Z');
       const newNotification = '2032-02-29T07:30:00.000Z';
       const rescheduleMethod = 'command-center.v1.attention.plan-reminder-reschedule';
-      const rescheduleInput = { ...renewalStatusInput, ...oldNotification.reschedule, logicalOperationId: randomUUID(), at: newNotification };
+      const notificationDraft = { loopId: renewalStatusInput.loopId, expectedRevision: oldNotification.reschedule.expectedRevision, at: newNotification };
+      const requestNotificationDraft = async draft => {
+        model.proposeAttentionNotification(draft);
+        await chat(source.sessionKey, 'Propose a change to the fictional renewal notification.', 'Fictional notification draft ready.');
+      };
       const beforeReschedule = await state();
+      await requestNotificationDraft({ ...notificationDraft, expectedRevision: notificationDraft.expectedRevision - 1 });
+      await assert.rejects(call(statusMethod, { ...renewalStatusInput, fromChat: true }), /conflict/u);
+      await requestNotificationDraft(notificationDraft);
+      const reviewedNotification = (await call(statusMethod, { ...renewalStatusInput, fromChat: true })).result;
+      assert.equal(reviewedNotification.proposedAt, newNotification);
+      assert.deepEqual(reviewedNotification.occurrences, renewalStatus.occurrences);
+      assert.deepEqual(await state(), beforeReschedule);
+      const rescheduleInput = { ...renewalStatusInput, ...reviewedNotification.occurrences[0].reschedule,
+        logicalOperationId: randomUUID(), at: reviewedNotification.proposedAt };
       const rescheduled = (await call(rescheduleMethod, rescheduleInput)).result;
       assert.equal(rescheduled.status, 'rescheduled');
       assert.deepEqual((await call(rescheduleMethod, rescheduleInput)).result, rescheduled);
@@ -743,7 +756,7 @@ await withIsolatedWorld(async outer => {
       assert.deepEqual(unchangedJobs(afterReschedule), unchangedJobs(beforeReschedule));
       assert.equal(afterReschedule.jobs.find(job => job.id === reminder.jobId).schedule.at, newNotification);
       console.log(JSON.stringify({ scenario: 'attention-renewal-reminder-reschedule', exactNativeJob: true, dueDateUnchanged: true,
-        noOtherChanges: true, exactReplay: true }));
+        exactChatDraft: true, staleChatDraftRejected: true, readOnlyPreview: true, noOtherChanges: true, exactReplay: true }));
       // Model the durable boundary left by a process that stopped after the
       // native CAS update and before recording its acknowledgement.
       const pendingId = randomUUID();

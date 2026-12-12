@@ -660,7 +660,8 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           runtime.readReminderJob = id => { assertRead(); return gateway.request('cron.get', { id }); };
           runtime.readReminderRunChat = (id, runAtMs) => { assertRead(); return gateway.request('cron.history', { id, runAtMs, limit: 20 }); };
         }
-        if (planOutcomeDraft || attentionPreview && params.draft === undefined || organizationPreview && params.selection === undefined) {
+        if (planOutcomeDraft || planReminderStatus && params.fromChat || attentionPreview && params.draft === undefined ||
+            organizationPreview && params.selection === undefined) {
           const gateway = createAuthenticatedCoreGateway({ req, client, context, isWebchatConnect, signal, sessionMutationAuthorization });
           const assertHistory = organizationPreview ? runtime.assertCurrent : assertRead;
           runtime.readPlanHistory = async sessionKey => {

@@ -173,6 +173,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   let sequence = 0;
   let initialTurnCompleted = false;
   let nextAttentionOrganization;
+  let nextAttentionNotification;
   let nextAttentionDiscovery;
   const server = createServer(async (request, response) => {
     ingress.push(Object.freeze({ method: request.method ?? null, path: request.url ?? null }));
@@ -255,6 +256,10 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       action = 'attention-organization';
       frames = textCompletion({ id, model, text: `Fictional batch ready.\n\n\`\`\`attention-organization\n${JSON.stringify(nextAttentionOrganization)}\n\`\`\`` });
       nextAttentionOrganization = undefined;
+    } else if (nextAttentionNotification) {
+      action = 'attention-notification';
+      frames = textCompletion({ id, model, text: `Fictional notification draft ready.\n\n\`\`\`attention-notification\n${JSON.stringify(nextAttentionNotification)}\n\`\`\`` });
+      nextAttentionNotification = undefined;
     } else if (fictionalOutcome) {
       action = 'attention-outcome';
       const draft = { loopId: `open-loop:${fictionalOutcome[1]}`, report: { kind: 'checked-no-action', detail: 'The fictional owner confirmed no action was needed.' } };
@@ -452,6 +457,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   return Object.freeze({ baseUrl: `http://127.0.0.1:${address.port}/v1`, requests, ingress, recallResults, attentionPlanResults, attentionAuthorityResults,
     attentionDiscoveryResults, rejectedReminders, failReminder: loopId => reminderFailures.add(loopId),
     proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
+    proposeAttentionNotification(draft) { nextAttentionNotification = draft; },
     expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },
     close: () => new Promise(resolve => server.close(resolve)) });
 }

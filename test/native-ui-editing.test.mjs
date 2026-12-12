@@ -108,7 +108,8 @@ async function fixture(run, { viewport } = {}) {
           if (method.endsWith('attention.plan-reminders-stop')) return { result: { status: 'stopped', topicId: topic.topicId, loopId: params.loopId } };
           if (method.endsWith('attention.plan-reminder-status') && window.rescheduleAcceptance) return { result: { topicId: topic.topicId, loopId: params.loopId, cardState: 'confirmed',
             occurrences: [{ at: '2032-02-28T07:00:00Z', schedule: 'scheduled', execution: 'not-run', delivery: 'not-attempted',
-              reschedule: { expectedConfigRevision: 'fictional-config', expectedRevision: 1, expectedTopicRevision: topic.revision } }], nextOffset: null } };
+              reschedule: { expectedConfigRevision: 'fictional-config', expectedRevision: 1, expectedTopicRevision: topic.revision } }],
+            ...(params.fromChat ? { proposedAt: '2032-02-28T07:45:00.000Z' } : {}), nextOffset: null } };
           if (method.endsWith('attention.plan-reminder-reschedule')) {
             const status = window.loseRescheduleAck ? 'unknown' : 'rescheduled';
             window.loseRescheduleAck = false;
@@ -371,7 +372,10 @@ test('Attention reminder reschedule confirms a notification edit and retries the
   await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
   await page.getByRole('button', { name: 'Check reminder status' }).click();
   await page.getByText('Reschedule notification', { exact: true }).click();
-  await page.getByLabel('New notification time (UTC)').fill('2032-02-28T07:45');
+  assert.equal(await page.getByLabel('New notification time (UTC)').inputValue(), '2032-02-28T07:00');
+  await page.getByRole('button', { name: 'Load notification change from Chat' }).click();
+  await page.waitForFunction(() => document.querySelector('input[type="datetime-local"]')?.value === '2032-02-28T07:45');
+  await page.getByText('The card keeps its due date.', { exact: true }).waitFor();
   const requests = () => page.evaluate(() => window.requests.filter(x => x.method.endsWith('attention.plan-reminder-reschedule')).map(x => x.params));
   assert.deepEqual(await requests(), []);
   await page.getByRole('button', { name: 'Confirm notification time' }).click();

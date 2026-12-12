@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { attentionPlanPreviewToolFactory } from '../src/attention/plan-preview-tool.mjs';
-import { readAttentionOrganizationProposal, readAttentionPlanProposal } from '../src/attention/plan-chat-proposal.mjs';
+import { readAttentionNotificationProposal, readAttentionOrganizationProposal, readAttentionPlanProposal } from '../src/attention/plan-chat-proposal.mjs';
 
 const now = () => Date.parse('2031-11-30T15:00:00Z');
 const current = Object.freeze({ assertInvocationCurrent() {} });
@@ -13,6 +13,23 @@ const item = (stepId, fields = {}) => ({
 });
 const plan = (steps, timeZone = 'Australia/Brisbane') => ({ planId: 'december-review', timeZone, steps });
 const preview = async (...args) => (await tool.execute('fictional-call', plan(...args))).details;
+
+test('notification draft requires the exact Conversation and card, a reviewed revision, and canonical UTC minutes', () => {
+  const session = { sessionKey: 'agent:main:fictional', sessionId: 'fictional-session' };
+  const draft = { loopId: 'fictional-card', expectedRevision: 3, at: '2032-02-29T07:30:00.000Z' };
+  const history = (input, role = 'assistant') => ({ ...session, messages: [
+    { role, content: `\`\`\`attention-notification\n${JSON.stringify(input)}\n\`\`\`` }
+  ] });
+  const { expectedRevision, at } = draft;
+  assert.deepEqual(readAttentionNotificationProposal(history(draft), session, draft.loopId), { expectedRevision, at });
+  assert.throws(() => readAttentionNotificationProposal(history(draft), session, 'another-card'), { code: 'not-found' });
+  assert.throws(() => readAttentionNotificationProposal(history(draft, 'user'), session, draft.loopId), { code: 'not-found' });
+  assert.throws(() => readAttentionNotificationProposal(history(draft), { ...session, sessionId: 'another' }, draft.loopId), { code: 'unavailable' });
+  for (const patch of [{ at: '2032-02-29T07:30' }, { at: '2032-02-30T07:30:00.000Z' }, { at: '2032-02-29T07:30:05.000Z' },
+    { dueAt: draft.at }, { expectedRevision: 0 }]) {
+    assert.throws(() => readAttentionNotificationProposal(history({ ...draft, ...patch }), session, draft.loopId), { code: 'invalid-request' });
+  }
+});
 
 test('native review reads the latest explicit assistant proposal only in the exact Conversation', () => {
   const session = { sessionKey: 'agent:main:fictional', sessionId: 'fictional-session' };
