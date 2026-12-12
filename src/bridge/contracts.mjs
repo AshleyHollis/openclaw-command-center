@@ -310,7 +310,8 @@ function actionResultSchema(method) {
       revision: { type: 'integer' }, state: string, outcome: { enum: planOutcomeKinds }, observedAt: string,
       poolLog: { type: 'object', additionalProperties: false, properties: { status: { enum: ['none', 'applied', 'conflict', 'unknown', 'not-applied'] },
         revision: string, entryId: string }, required: ['status'] } };
-    return { type: 'object', additionalProperties: false, properties: fields, required: Object.keys(fields) };
+    return { type: 'object', additionalProperties: false,
+      properties: { ...fields, reminderStopStatus: { enum: ['stopped', 'partial', 'unavailable'] } }, required: Object.keys(fields) };
   }
   if (method.startsWith('command-center.v1.research.')) {
     const fields = { assetIndex: { type: 'integer' }, revision: { type: 'integer' },

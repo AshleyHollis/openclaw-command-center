@@ -24,6 +24,7 @@ const CONFIRM_PLAN_OPERATION = 'attention.plan.confirm.v1';
 const STOP_PLAN_REMINDERS_OPERATION = 'attention.plan.reminders-stop.v1';
 const RECORD_PLAN_OUTCOME_OPERATION = 'attention.plan.outcome.v1';
 const reminderStopKey = loopId => `attention-plan-reminders-stop:${loopId}`;
+const terminalCardStates = new Set(['resolved', 'cancelled']);
 const evidenceRoles = new Set(['origin', 'update', 'resolution', 'conflict']);
 
 function canonical(value) {
@@ -177,6 +178,16 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     else db.prepare(`INSERT INTO open_loops (loop_kind, stable_subject_id, title, topic_id, state, payment_state, amount_minor, currency, due_at, review_at, expected_event, attention_json, revision, updated_at, loop_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values, updatedAt);
     for (const observationId of loop.evidenceObservationIds) db.prepare(`INSERT INTO open_loop_evidence (loop_id, observation_id, evidence_role, linked_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(loop_id, observation_id) DO UPDATE SET evidence_role=excluded.evidence_role`).run(loop.loopId, observationId, roles[observationId] ?? (existing ? 'update' : 'origin'), updatedAt);
+    if (userDecision && existing && !terminalCardStates.has(existing.state) && terminalCardStates.has(loop.state)) {
+      const planned = db.prepare(`SELECT o.facts_json FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
+        WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`)
+        .all(loop.loopId, loop.topicId ?? null);
+      const reminder = planned.length === 1 && JSON.parse(planned[0].facts_json).plannedReminder;
+      if (reminder?.channel === 'main-session' && ['once', 'daily'].includes(reminder.kind) && !reminderStop(db, loop.loopId)) {
+        const stop = { schemaVersion: 1, status: 'stop-recorded', topicId: loop.topicId, loopId: loop.loopId, stoppedAt: updatedAt };
+        receipt(db, reminderStopKey(loop.loopId), CHANGE_OPERATION, digest({ ...stop, revision: loop.revision }), stop, updatedAt);
+      }
+    }
     return { disposition: existing ? 'updated' : 'created', loop: mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(loop.loopId)) };
   }
   function enforceInterpretationFence(db, fence, loopId, expectedRevision, observation) {
@@ -481,10 +492,11 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     });
   };
 
-  service.getAttentionPlanReminderStop = loopId => inspect(db => {
+  function reminderStop(db, loopId) {
     const row = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?').get(reminderStopKey(loopId), CHANGE_OPERATION);
     return row ? freeze(JSON.parse(row.result_json)) : null;
-  });
+  }
+  service.getAttentionPlanReminderStop = loopId => inspect(db => reminderStop(db, loopId));
 
   function attentionOutcomeTarget(db, input, authority) {
     authority.assertCurrent();
@@ -539,7 +551,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
         type: 'general', occurredAt: outcome.pool?.entry.at ?? observedAt, observedAt, historicalBaseline: false, topicId, entityRefs: [],
         facts: { kind: outcome.kind, detail: outcome.detail, principalId, ...(outcome.pool ? { poolLogEntryId: outcome.pool.entry.id } : {}) } });
       storeObservation(db, observation);
-      const state = { done: 'resolved', 'checked-no-action': 'resolved', skipped: 'cancelled', deferred: 'waiting', blocked: 'waiting' }[outcome.kind] ?? loop.state;
+      const state = outcome.kind === 'checked-no-action' && origin.plannedReminder?.kind === 'daily' ? loop.state
+        : { done: 'resolved', 'checked-no-action': 'resolved', skipped: 'cancelled', deferred: 'waiting', blocked: 'waiting' }[outcome.kind] ?? loop.state;
       const next = normalizeLoop({ ...loop, state, revision: loop.revision + 1,
         ...(outcome.reviewAt ? { reviewAt: outcome.reviewAt } : {}), evidenceObservationIds: [...loop.evidenceObservationIds, observation.observationId] });
       const changed = storeLoop(db, next, expectedRevision, { [observation.observationId]: ['resolved', 'cancelled'].includes(state) ? 'resolution' : 'update' }, observedAt, true);
@@ -569,13 +582,14 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       const origins = db.prepare(`SELECT o.facts_json FROM source_observations o JOIN open_loop_evidence e ON e.observation_id = o.observation_id
         WHERE e.loop_id = ? AND o.topic_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId, topicId);
       const facts = origins.length === 1 ? JSON.parse(origins[0].facts_json) : null;
-      if (facts?.plannedReminder?.kind !== 'daily' || facts.referenceId !== referenceId || facts.sessionId !== sessionId || facts.plannedReminder.channel !== 'main-session') {
-        fail('invalid-request', 'The card has no authorized daily reminder series in this Conversation.');
+      const stopped = reminderStop(db, loopId);
+      if (!facts || facts.referenceId !== referenceId || facts.sessionId !== sessionId || facts.plannedReminder?.channel !== 'main-session' ||
+          facts.plannedReminder.kind !== 'daily' && !stopped) {
+        fail('invalid-request', 'The card has no authorized Reminder stop to apply in this Conversation.');
       }
       const key = reminderStopKey(loopId);
-      const stopped = db.prepare('SELECT result_json FROM open_loop_operations WHERE logical_operation_id = ? AND operation_kind = ?').get(key, CHANGE_OPERATION);
       const at = new Date().toISOString();
-      const result = stopped ? JSON.parse(stopped.result_json) : { schemaVersion: 1, status: 'stop-recorded', topicId, loopId, stoppedAt: at };
+      const result = stopped ?? { schemaVersion: 1, status: 'stop-recorded', topicId, loopId, stoppedAt: at };
       if (!stopped) receipt(db, key, CHANGE_OPERATION, intentDigest, result, at);
       const response = receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, result, at);
       assertCurrent();

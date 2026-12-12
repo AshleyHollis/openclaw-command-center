@@ -631,7 +631,14 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       ? createOpenLoopReminderCoordinator({ api, gateway: runtime.gateway, metadata: metadataService })
       : openLoopReminders;
     const { followUpIntent, supportingNoteTarget: _supportingNoteTarget, ...publicResult } = result;
-    if (!reminderCoordinator || isAttentionPlanCard(result.loop, metadataService)) return Object.freeze(publicResult);
+    if (isAttentionPlanCard(result.loop, metadataService)) {
+      const stop = metadataService.getAttentionPlanReminderStop(result.loop.loopId);
+      if (!stop) return Object.freeze(publicResult);
+      const plan = { action: 'cancel', referenceId: result.loop.loopId, reason: 'plan-card-reminder-stop' };
+      return reconcilePlanReminderStop(stop, metadataService, sourceService, runtime).then(status =>
+        Object.freeze({ ...publicResult, reminder: reminderSummary(status, plan) }));
+    }
+    if (!reminderCoordinator) return Object.freeze(publicResult);
     if (result.followUpIntent) {
       return reminderCoordinator.reconcileAccepted({ loop: result.loop, followUpIntent })
         .then(receipt => Object.freeze({ ...publicResult, reminder: reminderSummary(receipt.status, receipt.plan) }));
@@ -649,6 +656,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       loop: result.loop,
       logicalOperationId
     }).then(receipt => Object.freeze({ ...publicResult, reminder: reminderSummary(receipt.status, receipt.plan) }));
+  }
+  async function reconcilePlanReminderStop(stop, metadata, sources, runtime) {
+    if (typeof runtime.reminderRequest !== 'function' || typeof runtime.assertCurrent !== 'function') return 'unavailable';
+    const result = await stopAttentionPlanReminders(stop, {
+      metadata, coordinator: sources.coordinator, nativeRequest: runtime.reminderRequest, assertCurrent: runtime.assertCurrent
+    });
+    return result.status;
   }
   const service = {
     id: 'command-center-metadata',
@@ -1304,7 +1318,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
                 return metadata.recordAttentionPlanOutcome(command, { ...authority, assertNoteCurrent }, poolIntent);
               });
           }
-          return await publishAttentionPoolLog(recorded, { metadata, sources, assertCurrent });
+          const stop = metadata.getAttentionPlanReminderStop(recorded.loopId);
+          const [result, reminderStopStatus] = await Promise.all([
+            publishAttentionPoolLog(recorded, { metadata, sources, assertCurrent }),
+            stop ? reconcilePlanReminderStop(stop, metadata, sources, { ...runtime, assertCurrent }) : undefined
+          ]);
+          return { ...result, ...(reminderStopStatus ? { reminderStopStatus } : {}) };
         } catch (error) {
           if (error instanceof CommandCenterMetadataError && ['conflict', 'invalid-request'].includes(error.code)) throw new SourceServiceError(error.code, error.message);
           if (error instanceof CommandCenterMetadataError && error.code === 'open-loop-intent-mismatch') throw new SourceServiceError('conflict', 'This outcome ID belongs to different reviewed work.');

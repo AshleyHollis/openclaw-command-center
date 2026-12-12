@@ -206,9 +206,14 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
         if (!readable() || !item.isConnected) return;
         if (result?.loopId !== loopId || result.topicId !== topicId || result.status !== 'outcome-recorded') throw new Error('The outcome receipt is unavailable.');
         const pool = result.poolLog.status;
+        const stop = result.reminderStopStatus;
         feedback.textContent = pool === 'none' ? `Card outcome recorded · ${result.state}.`
           : `Card outcome recorded · ${result.state}. Pool Log: ${pool === 'applied' ? 'entry saved' : pool.replaceAll('-', ' ')}.`;
-        if (pool === 'applied' || pool === 'none') { attempts.delete(key); submitted = undefined; save.hidden = true; }
+        if (stop) feedback.textContent += stop === 'stopped' ? ' Linked reminders stopped.'
+          : ' Linked reminder stop is unconfirmed. Retry the same outcome.';
+        if ((pool === 'applied' || pool === 'none') && (!stop || stop === 'stopped')) {
+          attempts.delete(key); submitted = undefined; save.hidden = true;
+        }
       } catch (error) {
         if (!readable()) return;
         if (['conflict', 'invalid-request'].includes(error?.code)) {
