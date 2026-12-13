@@ -124,6 +124,22 @@ test('fictional Attention discovery uses the current request and exact tool resu
     assert.match(refusal, /Fictional Attention tool unavailable/u);
     assert.deepEqual(model.attentionDiscoveryResults, [result]);
     assert.deepEqual(model.attentionDiscoveryRefusals, [refused]);
+    await completion(model, [user], []);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    model.replayLastAttentionDiscovery();
+    assert.match(await completion(model, [user], []), /notes/u);
+    const stale = model.requests.at(-1).issuedToolCallId;
+    assert.ok(stale && stale !== refused);
+    await completion(model, [user, { role: 'assistant', tool_calls: [{ id: stale }] },
+      { role: 'tool', tool_call_id: stale, content: 'Tool command_center_discover_attention not found' }], []);
+    assert.deepEqual(model.attentionDiscoveryRefusals, [refused, stale]);
+    assert.deepEqual(model.attentionDiscoveryResults, [result]);
+    await completion(model, [user], []);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    model.replayLastAttentionDiscovery();
+    await completion(model, [user], []);
+    await completion(model, [user, { role: 'tool', content: 'Tool command_center_discover_attention not found' }], []);
+    assert.deepEqual(model.attentionDiscoveryRefusals, [refused, stale]);
   } finally { await model.close(); }
 });
 

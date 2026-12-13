@@ -357,7 +357,8 @@ await withIsolatedWorld(async outer => {
           const beforePublicChat = model.attentionDiscoveryResults.length;
           const beforePublicRefusals = model.attentionDiscoveryRefusals.length;
           const beforePublicRequests = model.requests.length;
-          model.expectAttentionDiscovery('notes');
+          // Replay the private request even when the public tool list hides it.
+          model.replayLastAttentionDiscovery();
           await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
           const afterPublic = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
           const attempted = model.requests.slice(beforePublicRequests).find(request => request.action === 'attention-discovery');
@@ -369,6 +370,8 @@ await withIsolatedWorld(async outer => {
           assert.equal(typeof afterPublic.publicShare?.token, 'string', 'The same native transcript must remain public after the turn');
           assert.equal(afterPublic.publicShare.createdAt, published.publicShare.createdAt);
           assert.ok(attempted?.issuedToolCallId, 'The fictional model must exercise the retained discovery definition');
+          assert.ok(model.requests.slice(beforePublicRequests).every(request => !request.tools.includes('command_center_discover_attention')),
+            'Discovery must stay hidden throughout the public turn');
           assert.deepEqual(refusals, [attempted.issuedToolCallId], 'The current public turn must refuse the exact tool call');
           assert.equal(inventoryReturned, false, 'The public turn must return only the known refusal');
           await call('session.publicShare.set', { ...share, enabled: false });
