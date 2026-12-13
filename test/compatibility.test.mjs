@@ -10,8 +10,8 @@ const supportedOpenClaw = Object.freeze({
   version: '2026.8.1-beta.3',
   commit: ['30f2924e437857935f03', '4ac349bae8cc22ef9fb0'].join('')
 });
-const controllerIntegrationCommit = '899f902f72a848b853296942cd528bdd01c34fdf';
-const controllerPackageVersion = '2026.12.8';
+const controllerIntegrationCommit = '66257279f5dfa2cd3f8985ff1ae9afaa04a907e2';
+const controllerPackageVersion = '2026.12.10';
 const publishedSdkVersion = controllerPackageVersion;
 
 test('does not reuse the previous stable candidate as the updated host', () => {
@@ -46,7 +46,7 @@ test('pins product compatibility and the controller to the exact selected native
   assert.equal(packageLock.packages[''].devDependencies['pdfjs-dist'], packageJson.devDependencies['pdfjs-dist']);
   assert.equal(packageLock.packages[''].devDependencies.openclaw, 'file:./openclaw-current.tgz');
   assert.equal(packageLock.packages['node_modules/openclaw'].resolved, 'file:openclaw-current.tgz');
-  assert.equal(packageLock.packages['node_modules/openclaw'].integrity, 'sha512-XYxox+iD4s0skqlcIRqhSq3vrpjxCjvm9Qts5CevZHzYVJ8KmjMNZ7M+Ishczdtw8Tr9IA0igAaEn2YRQprtDA==');
+  assert.equal(packageLock.packages['node_modules/openclaw'].integrity, 'sha512-q4Kb1GfxfMEbV5TuPe7a3nounDm7GjocH3pQYAR8Mn9we471W2IIuPRR4yDeC89wWfOZdLeoRuIH2RNEOzsHbQ==');
   assert.equal(packageLock.packages['node_modules/openclaw'].version, publishedSdkVersion);
   assert.equal(packageLock.packages['node_modules/openclaw'].dependencies['@openclaw/ai'], publishedSdkVersion);
   const aiDependency = packageLock.packages['node_modules/openclaw/node_modules/@openclaw/ai']

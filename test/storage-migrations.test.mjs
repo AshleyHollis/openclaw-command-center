@@ -18,6 +18,11 @@ import { MIGRATION_DIGEST, V1_TO_V2_MIGRATION_DIGEST, V1_TO_V2_MIGRATION_ID, V2_
 import { ensureRecoverySnapshot, expectedRollbackRelease, verifyRollbackMaterial } from '../src/metadata/recovery.mjs';
 
 const historicalHostCommits = [historicalRelease.host.commit, '8e58ed3d14ac21b9046bf19c96c7eb86d858cdee'];
+const lastInstalledRelease = {
+  ...predecessorRelease,
+  host: { ...predecessorRelease.host, commit: '899f902f72a848b853296942cd528bdd01c34fdf' }
+};
+const committedReleases = [historicalRelease, installedRelease, deployedRelease, predecessorRelease, lastInstalledRelease];
 function historicalReleaseForSchema(schemaVersion, commit, release = historicalRelease) {
   return { ...release, host: { ...release.host, commit }, commandCenterSchema: { readable: { min: 1, max: schemaVersion }, migratable: { min: 1, max: schemaVersion - 1 }, writable: { min: schemaVersion, max: schemaVersion } } };
 }
@@ -139,7 +144,7 @@ test('schema-5 to schema-9 preserves Session locators and quarantines unproven l
 });
 
 for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8]) test(`a committed schema-${schemaVersion} migration manifest remains valid after a compatible host-only upgrade`, async () => {
-  for (const release of [historicalRelease, installedRelease, deployedRelease, predecessorRelease]) for (const historicalCommit of release === historicalRelease ? historicalHostCommits : [release.host.commit]) await withState(async (stateDir) => {
+  for (const release of committedReleases) for (const historicalCommit of release === historicalRelease ? historicalHostCommits : [release.host.commit]) await withState(async (stateDir) => {
     await seedMigratableSchema(stateDir, schemaVersion, `topic-compatible-host-upgrade-${schemaVersion}`);
     const migrated = open({ stateDir });
     assert.equal(migrated.getOperatingStatus().mode, 'ready');
@@ -165,7 +170,7 @@ for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8]) test(`a committed schema-$
 });
 
 test('retained schema-6 through schema-8 target families remain readable', async () => {
-  for (const release of [historicalRelease, installedRelease, deployedRelease, predecessorRelease]) for (const targetSchema of [6, 7, 8]) for (const commit of release === historicalRelease ? historicalHostCommits : [release.host.commit]) await withState(async (stateDir) => {
+  for (const release of committedReleases) for (const targetSchema of [6, 7, 8]) for (const commit of release === historicalRelease ? historicalHostCommits : [release.host.commit]) await withState(async (stateDir) => {
     // Schema-5 snapshots declare the current 5→9 recovery contract. Use the
     // retained 4→5 snapshot for a historical schema-6 target, not a 5→9 forgery.
     await seedMigratableSchema(stateDir, targetSchema === 6 ? 4 : targetSchema - 1);
@@ -205,6 +210,14 @@ test('historical release acceptance rejects prepared, mixed and tampered familie
     (manifest) => {
       retainHistoricalRelease(manifest, predecessorRelease.host.commit, 9, predecessorRelease);
       manifest.targetRelease.host.commit = canonical.host.commit;
+    },
+    (manifest) => {
+      retainHistoricalRelease(manifest, lastInstalledRelease.host.commit, 9, lastInstalledRelease);
+      manifest.state = 'prepared';
+    },
+    (manifest) => {
+      retainHistoricalRelease(manifest, lastInstalledRelease.host.commit, 9, lastInstalledRelease);
+      manifest.targetRelease.host.commit = predecessorRelease.host.commit;
     },
     ...[6, 7, 8].map((schemaVersion) => (manifest) => { manifest.targetRelease = historicalReleaseForSchema(schemaVersion, historicalHostCommits[0]); }),
     (manifest) => { manifest.sourceRelease.commandCenterSchema.readable.max = 9; },
