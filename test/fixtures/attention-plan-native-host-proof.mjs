@@ -225,7 +225,10 @@ await withIsolatedWorld(async outer => {
             assert.ok(accepted?.runId, 'Chat did not return a run ID');
             let settlement;
             await waitForConsecutiveReadiness(async () => {
-              settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs: 5_000 }, 10_000);
+              // Cold startup can outlast five seconds. A scoped caller needs the
+              // run's session to be readable even for a timeout response.
+              const timeoutMs = expectReadGrant ? 30_000 : 5_000;
+              settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs }, timeoutMs + 5_000);
               return !['pending', 'timeout'].includes(settlement.status);
             }, stopped, { required: 1, deadlineMs: 65_000, delayMs: 250 });
             assert.equal(settlement.status, 'ok', `Fictional Chat run failed: ${String(settlement.error ?? settlement.status).slice(0, 250)}`);
