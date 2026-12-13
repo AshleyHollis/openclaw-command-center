@@ -920,7 +920,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       await writeFile(world.manifest.configPath, JSON.stringify(config));
     }
     const exercisesCreatedConversation = !directTopicSetup && !scale && !chatHandoffOnly && !notesWorkspaceOnly;
-    if (exercisesCreatedConversation) {
+    if (exercisesCreatedConversation || chatHandoffOnly) {
       fictionalModel = await startFictionalOpenAiModel({ firstTurnFinal: true });
       const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
       configured.models.providers.fixture.baseUrl = fictionalModel.baseUrl;
@@ -1046,6 +1046,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         'command-center.v1.sessions.browse', 'command-center.v1.sessions.create', 'command-center.v1.sessions.resolve-native']);
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
       const messageText = 'Fictional native Conversation message for exact Session readback.';
+      const followUp = '[fixture:no-note] Fictional follow-up without page context.';
       const attachmentMessageText = 'File this fictional native attachment into the exact Topic Documents folder.';
       const phoneTopic = notesWorkspaceOnly && process.env.COMMAND_CENTER_TOPIC_CITATION_VIEWPORT === 'phone';
       const createPage = async () => {
@@ -1075,7 +1076,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
               progress(`browser-note-catalog-request:${message.params.offset}`);
             }
           }
-          if (message?.type === 'req' && message.method === 'chat.send' && [messageText, attachmentMessageText].includes(message.params?.message)) {
+          if (message?.type === 'req' && message.method === 'chat.send' && [messageText, attachmentMessageText, followUp].includes(message.params?.message)) {
             browserChatSend = message;
           }
         });
@@ -1732,6 +1733,49 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(browserNavigation?.input.expectedSessionId, fixture.sessionId);
       assert.equal(browserNavigation?.value.sessionKey, fixture.sessionKey);
       assert.deepEqual(Object.keys(browserNavigation?.value ?? {}), ['sessionKey']);
+      const finances = new URL(topicsUrl);
+      finances.searchParams.set('id', 'finances');
+      finances.searchParams.set('p.topicId', fixture.topicId);
+      await page.goto(finances.href);
+      const button = name => page.getByRole('button', { name, exact: true });
+      await button('Pin Finances').click();
+      await page.reload();
+      await button('Unpin Finances').waitFor();
+      await button('Open Topic Chat').click();
+      const dock = page.locator('openclaw-assistant-panel');
+      const composer = dock.locator('.agent-chat__input textarea').first();
+      await dock.locator('.chat-attachment-thumb').waitFor();
+      await composer.fill(messageText);
+      // Wait for the host's debounced draft write without exporting browser storage.
+      await page.waitForFunction(text => Object.values(sessionStorage).some(value => value.includes(text)), messageText);
+      await page.reload();
+      await button('Open Topic Chat').click();
+      await dock.locator('.chat-attachment-thumb').waitFor();
+      await waitForConsecutiveReadiness(async () => await composer.inputValue() === messageText,
+        host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+      for (const text of [messageText, followUp]) {
+        browserChatSend = undefined;
+        browserChatAcknowledgement = undefined;
+        if (text === followUp) await composer.fill(text);
+        await composer.press('Enter');
+        await waitForConsecutiveReadiness(async () => !!browserChatAcknowledgement,
+          host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        assert.equal(browserChatAcknowledgement.ok, true);
+        assert.equal(browserChatSend.params.message, text);
+        assert.equal(browserChatSend.params.sessionKey, fixture.sessionKey);
+        if (text === messageText) {
+          assert.deepEqual(browserChatSend.params.workContext, {
+            page: 'Finances', title: fixture.name, detail: { topicId: fixture.topicId }
+          });
+          await dock.getByText('Fictional native Chat reply without a Note change.', { exact: true }).first().waitFor();
+        } else {
+          assert.equal(browserChatSend.params.workContext, undefined);
+        }
+      }
+      await button('Back to Topic').click();
+      await page.waitForURL(url => url.searchParams.get('id') === 'topic' && url.searchParams.get('p.topicId') === fixture.topicId);
+      await page.locator('.nav-item__text', { hasText: 'Finances' }).click();
+      await button('Unpin Finances').waitFor();
       result = { existingTopicVerified: true, authoritativeNoteRead: true, exactNativeChatHandoff: true,
         sessionKey: fixture.sessionKey, sessionId: fixture.sessionId, referenceId: fixture.sessionReferenceId };
       } else if (keyboard) {

@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startFictionalOpenAiModel } from './support/fictional-openai-model.mjs';
+import { historyRefusedDiscovery, startFictionalOpenAiModel } from './support/fictional-openai-model.mjs';
+
+test('only one exact native discovery error proves the stale call was refused', () => {
+  const row = { role: 'toolResult', toolName: 'command_center_discover_attention', toolCallId: 'call1', isError: true,
+    content: [{ type: 'text', text: 'Tool command_center_discover_attention not found' }] };
+  assert.equal(historyRefusedDiscovery([row], 'call1'), true);
+  for (const rows of [[], [row, row], [{ ...row, details: { notes: ['inventory'] } }], [{ ...row, toolCallId: 'other' }], [{ ...row, isError: false }],
+    [{ ...row, role: 'assistant' }], [{ ...row, content: [...row.content, { type: 'text', text: 'inventory' }] }]]) {
+    assert.equal(historyRefusedDiscovery(rows, 'call1'), false);
+  }
+});
 
 async function completion(model, messages, tools) {
   const response = await fetch(`${model.baseUrl}/chat/completions`, {
@@ -98,6 +108,31 @@ test('fictional model can complete an explicit no-Note fixture turn without invo
   }
 });
 
+test('a public refusal settled by history cannot consume the next private discovery', async () => {
+  const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
+  try {
+    const name = 'command_center_discover_attention';
+    const tools = [{ type: 'function', function: { name } }];
+    const user = { role: 'user', content: '[fixture:attention-discovery:notes]' };
+    await completion(model, [user], tools);
+    const id = model.requests.at(-1).issuedToolCallId;
+    const text = 'Tool command_center_discover_attention not found';
+    await completion(model, [user, { role: 'tool', tool_call_id: id, content: text }], tools);
+    model.replayLastAttentionDiscovery();
+    await completion(model, [user], []);
+    const stale = model.requests.at(-1).issuedToolCallId;
+    await completion(model, [user], []);
+    const row = { role: 'toolResult', toolName: name, toolCallId: stale, isError: true, content: [{ type: 'text', text }] };
+    assert.equal(model.settleDiscoveryFromHistory([], stale), false);
+    assert.equal(model.settleDiscoveryFromHistory([row], stale), true);
+    assert.equal(model.settleDiscoveryFromHistory([row], stale), false);
+    model.expectAttentionDiscovery('notes');
+    await completion(model, [{ role: 'tool', tool_call_id: stale, content: text }, user], tools);
+    assert.equal(model.requests.at(-1).action, 'attention-discovery');
+    assert.deepEqual(model.attentionDiscoveryRefusals, [id, stale]);
+  } finally { await model.close(); }
+});
+
 test('fictional Attention discovery uses the current request and exact tool result', async () => {
   const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
   try {
@@ -124,6 +159,22 @@ test('fictional Attention discovery uses the current request and exact tool resu
     assert.match(refusal, /Fictional Attention tool unavailable/u);
     assert.deepEqual(model.attentionDiscoveryResults, [result]);
     assert.deepEqual(model.attentionDiscoveryRefusals, [refused]);
+    await completion(model, [user], []);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    model.replayLastAttentionDiscovery();
+    assert.match(await completion(model, [user], []), /notes/u);
+    const stale = model.requests.at(-1).issuedToolCallId;
+    assert.ok(stale && stale !== refused);
+    await completion(model, [user, { role: 'assistant', tool_calls: [{ id: stale }] },
+      { role: 'tool', tool_call_id: stale, content: 'Tool command_center_discover_attention not found' }], []);
+    assert.deepEqual(model.attentionDiscoveryRefusals, [refused, stale]);
+    assert.deepEqual(model.attentionDiscoveryResults, [result]);
+    await completion(model, [user], []);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    model.replayLastAttentionDiscovery();
+    await completion(model, [user], []);
+    await completion(model, [user, { role: 'tool', content: 'Tool command_center_discover_attention not found' }], []);
+    assert.deepEqual(model.attentionDiscoveryRefusals, [refused, stale]);
   } finally { await model.close(); }
 });
 

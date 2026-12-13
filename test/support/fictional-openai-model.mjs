@@ -94,6 +94,20 @@ function newestUnusedMediaReference(messages, usedMediaReferences) {
   return null;
 }
 
+function discoveryRefusal(text) {
+  return text?.trim() === 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.'
+    || text?.trim() === 'Tool command_center_discover_attention not found';
+}
+
+export function historyRefusedDiscovery(messages, callId) {
+  const matches = messages.filter(message => message.role === 'toolResult' && message.toolCallId === callId);
+  const [row] = matches;
+  return Boolean(callId && matches.length === 1 && row.toolName === 'command_center_discover_attention'
+    && (row.details == null || JSON.stringify(row.details) === '{}')
+    && row.isError === true && Array.isArray(row.content) && row.content.length === 1
+    && row.content[0].type === 'text' && discoveryRefusal(row.content[0].text));
+}
+
 function latestToolResultText(messages, callId) {
   const rows = [...messages].reverse();
   const message = callId ? rows.find(item => item?.role === 'tool' && (item.tool_call_id ?? item.toolCallId) === callId)
@@ -181,6 +195,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
   let nextAttentionOrganization;
   let nextAttentionNotification;
   let nextAttentionDiscovery;
+  let lastOfferedDiscoveryKind;
   const server = createServer(async (request, response) => {
     ingress.push(Object.freeze({ method: request.method ?? null, path: request.url ?? null }));
     if (request.method === 'GET' && request.url === '/v1/models') {
@@ -282,14 +297,17 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       frames = textCompletion({ id, model, text: 'Fictional Attention authority probe finished.' });
     } else if (attentionDiscovery && completedCurrentTool && completedToolAction === 'command_center_discover_attention') {
       const result = latestToolResultText(messages, currentToolResultId);
-      if (result?.trim() === 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.') {
+      const exactResult = messages.some(message => message.role === 'tool'
+        && (message.tool_call_id ?? message.toolCallId) === currentToolResultId);
+      if (exactResult && discoveryRefusal(result)) {
         attentionDiscoveryRefusals.push(currentToolResultId);
         frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
       } else {
         attentionDiscoveryResults.push(latestToolResult(messages, currentToolResultId));
         frames = textCompletion({ id, model, text: 'Fictional Attention discovery finished.' });
       }
-    } else if (discoveryKind && tools.has('command_center_discover_attention')) {
+    } else if (discoveryKind && (tools.has('command_center_discover_attention') || discovery?.replay)) {
+      if (tools.has('command_center_discover_attention')) lastOfferedDiscoveryKind = discoveryKind;
       action = 'attention-discovery';
       await discovery?.beforeTool?.();
       frames = toolCall({ id, model, name: 'command_center_discover_attention', arguments: { kind: discoveryKind } });
@@ -476,5 +494,16 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
     proposeAttentionNotification(draft) { nextAttentionNotification = draft; },
     expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },
+    settleDiscoveryFromHistory(messages, callId) {
+      if (pendingToolActions.get(callId) !== 'command_center_discover_attention'
+        || !historyRefusedDiscovery(messages, callId) || !pendingToolCalls.delete(callId)) return false;
+      pendingToolActions.delete(callId);
+      attentionDiscoveryRefusals.push(callId);
+      return true;
+    },
+    replayLastAttentionDiscovery() {
+      if (!lastOfferedDiscoveryKind) throw new Error('No advertised discovery call to replay');
+      nextAttentionDiscovery = { kind: lastOfferedDiscoveryKind, replay: true };
+    },
     close: () => new Promise(resolve => server.close(resolve)) });
 }

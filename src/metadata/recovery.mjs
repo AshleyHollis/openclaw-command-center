@@ -90,7 +90,8 @@ const committedHistoricalFamilies = Object.freeze([
   { release: historicalSchemaNineRelease, commits: historicalSchemaNineHostCommits },
   { release: installedSchemaNineRelease, commits: [installedSchemaNineRelease.host.commit] },
   { release: deployedSchemaNineRelease, commits: [deployedSchemaNineRelease.host.commit] },
-  { release: predecessorSchemaNineRelease, commits: [predecessorSchemaNineRelease.host.commit] }
+  // Both 12.8 deployments used this schema. Only committed, same-build pairs qualify.
+  { release: predecessorSchemaNineRelease, commits: [predecessorSchemaNineRelease.host.commit, '899f902f72a848b853296942cd528bdd01c34fdf'] }
 ]);
 
 const currentRelease = Object.freeze({

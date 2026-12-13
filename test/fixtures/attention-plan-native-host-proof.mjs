@@ -225,7 +225,10 @@ await withIsolatedWorld(async outer => {
             assert.ok(accepted?.runId, 'Chat did not return a run ID');
             let settlement;
             await waitForConsecutiveReadiness(async () => {
-              settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs: 5_000 }, 10_000);
+              // Cold startup can outlast five seconds. A scoped caller needs the
+              // run's session to be readable even for a timeout response.
+              const timeoutMs = expectReadGrant ? 30_000 : 5_000;
+              settlement = await request('agent.wait', { runId: accepted.runId, timeoutMs }, timeoutMs + 5_000);
               return !['pending', 'timeout'].includes(settlement.status);
             }, stopped, { required: 1, deadlineMs: 65_000, delayMs: 250 });
             assert.equal(settlement.status, 'ok', `Fictional Chat run failed: ${String(settlement.error ?? settlement.status).slice(0, 250)}`);
@@ -234,6 +237,7 @@ await withIsolatedWorld(async outer => {
               assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(reply)),
                 'Chat did not show the verified fictional response');
             }
+            return history;
           }
         });
       }
@@ -354,10 +358,17 @@ await withIsolatedWorld(async outer => {
           const beforePublicChat = model.attentionDiscoveryResults.length;
           const beforePublicRefusals = model.attentionDiscoveryRefusals.length;
           const beforePublicRequests = model.requests.length;
-          model.expectAttentionDiscovery('notes');
-          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
+          // Replay the private request even when the public tool list hides it.
+          model.replayLastAttentionDiscovery();
+          const publicHistory = await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
+          assert.equal(publicHistory.sessionId, session.sessionId);
           const afterPublic = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
           const attempted = model.requests.slice(beforePublicRequests).find(request => request.action === 'attention-discovery');
+          // A model replay can omit unknown tools. Check the authenticated
+          // transcript for the exact failed call when no provider result arrived.
+          if (attempted?.issuedToolCallId && model.attentionDiscoveryRefusals.length === beforePublicRefusals) {
+            assert.ok(model.settleDiscoveryFromHistory(publicHistory.messages, attempted.issuedToolCallId));
+          }
           const refusals = model.attentionDiscoveryRefusals.slice(beforePublicRefusals);
           const inventoryReturned = model.attentionDiscoveryResults.length !== beforePublicChat;
           console.log(JSON.stringify({ scenario: 'attention-public-admission', hasShareAfterChat: Boolean(afterPublic.publicShare?.token),
@@ -366,11 +377,17 @@ await withIsolatedWorld(async outer => {
           assert.equal(typeof afterPublic.publicShare?.token, 'string', 'The same native transcript must remain public after the turn');
           assert.equal(afterPublic.publicShare.createdAt, published.publicShare.createdAt);
           assert.ok(attempted?.issuedToolCallId, 'The fictional model must exercise the retained discovery definition');
+          assert.equal(model.requests.slice(beforePublicRequests).filter(request => request.action === 'attention-discovery').length, 1);
+          assert.ok(model.requests.slice(beforePublicRequests).every(request => !request.tools.includes('command_center_discover_attention')),
+            'Discovery must stay hidden throughout the public turn');
           assert.deepEqual(refusals, [attempted.issuedToolCallId], 'The current public turn must refuse the exact tool call');
           assert.equal(inventoryReturned, false, 'The public turn must return only the known refusal');
           await call('session.publicShare.set', { ...share, enabled: false });
+          const beforeRestored = model.requests.length;
           model.expectAttentionDiscovery('notes');
           await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.');
+          assert.ok(model.requests.slice(beforeRestored).some(request => request.action === 'attention-discovery'
+            && request.tools.includes('command_center_discover_attention')), 'Private discovery must be advertised and called again');
           assert.deepEqual(model.attentionDiscoveryResults.slice(beforePublicChat).map(result => result.notes), [
             [{ referenceId: note.referenceId, observedRevision: note.observedRevision, name: 'Pool Log.md' }]
           ]);

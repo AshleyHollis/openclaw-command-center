@@ -26,17 +26,24 @@ test('attachment filing explains the missing transport without acquiring source 
   assert.equal(displayed, undefined);
 });
 
-test('Life 2026.12.8 host binding agrees across the tuple and package metadata', async () => {
+test('Life 2026.12.10 host binding agrees across the tuple and package metadata', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(compatibilityTuple.host.commit, '899f902f72a848b853296942cd528bdd01c34fdf');
+  assert.equal(compatibilityTuple.host.commit, 'e8cea3b79a527e6228c777953554f9ca1a334605');
   assertDeclarativeMirror(packageJson.commandCenter.compatibilityTuple);
   assertDeclarativeMirror(lock.packages[''].commandCenter.compatibilityTuple);
-  const stock = structuredClone(compatibilityTuple);
-  stock.host.commit = 'c690870c055d6fa0c7b421b5e95ed207b2f79704';
-  assert.equal(validateCompatibility(stock).ok, false);
+  for (const commit of [
+    '0f68edcaed4adacaf1ce2df4d887bf603949b664',
+    'c690870c055d6fa0c7b421b5e95ed207b2f79704',
+    '6cdebd0aba6e610455f775dced1c9df42d161fab'
+  ]) {
+    const unqualified = structuredClone(compatibilityTuple);
+    unqualified.host.commit = commit;
+    assert.equal(validateCompatibility(unqualified).ok, false);
+  }
   const previous = structuredClone(compatibilityTuple);
-  previous.host.commit = '6cdebd0aba6e610455f775dced1c9df42d161fab';
+  previous.host = { range: '=2026.12.8', commit: '899f902f72a848b853296942cd528bdd01c34fdf' };
+  previous.pluginApi.range = '=2026.12.8';
   assert.equal(validateCompatibility(previous).ok, false);
   const retainedNext2 = structuredClone(compatibilityTuple);
   retainedNext2.host = { range: '=2026.10.1', commit: '7aaa0289cc95f683decddfca1cc506e550d24b48' };
