@@ -108,6 +108,31 @@ test('fictional model can complete an explicit no-Note fixture turn without invo
   }
 });
 
+test('a public refusal settled by history cannot consume the next private discovery', async () => {
+  const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
+  try {
+    const name = 'command_center_discover_attention';
+    const tools = [{ type: 'function', function: { name } }];
+    const user = { role: 'user', content: '[fixture:attention-discovery:notes]' };
+    await completion(model, [user], tools);
+    const id = model.requests.at(-1).issuedToolCallId;
+    const text = 'Tool command_center_discover_attention not found';
+    await completion(model, [user, { role: 'tool', tool_call_id: id, content: text }], tools);
+    model.replayLastAttentionDiscovery();
+    await completion(model, [user], []);
+    const stale = model.requests.at(-1).issuedToolCallId;
+    await completion(model, [user], []);
+    const row = { role: 'toolResult', toolName: name, toolCallId: stale, isError: true, content: [{ type: 'text', text }] };
+    assert.equal(model.settleDiscoveryFromHistory([], stale), false);
+    assert.equal(model.settleDiscoveryFromHistory([row], stale), true);
+    assert.equal(model.settleDiscoveryFromHistory([row], stale), false);
+    model.expectAttentionDiscovery('notes');
+    await completion(model, [{ role: 'tool', tool_call_id: stale, content: text }, user], tools);
+    assert.equal(model.requests.at(-1).action, 'attention-discovery');
+    assert.deepEqual(model.attentionDiscoveryRefusals, [id, stale]);
+  } finally { await model.close(); }
+});
+
 test('fictional Attention discovery uses the current request and exact tool result', async () => {
   const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
   try {

@@ -494,6 +494,13 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     proposeAttentionOrganization(draft) { nextAttentionOrganization = draft; },
     proposeAttentionNotification(draft) { nextAttentionNotification = draft; },
     expectAttentionDiscovery(kind, beforeTool) { nextAttentionDiscovery = { kind, beforeTool }; },
+    settleDiscoveryFromHistory(messages, callId) {
+      if (pendingToolActions.get(callId) !== 'command_center_discover_attention'
+        || !historyRefusedDiscovery(messages, callId) || !pendingToolCalls.delete(callId)) return false;
+      pendingToolActions.delete(callId);
+      attentionDiscoveryRefusals.push(callId);
+      return true;
+    },
     replayLastAttentionDiscovery() {
       if (!lastOfferedDiscoveryKind) throw new Error('No advertised discovery call to replay');
       nextAttentionDiscovery = { kind: lastOfferedDiscoveryKind, replay: true };

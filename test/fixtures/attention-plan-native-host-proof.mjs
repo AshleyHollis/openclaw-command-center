@@ -17,7 +17,7 @@ import { enrollNoteFolderIdentity, setHostFilesystemIdentityReader } from '../..
 import { intentDigest, revisionForBytes } from '../../src/sources/reference.mjs';
 import { reminderOperationMarker } from '../../src/sources/scheduler.mjs';
 import { readAttentionControlUiBuildId } from '../support/attention-startup-readiness.mjs';
-import { historyRefusedDiscovery, startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
+import { startFictionalOpenAiModel } from '../support/fictional-openai-model.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from '../support/real-host-runtime.mjs';
 
 assert.equal(process.platform, 'linux', 'The sealed artifact admission and Gateway fixture require Linux');
@@ -364,17 +364,12 @@ await withIsolatedWorld(async outer => {
           assert.equal(publicHistory.sessionId, session.sessionId);
           const afterPublic = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
           const attempted = model.requests.slice(beforePublicRequests).find(request => request.action === 'attention-discovery');
-          const refusals = model.attentionDiscoveryRefusals.slice(beforePublicRefusals);
           // A model replay can omit unknown tools. Check the authenticated
           // transcript for the exact failed call when no provider result arrived.
-          if (attempted?.issuedToolCallId && !refusals.length) {
-            const denied = historyRefusedDiscovery(publicHistory.messages, attempted.issuedToolCallId);
-            console.log(JSON.stringify({ scenario: 'attention-public-history', denied,
-              roles: publicHistory.messages.slice(-6).map(row => row.role),
-              matchingResults: publicHistory.messages.filter(row => row.toolCallId === attempted.issuedToolCallId)
-                .map(row => ({ role: row.role, name: row.toolName, error: row.isError, types: row.content?.map?.(part => part.type) })) }));
-            if (denied) refusals.push(attempted.issuedToolCallId);
+          if (attempted?.issuedToolCallId && model.attentionDiscoveryRefusals.length === beforePublicRefusals) {
+            assert.ok(model.settleDiscoveryFromHistory(publicHistory.messages, attempted.issuedToolCallId));
           }
+          const refusals = model.attentionDiscoveryRefusals.slice(beforePublicRefusals);
           const inventoryReturned = model.attentionDiscoveryResults.length !== beforePublicChat;
           console.log(JSON.stringify({ scenario: 'attention-public-admission', hasShareAfterChat: Boolean(afterPublic.publicShare?.token),
             retainedDefinitionAttempted: Boolean(attempted), exactCallRefused: Boolean(attempted) && refusals.includes(attempted.issuedToolCallId),
@@ -388,8 +383,11 @@ await withIsolatedWorld(async outer => {
           assert.deepEqual(refusals, [attempted.issuedToolCallId], 'The current public turn must refuse the exact tool call');
           assert.equal(inventoryReturned, false, 'The public turn must return only the known refusal');
           await call('session.publicShare.set', { ...share, enabled: false });
+          const beforeRestored = model.requests.length;
           model.expectAttentionDiscovery('notes');
           await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]', 'Fictional Attention discovery finished.');
+          assert.ok(model.requests.slice(beforeRestored).some(request => request.action === 'attention-discovery'
+            && request.tools.includes('command_center_discover_attention')), 'Private discovery must be advertised and called again');
           assert.deepEqual(model.attentionDiscoveryResults.slice(beforePublicChat).map(result => result.notes), [
             [{ referenceId: note.referenceId, observedRevision: note.observedRevision, name: 'Pool Log.md' }]
           ]);
