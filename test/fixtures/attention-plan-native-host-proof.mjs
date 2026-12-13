@@ -237,6 +237,7 @@ await withIsolatedWorld(async outer => {
               assert.ok(history.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(reply)),
                 'Chat did not show the verified fictional response');
             }
+            return history;
           }
         });
       }
@@ -359,18 +360,18 @@ await withIsolatedWorld(async outer => {
           const beforePublicRequests = model.requests.length;
           // Replay the private request even when the public tool list hides it.
           model.replayLastAttentionDiscovery();
-          await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
+          const publicHistory = await chat(fixtureSessionKey, '[fixture:attention-discovery:notes]');
+          assert.equal(publicHistory.sessionId, session.sessionId);
           const afterPublic = await call('session.members.listEvidence', { sessionKey: fixtureSessionKey });
           const attempted = model.requests.slice(beforePublicRequests).find(request => request.action === 'attention-discovery');
           const refusals = model.attentionDiscoveryRefusals.slice(beforePublicRefusals);
           // A model replay can omit unknown tools. Check the authenticated
           // transcript for the exact failed call when no provider result arrived.
           if (attempted?.issuedToolCallId && !refusals.length) {
-            const history = await call('chat.history', { sessionKey: fixtureSessionKey, sessionId: session.sessionId });
-            const denied = historyRefusedDiscovery(history.messages, attempted.issuedToolCallId);
+            const denied = historyRefusedDiscovery(publicHistory.messages, attempted.issuedToolCallId);
             console.log(JSON.stringify({ scenario: 'attention-public-history', denied,
-              roles: history.messages.slice(-6).map(row => row.role),
-              matchingResults: history.messages.filter(row => row.toolCallId === attempted.issuedToolCallId)
+              roles: publicHistory.messages.slice(-6).map(row => row.role),
+              matchingResults: publicHistory.messages.filter(row => row.toolCallId === attempted.issuedToolCallId)
                 .map(row => ({ role: row.role, name: row.toolName, error: row.isError, types: row.content?.map?.(part => part.type) })) }));
             if (denied) refusals.push(attempted.issuedToolCallId);
           }
