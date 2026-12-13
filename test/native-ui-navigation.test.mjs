@@ -214,6 +214,36 @@ for (const change of ['abort', 'cancel', 'permission', 'newer']) test(`Files nev
   assert.deepEqual(f.files, []);
 });
 
+test('Topic dock prefers selected linked Session, remembered exact link, then Primary', async () => {
+  const f = filesFixture();
+  const calls = [];
+  f.host.dock = { openSession: params => calls.push(params) };
+  const dock = { label: 'Garden', context: { page: 'Finances', detail: { topicId: input.topicId } } };
+  f.host.sessions.rows = [{ key: 'selected', sessionId: linked.sessionId }];
+  f.host.sessions.selectedKey = 'selected';
+  await f.navigation.openPreferred(input.topicId, primary, dock);
+  f.host.sessions.selectedKey = 'unrelated';
+  await f.navigation.openPreferred(input.topicId, linked, dock);
+  await f.navigation.openPreferred(input.topicId, { ...linked, sessionId: 'stale' }, dock);
+  assert.deepEqual(calls, [linked, linked, primary].map(row => ({
+    ...dock, agentId: 'fictional-agent', sessionKey: `agent:fictional-agent:${row.sessionId}`
+  })));
+  assert.deepEqual(f.opened, []);
+});
+
+test('Topic dock never opens a late result after the page leaves', async () => {
+  const pending = Promise.withResolvers();
+  const f = filesFixture(undefined, () => pending.promise);
+  const calls = [];
+  f.host.dock = { openSession: params => calls.push(params) };
+  const opening = f.navigation.openPreferred(input.topicId, linked, { label: 'Garden' });
+  while (f.requests.length < 2) await Promise.resolve();
+  f.navigation.cancel();
+  pending.resolve({ result: resolverTarget() });
+  await assert.rejects(opening, { name: 'AbortError' });
+  assert.deepEqual(calls, []);
+});
+
 test('Files rejects unreadable admission before any host request', async () => {
   const f = filesFixture();
   f.host.connection.canRead = false;

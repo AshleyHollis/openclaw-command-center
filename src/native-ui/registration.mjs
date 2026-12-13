@@ -349,7 +349,7 @@ export function createNativePlugin({
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicWorkspace(container, context, state, { lastConversations: sidebarState.lastConversations }) });
     const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: lazyNativePage('Finances', async () => {
       const { createFinancePlanDrafts, mountLinkedFinanceTopicPage } = await import('./finance-topic-page.mjs');
-      return (container, context) => mountLinkedFinanceTopicPage(container, context, purchases, financePlans ??= createFinancePlanDrafts(host));
+      return (container, context) => mountLinkedFinanceTopicPage(container, context, purchases, financePlans ??= createFinancePlanDrafts(host), sidebarState.lastConversations);
     }) });
     const cooking = host.ui.registerPage({ id: 'cooking', label: 'Cooking and Pantry',
       mount: lazyNativePage('Cooking and Pantry', async () => (await import('./cooking-topic-page.mjs')).mountLinkedCookingTopicPage) });
@@ -375,6 +375,7 @@ export function createNativePlugin({
     const historyNavigation = host.ui.registerNavigation({ id: 'histories', label: 'Imported History', page: { id: 'histories' }, parent: section, order: 11 });
     const entityNavigation = host.ui.registerNavigation({ id: 'entity-history', label: 'Entity history', page: { id: 'entity-history' }, parent: section, order: 12 });
     const navigation = host.ui.registerNavigation({ id: 'topics', label: 'Manage Topics', page: { id: 'topics' }, parent: section, order: 10 });
+    const financeNavigation = host.ui.registerNavigation({ id: 'finances', label: 'Finances', page: { id: 'finances' }, parent: section, defaultVisible: false });
     const attentionNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'attention', label: 'Dashboard', page: { id: 'attention' }, parent: section, order: 8 }) : () => {};
     const plannerNavigation = FIRST_LIVE_FEATURES.dashboard ? host.ui.registerNavigation({ id: 'planner', label: 'Planner', page: { id: 'planner' }, parent: section, order: 9 }) : () => {};
     return () => {
@@ -384,7 +385,7 @@ export function createNativePlugin({
         host.ui.selectReplacement('session-list', null);
       }
       plannerNavigation(); attentionNavigation(); planner(); attention(); topicSidebar(); topicFiles();
-      entityNavigation(); entityHistory(); historyNavigation(); histories(); navigation(); sectionNavigation();
+      entityNavigation(); entityHistory(); historyNavigation(); histories(); financeNavigation(); navigation(); sectionNavigation();
       supplier(); research(); cooking(); finances(); topic(); page();
     };
   }
