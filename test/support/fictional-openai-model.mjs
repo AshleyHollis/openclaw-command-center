@@ -94,6 +94,20 @@ function newestUnusedMediaReference(messages, usedMediaReferences) {
   return null;
 }
 
+function discoveryRefusal(text) {
+  return text?.trim() === 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.'
+    || text?.trim() === 'Tool command_center_discover_attention not found';
+}
+
+export function historyRefusedDiscovery(messages, callId) {
+  const matches = messages.filter(message => message.role === 'toolResult' && message.toolCallId === callId);
+  const [row] = matches;
+  return Boolean(callId && matches.length === 1 && row.toolName === 'command_center_discover_attention'
+    && (row.details == null || JSON.stringify(row.details) === '{}')
+    && row.isError === true && Array.isArray(row.content) && row.content.length === 1
+    && row.content[0].type === 'text' && discoveryRefusal(row.content[0].text));
+}
+
 function latestToolResultText(messages, callId) {
   const rows = [...messages].reverse();
   const message = callId ? rows.find(item => item?.role === 'tool' && (item.tool_call_id ?? item.toolCallId) === callId)
@@ -285,8 +299,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       const result = latestToolResultText(messages, currentToolResultId);
       const exactResult = messages.some(message => message.role === 'tool'
         && (message.tool_call_id ?? message.toolCallId) === currentToolResultId);
-      if (exactResult && (result?.trim() === 'command_center_discover_attention is not available in this turn. Do not retry command_center_discover_attention.'
-        || result?.trim() === 'Tool command_center_discover_attention not found')) {
+      if (exactResult && discoveryRefusal(result)) {
         attentionDiscoveryRefusals.push(currentToolResultId);
         frames = textCompletion({ id, model, text: 'Fictional Attention tool unavailable.' });
       } else {

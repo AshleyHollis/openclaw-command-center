@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startFictionalOpenAiModel } from './support/fictional-openai-model.mjs';
+import { historyRefusedDiscovery, startFictionalOpenAiModel } from './support/fictional-openai-model.mjs';
+
+test('only one exact native discovery error proves the stale call was refused', () => {
+  const row = { role: 'toolResult', toolName: 'command_center_discover_attention', toolCallId: 'call1', isError: true,
+    content: [{ type: 'text', text: 'Tool command_center_discover_attention not found' }] };
+  assert.equal(historyRefusedDiscovery([row], 'call1'), true);
+  for (const rows of [[], [row, row], [{ ...row, details: { notes: ['inventory'] } }], [{ ...row, toolCallId: 'other' }], [{ ...row, isError: false }],
+    [{ ...row, role: 'assistant' }], [{ ...row, content: [...row.content, { type: 'text', text: 'inventory' }] }]]) {
+    assert.equal(historyRefusedDiscovery(rows, 'call1'), false);
+  }
+});
 
 async function completion(model, messages, tools) {
   const response = await fetch(`${model.baseUrl}/chat/completions`, {
