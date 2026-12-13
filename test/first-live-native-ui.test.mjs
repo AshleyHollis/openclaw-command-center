@@ -138,6 +138,15 @@ async function fixture(run, options = {}) {
         },
         ui: { registerPanel() { return () => {}; }, registerPage(page) { pages.set(page.id, page); return () => pages.delete(page.id); }, registerNavigation() { return () => {}; } }
       };
+      if (options.financeDock) {
+        const items = new Map();
+        host.ui.registerNavigation = item => { items.set(item.id, item); return () => items.delete(item.id); };
+        host.ui.pinNavigation = id => { if (items.has(id)) localStorage.setItem('fixture-pin', id); };
+        host.ui.unpinNavigation = () => localStorage.removeItem('fixture-pin');
+        host.ui.isNavigationPinned = id => localStorage.getItem('fixture-pin') === id;
+        window.openPin = () => host.navigation.openPage(items.get(localStorage.getItem('fixture-pin')).page);
+        host.dock = { openSession: target => window.opened.push(target) };
+      }
       if (options.nativeConversationReceipt) delete host.httpRequest;
       window.stop = plugin.activate(host); window.registeredPages = [...pages.keys()];
       window.mountDeferredForms = async () => {
@@ -166,6 +175,25 @@ async function fixture(run, options = {}) {
     await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
   }
 }
+
+test('Finances reauthorizes a native pin on reload and docks the resolved Primary only', () => fixture(async (page, { reload }) => {
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('Pin Finances').click();
+  await button('Unpin Finances').waitFor();
+  await reload();
+  await page.evaluate(() => window.openPin());
+  await button('Open Topic Chat').click();
+  await page.waitForFunction(() => window.opened.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.opened), [{
+    agentId: 'fictional', sessionKey: 'agent:fictional:primary', label: 'Fictional project',
+    context: { page: 'Finances', detail: { topicId: '11111111-1111-4111-8111-111111111111' } }
+  }]);
+  await page.evaluate(() => window.setConnection({ canWrite: false }));
+  assert.equal(await button('Open Topic Chat').isDisabled(), true);
+  await page.evaluate(() => { window.setConnection({ canRead: false }); window.openPin(); });
+  await page.getByText('Open Finances from an accessible Topic.', { exact: true }).waitFor();
+  assert.equal(await button('Open Topic Chat').count(), 0);
+}, { start: 'finances', financeDock: true }));
 
 test('Topic dashboards open and return to the exact Topic under current read access', { timeout: 30000 }, () => fixture(async page => {
   for (const name of ['Finances', 'Cooking and Pantry', 'Research and Purchases', 'Supplier Requests']) {

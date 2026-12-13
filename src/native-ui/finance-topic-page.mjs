@@ -2,6 +2,7 @@ import { projectFinanceSpending, readFinanceKnowledgeSource, verifyFinanceCancel
 import { mountFinanceDashboard } from './finance-dashboard.mjs';
 import { mountFinanceCashPanel } from './finance-cash-panel.mjs';
 import { mountLinkedTopicView } from './linked-topic-view.mjs';
+import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { createTopicKnowledgeReader, knowledgeRecordUrl, parseKnowledgeSelection, requireSelectionScope, sameKnowledgeScope } from './topic-knowledge.mjs';
 import { verifyTopicPurchasePreview } from './topic-purchase-preview.mjs';
 import { mountSavingsComparisonPanel } from './savings-comparison-panel.mjs';
@@ -24,20 +25,30 @@ export function createFinancePlanDrafts(host) {
   };
 }
 
-export function mountLinkedFinanceTopicPage(container, context, purchases, plans) {
-  return mountLinkedTopicView(container, context, { label: 'Finances',
+const pinKey = host => `command-center.finances.pinnedTopic:${host.basePath ?? ''}`;
+function pinnedTopic(host) {
+  try { return host.ui.isNavigationPinned('finances') ? localStorage.getItem(pinKey(host)) : null; }
+  catch { return null; }
+}
+
+export function mountLinkedFinanceTopicPage(container, context, purchases, plans, lastConversations) {
+  // Native pins retain only the navigation ID. Reauthorize the saved Topic like any direct link.
+  const destination = next => next.props?.topicId !== undefined ? next :
+    { ...next, props: { ...next.props, topicId: pinnedTopic(next.host) } };
+  const view = mountLinkedTopicView(container, destination(context), { label: 'Finances',
     selected: ({ props }) => JSON.stringify([props?.section, props?.purchaseReceipt]),
     mount(surface, current, topic) {
       const { topicId } = current.props;
-      return mountFinanceTopicPage(surface, current, topic, purchases?.take(topicId), {
+      return mountFinanceTopicPage(surface, current, { ...topic, lastConversations }, purchases?.take(topicId), {
         draft: plans?.read(topicId), update: draft => plans?.update(topicId, draft),
         returnToResearch: preview => purchases.openResearch(topicId, preview)
       });
     } });
+  return { update: next => view.update(destination(next)), dispose: () => view.dispose() };
 }
 
 /** Mount the source selection and session-local Finances dashboard for the current Topic. */
-export function mountFinanceTopicPage(container, context, { topicName, topicRevision, returnToTopic }, purchasePreview, plan) {
+export function mountFinanceTopicPage(container, context, { topicName, topicRevision, returnToTopic, lastConversations }, purchasePreview, plan) {
   const doc = container.ownerDocument;
   const pageUrl = doc.defaultView.location.href;
   const host = context.host;
@@ -582,6 +593,46 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const shoppingRefresh = element('button', 'Refresh linked shopping plans');
   shoppingRefresh.type = 'button';
   const linkedContext = { schemaVersion: 1, topicId: context.props.topicId };
+  const navigation = createNativeTopicNavigation(host);
+  signal.addEventListener('abort', navigation.cancel, { once: true });
+  const chat = element('button', host.dock?.openSession ? 'Open Topic Chat' : 'Continue Chat');
+  chat.type = 'button';
+  const pin = element('button');
+  pin.type = 'button';
+  let opening = false;
+  function refreshNavigation() {
+    chat.disabled = opening || !canRead() || !host.connection.canWrite;
+    pin.hidden = !host.ui?.pinNavigation || !host.ui?.unpinNavigation || !host.ui?.isNavigationPinned;
+    pin.disabled = !canRead();
+    pin.textContent = pinnedTopic(host) === linkedContext.topicId ? 'Unpin Finances' : 'Pin Finances';
+  }
+  refreshNavigation();
+  listen(pin, 'click', () => {
+    if (!canRead()) return;
+    try {
+      if (pinnedTopic(host) === linkedContext.topicId) {
+        host.ui.unpinNavigation('finances');
+        localStorage.removeItem(pinKey(host));
+      } else {
+        localStorage.setItem(pinKey(host), linkedContext.topicId);
+        host.ui.pinNavigation('finances');
+      }
+      refreshNavigation();
+    } catch { status.textContent = 'Could not update the Finances pin.'; }
+  });
+  listen(chat, 'click', async () => {
+    if (opening || !canRead() || !host.connection.canWrite) return;
+    opening = true;
+    refreshNavigation();
+    try {
+      const opened = await navigation.openPreferred(linkedContext.topicId, lastConversations?.get(linkedContext.topicId), {
+        label: topicName, context: { page: 'Finances', detail: { topicId: linkedContext.topicId } }
+      });
+      if (canRead()) lastConversations?.set(linkedContext.topicId, opened);
+    } catch (error) {
+      if (canRead() && error.name !== 'AbortError') status.textContent = host.redact(error.message);
+    } finally { opening = false; if (!signal.aborted) refreshNavigation(); }
+  });
   if (Number.isSafeInteger(topicRevision)) {
     statementSelections = mountFinanceStatementSelectionControls(doc, { host, signal, topicId: linkedContext.topicId, topicRevision,
       reader: knowledge, capture: () => sources.map(source => source.selection),
@@ -649,6 +700,8 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   }
   const unsubscribe = host.subscribe(() => {
     const readable = canRead();
+    if (!readable || !host.connection.canWrite) navigation.cancel();
+    refreshNavigation();
     if (hadReadAccess !== readable) {
       hadReadAccess = readable;
       searchButton.disabled = !readable;
@@ -687,7 +740,7 @@ export function mountFinanceTopicPage(container, context, { topicName, topicRevi
   const styles = element('link');
   styles.rel = 'stylesheet';
   styles.href = new URL('./finance-dashboard.css', import.meta.url).href;
-  page.append(styles, back, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported, sourceSavingsStatus,
+  page.append(styles, back, pin, chat, element('h1', `Finances · ${topicName}`), element('h2', 'Transaction sources'), searchForm, record.label, inspect, attachmentLabel, read, coverages, status, imported, sourceSavingsStatus,
     ...(statementSelections ? [statementSelections.area] : []),
     review, paypal.root, element('h2', 'Planning assumptions'), through.label, useLatestCoverage, goal.label, target.label, saved.label, monthly.label, cashPanel.panel, result,
     ...(subscriptionControls ? [subscriptionControls.area] : []), statementEvidence.panel, savings);

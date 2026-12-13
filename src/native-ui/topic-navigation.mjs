@@ -42,7 +42,7 @@ export function createNativeTopicNavigation(host) {
       // authenticated resolver; it is navigation context, not a lookup key.
       return { sessionKey: target.sessionKey, agentId: agent[1] };
   }
-  async function selectOpenConversation(topicId, preferred, current) {
+  async function selectOpenConversation(topicId, preferred, current, selectedSessionId) {
     const response = await request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: false }, current);
     assertCurrent(current); assertCurrentConnection();
     const catalog = response?.result ?? response;
@@ -50,7 +50,7 @@ export function createNativeTopicNavigation(host) {
     const primary = candidates?.filter((item) => item.isPrimary === true);
     if (catalog?.topicId !== topicId || primary?.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
     const match = preferred && candidates.find((item) => item.referenceId === preferred.referenceId && item.sessionId === preferred.sessionId);
-    return match ?? primary[0];
+    return candidates.find(item => item.sessionId === selectedSessionId) ?? match ?? primary[0];
   }
   async function openPreferredFiles(topicId, preferred) {
     requireIdentity(topicId);
@@ -74,11 +74,20 @@ export function createNativeTopicNavigation(host) {
       const primary = await selectOpenConversation(topicId, null, current);
       return open({ topicId, referenceId: primary.referenceId, expectedSessionId: primary.sessionId }, current);
     },
-    async openPreferred(topicId, preferred) {
+    async openPreferred(topicId, preferred, dock) {
       requireIdentity(topicId);
       assertCurrentConnection();
       const current = ++generation;
-      const chosen = await selectOpenConversation(topicId, preferred, current);
+      const selected = dock && host.sessions.selectedKey;
+      const sessionId = selected && host.sessions.rows?.find(row => row.key === selected)?.sessionId;
+      const chosen = await selectOpenConversation(topicId, preferred, current, sessionId);
+      if (dock && host.dock?.openSession) {
+        const target = await resolve({ topicId, referenceId: chosen.referenceId, expectedSessionId: chosen.sessionId }, current);
+        assertCurrent(current);
+        assertCurrentConnection();
+        host.dock.openSession({ ...target, label: dock.label, context: dock.context });
+        return Object.freeze({ referenceId: chosen.referenceId, sessionId: chosen.sessionId });
+      }
       return open({ topicId, referenceId: chosen.referenceId, expectedSessionId: chosen.sessionId }, current);
     },
     openPreferredFiles,
