@@ -43,7 +43,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   const { expandedTopics, collapsedCategories } = viewState;
   let hasRendered = false;
   let restoringScroll = false;
-  let pendingDirectory;
+  const mountId = Symbol();
   let deferredRefresh;
   let cancelDeferredRefresh;
   const paraId = `topic-para-${crypto.randomUUID()}`;
@@ -603,7 +603,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         resolveSelectedBinding(activeContext.props.sessionKey)
       ]);
     }
-    let request;
+    let pending;
     const generationId = ++generation; navigation.cancel(); clearInbox();
     catalogUnavailable = false;
     if (!defer || !current(generationId)) cancelDeferredRefresh?.();
@@ -624,12 +624,25 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       if (!current(generationId)) return;
       // Roster changes can arrive in a burst during native Chat handoff.
       // Discard the old result and let only the newest generation read again.
-      if (passive && pendingDirectory) {
-        await pendingDirectory.catch(() => {});
+      // OpenClaw replaces this mount when the Session key changes. Carry only
+      // a completion signal across mounts, never a result or navigation grant.
+      const prior = viewState.pendingDirectory;
+      if ((initial || passive) && prior?.authority === observedAuthority) {
+        if (prior.mountId === mountId) await prior.done;
+        else {
+          // A retired mount's transport may never reply. Bound its head start
+          // to the same idle window used for the native Chat paint.
+          prior.handoff ??= new Promise(resolve => {
+            const timer = setTimeout(resolve, 250);
+            void prior.done.then(() => { clearTimeout(timer); resolve(); });
+          });
+          await prior.handoff;
+        }
         if (!current(generationId)) return;
       }
-      request = readDirectory();
-      pendingDirectory = request;
+      const request = readDirectory();
+      pending = { mountId, authority: observedAuthority, done: request.then(() => {}, () => {}) };
+      viewState.pendingDirectory = pending;
       const result = await request;
       if (!current(generationId)) return;
       const [rows, binding] = result;
@@ -645,7 +658,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       if (viewState.inboxOpen) render();
     }
     finally {
-      if (pendingDirectory === request) pendingDirectory = undefined;
+      if (viewState.pendingDirectory === pending) viewState.pendingDirectory = undefined;
       if (generationId === generation) projection.removeAttribute('aria-busy');
     }
   }

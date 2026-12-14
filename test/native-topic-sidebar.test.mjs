@@ -50,6 +50,11 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
           window.calls.push([method, params]);
           if (method.endsWith('sources.status')) return { result: { mode: 'ready' } };
           if (method.endsWith('topics.list')) {
+            if (window.heldList) {
+              const held = window.heldList;
+              window.heldList = null;
+              await held;
+            }
             if (window.topicCatalogFailure === 'rejected') throw new Error('Fictional Topic catalog request failed.');
             if (window.topicCatalogFailure === 'incomplete') return { result: { activeGroups: {} } };
             const recovery = window.topicRecovery ? [{ referenceId: window.topicRecovery === 'sessions' ? 'session:fictional' : 'folder:fictional', sourceKind: window.topicRecovery === 'sessions' ? 'session' : 'note_folder', state: 'required' }] : [];
@@ -518,7 +523,49 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     assert.equal(await history.isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'New Topic Conversation', exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => window.calls.filter(([method]) => method.endsWith('sessions.browse')).length), catalogCalls);
-    await page.evaluate(() => window.closeSidebar());
+    const beforeBurst = await countTopicReads();
+    await page.evaluate(() => {
+      window.heldList = new Promise(resolve => { window.releaseList = resolve; });
+      window.remountSidebar('agent:main:primary');
+    });
+    await page.waitForFunction(count => window.calls.filter(([name]) => name.endsWith('topics.list')).length === count + 1, beforeBurst);
+    const pendingReads = await page.evaluate(async () => {
+      window.holdHostIdle();
+      window.remountSidebar('agent:main:linked');
+      window.releaseHostIdle();
+      await Promise.resolve();
+      return window.calls.filter(([name]) => name.endsWith('topics.list')).length;
+    });
+    assert.equal(pendingReads, beforeBurst + 1, 'a remount waits for outstanding directory work');
+    await page.evaluate(() => { window.archivedTopic = false; window.releaseList(); });
+    await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached' });
+    assert.equal(await countTopicReads(), beforeBurst + 2, 'the replacement mount verifies its own current directory');
+    await page.evaluate(() => {
+      window.heldList = new Promise(resolve => { window.releaseList = resolve; });
+      window.remountSidebar('agent:main:primary');
+    });
+    await page.waitForFunction(count => window.calls.filter(([name]) => name.endsWith('topics.list')).length === count + 3, beforeBurst);
+    const deadlines = await page.evaluate(async () => {
+      const original = window.setTimeout;
+      let waits = 0;
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 250) waits++;
+        return original(fn, ms, ...args);
+      };
+      try {
+        window.holdHostIdle();
+        window.remountSidebar('agent:main:linked');
+        window.releaseHostIdle();
+        await Promise.resolve();
+        window.toggleRosterPage();
+        window.toggleRosterPage();
+        return waits;
+      } finally { window.setTimeout = original; }
+    });
+    assert.equal(deadlines, 1, 'passive updates share the retired request deadline');
+    await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(await countTopicReads(), beforeBurst + 4, 'a lost response cannot strand a new mount');
+    await page.evaluate(() => { window.releaseList(); window.closeSidebar(); });
   } finally {
     await browser?.close();
     await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
