@@ -1001,7 +1001,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
     }
     const exercisesCreatedConversation = !directTopicSetup && !scale && !chatHandoffOnly && !notesWorkspaceOnly;
     if (exercisesCreatedConversation || chatHandoffOnly) {
-      fictionalModel = await startFictionalOpenAiModel({ firstTurnFinal: true });
+      fictionalModel = await startFictionalOpenAiModel({ chatHandoffOnly, firstTurnFinal: !chatHandoffOnly });
       const configured = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
       configured.models.providers.fixture.baseUrl = fictionalModel.baseUrl;
       configured.models.providers.fixture.api = 'openai-completions';
@@ -1779,7 +1779,9 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 });
         const phoneTopicHeading = nativePage.getByRole('heading', { name: fixture.name, exact: true });
         await phoneTopicHeading.waitFor({ timeout: 15_000 });
-        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true }).press('Enter', { timeout: 15_000 });
+        // The heading returns before the conversation list. Pressing Enter on
+        // disabled Continue Chat would activate the focused All Topics button.
+        await nativePage.getByRole('button', { name: 'Continue Chat', exact: true, disabled: false }).press('Enter', { timeout: 15_000 });
         await retainNativeJourneyStage('phone-return-chat-draft');
         await revealComposer();
         assert.equal(await chatPane.evaluate(pane => pane.sessionKey), fixture.sessionKey);

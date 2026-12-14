@@ -108,6 +108,25 @@ test('fictional model can complete an explicit no-Note fixture turn without invo
   }
 });
 
+test('Finances handoff keeps the same tool-free reply after an earlier provider request and normalized turns', async () => {
+  const model = await startFictionalOpenAiModel({ chatHandoffOnly: true });
+  try {
+    const maintenance = { type: 'function', function: { name: 'command_center_update_working_note' } };
+    const reply = 'Fictional native Chat reply without a Note change.';
+    for (const [content, tools] of [
+      ['[fixture:no-note] Earlier fictional provider request.', []],
+      ['Normalized fictional Finances turn.', []],
+      ['Normalized fictional follow-up.', [maintenance]]
+    ]) {
+      const stream = await completion(model, [{ role: 'user', content }], tools);
+      const chunks = stream.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+      assert.equal(chunks.map(chunk => chunk.choices[0].delta.content).join(''), reply);
+      assert.equal(chunks.at(-1).choices[0].finish_reason, 'stop');
+      assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    }
+  } finally { await model.close(); }
+});
+
 test('Finances no-Note replies follow the current turn through native context after earlier provider calls', async () => {
   const model = await startFictionalOpenAiModel({ firstTurnFinal: true });
   try {

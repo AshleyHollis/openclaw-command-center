@@ -174,8 +174,10 @@ function isWorkboardWorkerPrompt(messages) {
     && texts.some(text => text.includes('## Worker protocol'));
 }
 
+const noNoteReply = 'Fictional native Chat reply without a Note change.';
+
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = 'Fictional native Chat reply without a Note change.', completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery, attentionDiscovery = false } = {}) {
+export async function startFictionalOpenAiModel({ chatHandoffOnly = false, firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = noNoteReply, completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery, attentionDiscovery = false } = {}) {
   const requests = [];
   const recallResults = [];
   const attentionPlanResults = [];
@@ -277,7 +279,11 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     nextAttentionDiscovery = undefined;
     const discoveryKind = attentionDiscovery && (discovery?.kind ??
       /\[fixture:attention-discovery:(topics|notes|plans|cards)\]/u.exec(currentUserText(messages))?.[1]);
-    if (reminder) {
+    if (chatHandoffOnly) {
+      // Provider calls can precede the dock send. This isolated journey checks
+      // the accepted Gateway messages, independent of model request order.
+      frames = textCompletion({ id, model, text: noNoteReply });
+    } else if (reminder) {
       action = 'attention-reminder-delivery';
       frames = textCompletion({ id, model, text: attentionDelivery.reply });
     } else if (nextAttentionOrganization) {
@@ -460,7 +466,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
       initialTurnCompleted = true;
       frames = textCompletion({ id, model, text: firstTurnFinalText });
     } else if (noNoteFixtureTurn) {
-      frames = textCompletion({ id, model, text: 'Fictional native Chat reply without a Note change.' });
+      frames = textCompletion({ id, model, text: noNoteReply });
     } else if (mediaRef && tools.has('command_center_file_topic_attachment')) {
       action = 'file'; frames = toolCall({ id, model, name: 'command_center_file_topic_attachment', arguments: { mediaRef } });
     } else if ((captureFixtureTurn || vagueFixtureTurn) && tools.has('command_center_capture_commitment')) {
