@@ -219,7 +219,7 @@ async function setupPage({ width = 1200, height = 900, queryless = false, reduce
     };
     const topicBConversation = { referenceId: topicBPrimaryId, topicId: topicBId, sessionId: 'topic-b-primary-session-id', sessionKey: 'agent:main:topic-b-primary', displayName: 'Second Topic Primary', status: 'open', isPrimary: true, wasPrimary: false, updatedAt: '2026-08-27T00:00:00.000Z' };
     let conversations = [
-      { referenceId: primaryId, topicId, sessionId: 'primary-session-id', sessionKey: 'agent:main:primary', displayName: 'Primary Conversation', status: 'open', isPrimary: true, wasPrimary: false, updatedAt: '2026-08-27T00:00:00.000Z' },
+      { referenceId: primaryId, topicId, sessionId: 'primary-session-id', sessionKey: 'agent:main:primary', displayName: 'Main', status: 'open', isPrimary: true, wasPrimary: false, updatedAt: '2026-08-27T00:00:00.000Z' },
       { referenceId: conversationId, topicId, sessionId: 'conversation-session-id', sessionKey: 'agent:main:conversation', displayName: 'Independent Conversation', status: 'open', isPrimary: false, wasPrimary: false, updatedAt: '2026-08-27T00:00:00.000Z' },
       { referenceId: closedId, topicId, sessionId: 'closed-session-id', sessionKey: 'agent:main:closed', displayName: 'Closed Conversation', status: 'closed', isPrimary: false, wasPrimary: false, updatedAt: '2026-08-27T00:00:00.000Z' }
     ];
@@ -383,7 +383,7 @@ test('workspace readiness does not wait for initial Primary history', async () =
     await row.getByRole('button', { name: 'Open Topic' }).click();
     assert.equal(await page.evaluate(() => globalThis.__topicPageFixture.deferredHistories.size), 0);
     await page.getByText('Topic workspace ready.').waitFor({ timeout: 1_000 });
-    assert.equal(await page.locator('#chat-conversation-name').textContent(), 'Primary Conversation');
+    assert.equal(await page.locator('#chat-conversation-name').textContent(), 'Main');
     assert.equal(await page.locator('#chat-messages .chat-message').count(), 0);
     assert.equal(await page.locator('#chat-open').isEnabled(), true);
   } finally { await closeGuardedPage(page); }
@@ -399,7 +399,7 @@ test('workspace shell readiness does not wait for independent Notes hydration', 
     assert.equal(await page.evaluate(() => globalThis.__topicPageFixture.deferredTopicGet), null);
     await page.getByText('Topic workspace ready.').waitFor({ timeout: 1_000 });
     await page.getByText('Loading Notes…', { exact: true }).waitFor();
-    await page.waitForFunction(() => document.querySelector('#chat-conversation-name')?.textContent === 'Primary Conversation');
+    await page.waitForFunction(() => document.querySelector('#chat-conversation-name')?.textContent === 'Main');
     await page.evaluate(() => globalThis.__topicPageFixture.resolveNotesBrowse());
     await page.getByText('3 Notes.', { exact: true }).waitFor();
   } finally { await closeGuardedPage(page); }
@@ -644,12 +644,12 @@ test('a superseding initial Conversation refresh retains Primary selection', asy
     await page.evaluate(() => { const fixture = globalThis.__topicPageFixture; fixture.deferNextConversationBrowse = true; void window.CommandCenterTopics.openTopic(fixture.topic); });
     await page.waitForFunction(() => Boolean(globalThis.__topicPageFixture.releaseConversationBrowse));
     await page.locator('#conversation-refresh').click();
-    await page.locator('#chat-conversation-name').filter({ hasText: 'Primary Conversation' }).waitFor();
+    await page.locator('#chat-conversation-name').filter({ hasText: 'Main' }).waitFor();
     const delivered = await page.evaluate(() => globalThis.__topicPageFixture.deliveredBridgeResponses);
     await page.evaluate(() => globalThis.__topicPageFixture.releaseConversationBrowse());
     await page.evaluate((target) => globalThis.__topicPageFixture.waitForApplicationSettlement('bridge', target), delivered + 1);
     assert.equal(await page.locator('#chat-open').isEnabled(), true);
-    assert.equal(await page.locator('#chat-conversation-name').textContent(), 'Primary Conversation');
+    assert.equal(await page.locator('#chat-conversation-name').textContent(), 'Main');
   } finally { await closeGuardedPage(page); }
 });
 
@@ -690,7 +690,7 @@ test('Conversations create, switch, close, browse Closed, reopen, refresh, and p
     await page.locator('#chat-open').click(); await page.getByText('Opened native Chat.', { exact: true }).waitFor();
     const reopened = await page.evaluate(() => globalThis.__topicPageFixture.calls.findLast((call) => call.method === 'command-center.v1.sessions.navigate'));
     assert.equal(reopened.params.referenceId, 'session:fictional-topic:created-3');
-    assert.equal(await page.locator('.conversation-item').filter({ hasText: 'Primary Conversation' }).getByRole('button', { name: 'Close' }).count(), 0);
+    assert.equal(await page.locator('.conversation-item').filter({ hasText: 'Main' }).getByRole('button', { name: 'Close' }).count(), 0);
     const actions = await page.evaluate(() => globalThis.__topicPageFixture.calls.filter((call) => call.transport === 'http').map((call) => call.action));
     assert.ok(actions.includes('conversations.create') && actions.includes('conversations.close') && actions.includes('conversations.reopen'));
   } finally { await closeGuardedPage(page); }

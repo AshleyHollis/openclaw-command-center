@@ -470,7 +470,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         if (notesRecovering) notices.push('Notes require Source Recovery. Independently verified Conversations remain available.');
         if (sessionsRecovering) notices.push('Conversations require Source Recovery.');
         const chats = liveChats(entry).map(conversation => {
-          const label = conversation.displayName || (conversation.isPrimary ? 'Primary Conversation' : 'Linked Conversation');
+          const label = conversation.displayName || (conversation.isPrimary ? 'Main' : 'Linked Conversation');
           const control = catalogButton(label, () => void openConversation(entry, conversation).catch(publishNavigationError));
           control.setAttribute('data-topic-control-key', `conversation:${entry.topic.topicId}:${conversation.referenceId}`);
           if (isSelectedChat(entry, conversation)) control.setAttribute('aria-current', 'page');

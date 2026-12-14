@@ -534,7 +534,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       if (row.status !== 'open') continue;
       active.push({ referenceId: row.referenceId, sessionId: row.sessionId, isPrimary: row.isPrimary,
         availability: row.availability, updatedAt: row.updatedAt,
-        displayName: typeof row.displayName === 'string' && row.displayName.trim() ? row.displayName : row.isPrimary ? 'Primary Conversation' : 'Linked Conversation' });
+        displayName: typeof row.displayName === 'string' && row.displayName.trim() ? row.displayName : row.isPrimary ? 'Main' : 'Linked Conversation' });
     }
     const primary = active.filter((row) => row.isPrimary);
     if (active.length && primary.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');

@@ -1199,7 +1199,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       const assignmentTopicSummary = topicSidebar.locator('summary').filter({ hasText: fixture.name });
       await assignmentTopicSummary.click({ timeout: 5_000 });
       const assignmentDetails = assignmentTopicSummary.locator('xpath=..');
-      await assignmentDetails.getByRole('button', { name: 'Primary Conversation', exact: true }).press('Enter');
+      await assignmentDetails.getByRole('button', { name: 'Main', exact: true }).press('Enter');
       await page.waitForFunction((key) => document.querySelector('openclaw-chat-pane[aria-hidden="false"]')?.sessionKey === key, fixture.sessionKey, { timeout: 30_000 });
       const currentInboxRow = inbox.getByRole('listitem').filter({ hasText: unassignedFixture.label });
       await currentInboxRow.locator('select').selectOption(fixture.topicId);

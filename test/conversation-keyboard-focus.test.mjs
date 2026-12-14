@@ -18,7 +18,7 @@ test('closing a Conversation retains a keyboard path to its filter during asynch
         await frame.addScriptTag({ content: app });
         await frame.evaluate(() => {
           applyOperatingState({ mode: 'ready', unavailableCapabilities: [] });
-          const primary = { topicId: 'fictional-topic', referenceId: 'fictional-primary', sessionId: 'fictional-primary-session', displayName: 'Primary Conversation', status: 'open', isPrimary: true };
+          const primary = { topicId: 'fictional-topic', referenceId: 'fictional-primary', sessionId: 'fictional-primary-session', displayName: 'Main', status: 'open', isPrimary: true };
           const extra = { topicId: 'fictional-topic', referenceId: 'fictional-extra', sessionId: 'fictional-extra-session', displayName: 'Extra Conversation', status: 'open', isPrimary: false };
           workspace.topic = { topicId: 'fictional-topic', revision: 1, paraCategory: 'project' };
           workspace.selected = extra;

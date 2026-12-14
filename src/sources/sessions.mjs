@@ -280,7 +280,7 @@ export class SessionAdapter {
         referenceId: reference.referenceId,
         sessionId: state.sessionId,
         ...(availability ? { availability } : {}),
-        displayName: state.displayName || (state.isPrimary ? 'Primary Conversation' : 'Conversation'),
+        displayName: state.displayName || (state.isPrimary ? 'Main' : 'Conversation'),
         status: state.status,
         isPrimary: state.isPrimary === true,
         wasPrimary: state.wasPrimary === true,

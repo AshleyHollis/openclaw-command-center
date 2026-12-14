@@ -99,7 +99,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
             return { schemaVersion: 1, status: 'bound', sessionKey: params.sessionKey, sessionId: 'fictional-session', topicId: 'fictional-topic', referenceId: 'fictional-reference' };
           }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
-          if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Primary Conversation', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
+          if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Main', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
           if (method.endsWith('attention.list') && weekAway) {
             if (params.topicId !== 'fictional-topic' || attentionState === 'unavailable') throw new Error('Fictional owner unavailable.');
             return { result: { schemaVersion: 1, episodes: attentionState === 'active' ? [{
@@ -169,20 +169,20 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           if (method.endsWith('sessions.browse')) {
             if (scenario === 'Topic overview without a primary') return { result: { topicId: 'fictional-topic', conversations: [] } };
             if (scenario === 'Archived primary with linked chats and histories') return { result: { topicId: 'fictional-topic', conversations: [
-              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', availability: 'native-archived' },
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Main', isPrimary: true, status: 'open', availability: 'native-archived' },
               { referenceId: 'tv-shows', sessionId: 'tv-session', displayName: 'TV Shows', isPrimary: false, status: 'open' },
               { referenceId: 'movies', sessionId: 'movies-session', displayName: 'Movies', isPrimary: false, status: 'open' }
             ] } };
             if (weekAway) return { result: { topicId: 'fictional-topic', conversations: [
-              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', updatedAt: '2026-11-19T12:00:00.000Z' },
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Main', isPrimary: true, status: 'open', updatedAt: '2026-11-19T12:00:00.000Z' },
               ...(venueAvailable ? [{ referenceId: 'venue-reference', sessionId: 'venue-session', displayName: 'Venue Conversation', isPrimary: false, status: 'open', updatedAt: '2026-11-20T12:00:00.000Z' }] : [])
             ] } };
             if (scenario === 'Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [
               { referenceId: 'linked-beta', sessionId: 'linked-beta-session', displayName: 'Beta linked Conversation', isPrimary: false, status: 'open' },
-              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open' },
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Main', isPrimary: true, status: 'open' },
               { referenceId: 'linked-alpha', sessionId: 'linked-alpha-session', displayName: 'Alpha linked Conversation', isPrimary: false, status: 'open' }
             ] } };
-            if (scenario === 'Malformed Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [{ referenceId: 'primary-reference', displayName: 'Primary Conversation', isPrimary: true, status: 'open' }] } };
+            if (scenario === 'Malformed Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [{ referenceId: 'primary-reference', displayName: 'Main', isPrimary: true, status: 'open' }] } };
             return { result: { topicId: 'fictional-topic', conversations: [{ topicId: 'fictional-topic', referenceId: 'fictional-reference', sessionId: 'fictional-session', isPrimary: true, status: 'open' }] } };
           }
           if (method.endsWith('sessions.resolve-native')) {
@@ -495,7 +495,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Topic Conversations') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
       const disclosure = page.locator('summary', { hasText: 'Conversations and history' });
-      const primary = page.getByRole('button', { name: 'Primary Conversation', exact: true });
+      const primary = page.getByRole('button', { name: 'Main', exact: true });
       assert.equal(await primary.isVisible(), false);
       await disclosure.press('Enter');
       await primary.waitFor();
@@ -530,7 +530,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Archived primary with linked chats and histories') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
-      await page.getByText('Primary Conversation · Archived', { exact: true }).waitFor();
+      await page.getByText('Main · Archived', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       for (const [index, name] of ['TV Shows', 'Movies'].entries()) {
         await page.getByRole('button', { name, exact: true }).click();
@@ -624,7 +624,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await search.getByRole('searchbox', { name: 'Search this Topic' }).fill('fictional');
       await search.getByRole('button', { name: 'Search', exact: true }).click();
       await search.getByText('1 Notes · 1 Conversations').waitFor();
-      assert.match(await search.innerText(), /Shared heading[\s\S]*brief\.md[\s\S]*Primary Conversation[\s\S]*2026-08-27 · primary · open/u);
+      assert.match(await search.innerText(), /Shared heading[\s\S]*brief\.md[\s\S]*Main[\s\S]*2026-08-27 · primary · open/u);
       await search.getByRole('button', { name: 'Open Note' }).click();
       await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional Note' }).waitFor();
       await search.getByRole('button', { name: 'Open Conversation' }).click();
