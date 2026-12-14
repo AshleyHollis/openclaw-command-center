@@ -176,9 +176,11 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   const recovery = review.getByRole('button', { name: 'Check assignment status', exact: true });
   await recovery.waitFor({ timeout: 40_000 });
   await restart();
-  // Reopen the exact installed route on the same tab. The recovery envelope
-  // must survive a fresh activation and the new Gateway connection.
-  await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  // The host consumes the credential fragment. Navigating back to that URL
+  // can change only the hash and retain the disconnected Dashboard. Reload
+  // the same tab to require a new document with the original session storage.
+  const reopened = await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+  assert.ok(reopened?.ok(), 'Intake recovery requires a fresh Dashboard document after Gateway restart.');
   await review.waitFor({ state: 'visible', timeout: 30_000 });
   if (!await review.evaluate(disclosure => disclosure.open)) {
     await review.getByText('Needs review', { exact: true }).click({ timeout: 15_000 });
