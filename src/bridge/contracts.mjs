@@ -291,6 +291,7 @@ function parameterSchema(field, method) {
   if (field === 'expectedOutcomeRevision' && method.startsWith('command-center.v1.intake-resume.')) return Object.freeze({ type: 'string', pattern: '^sha256:[a-f0-9]{64}$' });
   if (intakeResumeFields.includes(field) && ['sourceExternalId', 'sourceVersion', 'outcomeId'].includes(field)) return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'expectedTopicRevision') return Object.freeze({ type: 'integer', minimum: 0 });
+  if (field === 'expectedArchivedAt') return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedSessionId') return Object.freeze({ type: 'string', minLength: 1 });
   if (field === 'expectedMembership' && method === 'command-center.v1.sessions.assign-topic') return Object.freeze({ type: 'string', enum: ['unassigned'] });
   if (field === 'expectedLifecycleRevision') return Object.freeze({ type: ['string', 'null'], minLength: 1 });
@@ -786,7 +787,7 @@ function actionResultSchema(method) {
     completeSnapshot: Object.freeze({ type: 'boolean' }),
     defaults: Object.freeze({ type: 'object' }),
     sessionInfo: Object.freeze({ type: 'object' }),
-    conversations: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ referenceId: { type: 'string' }, sessionId: { type: 'string' }, displayName: { type: 'string' }, status: { enum: ['open', 'closed'] }, availability: { enum: ['replaced-unavailable', 'native-archived'] }, isPrimary: { type: 'boolean' }, wasPrimary: { type: 'boolean' }, updatedAt: { type: 'string' } }), required: ['referenceId', 'sessionId', 'displayName', 'status', 'isPrimary', 'wasPrimary', 'updatedAt'] }) }),
+    conversations: Object.freeze({ type: 'array', items: Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({ referenceId: { type: 'string' }, sessionId: { type: 'string' }, displayName: { type: 'string' }, status: { enum: ['open', 'closed'] }, availability: { enum: ['replaced-unavailable', 'native-archived', 'unverified', 'missing', 'identity-changed', 'ambiguous', 'inaccessible'] }, archivedAt: { type: 'integer' }, lastActivity: { type: 'integer' }, messageCount: { type: 'integer', minimum: 0 }, isPrimary: { type: 'boolean' }, wasPrimary: { type: 'boolean' }, updatedAt: { type: 'string' } }), required: ['referenceId', 'sessionId', 'displayName', 'status', 'isPrimary', 'wasPrimary', 'updatedAt'] }) }),
     thinkingLevel: Object.freeze({ type: ['string', 'null'] }),
     fastMode: Object.freeze({ type: ['boolean', 'null'] }),
     toolOverrides: Object.freeze({ type: ['object', 'null'] }),
@@ -1125,7 +1126,7 @@ const fields = Object.freeze({
   'command-center.v1.topics.get': ['topicId'],
   'command-center.v1.topics.recovery.status': ['topicId', 'referenceId'],
   'command-center.v1.topics.create': ['topicId', 'name', 'paraCategory', 'authoritativeSession'],
-  'command-center.v1.topics.replace-primary-session': ['topicId', 'expectedRevision'],
+  'command-center.v1.topics.replace-primary-session': ['topicId', 'expectedRevision', 'referenceId', 'expectedSessionId'],
   'command-center.v1.topics.provisioning.retry': ['topicId', 'expectedRevision'],
   'command-center.v1.topics.provisioning.rollback': ['topicId', 'expectedRevision'],
   'command-center.v1.topics.rename': ['topicId', 'name', 'expectedRevision'],
@@ -1158,7 +1159,7 @@ const fields = Object.freeze({
   'command-center.v1.sessions.creation.acknowledge': ['topicId', 'referenceId'],
   'command-center.v1.sessions.send': ['topicId', 'referenceId', 'message', 'logicalOperationId'],
   'command-center.v1.sessions.close': ['topicId', 'referenceId', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
-  'command-center.v1.sessions.reopen': ['topicId', 'referenceId', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
+  'command-center.v1.sessions.reopen': ['topicId', 'referenceId', 'expectedSessionId', 'expectedTopicRevision', 'expectedArchivedAt', 'sessionReferenceId', 'isPrimary', 'logicalOperationId'],
   'command-center.v1.reminders.list': ['topicId'],
   'command-center.v1.reminders.create': ['topicId', 'declaration', 'logicalOperationId'],
   'command-center.v1.reminders.snooze': ['topicId', 'referenceId', 'scheduleReferenceId', 'expectedConfigRevision', 'patch', 'logicalOperationId'],

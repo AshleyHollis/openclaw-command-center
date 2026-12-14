@@ -108,6 +108,22 @@ test('fictional model can complete an explicit no-Note fixture turn without invo
   }
 });
 
+test('Finances no-Note replies follow the current turn through native context after earlier provider calls', async () => {
+  const model = await startFictionalOpenAiModel({ firstTurnFinal: true });
+  try {
+    const maintenance = { type: 'function', function: { name: 'command_center_update_working_note' } };
+    const runtime = { role: 'user', content: '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nFictional native turn metadata\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>' };
+    const request = { role: 'user', content: '[fixture:no-note] Fictional Finances question.' };
+    await completion(model, [{ role: 'user', content: 'Earlier fictional prompt.' }], []);
+    const reply = await completion(model, [request, runtime], [maintenance]);
+    assert.match(reply, /Fictional native Chat reply without a Note change\./u);
+    assert.equal(model.requests.at(-1).issuedToolCallId, null);
+    await completion(model, [request, { role: 'assistant', content: 'Previous reply.' },
+      { role: 'user', content: 'Update the fictional Note.' }, runtime], [maintenance]);
+    assert.equal(model.requests.at(-1).action, 'maintain');
+  } finally { await model.close(); }
+});
+
 test('a public refusal settled by history cannot consume the next private discovery', async () => {
   const model = await startFictionalOpenAiModel({ attentionDiscovery: true });
   try {

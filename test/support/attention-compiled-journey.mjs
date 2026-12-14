@@ -23,7 +23,7 @@ import { producerIntakePlanDigest } from '../../src/open-loops/producer-intake-p
 import { captureAttentionAdmissionFailure, persistAttentionAdmissionFailure } from './attention-admission-failure.mjs';
 import { assertFastHostAdmission, assertCandidatePluginPermissions } from './isolated-acceptance-preflight.mjs';
 import { exerciseInstalledIntakeResume } from './intake-resume-installed.mjs';
-import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
+import { seedNativeExistingTopic, waitForDashboardActivation } from './first-live-native-journey.mjs';
 import { readAttentionStartupReadiness, readAttentionControlUiBuildId } from './attention-startup-readiness.mjs';
 import { createGatewayDeviceIdentity, createLoopbackNotificationReceiver, requestAuthenticatedGateway, withDeadline,
   launchManagedBrowser, closeManagedBrowser, configureEvidencePage } from './real-host-runtime.mjs';
@@ -101,7 +101,7 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
   await mkdir(peerDependencies);
   await symlink(path.dirname(path.join(descriptor.runtimeRoot, descriptor.executable)), path.join(peerDependencies, 'openclaw'), 'dir');
   await assertCandidatePluginPermissions(candidateRoot);
-  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs', ...(intakeResumeOnly ? ['support/intake-resume-installed.mjs', 'support/redesign-decision-walkthroughs.mjs', 'support/native-topic-workspace.mjs'] : [])].map(async name => ({
+  const fixtureFiles = await Promise.all(['attention-compiled-pair.test.mjs', 'support/attention-compiled-journey.mjs', 'support/first-live-native-journey.mjs', 'support/attention-startup-readiness.mjs', 'support/attention-admission-failure.mjs', 'support/real-host-runtime.mjs', ...(intakeResumeOnly ? ['support/intake-resume-installed.mjs', 'support/redesign-decision-walkthroughs.mjs', 'support/native-topic-workspace.mjs'] : [])].map(async name => ({
     path: `test/${name}`, sha256: createHash('sha256').update(await readFile(new URL(`../${name}`, import.meta.url))).digest('hex')
   })));
   const acceptedPlanDigests = [];
@@ -143,6 +143,7 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
       }, host.earlyExit,
         { required: 1, deadlineMs: 120_000, delayMs: 250, signal });
       await rpc('workboard.cards.list', { boardId: 'default' });
+      await waitForDashboardActivation({ world, host, signal, deviceIdentity, controlUiBuildId });
     };
     const complete = async () => {
       assertNoFatalHostOutput(host.diagnostics);

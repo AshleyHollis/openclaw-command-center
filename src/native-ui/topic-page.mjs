@@ -107,6 +107,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const supplier = element('button', 'Open Supplier Requests'); supplier.type = 'button'; supplier.disabled = true;
   const refresh = element('button', 'Refresh Notes'); refresh.type = 'button';
   const creationActions = element('section'); creationActions.setAttribute('aria-label', 'Topic Conversation actions');
+  const archive = element('details');
+  const archiveSummary = element('summary', 'Archived conversations');
+  const archivedList = element('ul');
+  archive.append(archiveSummary, archivedList);
   const conversationsLabel = element('h2', 'Conversations'); conversationsLabel.id = `native-topic-conversations-${crypto.randomUUID()}`;
   const conversationStatus = element('p'); conversationStatus.setAttribute('role', 'status');
   const conversations = element('ul'); conversations.id = `native-topic-conversations-${crypto.randomUUID()}`; conversations.dataset.topicConversations = ''; conversations.setAttribute('aria-labelledby', conversationsLabel.id);
@@ -209,7 +213,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     conversationDetails = details;
     details.open = context.props.returnTo === 'organize-attention';
     const conversationSection = element('section');
-    conversationSection.append(conversationsLabel, conversationStatus, conversations, creationActions);
+    conversationSection.append(conversationsLabel, conversationStatus, conversations, creationActions, archive);
     conversationSection.append(planHost);
     const historySection = element('section');
     historySection.append(historiesLabel, historyStatus, histories);
@@ -425,18 +429,77 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       throw new Error('The exact Note reference is unavailable.');
     }
   }
+  function conversationAction(row, conversation, promote) {
+    if (!host.connection.canWrite || !topicWritable() || !topicSourceAvailable(topic, 'session')) return;
+    const action = element('button', promote ? 'Make Main' : 'Restore');
+    action.type = 'button';
+    action.style.minBlockSize = '2.75rem';
+    action.setAttribute('aria-label', action.textContent + ' · ' + conversation.displayName);
+    const pending = catalogGeneration;
+    const target = { schemaVersion: 1, logicalOperationId: crypto.randomUUID(), topicId, referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId,
+      ...(Number.isSafeInteger(conversation.archivedAt) ? { expectedArchivedAt: conversation.archivedAt } : {}),
+      ...(promote ? { expectedRevision: topic.revision } : { expectedTopicRevision: topic.revision }) };
+    action.addEventListener('click', async () => {
+      if (action.disabled || !host.connection.canWrite || !currentCatalog(pending) || !catalogConversations.includes(conversation) || !topicWritable()) return;
+      action.disabled = true;
+      try {
+        const method = promote ? 'command-center.v1.topics.replace-primary-session' : 'command-center.v1.sessions.reopen';
+        const response = await host.request(method, target);
+        if (!currentCatalog(pending)) return;
+        const result = response?.result ?? response;
+        if (!promote && result?.status && result.status !== 'applied') throw new Error('Restore was not confirmed. Refresh to verify the conversation.');
+        if (promote) lastConversations.delete(topicId);
+        await load();
+      } catch (error) {
+        if (currentCatalog(pending)) {
+          action.disabled = false;
+          conversationStatus.textContent = host.redact(error?.message || 'Refresh to verify the conversation.');
+        }
+      }
+    }, { signal });
+    row.append(action);
+  }
+
   function renderConversations() {
     const fragment = document.createDocumentFragment();
+    const archived = document.createDocumentFragment();
+    const names = new Map();
+    const sessions = new Map();
+    for (const item of catalogConversations) {
+      const name = item.displayName.trim().toLowerCase();
+      names.set(name, (names.get(name) ?? 0) + 1);
+      sessions.set(item.sessionId, (sessions.get(item.sessionId) ?? 0) + 1);
+    }
     for (const conversation of catalogConversations) {
       const row = element('li'); row.dataset.referenceId = conversation.referenceId; row.dataset.sessionId = conversation.sessionId; row.style.marginBlock = '2px';
-      if (conversation.availability) {
-        row.textContent = `${conversation.displayName} · ${conversation.availability === 'native-archived' ? 'Archived' : 'Unavailable'}`;
-        fragment.append(row);
+      const suffix = conversation.isPrimary && conversation.displayName !== 'Main' ? ' · Main' : '';
+      const duplicate = sessions.get(conversation.sessionId) > 1 || names.get(conversation.displayName.trim().toLowerCase()) > 1;
+      if (duplicate) {
+        const date = new Date(conversation.lastActivity ?? conversation.updatedAt);
+        const activity = Number.isFinite(date.valueOf()) ? date.toLocaleString() : 'Unknown date';
+        const count = Number.isSafeInteger(conversation.messageCount) ? ' · ' + conversation.messageCount + ' messages' : '';
+        row.append(element('small', 'Possible duplicate · ' + activity + count + ' · ' + conversation.referenceId.slice(-8) + ' '));
+      }
+      if (conversation.availability || conversation.status === 'closed') {
+        const reason = {
+          'native-archived': 'Archived in OpenClaw', missing: 'Missing in OpenClaw. Check the original session in Source Recovery.',
+          'identity-changed': 'Session identity changed. Verify the original link in Source Recovery.',
+          ambiguous: 'Multiple session matches. Verify the assignment in Source Recovery.',
+          inaccessible: 'Chat access is disabled. Check the conversation permissions in OpenClaw.',
+          unverified: 'Access could not be verified. Check permissions and refresh.',
+          'replaced-unavailable': 'Unavailable · Original link retained'
+        }[conversation.availability] ?? 'Closed';
+        row.append(element('span', conversation.displayName + suffix + ' · ' + reason));
+        if (!conversation.availability || conversation.availability === 'native-archived') {
+          conversationAction(row, conversation, false);
+          archived.append(row);
+        } else fragment.append(row);
         continue;
       }
       const button = element('button', conversation.displayName); button.type = 'button'; button.style.minBlockSize = '2.75rem'; button.style.maxInlineSize = '100%'; button.style.whiteSpace = 'normal'; button.style.overflowWrap = 'anywhere'; button.style.textAlign = 'start';
       button.addEventListener('click', () => void openOverviewConversation(conversation), { signal });
-      row.append(button, element('span', conversation.isPrimary ? ' · Primary' : ' · Linked'));
+      row.append(button, element('span', conversation.isPrimary ? suffix : ' · Linked'));
+      if (!conversation.isPrimary && sessions.get(conversation.sessionId) === 1) conversationAction(row, conversation, true);
       if (FIRST_LIVE_FEATURES.conversationPlans && !panel) {
         const plan = element('button', 'Review agreed plan'); plan.type = 'button';
         plan.addEventListener('click', () => {
@@ -467,7 +530,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       fragment.append(row);
     }
     conversations.replaceChildren(fragment);
-    conversationStatus.textContent = catalogConversations.some(row => !row.availability) ? '' : 'No active Conversations in this Topic.';
+    archivedList.replaceChildren(archived);
+    archiveSummary.textContent = 'Archived conversations (' + archivedList.childElementCount + ')';
+    const main = catalogConversations.filter(row => row.isPrimary);
+    conversationStatus.textContent = main.length !== 1 ? 'No unique Main conversation. Check the Topic in Source Recovery.'
+      : main[0].availability === 'native-archived' || main[0].status === 'closed' ? 'Main is archived. Restore the original in Archived conversations.'
+      : main[0].availability ? 'Main is unavailable. Verify its original link before continuing.' : '';
+    if (main.length === 1 && (main[0].availability === 'native-archived' || main[0].status === 'closed')) archive.open = true;
   }
   function renderHistories() {
     const fragment = document.createDocumentFragment();
@@ -486,10 +555,8 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   }
   function continueConversation() {
     const currentSession = nativeTopicSession();
-    const last = lastConversations.get(topicId);
-    const eligible = catalogConversations.filter(row => !row.availability);
+    const eligible = catalogConversations.filter(row => row.status === 'open' && !row.availability);
     return eligible.find(row => row.sessionId === currentSession?.sessionId)
-      ?? eligible.find(row => row.referenceId === last?.referenceId && row.sessionId === last?.sessionId)
       ?? eligible.find(row => row.isPrimary);
   }
   function refreshOverviewChat() {
@@ -519,7 +586,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     } catch (error) { if (current(pending) && error?.name !== 'AbortError') report(error); }
   }
   async function loadConversations(pending) {
-    const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: false });
+    const response = await host.request('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: true });
     if (!currentCatalog(pending)) return null;
     const catalog = response?.result ?? response;
     if (catalog?.topicId !== topicId || !Array.isArray(catalog?.conversations)) throw new Error('The exact Topic Conversations are unavailable.');
@@ -531,13 +598,13 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const identity = JSON.stringify([row.referenceId, row.sessionId]);
       if (identities.has(identity)) throw new Error('The exact Topic Conversation is unavailable.');
       identities.add(identity);
-      if (row.status !== 'open') continue;
+      if (!['open', 'closed'].includes(row.status)) throw new Error('Unknown conversation status.');
       active.push({ referenceId: row.referenceId, sessionId: row.sessionId, isPrimary: row.isPrimary,
-        availability: row.availability, updatedAt: row.updatedAt,
+        status: row.status, availability: row.availability, updatedAt: row.updatedAt, archivedAt: row.archivedAt, lastActivity: row.lastActivity, messageCount: row.messageCount,
         displayName: typeof row.displayName === 'string' && row.displayName.trim() ? row.displayName : row.isPrimary ? 'Main' : 'Linked Conversation' });
     }
     const primary = active.filter((row) => row.isPrimary);
-    if (active.length && primary.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
+    if (primary.length > 1) throw new Error('Multiple Main assignments. Verify the Topic in Source Recovery.');
     return [...primary, ...active.filter((row) => !row.isPrimary).sort((left, right) => left.displayName.localeCompare(right.displayName) || left.referenceId.localeCompare(right.referenceId))];
   }
   async function loadHistories(pending) {
@@ -743,7 +810,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     conversationStatus.textContent = ''; historyStatus.textContent = '';
     creation?.dispose(); creation?.form.remove(); creation = undefined;
     noteCreation?.dispose(); noteCreation?.form.remove(); noteCreation = undefined;
-    fileTree.clear(); conversations.replaceChildren(); histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; refreshCitation(); showDraft(); editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
+    fileTree.clear(); conversations.replaceChildren(); archivedList.replaceChildren(); archive.open = false; histories.replaceChildren(); noteText = ''; renderGeneration += 1; content.replaceChildren(); source.textContent = ''; selected = undefined; refreshCitation(); showDraft(); editing.hidden = true; topic = undefined; chat.disabled = true; catalogAllNotes = []; catalogNotes = []; catalogConversations = []; catalogHistories = [];
     renderFilesSyncStatus(filesSyncStatus);
     if (signal.aborted || !presented) return;
     if (!readable()) { overviewUnavailable(); status.textContent = 'Connect with read access to view Notes.'; renderNativeExplorer(); return; }
@@ -815,7 +882,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         const primary = value.find(row => row.isPrimary);
         const sessionsWritable = topicWritable() && topicSourceAvailable(topic, 'session');
         chat.disabled = !sessionsWritable || !primary || !!primary.availability;
-        if (sessionsWritable && primary && primary.availability !== 'replaced-unavailable') {
+        if (sessionsWritable && primary && (!primary.availability || primary.availability === 'native-archived')) {
           creation = createNativeCreationForm({ host, state, document, signal, presented: () => presented, getTopic: () => topic,
             beginNavigation: () => { reading.abort(); navigation.cancel(); const selection = ++generation; return () => current(selection); },
             captureNavigation: () => { const selection = generation; return () => current(selection); },
@@ -838,7 +905,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
           creationActions.prepend(creation.form);
         }
         renderConversations();
-        overview.conversations(value.filter(row => !row.availability));
+        overview.conversations(value.filter(row => row.status === 'open' && !row.availability));
         refreshOverviewChat();
       }).catch((error) => {
         if (currentCatalog(pending)) {

@@ -530,7 +530,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Archived primary with linked chats and histories') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
-      await page.getByText('Main · Archived', { exact: true }).waitFor();
+      await page.getByText('Main · Archived in OpenClaw', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       for (const [index, name] of ['TV Shows', 'Movies'].entries()) {
         await page.getByRole('button', { name, exact: true }).click();
@@ -554,7 +554,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Topic overview without a primary') {
       await page.evaluate(() => window.returnToFixtureTopic());
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
-      await page.getByText('No active Conversations in this Topic.', { exact: true }).waitFor();
+      await page.getByText('No unique Main conversation. Check the Topic in Source Recovery.', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       assert.equal(await page.getByRole('region', { name: 'Topic Conversation actions' }).getByRole('button').count(), 0);
       await page.getByRole('button', { name: 'Fictional preserved history', exact: true }).waitFor();
@@ -663,7 +663,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     assert.deepEqual(await page.evaluate(() => window.opened), [{ sessionKey: 'agent:fictional:chat', agentId: 'fictional' }]);
     assert.equal(await page.locator('textarea,[contenteditable=true],iframe').count(), 0);
     assert.deepEqual(await page.evaluate(() => window.registrationKeys()), [
-      'navigation:attention', 'navigation:command-center', 'navigation:entity-history', 'navigation:histories', 'navigation:planner', 'navigation:topics',
+      'navigation:attention', 'navigation:command-center', 'navigation:entity-history', 'navigation:finances', 'navigation:histories', 'navigation:planner', 'navigation:topics',
       'page:attention', 'page:cooking', 'page:entity-history', 'page:finances', 'page:histories', 'page:planner',
       'page:research', 'page:supplier-requests', 'page:topic', 'page:topics', 'replacement:topic-files', 'replacement:topic-sidebar'
     ]);

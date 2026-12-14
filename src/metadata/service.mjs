@@ -1642,9 +1642,9 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       if (!reference) throw new CommandCenterMetadataError('not-found', 'Session Source Reference was not found.');
       const current = db.prepare('SELECT * FROM session_state WHERE reference_id = ?').get(referenceId);
       const displayName = optionalString(value.displayName, 'displayName', current?.display_name || reference.external_source_id).trim();
-      if (!displayName || displayName.length > 300) throw new CommandCenterMetadataError('invalid-value', 'displayName must be 1–300 characters');
+      if ((!displayName && current?.display_name !== '') || displayName.length > 300) throw new CommandCenterMetadataError('invalid-value', 'displayName must be 1–300 characters');
       const wasPrimary = value.wasPrimary === undefined ? current?.was_primary === 1 || current?.is_primary === 1 && !isPrimary : booleanValue(value.wasPrimary, 'wasPrimary');
-      if (status === 'closed' && isPrimary) throw new CommandCenterMetadataError('primary-session', 'The Primary Session cannot be closed until another Session is Primary.');
+      if (status === 'closed' && isPrimary) throw new CommandCenterMetadataError('primary-session', 'Choose another Main conversation before closing this one.');
       if (isPrimary) {
         db.prepare(`UPDATE session_state SET is_primary = 0, was_primary = 1, updated_at = ?
           WHERE reference_id <> ? AND reference_id IN (
@@ -2488,10 +2488,18 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       const replacement = JSON.parse(operation.result_json ?? '{}').replacement;
       const reference = replacement ? service.getSourceReference(replacement.referenceId) : null;
       const current = replacement ? service.getSessionState(replacement.referenceId) : null;
+      const target = input.intent.target;
+      if (target && input.intent.oldKey !== (service.getSourceLocator(basis.primary.referenceId)?.locator ?? service.getSourceReference(basis.primary.referenceId)?.externalSourceId)) {
+        throw new CommandCenterMetadataError('conflict', 'The original Main link changed.');
+      }
+      if (target && (target.referenceId !== reference?.referenceId || reference?.sourceSystem !== 'openclaw' ||
+          target.sessionId !== current?.sessionId || target.sessionKey !== (service.getSourceLocator(reference.referenceId)?.locator ?? reference.externalSourceId))) {
+        throw new CommandCenterMetadataError('conflict', 'The selected conversation link changed.');
+      }
       if (!basis.primary || reference?.topicId !== topic.topic_id || reference.sourceKind !== 'session' || !replacement?.sessionId || replacement.status !== 'open' || replacement.isPrimary || JSON.stringify(current) !== JSON.stringify(replacement)) throw new CommandCenterMetadataError('conflict', 'Replacement Primary Session proof is stale.');
       db.prepare('UPDATE session_state SET is_primary = 0, was_primary = 1, updated_at = ? WHERE reference_id = ?').run(now, basis.primary.referenceId);
       db.prepare('UPDATE session_state SET is_primary = 1, updated_at = ? WHERE reference_id = ?').run(now, replacement.referenceId);
-      db.prepare("INSERT INTO source_convention_state (reference_id, aspect, state, expected_value, updated_at) VALUES (?, 'display_label', 'managed', NULL, ?)").run(replacement.referenceId, now);
+      if (!input.intent.target) db.prepare("INSERT INTO source_convention_state (reference_id, aspect, state, expected_value, updated_at) VALUES (?, 'display_label', 'managed', NULL, ?)").run(replacement.referenceId, now);
     }
     const relocation = input.intent.relocation ?? input.intent.preview?.changes.find(change => change.aspect === 'note-folder-location');
     if (relocation) {

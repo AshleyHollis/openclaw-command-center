@@ -35,7 +35,7 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.sessions.browse', 'command-center.v1.sessions.navigate', 'command-center.v1.sessions.create',
     'command-center.v1.sessions.resolve-native', 'command-center.v1.sessions.topic-context',
     'command-center.v1.sessions.group-preview', 'command-center.v1.sessions.group',
-    'command-center.v1.sessions.assign-topic',
+    'command-center.v1.sessions.assign-topic', 'command-center.v1.sessions.reopen', 'command-center.v1.topics.replace-primary-session',
     'command-center.v1.reminders.list', 'command-center.v1.reminders.create',
     'command-center.v1.reminders.snooze', 'command-center.v1.reminders.complete',
     'command-center.v1.schedules.list', 'command-center.v1.schedules.get',

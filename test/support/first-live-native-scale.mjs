@@ -316,6 +316,9 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   if (openFilters) await filters.click({ timeout: 10_000 });
   await ready(async () => observed().rosters.some(entry => entry.input.search === 'Fictional Native Scale'));
   const rosterRows = new Map();
+  // The native roster links display session titles. Require a one-to-one
+  // mapping from the fictional titles to the authorized keys before paging.
+  const sessionByTitle = new Map();
   while (true) {
     onProgress(`roster-load-${rosterRows.size}`);
     assert.equal(observed().rosterOverflow, false, 'Native roster response evidence exceeded its bound');
@@ -323,6 +326,10 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
       for (const row of entry.value.sessions) {
         assert.equal(expectedSessions.get(row.key), row.sessionId, 'Native roster must preserve exact Topic-owned Session identities');
         rosterRows.set(row.key, row.sessionId);
+        const title = row.label?.trim() || row.displayName?.trim();
+        assert.ok(title, 'Every fictional Session must have a roster title');
+        if (sessionByTitle.has(title)) assert.equal(sessionByTitle.get(title), row.key, 'Fictional roster titles must be unique');
+        sessionByTitle.set(title, row.key);
       }
     }
     if (rosterRows.size === 101) break;
@@ -332,6 +339,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
     await ready(async () => observed().rosters.length > before);
   }
   assert.deepEqual(rosterRows, expectedSessions);
+  assert.equal(sessionByTitle.size, expectedSessions.size);
   await roster.getByRole('combobox', { name: 'Rows per page', exact: true }).selectOption('50');
   const keyHeader = roster.locator('th.data-table-key-col[data-sortable]');
   if (await keyHeader.getAttribute('aria-sort') !== 'ascending') await keyHeader.getByRole('button').click();
@@ -341,10 +349,13 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
   const table = roster.locator('.data-table-container');
   const rowCount = table.getByRole('table');
   const pageRange = roster.locator('.data-table-pagination__info');
-  const rowsInWindow = () => table.locator('tr.session-data-row').evaluateAll(rows => rows.map(row => ({
-    index: Number(row.getAttribute('aria-rowindex')) - 2,
-    key: row.querySelector('input[type="checkbox"]').getAttribute('aria-label').replace(/^Select session: /, '')
-  })));
+  const rowsInWindow = async () => {
+    const mounted = await table.locator('tr.session-data-row').evaluateAll(rows => rows.map(row => ({
+      index: Number(row.getAttribute('aria-rowindex')) - 2,
+      title: row.querySelector('a.session-link').textContent.trim()
+    })));
+    return mounted.map(({ index, title }) => ({ index, key: sessionByTitle.get(title) }));
+  };
   const scrollWindow = (move) => table.evaluate((element, shouldAdvance) => {
     element.scrollTop = shouldAdvance ? element.scrollTop + Math.max(1, element.clientHeight * 0.7) : 0;
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
@@ -364,7 +375,7 @@ export async function exerciseNativeScaleStates({ page, world, host, signal, fix
           Number(await rowCount.getAttribute('aria-rowcount')) !== expectedPage.length + 1) return false;
       const mounted = await rowsInWindow();
       return mounted.some(row => row.index === 0) && mounted.some(row => row.index === expectedPage.length - 1)
-        && mounted.every(row => row.key === expectedPage[row.index]);
+        && mounted.every(row => row.key !== undefined && row.key === expectedPage[row.index]);
     });
     if (pageIndex === 1) observations.conversationNextPageMs = now() - started;
 

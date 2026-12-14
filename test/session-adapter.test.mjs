@@ -621,7 +621,7 @@ test('Primary close is rejected and ambiguous create reconciles through the pinn
   assert.equal(created.status, 'applied');
   assert.equal(createCalls, 2);
   assert.equal(entries.size, 1);
-  await assert.rejects(() => adapter.close({ referenceId: created.value.sourceReference.referenceId, logicalOperationId: randomUUID() }), /Primary Session|Primary/i);
+  await assert.rejects(() => adapter.close({ referenceId: created.value.sourceReference.referenceId, logicalOperationId: randomUUID() }), /another Main conversation/i);
 });
 
 test('expired Session creation recovery remains unknown without replaying beyond the pinned retry window', async () => {

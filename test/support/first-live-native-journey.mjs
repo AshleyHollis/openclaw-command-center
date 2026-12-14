@@ -390,6 +390,30 @@ export async function readNativeControlUiReadiness({ world, signal }) {
   }
 }
 
+// The host can serve native Workboard and the plugin catalog before Command
+// Center has opened its sources and finished activating the Dashboard.
+export async function waitForDashboardActivation({ world, host, signal, deviceIdentity, controlUiBuildId }) {
+  await waitForConsecutiveReadiness(async probeSignal => {
+    try {
+      return await requestAuthenticatedGateway({
+        gatewayUrl: world.gateway.url, credential: world.gatewayCredential, deviceIdentity, controlUiBuildId,
+        method: 'command-center.v1.sources.status', params: { schemaVersion: 1 }, signal: probeSignal,
+        afterResponse: async (status, request) => {
+          assert.ok(['ready', 'degraded'].includes(status.result?.mode), 'Command Center sources must be operational.');
+          const dashboard = await request('command-center.v1.dashboard.get', { schemaVersion: 1, activityOffset: 0, activityLimit: 20 });
+          assert.ok(Array.isArray(dashboard.result?.attention) && Array.isArray(dashboard.result?.inProgress), 'Dashboard readiness requires the installed Attention contract.');
+          return true;
+        }
+      });
+    } catch (error) {
+      probeSignal.throwIfAborted();
+      if (error.message.startsWith('Authenticated command-center.v1.sources.status failed: source-not-ready (') ||
+          error.message.startsWith('Authenticated command-center.v1.dashboard.get failed: capability-unavailable (')) return false;
+      throw error;
+    }
+  }, host.earlyExit, { required: 1, deadlineMs: 60_000, delayMs: 250, signal });
+}
+
 async function waitForNativeControlUiReadiness({ world, host, signal, scale, observations, bootstrapPath = runtimeCapability.bootstrap.path, migrationDeadlineMs = 180_000 }) {
   const startedAt = Date.now();
   const record = value => {
@@ -454,6 +478,61 @@ export async function exerciseNativeTopicNotesVisualJourney({ descriptor, buildR
 // or performance qualification.
 export async function exerciseNativeTopicNotesWorkspaceJourney({ descriptor, buildReceipt, signal, onFinalization }) {
   return exerciseNativeJourney({ descriptor, buildReceipt, signal, onFinalization, catalog: true, notesWorkspaceOnly: true });
+}
+
+// Reuse the installed fictional two-conversation Topic after its original
+// workflow. The Gateway owns archive state and both transcript identities.
+async function verifyInstalledMain({ page, nativePage, fixture, world, signal, topicsUrl }) {
+  const { topicId, linkedConversation: linked } = fixture;
+  const deadline = { timeout: 30_000 };
+  const rpc = async (method, params, scopes = ['operator.read']) => {
+    const value = await requestAuthenticatedGateway({ gatewayUrl: world.gateway.url, credential: world.gatewayCredential, method, params, scopes, signal });
+    return value?.result ?? value;
+  };
+  const catalog = async () => (await rpc('command-center.v1.sessions.browse', { schemaVersion: 1, topicId, includeClosed: true })).conversations;
+  const archive = (key, expectedSessionId) => rpc('sessions.patch', { key, expectedSessionId, archived: true }, ['operator.read', 'operator.write']);
+  const protectedMain = (key, id) => assert.rejects(archive(key, id), /INVALID_REQUEST .*Cannot archive a session with lifecycle protection/u);
+  const before = await catalog();
+  assert.equal(before.length, 2);
+  assert.equal(before[0].sessionId, fixture.sessionId);
+  await protectedMain(fixture.sessionKey, fixture.sessionId);
+  await archive(linked.key, linked.sessionId);
+  const archived = (await catalog()).find(row => row.referenceId === linked.referenceId);
+  assert.equal(archived.availability, 'native-archived');
+  const topic = await rpc('command-center.v1.topics.get', { schemaVersion: 1, topicId });
+  await assert.rejects(rpc('command-center.v1.sessions.reopen', {
+    schemaVersion: 1, topicId, referenceId: linked.referenceId, expectedSessionId: linked.sessionId,
+    expectedArchivedAt: archived.archivedAt, expectedTopicRevision: (topic.topic ?? topic).revision, logicalOperationId: randomUUID()
+  }), /operator.write|unauthenticated|missing scope/iu);
+  assert.equal((await catalog()).find(row => row.referenceId === linked.referenceId).availability, 'native-archived');
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(topicsUrl.href, { waitUntil: 'domcontentloaded', ...deadline });
+  await nativePage.getByRole('button', { name: 'View Notes for ' + fixture.name, exact: true }).click(deadline);
+  await openTopicDetails(nativePage);
+  const list = nativePage.locator('[data-topic-conversations]');
+  const row = referenceId => list.locator('[data-reference-id=' + JSON.stringify(referenceId) + ']');
+  const makeMain = referenceId => row(referenceId).getByRole('button', { name: /^Make Main/u });
+  const summary = nativePage.locator('summary', { hasText: 'Archived conversations (1)' });
+  await summary.waitFor(deadline);
+  assert.equal(await row(linked.referenceId).count(), 0);
+  await summary.click(deadline);
+  await nativePage.getByRole('button', { name: 'Restore · ' + linked.label, exact: true }).click(deadline);
+  await makeMain(linked.referenceId).click(deadline);
+  await makeMain(fixture.sessionReferenceId).waitFor(deadline);
+  assert.equal((await catalog())[0].sessionId, linked.sessionId);
+  await protectedMain(linked.key, linked.sessionId);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload({ waitUntil: 'domcontentloaded', ...deadline });
+  await openTopicDetails(nativePage);
+  await makeMain(fixture.sessionReferenceId).waitFor(deadline);
+  assert.equal(await list.locator('li').first().getAttribute('data-session-id'), linked.sessionId);
+  await makeMain(fixture.sessionReferenceId).click(deadline);
+  await makeMain(linked.referenceId).waitFor(deadline);
+  const after = await catalog();
+  const identities = rows => rows.map(({ sessionId, referenceId, displayName, status, isPrimary, availability }) =>
+    ({ sessionId, referenceId, displayName, status, isPrimary, availability }));
+  assert.deepEqual(identities(after), identities(before));
+  await protectedMain(fixture.sessionKey, fixture.sessionId);
 }
 
 export async function exerciseNativePoolLogJourney({ descriptor, buildReceipt, signal, onFinalization }) {
@@ -702,6 +781,7 @@ export async function exerciseNativeTopicToolsJourney({ descriptor, buildReceipt
               host = await restartPinnedHost(host, { signal });
               removeAbortCleanup = stopHostOnAbort(signal, host);
               await waitForNativeControlUiReadiness({ world, host, signal });
+              await waitForDashboardActivation({ world, host, signal });
             }
           });
           result = Object.freeze({ ...trackEvidence, ...reviewEvidence });
@@ -1039,13 +1119,14 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       let browserNote;
       let browserChatSend;
       let browserChatAcknowledgement;
+      let handoffTerminal;
       const scaleResponses = { notePages: new Map(), rosters: [], rosterOverflow: false };
       const scaleNoteTraceOffsets = new Set([0, 50, 100, 2_500, 4_950]);
       const scaleRpcTrace = new Set(['connect', 'plugins.controlUi.list', 'context.config.refresh', 'sessions.resolve', 'chat.history',
         'command-center.v1.topics.list', 'command-center.v1.sources.status', 'command-center.v1.notes.read',
         'command-center.v1.sessions.browse', 'command-center.v1.sessions.create', 'command-center.v1.sessions.resolve-native']);
       const conversationLabel = scale ? 'Fictional Native Scale 100' : 'Fictional Native Follow-up';
-      const messageText = 'Fictional native Conversation message for exact Session readback.';
+      const messageText = (chatHandoffOnly ? '[fixture:no-note] ' : '') + 'Fictional native Conversation message for exact Session readback.';
       const followUp = '[fixture:no-note] Fictional follow-up without page context.';
       const attachmentMessageText = 'File this fictional native attachment into the exact Topic Documents folder.';
       const phoneTopic = notesWorkspaceOnly && process.env.COMMAND_CENTER_TOPIC_CITATION_VIEWPORT === 'phone';
@@ -1083,6 +1164,12 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         server.onMessage((payload) => {
           socket.send(payload);
           let message; try { message = JSON.parse(String(payload)); } catch { return; }
+          if (chatHandoffOnly && browserChatSend && message?.type === 'event' && message.event === 'chat'
+              && message.payload?.runId === browserChatSend.params.idempotencyKey
+              && message.payload?.sessionKey === fixture.sessionKey
+              && ['final', 'aborted', 'error'].includes(message.payload.state)) {
+            handoffTerminal ??= message.payload.state;
+          }
           if (message?.type !== 'res') return;
           const tracedMethod = diagnostics.get(message.id);
           if (tracedMethod) {
@@ -1132,6 +1219,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       assert.equal(await nativePage.locator('iframe').count(), 0, 'Native activation must not fall back to the legacy iframe');
       if (poolLog) {
         result = await exerciseInstalledPoolLog({ page, nativePage, world, fixture, routineSourceReferenceId, signal });
+        await verifyInstalledMain({ page, nativePage, fixture, world, signal, topicsUrl });
       } else if (scaleDiagnostic && diagnosticBoundary === 'roster-navigation') {
         progress('native-roster');
         await openNativeSessionRoster(page);
@@ -1756,11 +1844,15 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
       for (const text of [messageText, followUp]) {
         browserChatSend = undefined;
         browserChatAcknowledgement = undefined;
+        handoffTerminal = undefined;
         if (text === followUp) await composer.fill(text);
         await composer.press('Enter');
         await waitForConsecutiveReadiness(async () => !!browserChatAcknowledgement,
           host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
         assert.equal(browserChatAcknowledgement.ok, true);
+        assert.equal(browserChatAcknowledgement.payload.status, 'started');
+        assert.ok(browserChatSend.params.idempotencyKey);
+        assert.equal(browserChatAcknowledgement.payload.runId, browserChatSend.params.idempotencyKey);
         assert.equal(browserChatSend.params.message, text);
         assert.equal(browserChatSend.params.sessionKey, fixture.sessionKey);
         if (text === messageText) {
@@ -1771,9 +1863,15 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         } else {
           assert.equal(browserChatSend.params.workContext, undefined);
         }
+        // A started ACK can precede a queued turn. Wait for this Session and
+        // run to finish before sending the follow-up or navigating away.
+        await waitForConsecutiveReadiness(async () => !!handoffTerminal,
+          host.earlyExit, { deadlineMs: 30_000, delayMs: 100, signal });
+        assert.equal(handoffTerminal, 'final');
       }
       await button('Back to Topic').click();
       await page.waitForURL(url => url.searchParams.get('id') === 'topic' && url.searchParams.get('p.topicId') === fixture.topicId);
+      await nativePage.getByRole('heading', { name: fixture.name, exact: true }).waitFor({ timeout: 30_000 });
       await page.locator('.nav-item__text', { hasText: 'Finances' }).click();
       await button('Unpin Finances').waitFor();
       result = { existingTopicVerified: true, authoritativeNoteRead: true, exactNativeChatHandoff: true,

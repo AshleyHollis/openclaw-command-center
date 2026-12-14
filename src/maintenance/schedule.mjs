@@ -11,7 +11,7 @@ function stableId(...parts) { return createHash('sha256').update(parts.join('\0'
  * Sole owner for native maintenance-turn scheduling.  It has no timer and no
  * broad Cron API: the host owns timing; this owner only records one exact
  * Topic intent and asks the native workflow to run it on that Topic's exact
- * Primary Conversation. Native sidebar groups never establish ownership.
+ * Main conversation. Native sidebar groups never establish ownership.
  */
 export class TopicMaintenanceSchedule {
   constructor({ sourceService, metadata, scheduleSessionTurn, unscheduleSessionTurnsByTag, now = () => new Date().toISOString() } = {}) {
@@ -97,11 +97,11 @@ export class TopicMaintenanceSchedule {
       const state = this.metadata.getSessionState?.(reference.referenceId);
       return state?.status === 'open' && state.isPrimary === true && typeof state.sessionId === 'string' && state.sessionId.trim() !== '' && typeof reference.externalSourceId === 'string' && reference.externalSourceId.trim() !== '';
     });
-    if (candidates.length !== 1) throw sourceError('source-recovery', 'Automatic Note maintenance requires one exact open Primary Conversation.');
+    if (candidates.length !== 1) throw sourceError('source-recovery', 'Automatic Note maintenance requires one exact open Main conversation.');
     const primary = candidates[0]; const state = this.metadata.getSessionState(primary.referenceId);
     const binding = await this.sourceService.sessionTopicContext({ sessionKey: primary.externalSourceId });
     if (binding.status !== 'bound' || binding.topicId !== sourceBinding.topicId || binding.referenceId !== primary.referenceId || binding.sessionKey !== primary.externalSourceId || binding.sessionId !== state.sessionId) {
-      throw sourceError('source-recovery', 'The Topic Primary Conversation changed before maintenance scheduling.');
+      throw sourceError('source-recovery', 'The Topic Main conversation changed before maintenance scheduling.');
     }
     return binding;
   }

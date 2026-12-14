@@ -46,7 +46,7 @@ export async function finishConditionalProvisioning({ metadata, sessionStore, en
       try {
         await patch.call(sessionStore, { agentId: primary.agentId, sessionKey: primary.sessionKey, env,
           storePath: primary.sessionStorePath,
-          fallbackEntry: { sessionId: primary.sessionId, lifecycleRevision: primary.lifecycleRevision, pluginOwnerId: 'command-center', label: receipt.intent.root.name, updatedAt: primary.sessionUpdatedAt, sessionStartedAt: primary.sessionUpdatedAt },
+          fallbackEntry: { lifecycleProtection: { owner: 'command-center', sessionId: primary.sessionId, sessionKey: primary.sessionKey }, sessionId: primary.sessionId, lifecycleRevision: primary.lifecycleRevision, pluginOwnerId: 'command-center', label: receipt.intent.root.name, updatedAt: primary.sessionUpdatedAt, sessionStartedAt: primary.sessionUpdatedAt },
           skipMaintenance: true, replaceEntry: true, requireWriteSuccess: true,
           update: (entry, context) => {
             if (context.existingEntry) throw sourceError('provisioning-primary-conflict', 'The destination was claimed before native creation.');

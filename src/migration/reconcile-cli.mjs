@@ -560,7 +560,7 @@ export function registerReconciliationCli({ program, config, logger }) {
       catch (error) { logger.error(typeof error?.code === 'string' && /^[a-zA-Z0-9_-]{1,80}$/u.test(error.code) ? error.code : 'email-reader-status-failed'); process.exitCode = 1; }
       finally { process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort); }
     });
-  group.command('verify-discoverability').description('Verify active Topic and Primary Conversation discoverability').action(async () => {
+  group.command('verify-discoverability').description('Verify active Topic and Main conversation discoverability').action(async () => {
     const cancellation = new AbortController();
     const abort = () => cancellation.abort(Object.assign(new Error('reconciliation-cancelled'), { code: 'reconciliation-cancelled' }));
     process.once('SIGINT', abort); process.once('SIGTERM', abort);

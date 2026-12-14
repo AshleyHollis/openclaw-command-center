@@ -640,7 +640,7 @@ export class AuthoritativeSourceService {
     requireCapability(this.capabilities, 'sessions');
     if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' });
     const { includeClosed: _includeClosed, ...adapterRequest } = adapterInput(input);
-    const value = await service.sessions.list({ ...adapterRequest, status: input.includeClosed === true ? 'all' : 'open' });
+    const value = await service.sessions.list({ ...adapterRequest, status: input.includeClosed === true ? 'all' : 'open' }, { diagnose: true });
     return { schemaVersion: 1, topicId: input.topicId, conversations: value.conversations };
   }
   async sessionsNavigate(input = {}, lifecycleOptions) {
@@ -827,7 +827,7 @@ export class AuthoritativeSourceService {
   }
   async sessionsSend(input = {}, runtime = {}) { const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['session'] }); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); const result = await service.sessions.send(adapterInput(input), runtime); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async sessionsClose(input = {}) { const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['session'] }); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); const result = await service.sessions.close(adapterInput(input)); await this.refreshSearchAfterMutation(input.topicId); return result; }
-  async sessionsReopen(input = {}) { const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['session'] }); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); const result = await service.sessions.reopen(adapterInput(input)); await this.refreshSearchAfterMutation(input.topicId); return result; }
+  async sessionsReopen(input = {}, runtime = {}) { const service = this.requireTopicService(input, { write: true, requiredSourceKinds: ['session'] }); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); const result = await service.sessions.reopen(adapterInput(input), runtime); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async migrationStatus() { return this.migration ? this.migration.status() : { schemaVersion: 1, enabled: false, phase: 'disabled', complete: true, actions: [], channels: [], failures: [] }; }
   async migrationReview() { return this.migration ? this.migration.review() : this.migrationStatus(); }
   async migrationResume(input = {}) {
