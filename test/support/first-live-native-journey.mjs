@@ -1240,7 +1240,7 @@ export async function exerciseNativeJourney({ descriptor, buildReceipt, signal, 
         await messages.getByText('Fictional preserved imported history.', { exact: true }).waitFor({ timeout: 30_000 });
         assert.equal(new URL(page.url()).searchParams.get('p.historyId'), importedHistory.historyId);
         assert.equal(await messages.locator('textarea').count(), 0);
-        const next = nativePage.getByRole('button', { name: 'Next Messages', exact: true });
+        const next = nativePage.getByRole('button', { name: 'Next Messages', exact: true, disabled: false });
         await tabTo(next);
         await page.keyboard.press('Enter');
         await messages.getByText('Fictional preserved item 12.', { exact: true }).waitFor({ timeout: 20_000 });
