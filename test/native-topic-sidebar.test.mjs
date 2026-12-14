@@ -68,7 +68,7 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
               { referenceId: 'films-ref', sessionId: 'films-id', isPrimary: false, status: 'open', displayName: 'Fictional Films' }
             ] } };
             return { result: { topicId: 'topic-project', conversations: [
-              { referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', displayName: 'Primary Conversation' },
+              { referenceId: 'primary-ref', sessionId: 'primary-id', isPrimary: true, status: 'open', displayName: 'Main' },
               { referenceId: 'linked-ref', sessionId: 'linked-id', isPrimary: false, status: 'open', displayName: 'Linked Conversation' },
               ...(window.inboxAssignment ? [{ referenceId: window.inboxAssignment.referenceId, sessionId: window.inboxAssignment.sessionId, isPrimary: false, status: 'open', displayName: 'Assigned third conversation' }] : [])
             ] } };
@@ -246,7 +246,7 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     const paraBox = await page.getByRole('button', { name: 'Projects', exact: true }).boundingBox();
     const topicBox = await project.boundingBox();
     const projectChats = page.getByRole('list', { name: 'Fictional Project conversations' });
-    const primary = projectChats.getByRole('button', { name: 'Primary Conversation', exact: true });
+    const primary = projectChats.getByRole('button', { name: 'Main', exact: true });
     assert.ok(topicBox.x >= paraBox.x + 12, 'Topics are visibly indented under their PARA category');
     const actionsBeforeToggle = await page.evaluate(() => window.opened.length + window.calls.filter(([method]) => method === 'page').length);
     await project.click();
@@ -363,7 +363,7 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     // The real host aborts/disposes the replacement on a sessionKey change.
     // A props-only update cannot catch this navigation regression.
     await page.getByRole('button', { name: 'Areas', exact: true }).click();
-    const secondChat = page.getByRole('list', { name: 'Another fictional Topic conversations' }).getByRole('button', { name: 'Primary Conversation', exact: true });
+    const secondChat = page.getByRole('list', { name: 'Another fictional Topic conversations' }).getByRole('button', { name: 'Main', exact: true });
     await inbox.press('Enter');
     assert.equal(await inbox.getAttribute('aria-expanded'), 'false');
     await secondChat.focus();

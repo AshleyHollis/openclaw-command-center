@@ -110,12 +110,18 @@ test('a native retention archive remains visible in the catalog and cannot open 
   const primary = (await adapter.create({ logicalOperationId: randomUUID(), isPrimary: true })).value.sourceReference;
   const linked = (await adapter.create({ logicalOperationId: randomUUID() })).value.sourceReference;
   const nativePrimary = boundary.entries.get(primary.externalSourceId);
+  const state = metadata.getSessionState(primary.referenceId);
+  metadata.setSessionState({ ...state, displayName: 'Custom name' });
+  assert.equal((await adapter.list()).conversations.find(row => row.isPrimary).displayName, 'Custom name');
+  metadata.setSessionState({ ...state, displayName: '' });
+  assert.equal((await adapter.list()).conversations.find(row => row.isPrimary).displayName, 'Main');
   nativePrimary.archivedAt = Date.now();
 
   const catalog = await adapter.list();
   const { conversations } = sanitizeBridgeResult('command-center.v1.sessions.browse', {
     schemaVersion: catalog.schemaVersion, topicId: catalog.topicId, conversations: catalog.conversations
   });
+  assert.equal(conversations.find(row => row.isPrimary).displayName, 'Main');
   assert.equal(conversations.find(row => row.referenceId === primary.referenceId).availability, 'native-archived');
   assert.equal(conversations.find(row => row.referenceId === linked.referenceId).availability, undefined);
   await assert.rejects(adapter.navigate({ referenceId: primary.referenceId, nativeChat: true }), /archived/i);
@@ -615,7 +621,7 @@ test('Primary close is rejected and ambiguous create reconciles through the pinn
   assert.equal(created.status, 'applied');
   assert.equal(createCalls, 2);
   assert.equal(entries.size, 1);
-  await assert.rejects(() => adapter.close({ referenceId: created.value.sourceReference.referenceId, logicalOperationId: randomUUID() }), /Primary Session|Primary/i);
+  await assert.rejects(() => adapter.close({ referenceId: created.value.sourceReference.referenceId, logicalOperationId: randomUUID() }), /another Main conversation/i);
 });
 
 test('expired Session creation recovery remains unknown without replaying beyond the pinned retry window', async () => {

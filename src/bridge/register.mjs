@@ -266,7 +266,7 @@ const handlerMap = Object.freeze({
   ])),
   'command-center.v1.sessions.send': (service, params, runtime) => service.sessionsSend(params, runtime),
   'command-center.v1.sessions.close': (service, params) => service.sessionsClose(params),
-  'command-center.v1.sessions.reopen': (service, params) => service.sessionsReopen(params),
+  'command-center.v1.sessions.reopen': (service, params, runtime) => service.sessionsReopen(params, runtime),
   'command-center.v1.reminders.list': (service, params, runtime) => service.remindersList(params, runtime),
   'command-center.v1.reminders.create': (service, params, runtime) => service.remindersCreate(params, runtime),
   'command-center.v1.reminders.snooze': async (service, params, runtime) => { const result = await service.remindersSnooze(params, runtime); if (FIRST_LIVE_FEATURES.notifications) await service.notificationReconcile?.(runtime); return result; },
@@ -638,7 +638,12 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
               return gateway.request(nativeMethod, nativeParams);
             } };
         }
-        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) {
+        const changingConversation = method === 'command-center.v1.topics.replace-primary-session' || method === 'command-center.v1.sessions.reopen';
+        if (changingConversation && (!params?.referenceId || !params.expectedSessionId ||
+            !Number.isInteger(method.endsWith('.reopen') ? params.expectedTopicRevision : params.expectedRevision))) {
+          throw new SourceServiceError('invalid-request', 'Select an existing conversation in the current Topic.');
+        }
+        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method) || changingConversation) {
           const authority = captureAuthenticatedConversationAuthority({ client, context, signal, sessionMutationAuthorization });
           const assertCurrent = () => {
             authority.assertCurrent();
@@ -648,6 +653,16 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
           };
           assertCurrent();
           runtime = { creationAuthority: { principalId: authority.principalId, assertCurrent } };
+          if (changingConversation) {
+            const { getGatewayRequestAuthorityV1 } = await import('openclaw/plugin-sdk/gateway-request-authority');
+            const grant = getGatewayRequestAuthorityV1();
+            if (!grant?.withSessionManagement) throw new SourceServiceError('capability-unavailable', 'Native conversation management is unavailable.');
+            runtime.withManagement = (target, use) => grant.withSessionManagement(target, check => {
+              const guard = () => { assertCurrent(); check(); };
+              guard();
+              return use(guard);
+            });
+          }
         }
         if (method === 'command-center.v1.sessions.create') {
           if (client && context) {
@@ -792,7 +807,7 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         if (CHAT_CAPTURE_METHODS.includes(method) || method.startsWith('command-center.v1.pool-log.')) runtime.assertCurrent();
         if (method === 'command-center.v1.attention.plan-confirm' || stopPlanReminders || recordPlanOutcome || organizationPreview || organizationConfirm) runtime.assertCurrent();
         if (NOTE_PROPOSAL_METHODS.includes(method)) runtime.proposalAuthority.assertCurrent();
-        if (Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
+        if (changingConversation || Object.hasOwn(CONVERSATION_RECOVERY_METHODS, method)) runtime.creationAuthority.assertCurrent();
         (runtime.financePlanAuthority ?? runtime.mailboxAuthority ?? runtime.supplierAuthority)?.assertCurrent();
         respond(true, { schemaVersion: 1, status: result?.status ?? 'applied', requestId, logicalOperationId, result });
       } catch (error) {

@@ -204,7 +204,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if ((!archived && catalog?.topicId !== topic.topicId) || !Array.isArray(conversations) || !Array.isArray(histories?.histories)) throw new Error(`The exact Conversation catalog for ${topic.name} is unavailable.`);
     const active = conversations.filter(row => row?.status === 'open' && typeof row.referenceId === 'string' && typeof row.sessionId === 'string');
     const primary = active.filter(row => row.isPrimary === true);
-    if (active.length && primary.length !== 1) throw new Error(`The exact Primary Conversation for ${topic.name} is unavailable.`);
+    if (active.length && primary.length !== 1) throw new Error(`The exact Main conversation for ${topic.name} is unavailable.`);
     const seen = new Set();
     for (const row of active) { const identity = `${row.referenceId}\u0000${row.sessionId}`; if (seen.has(identity)) throw new Error(`The exact Conversation catalog for ${topic.name} is unavailable.`); seen.add(identity); }
     return {
@@ -469,8 +469,9 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         if (entry.error && !recoveryLabel) notices.push(host.redact(entry.error.message || `The exact Topic catalog for ${entry.topic.name} is unavailable.`));
         if (notesRecovering) notices.push('Notes require Source Recovery. Independently verified Conversations remain available.');
         if (sessionsRecovering) notices.push('Conversations require Source Recovery.');
+        if (entry.conversations.some(row => row.isPrimary && row.availability)) notices.push('Main is unavailable. Open Conversations and history in the Topic to review it.');
         const chats = liveChats(entry).map(conversation => {
-          const label = conversation.displayName || (conversation.isPrimary ? 'Primary Conversation' : 'Linked Conversation');
+          const label = conversation.displayName || (conversation.isPrimary ? 'Main' : 'Linked Conversation');
           const control = catalogButton(label, () => void openConversation(entry, conversation).catch(publishNavigationError));
           control.setAttribute('data-topic-control-key', `conversation:${entry.topic.topicId}:${conversation.referenceId}`);
           if (isSelectedChat(entry, conversation)) control.setAttribute('aria-current', 'page');
@@ -491,7 +492,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         const overview = catalogButton('Topic overview', () => openOverview(entry));
         overview.setAttribute('data-topic-control-key', `overview:${entry.topic.topicId}`);
         more.append(moreLabel, overview);
-        if (entry.topic.paraCategory !== 'archive' && !sessionsRecovering && entry.conversations.some(row => row.isPrimary && row.availability !== 'replaced-unavailable')) {
+        if (entry.topic.paraCategory !== 'archive' && !sessionsRecovering && entry.conversations.some(row => row.isPrimary && (!row.availability || row.availability === 'native-archived'))) {
           const create = catalogButton('New Conversation', () => {
             if (!current(generation) || !host.connection.canWrite) return;
             creationDialog?.dispose(); navigation.cancel();

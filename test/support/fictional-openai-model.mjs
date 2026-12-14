@@ -225,7 +225,7 @@ export async function startFictionalOpenAiModel({ firstTurnFinal = false, noteRe
     // completion schedules catch-up work, followed by a separate turn that
     // writes a Note. Keep that distinction explicit in the test-only model;
     // production tool selection remains entirely host/model owned.
-    const noNoteFixtureTurn = JSON.stringify(latestUserMessage(messages)?.content ?? '').includes('[fixture:no-note]');
+    const noNoteFixtureTurn = currentUserText(messages).includes('[fixture:no-note]');
     const serializedMessages = JSON.stringify(messages);
     // The native scheduler can supply its prompt outside the final user record.
     // Match only the exact synthetic card armed for this run and consume it

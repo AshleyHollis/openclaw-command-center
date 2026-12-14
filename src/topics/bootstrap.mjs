@@ -57,7 +57,7 @@ export async function adoptExistingTopic(options) {
         try {
           await sessionStore.patchSessionEntry({ agentId: primary.agentId, sessionKey: primary.sessionKey,
             ...(storePath ? { storePath } : {}), ...(env ? { env } : {}),
-            fallbackEntry: { sessionId: primary.sessionId, lifecycleRevision: primary.lifecycleRevision, updatedAt: Date.now(), label: receipt.intent.name },
+            fallbackEntry: { lifecycleProtection: { owner: 'command-center', sessionId: primary.sessionId, sessionKey: primary.sessionKey }, sessionId: primary.sessionId, lifecycleRevision: primary.lifecycleRevision, updatedAt: Date.now(), label: receipt.intent.name },
             skipMaintenance: true, preserveActivity: true, requireWriteSuccess: true,
             update: (entry, context) => {
               if (context.existingEntry) throw sourceError('bootstrap-source-conflict', 'The new Primary destination was claimed before creation.');

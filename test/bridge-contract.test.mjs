@@ -8,7 +8,7 @@ import { AuthoritativeSourceService } from '../src/sources/service.mjs';
 
 test('registers the complete closed versioned bridge inventory with least-privilege scopes', () => {
   const registrations = [];
-  const api = { registerGatewayMethod: (...args) => registrations.push(args) };
+  const api = { runtime: { gateway: { sessionReadMethodAdmissionVersion: 1 } }, registerGatewayMethod: (...args) => registrations.push(args) };
   const service = Object.fromEntries([...READ_METHODS, ...WRITE_METHODS].map((method) => [method, async () => ({ status: 'applied' })]));
   const registered = registerBridgeMethods(api, service);
   assert.deepEqual(registered, [...READ_METHODS, ...WRITE_METHODS]);

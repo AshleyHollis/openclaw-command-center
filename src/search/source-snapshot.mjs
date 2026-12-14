@@ -1,3 +1,4 @@
+import { conversationDisplayName } from '../sources/session-state.mjs';
 import { createHash } from 'node:crypto';
 import { sourceError } from '../sources/errors.mjs';
 import { effectiveSourceLocator } from '../sources/reference.mjs';
@@ -254,7 +255,7 @@ export async function readConversationSourceSnapshot({ topicId, metadata, gatewa
     }
     if (effectiveSourceLocator(metadata, reference) !== sessionKey || metadata.getSessionState(reference.referenceId)?.sessionId !== state.sessionId) throw sourceError('source-recovery', 'The linked Session changed during snapshotting.');
     const messages = history.messages;
-    const name = conversationName(described, sessionKey);
+    const name = state.isPrimary ? conversationDisplayName(metadata, state) : conversationName(described, sessionKey);
     const primaryState = state?.isPrimary ? 'primary' : state?.wasPrimary ? 'former-primary' : 'ordinary';
     let searchableMessages = 0;
     for (let index = 0; index < messages.length; index += 1) {

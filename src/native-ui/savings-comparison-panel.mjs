@@ -153,7 +153,7 @@ export function mountSavingsComparisonPanel(doc, context) {
         stage.textContent = 'Check staged insurance job';
         status.textContent = receipt.status === 'staged'
           ? 'The insurance check is staged and disabled in OpenClaw.'
-          : 'OpenClaw is staging the insurance check in the Primary Conversation.';
+          : 'OpenClaw is staging the insurance check in the Main conversation.';
       } catch (error) {
         if (!signal.aborted && panel.isConnected) status.textContent = host.redact(error.message || 'The insurance staging result could not be verified.');
       } finally {

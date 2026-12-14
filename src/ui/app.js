@@ -626,7 +626,7 @@ function diagnostic(topic) {
   const session = recovery.sourceKind === 'session';
   const kind = session ? 'Session' : 'Note Folder';
   const blocked = session ? 'messages, new conversations, and Session changes' : 'Note writes, folder moves, and automatic Note maintenance';
-  const actions = session ? 'verify exact source, relink Session, or replace Primary Session' : 'verify exact source or relink Note Folder';
+  const actions = session ? 'verify exact source, relink Session, or replace Main conversation' : 'verify exact source or relink Note Folder';
   node.textContent = `${kind} ${recovery.referenceId}: ${detail.expectedIdentity ?? `exact ${kind} identity`}; ${detail.check ?? 'exact-identity'} (${detail.status ?? 'recovery-required'}). Blocked: ${blocked}. Actions: ${detail.retryable === false ? 'contact an operator' : actions}.`;
   return node;
 }
@@ -648,7 +648,7 @@ function topicRow(topic, kind) {
     if (recovery.sourceKind === 'session') {
       const exactSession = async () => { const sessionKey = await promptUser('Session key'); if (sessionKey === null) return null; const sessionId = await promptUser('Session ID'); return sessionId === null ? null : { sessionKey, sessionId }; };
       row.append(mutationButton('Relink Session', async () => { const session = await exactSession(); if (session) await runAction('recovery.relink', { topicId: topic.topicId, referenceId: recovery.referenceId, ...session, expectedRevision: topic.revision, expectedSourceRevision: recovery.expectedRevision }, 'Session relinked.'); }));
-      row.append(mutationButton('Replace Primary Session', async () => { const session = await exactSession(); if (session) await runAction('recovery.replace-session', { topicId: topic.topicId, referenceId: recovery.referenceId, ...session, expectedRevision: topic.revision, expectedSourceRevision: recovery.expectedRevision }, 'Primary Session replaced.'); }));
+      row.append(mutationButton('Replace Main conversation', async () => { const session = await exactSession(); if (session) await runAction('recovery.replace-session', { topicId: topic.topicId, referenceId: recovery.referenceId, ...session, expectedRevision: topic.revision, expectedSourceRevision: recovery.expectedRevision }, 'Main conversation replaced.'); }));
     } else {
       row.append(mutationButton('Relink Note Folder', async () => { const replacementLocator = await promptUser('Exact Note Folder path'); if (replacementLocator !== null) await runAction('recovery.verify', { topicId: topic.topicId, referenceId: recovery.referenceId, replacementLocator, expectedRevision: topic.revision, expectedSourceRevision: recovery.expectedRevision }, 'Note Folder relinked.'); }));
     }
@@ -802,8 +802,8 @@ async function loadConversations({ selectPrimary = false, generation = workspace
   });
   workspace.conversations = nextConversations;
   const selectedReadback = nextConversations.find((item) => item.referenceId === workspace.selected?.referenceId);
-  if (selectedReadback?.availability === 'replaced-unavailable') {
-    if (workspace.selected?.availability !== 'replaced-unavailable') { workspace.selectionGeneration += 1; workspace.historyGeneration += 1; }
+  if (selectedReadback?.availability) {
+    if (workspace.selected?.availability === undefined) { workspace.selectionGeneration += 1; workspace.historyGeneration += 1; }
     workspace.selected = selectedReadback;
     syncSelectedConversationControls();
     document.querySelector('#chat-messages').replaceChildren();
@@ -813,7 +813,7 @@ async function loadConversations({ selectPrimary = false, generation = workspace
   if (listChanged) renderConversations(); conversationStatus.textContent = `${workspace.conversations.length} ${view === 'closed' ? 'closed ' : ''}Conversations.`;
   if (selectPrimary || !workspace.selected) {
     const primary = (value?.conversations ?? []).find((item) => item.isPrimary);
-    if (!primary) throw new Error('The Topic Primary Session is unavailable.');
+    if (!primary) throw new Error('The Topic Main conversation is unavailable.');
     // Catalog and Note readiness make the workspace usable. Primary history
     // is independent content and may be large or temporarily unavailable, so
     // let its generation-safe renderer settle without blocking the shell.
@@ -833,9 +833,9 @@ function renderConversations() {
   const start = workspace.conversationPage * CONVERSATION_PAGE_SIZE;
   for (const item of workspace.conversations.slice(start, start + CONVERSATION_PAGE_SIZE)) {
     const row = document.createElement('div'); row.className = 'conversation-item'; row.dataset.referenceId = item.referenceId; row.dataset.sessionId = item.sessionId;
-    const unavailable = item.availability === 'replaced-unavailable';
+    const unavailable = item.availability;
     const choose = button(item.displayName, () => selectConversation(item)); choose.disabled = unavailable; if (workspace.selected?.referenceId === item.referenceId) choose.setAttribute('aria-current', 'true'); row.append(choose);
-    const state = document.createElement('span'); state.textContent = unavailable ? 'Replaced — source unavailable; history reference retained' : item.status === 'closed' ? 'Closed' : item.isPrimary ? 'Primary' : 'Open'; row.append(state);
+    const state = document.createElement('span'); state.textContent = unavailable && item.availability !== 'replaced-unavailable' ? 'Unavailable · Verify in OpenClaw' : unavailable ? 'Replaced — source unavailable; history reference retained' : item.status === 'closed' ? 'Closed' : item.isPrimary ? (item.displayName === 'Main' ? '' : 'Main') : 'Open'; row.append(state);
     if (!item.isPrimary && !unavailable) row.append(mutationButton(item.status === 'closed' ? 'Reopen' : 'Close', () => changeConversationStatus(item)));
     target.append(row);
   }
@@ -853,7 +853,7 @@ function renderConversations() {
 function sameConversation(left, right) { return left?.topicId === right?.topicId && left?.referenceId === right?.referenceId && left?.sessionId === right?.sessionId; }
 function selectedConversationReadOnly() { return workspace.topic?.paraCategory === 'archive' || workspace.selected?.status === 'closed'; }
 function syncSelectedConversationControls() {
-  document.querySelector('#chat-open').disabled = !mutationsAvailable() || !workspace.selected || selectedConversationReadOnly() || workspace.selected.availability === 'replaced-unavailable' || Boolean(workspace.nativeChatPending);
+  document.querySelector('#chat-open').disabled = !mutationsAvailable() || !workspace.selected || selectedConversationReadOnly() || workspace.selected.availability || Boolean(workspace.nativeChatPending);
   document.querySelector('#chat-messages').hidden = !selectedConversationReadOnly();
 }
 async function changeConversationStatus(item) {
@@ -866,7 +866,7 @@ async function changeConversationStatus(item) {
   } catch (error) { if (generation === workspace.generation && workspace.topic?.topicId === topic.topicId) conversationStatus.textContent = error.message || 'The Conversation action was refused.'; }
 }
 async function selectConversation(item) {
-  if (item.availability === 'replaced-unavailable') return;
+  if (item.availability) return;
   const topicGeneration = workspace.generation; const selectionGeneration = sameConversation(workspace.selected, item) ? workspace.selectionGeneration : ++workspace.selectionGeneration; const historyGeneration = ++workspace.historyGeneration;
   const restoreConversationFocus = document.activeElement?.closest?.('.conversation-item')?.dataset.referenceId === item.referenceId;
   workspace.selected = item; document.querySelector('#chat-conversation-name').textContent = item.displayName; document.querySelector('#chat-messages').replaceChildren();
@@ -924,7 +924,7 @@ async function navigateNativeConversation(target, navigation) {
 }
 document.querySelector('#chat-open')?.addEventListener('click', async () => {
   const selected = workspace.selected;
-  if (!mutationsAvailable() || !selected || selectedConversationReadOnly() || selected.availability === 'replaced-unavailable' || workspace.nativeChatPending) return;
+  if (!mutationsAvailable() || !selected || selectedConversationReadOnly() || selected.availability || workspace.nativeChatPending) return;
   const operation = { generation: workspace.generation, selectionGeneration: workspace.selectionGeneration, topicId: workspace.topic.topicId, referenceId: selected.referenceId, sessionId: selected.sessionId, invoker: document.activeElement };
   workspace.nativeChatPending = operation;
   const isCurrent = () => workspace.generation === operation.generation && workspace.selectionGeneration === operation.selectionGeneration && workspace.topic?.topicId === operation.topicId && workspace.selected?.referenceId === operation.referenceId && workspace.selected?.sessionId === operation.sessionId;

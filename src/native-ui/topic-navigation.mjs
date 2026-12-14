@@ -48,7 +48,7 @@ export function createNativeTopicNavigation(host) {
     const catalog = response?.result ?? response;
     const candidates = catalog?.conversations?.filter((item) => item?.status === 'open' && !item.availability && typeof item.referenceId === 'string' && typeof item.sessionId === 'string');
     const primary = candidates?.filter((item) => item.isPrimary === true);
-    if (catalog?.topicId !== topicId || primary?.length !== 1) throw new Error('The exact Primary Conversation is unavailable.');
+    if (catalog?.topicId !== topicId || primary?.length !== 1) throw new Error('The exact Main conversation is unavailable.');
     const match = preferred && candidates.find((item) => item.referenceId === preferred.referenceId && item.sessionId === preferred.sessionId);
     return candidates.find(item => item.sessionId === selectedSessionId) ?? match ?? primary[0];
   }

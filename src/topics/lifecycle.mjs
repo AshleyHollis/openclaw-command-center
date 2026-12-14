@@ -1,3 +1,4 @@
+import { patchConversation } from '../sources/conversation-protection.mjs';
 import { lstat, mkdir, open, realpath, rename as fsRename } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
@@ -334,13 +335,67 @@ export class TopicLifecycleService {
     }
   }
 
+  async promoteConversation(input, runtime) {
+    const { topicId, expectedRevision, referenceId, expectedSessionId } = input;
+    const logicalOperationId = assertLogicalOperationId(input.logicalOperationId);
+    const assertCurrent = runtime.creationAuthority?.assertCurrent;
+    if (!assertCurrent) throw sourceError('unauthenticated', 'Conversation write access is required.');
+    assertCurrent();
+    if (!referenceId?.trim() || !expectedSessionId?.trim() || !Number.isInteger(expectedRevision)) throw sourceError('invalid-request', 'Choose an exact linked conversation.');
+    const operationKind = 'topics.replace-primary-session';
+    const prior = this.metadata.getTopicOperation(logicalOperationId);
+    if (prior && (prior.operationKind !== operationKind || prior.topicId !== topicId ||
+        prior.intent.expectedRevision !== expectedRevision || prior.intent.target?.referenceId !== referenceId ||
+        prior.intent.target.sessionId !== expectedSessionId || prior.intent.principalId !== runtime.creationAuthority.principalId)) {
+      throw sourceError('intent-mismatch', 'This operation belongs to another conversation change.');
+    }
+    const topic = this.snapshot(topicId);
+    const reference = topic.sourceReferences.find(row => row.referenceId === referenceId && row.sourceSystem === 'openclaw' && row.sourceKind === 'session');
+    const replacement = reference && this.metadata.getSessionState(referenceId);
+    const replay = prior?.state === 'applied';
+    if (topic.lifecycle !== 'active' || topic.paraCategory === 'archive' || topic.recovery.some(row => row.state === 'required') ||
+        replacement?.sessionId !== expectedSessionId || (!replay && (topic.revision !== expectedRevision ||
+          replacement.status !== 'open' || replacement.isPrimary))) throw sourceError('conflict', 'Choose an open linked conversation in the current Topic.');
+    const completion = prior?.intent.completion ?? this.completionBasis(topicId);
+    const previous = topic.sourceReferences.find(row => row.referenceId === completion.primary?.referenceId && row.sourceSystem === 'openclaw' && row.sourceKind === 'session');
+    if (!previous || completion.primary.sessionId === expectedSessionId) throw sourceError('source-recovery', 'Verify the current Main assignment first.');
+    const oldKey = effectiveSessionKey(this.metadata, previous);
+    const newKey = effectiveSessionKey(this.metadata, reference);
+    const intent = prior?.intent ?? { topicId, expectedRevision, completion, principalId: runtime.creationAuthority.principalId,
+      oldKey, target: { referenceId, sessionId: expectedSessionId, sessionKey: newKey } };
+    if (intent.target.sessionKey !== newKey || intent.oldKey !== oldKey || oldKey === newKey) throw sourceError('conflict', 'The conversation link changed.');
+    const oldTarget = { sessionKey: oldKey, sessionId: completion.primary.sessionId };
+    const newTarget = { sessionKey: newKey, sessionId: expectedSessionId };
+    return runtime.withManagement(oldTarget, checkOld => runtime.withManagement(newTarget, async checkNew => {
+      const guard = () => { assertCurrent(); checkOld(); checkNew(); };
+      const options = { store: this.sessionStore, metadata: this.metadata, assertCurrent: guard };
+      guard();
+      let result;
+      if (replay) result = this.completedSnapshot(prior);
+      else {
+        if (!prior) this.metadata.recordStructuralChange({ logicalOperationId, topicId, operationKind, state: 'pending',
+          currentStep: 'select-primary', intent, result: { replacement }, updatedAt: this.now() });
+        await patchConversation({ ...options, reference, state: replacement, action: 'protect', expectedKey: newKey, revision: expectedRevision });
+        guard();
+        result = this.metadata.completeStructuralChange({ logicalOperationId, operationKind, intent, updatedAt: this.now() });
+      }
+      const state = this.metadata.getSessionState(previous.referenceId);
+      if (state?.sessionId === completion.primary.sessionId && !state.isPrimary) {
+        await patchConversation({ ...options, reference: previous, state, action: 'release', expectedKey: oldKey, revision: expectedRevision });
+      }
+      guard();
+      return result;
+    }));
+  }
+
   async replacePrimarySession(input = {}, runtime = {}) {
+    if (input.referenceId !== undefined || input.expectedSessionId !== undefined) return this.promoteConversation(structuredClone(input), runtime);
     input = structuredClone(input);
     const topicId = String(input.topicId ?? '').trim();
     const logicalOperationId = assertLogicalOperationId(input.logicalOperationId);
     const existing = this.metadata.getTopicOperation(logicalOperationId);
     if (existing) {
-      if (existing.operationKind !== 'topics.replace-primary-session' || existing.intent?.topicId !== topicId || existing.intent?.expectedRevision !== input.expectedRevision) throw sourceError('intent-mismatch', 'Logical operation ID was reused with a different Primary Session replacement intent.');
+      if (existing.intent?.target || existing.operationKind !== 'topics.replace-primary-session' || existing.intent?.topicId !== topicId || existing.intent?.expectedRevision !== input.expectedRevision) throw sourceError('intent-mismatch', 'Logical operation ID was reused with a different Primary Session replacement intent.');
       if (existing.state === 'applied') return this.completedSnapshot(existing);
       const retained = existing.intent.completion;
       if (!retained || !Number.isInteger(retained.expectedRevision) || retained.expectedRevision !== input.expectedRevision || !Array.isArray(retained.conventions) || !retained.primary?.referenceId || !retained.primary?.sessionId || !retained.folder?.observedRevision || !Number.isInteger(retained.folder?.locatorVersion)) throw sourceError('source-recovery', 'Pending Primary replacement lacks its original completion basis; explicit recovery is required before native creation.');

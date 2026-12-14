@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { distRoot, readBuiltReceipt } from '../src/build.mjs';
 
-for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
+for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Main controls', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
   // Topic Search exercises an opt-in source fixture. The actual release
   // asset keeps Search disabled and cannot be altered after sealing.
   const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1' && scenario !== 'Topic Search';
@@ -82,6 +82,18 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         } },
         request: async (method, params) => {
           window.methods.push(method);
+          if (scenario === 'Main controls') {
+            if (method.endsWith('sessions.browse')) {
+              if (!params.includeClosed) throw new Error('The Topic must request its full conversation list.');
+              return { result: { topicId: params.topicId, conversations: [
+                { referenceId: 'fictional-secondary', sessionId: 'two', displayName: 'Reading club', isPrimary: !!window.promoted, status: 'open', lastActivity: 1767225600000, messageCount: 7 },
+                { referenceId: 'fictional-original', sessionId: 'one', displayName: 'Reading club', isPrimary: !window.promoted, status: 'open', lastActivity: 1767139200000, messageCount: 0 },
+                { referenceId: 'fictional-closed', sessionId: 'three', displayName: 'Past events', isPrimary: false, status: window.restored ? 'open' : 'closed' }
+              ] } };
+            }
+            if (method.endsWith('sessions.reopen')) { window.restored = params; return { result: { status: 'applied' } }; }
+            if (method.endsWith('topics.replace-primary-session')) { window.promoted = params; return { result: { value: { revision: 2 } } }; }
+          }
           if (method.endsWith('sessions.group-preview')) return { schemaVersion: 1, topicId: 'fictional-topic', name: 'Fictional project', revision: 1, members: [
             { referenceId: 'fixture-ref', sessionId: 'fixture-session', lifecycleRevision: 'fixture-revision', eligible: true },
             { referenceId: 'already-grouped-ref', eligible: false, grouped: true }
@@ -99,7 +111,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
             return { schemaVersion: 1, status: 'bound', sessionKey: params.sessionKey, sessionId: 'fictional-session', topicId: 'fictional-topic', referenceId: 'fictional-reference' };
           }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
-          if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Primary Conversation', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
+          if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Main', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
           if (method.endsWith('attention.list') && weekAway) {
             if (params.topicId !== 'fictional-topic' || attentionState === 'unavailable') throw new Error('Fictional owner unavailable.');
             return { result: { schemaVersion: 1, episodes: attentionState === 'active' ? [{
@@ -108,7 +120,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
               actions: [{ actionId: 'fixture.review', label: 'Review quote', kind: 'navigation' }]
             }] : [], inProgress: [] } };
           }
-          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', paraCategory: 'project', revision: 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
+          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', paraCategory: 'project', revision: window.promoted ? 2 : 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
           if (scenario === 'Archived primary with linked chats and histories') {
             const histories = ['TV Shows', 'Movies'].map((name, index) => ({
               historyId: ['a', 'b'][index].repeat(64), topicId: 'fictional-topic',
@@ -169,20 +181,20 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
           if (method.endsWith('sessions.browse')) {
             if (scenario === 'Topic overview without a primary') return { result: { topicId: 'fictional-topic', conversations: [] } };
             if (scenario === 'Archived primary with linked chats and histories') return { result: { topicId: 'fictional-topic', conversations: [
-              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', availability: 'native-archived' },
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Main', isPrimary: true, status: 'open', availability: 'native-archived' },
               { referenceId: 'tv-shows', sessionId: 'tv-session', displayName: 'TV Shows', isPrimary: false, status: 'open' },
               { referenceId: 'movies', sessionId: 'movies-session', displayName: 'Movies', isPrimary: false, status: 'open' }
             ] } };
             if (weekAway) return { result: { topicId: 'fictional-topic', conversations: [
-              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open', updatedAt: '2026-11-19T12:00:00.000Z' },
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Main', isPrimary: true, status: 'open', updatedAt: '2026-11-19T12:00:00.000Z' },
               ...(venueAvailable ? [{ referenceId: 'venue-reference', sessionId: 'venue-session', displayName: 'Venue Conversation', isPrimary: false, status: 'open', updatedAt: '2026-11-20T12:00:00.000Z' }] : [])
             ] } };
             if (scenario === 'Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [
               { referenceId: 'linked-beta', sessionId: 'linked-beta-session', displayName: 'Beta linked Conversation', isPrimary: false, status: 'open' },
-              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Primary Conversation', isPrimary: true, status: 'open' },
+              { referenceId: 'primary-reference', sessionId: 'primary-session', displayName: 'Main', isPrimary: true, status: 'open' },
               { referenceId: 'linked-alpha', sessionId: 'linked-alpha-session', displayName: 'Alpha linked Conversation', isPrimary: false, status: 'open' }
             ] } };
-            if (scenario === 'Malformed Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [{ referenceId: 'primary-reference', displayName: 'Primary Conversation', isPrimary: true, status: 'open' }] } };
+            if (scenario === 'Malformed Topic Conversations') return { result: { topicId: 'fictional-topic', conversations: [{ referenceId: 'primary-reference', displayName: 'Main', isPrimary: true, status: 'open' }] } };
             return { result: { topicId: 'fictional-topic', conversations: [{ topicId: 'fictional-topic', referenceId: 'fictional-reference', sessionId: 'fictional-session', isPrimary: true, status: 'open' }] } };
           }
           if (method.endsWith('sessions.resolve-native')) {
@@ -492,10 +504,32 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.evaluate(() => window.disposeNative());
       return;
     }
+    if (scenario === 'Main controls') {
+      await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
+      const rows = page.locator('[data-topic-conversations] > li');
+      await rows.first().waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.match(await rows.first().innerText(), /Possible duplicate.*0 messages/su);
+      assert.match(await rows.last().innerText(), /7 messages/u);
+      assert.equal(await rows.first().getAttribute('data-session-id'), 'one');
+      assert.equal(await page.evaluate(() => window.promoted || window.restored), undefined);
+      await rows.last().getByRole('button', { name: /Make Main/u }).click();
+      await page.waitForFunction(() => document.querySelector('[data-topic-conversations] > li')?.dataset.sessionId === 'two');
+      assert.equal(await page.evaluate(() => window.promoted.expectedSessionId), 'two');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('summary', { hasText: 'Archived conversations (1)' }).click();
+      await page.getByRole('button', { name: 'Restore · Past events' }).click();
+      await rows.nth(2).waitFor();
+      assert.equal(await page.evaluate(() => window.restored.expectedSessionId), 'three');
+      assert.equal(await page.evaluate(() => window.restored.expectedTopicRevision), 2);
+      await page.evaluate(() => window.disposeNative());
+      return;
+    }
     if (scenario === 'Topic Conversations') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
       const disclosure = page.locator('summary', { hasText: 'Conversations and history' });
-      const primary = page.getByRole('button', { name: 'Primary Conversation', exact: true });
+      const primary = page.getByRole('button', { name: 'Main', exact: true });
       assert.equal(await primary.isVisible(), false);
       await disclosure.press('Enter');
       await primary.waitFor();
@@ -530,7 +564,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Archived primary with linked chats and histories') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
-      await page.getByText('Primary Conversation · Archived', { exact: true }).waitFor();
+      await page.getByText('Main · Archived in OpenClaw', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       for (const [index, name] of ['TV Shows', 'Movies'].entries()) {
         await page.getByRole('button', { name, exact: true }).click();
@@ -554,7 +588,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     if (scenario === 'Topic overview without a primary') {
       await page.evaluate(() => window.returnToFixtureTopic());
       await page.locator('summary', { hasText: 'Conversations and history' }).click();
-      await page.getByText('No active Conversations in this Topic.', { exact: true }).waitFor();
+      await page.getByText('No unique Main conversation. Check the Topic in Source Recovery.', { exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Continue Chat' }).isDisabled(), true);
       assert.equal(await page.getByRole('region', { name: 'Topic Conversation actions' }).getByRole('button').count(), 0);
       await page.getByRole('button', { name: 'Fictional preserved history', exact: true }).waitFor();
@@ -624,7 +658,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await search.getByRole('searchbox', { name: 'Search this Topic' }).fill('fictional');
       await search.getByRole('button', { name: 'Search', exact: true }).click();
       await search.getByText('1 Notes · 1 Conversations').waitFor();
-      assert.match(await search.innerText(), /Shared heading[\s\S]*brief\.md[\s\S]*Primary Conversation[\s\S]*2026-08-27 · primary · open/u);
+      assert.match(await search.innerText(), /Shared heading[\s\S]*brief\.md[\s\S]*Main[\s\S]*2026-08-27 · primary · open/u);
       await search.getByRole('button', { name: 'Open Note' }).click();
       await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional Note' }).waitFor();
       await search.getByRole('button', { name: 'Open Conversation' }).click();
@@ -663,7 +697,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     assert.deepEqual(await page.evaluate(() => window.opened), [{ sessionKey: 'agent:fictional:chat', agentId: 'fictional' }]);
     assert.equal(await page.locator('textarea,[contenteditable=true],iframe').count(), 0);
     assert.deepEqual(await page.evaluate(() => window.registrationKeys()), [
-      'navigation:attention', 'navigation:command-center', 'navigation:entity-history', 'navigation:histories', 'navigation:planner', 'navigation:topics',
+      'navigation:attention', 'navigation:command-center', 'navigation:entity-history', 'navigation:finances', 'navigation:histories', 'navigation:planner', 'navigation:topics',
       'page:attention', 'page:cooking', 'page:entity-history', 'page:finances', 'page:histories', 'page:planner',
       'page:research', 'page:supplier-requests', 'page:topic', 'page:topics', 'replacement:topic-files', 'replacement:topic-sidebar'
     ]);

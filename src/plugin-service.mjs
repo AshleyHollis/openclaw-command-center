@@ -1,3 +1,4 @@
+import { protectTopicMains } from './sources/conversation-protection.mjs';
 import { verifyResearchEquipmentSource } from './open-loops/research-equipment-evidence.mjs';
 import { findSelectedFinanceStatement, readSelectedFinanceStatement } from './native-ui/finance-knowledge-source.mjs';
 import { createTopicKnowledgeReader } from './native-ui/topic-knowledge.mjs';
@@ -15,7 +16,7 @@ import { createDashboardService } from './dashboard/service.mjs';
 import { CommandCenterMetadataError, openCommandCenterMetadataService } from './metadata/service.mjs';
 import { createLegacyDiscordMigrationService } from './migration/service.mjs';
 import { createPreservedHistoryReader } from './migration/preserved-history-read.mjs';
-import { createAuthoritativeSourceService } from './sources/service.mjs';
+import { createAuthoritativeSourceService, readPublishedSessionRows } from './sources/service.mjs';
 import { createTopicService } from './topics/service.mjs';
 import { inspectTopicDiscoverability } from './topics/discoverability.mjs';
 import { assertNoUnexpectedKeys, SourceServiceError } from './sources/errors.mjs';
@@ -368,7 +369,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     const state = metadataService?.getSessionState(referenceId);
     if (sourceService !== sources || !sessionId || !/^agent:[^:]+:(?!cron:).+$/u.test(sessionKey ?? '') ||
         !state?.isPrimary || state.status !== 'open') {
-      throw new SourceServiceError('not-applied', 'The Primary Conversation could not be verified.');
+      throw new SourceServiceError('not-applied', 'The Main conversation could not be verified.');
     }
     return { referenceId, sessionKey, sessionId, lifecycleRevision };
   }
@@ -378,7 +379,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     }, assertCurrent);
     if (current.sessionKey !== approval.parent.sessionKey || current.sessionId !== approval.parent.sessionId ||
         current.lifecycleRevision !== approval.parent.lifecycleRevision) {
-      throw new SourceServiceError('conflict', 'The Primary Conversation changed. Review the insurance check again.');
+      throw new SourceServiceError('conflict', 'The Main conversation changed. Review the insurance check again.');
     }
   }
   function withSavingsReminder(request, runtime, operation) {
@@ -799,8 +800,17 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       }
       topicService = createTopicService({ metadata: metadataService, api, noteVaultRoot: api.pluginConfig?.topics?.noteRoot });
       const migrationResult = await migrationService.start();
+      const store = api.runtime?.agent?.session;
+      const protectionStore = store?.listSessionEntries && store.prepareSessionEntryPatch ? {
+        listSessionEntries: params => readPublishedSessionRows(store, params),
+        prepareSessionEntryPatch: params => store.prepareSessionEntryPatch(params)
+      } : null;
+      const unprotected = await protectTopicMains(metadataService, protectionStore, () => {
+        if (stopPromise || metadataService !== activatedMetadata) throw new SourceServiceError('capability-unavailable', 'Command Center stopped.');
+      });
+      if (unprotected) api.logger?.warn?.(`Review Main conversation protection for ${unprotected} Topics.`);
       // A running Gateway is insufficient evidence that existing Topics and
-      // their Primary Conversations survived startup. Report the bounded audit
+      // their Main conversations survived startup. Report the bounded audit
       // without making an unavailable Note source hide healthy Conversations.
       try {
         const discoverability = await inspectTopicDiscoverability({ metadata: metadataService, topics: topicService, sources: sourceService });
@@ -1060,7 +1070,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         if (!sources || !runtime.insuranceScheduler) throw new SourceServiceError('capability-unavailable', 'The native Scheduler is unavailable.');
         const reference = metadata.listSourceReferences(review.topicId).filter(item =>
           item.sourceSystem === 'openclaw' && item.sourceKind === 'session' && metadata.getSessionState(item.referenceId)?.isPrimary);
-        if (reference.length !== 1) throw new SourceServiceError('not-applied', 'An open Primary Conversation is required to stage this check.');
+        if (reference.length !== 1) throw new SourceServiceError('not-applied', 'An open Main conversation is required to stage this check.');
         const referenceId = reference[0].referenceId;
         const parent = await resolveInsuranceParent(sources, { topicId: review.topicId, referenceId }, assertCurrent);
         const runId = assertLogicalOperationId(request.logicalOperationId);

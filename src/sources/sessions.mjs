@@ -1,8 +1,9 @@
+import { patchConversation } from './conversation-protection.mjs';
 import { sourceError, assertNoUnexpectedKeys, nonBlank } from './errors.mjs';
 import { createSourceReference, effectiveSourceLocator } from './reference.mjs';
 import { assertLogicalOperationId } from './operation-journal.mjs';
 import { createMutationCoordinator } from './mutation-coordinator.mjs';
-import { assertPrimaryMayClose } from './session-state.mjs';
+import { assertPrimaryMayClose, conversationDisplayName } from './session-state.mjs';
 import { explicitSessionReplacements, unavailableReplacedSession } from './session-replacement.mjs';
 import { createTopicConversation, inspectTopicConversation, reconcileTopicConversation, acknowledgeTopicConversation } from './topic-conversation-creation.mjs';
 import { previewTopicSessionGroup, groupTopicSession } from './topic-session-groups.mjs';
@@ -262,28 +263,49 @@ export class SessionAdapter {
     return { schemaVersion: 1, status: 'applied', logicalOperationId, value: await execute({ requestId: input.requestId ?? logicalOperationId }) };
   }
 
-  async list(input = {}) {
+  async list(input = {}, { diagnose = false } = {}) {
     assertNoUnexpectedKeys(input, ['schemaVersion', 'status', 'requestId'], 'Session list request');
     const status = input.status ?? 'open';
     if (!['open', 'closed', 'all'].includes(status)) throw sourceError('invalid-request', 'Session list status must be open, closed, or all.');
     const conversations = [];
     const catalogRows = await this.authoritativeRows();
     // Gateway sessions.list is bounded/filtered and cannot prove absence.
-    const replacements = this.sessionStore?.listSessionEntries ? explicitSessionReplacements(this.metadata, this.topicId) : new Set();
+    const complete = Boolean(this.sessionStore?.listSessionEntries);
+    const replacements = complete ? explicitSessionReplacements(this.metadata, this.topicId) : new Set();
+    const byKey = new Map();
+    const ids = new Set();
+    for (const row of catalogRows) {
+      const key = responseKey(row);
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(row);
+      ids.add(responseSessionId(row));
+    }
     for (const reference of this.references()) {
-      const unavailable = unavailableReplacedSession(this.metadata, reference, catalogRows, replacements);
-      const { state, exact } = unavailable ? { state: this.metadata.getSessionState(reference.referenceId) } : await this.resolveStableState(reference.referenceId, { catalogRows });
-      const availability = unavailable ? 'replaced-unavailable' : isNativeArchived(exact?.row) ? 'native-archived' : null;
+      const rows = byKey.get(effectiveSourceLocator(this.metadata, reference)) ?? [];
+      const persisted = this.metadata.getSessionState(reference.referenceId);
+      const missing = !rows.some(row => responseSessionId(row) === persisted?.sessionId);
+      const issue = unavailableReplacedSession(this.metadata, reference, rows, replacements) ? 'replaced-unavailable'
+        : !diagnose || !persisted?.sessionId || !['open', 'closed'].includes(persisted.status) ? null
+        : rows.length > 1 ? 'ambiguous'
+        : !missing && rows[0].sendPolicy === 'deny' ? 'inaccessible'
+        : !missing ? null
+        : !complete ? 'unverified'
+        : rows.length || ids.has(persisted.sessionId) ? 'identity-changed' : 'missing';
+      const { state, exact } = issue ? { state: persisted } : await this.resolveStableState(reference.referenceId, { catalogRows: rows });
+      const availability = issue ?? (isNativeArchived(exact?.row) ? 'native-archived' : null);
       if (typeof state.updatedAt !== 'string' || state.updatedAt.trim() === '') throw sourceError('source-recovery', 'A linked Conversation has incomplete persisted presentation state.');
       if (status !== 'all' && state.status !== status) continue;
       conversations.push({
         referenceId: reference.referenceId,
         sessionId: state.sessionId,
         ...(availability ? { availability } : {}),
-        displayName: state.displayName || (state.isPrimary ? 'Primary Conversation' : 'Conversation'),
+        displayName: conversationDisplayName(this.metadata, state),
         status: state.status,
         isPrimary: state.isPrimary === true,
         wasPrimary: state.wasPrimary === true,
+        ...(diagnose && Number.isSafeInteger(exact?.row.archivedAt) ? { archivedAt: exact.row.archivedAt } : {}),
+        ...(diagnose && Number.isSafeInteger(exact?.row.updatedAt) ? { lastActivity: exact.row.updatedAt } : {}),
+        ...(diagnose && Number.isSafeInteger(exact?.row.messageCount) && exact.row.messageCount >= 0 ? { messageCount: exact.row.messageCount } : {}),
         updatedAt: state.updatedAt
       });
     }
@@ -295,8 +317,57 @@ export class SessionAdapter {
     return this.setClosed(input, 'closed');
   }
 
-  async reopen(input = {}) {
-    return this.setClosed(input, 'open');
+  async reopen(input = {}, runtime = {}) {
+    if (input.expectedSessionId === undefined && input.expectedTopicRevision === undefined) return this.setClosed(input, 'open');
+    assertNoUnexpectedKeys(input, ['schemaVersion', 'referenceId', 'requestId', 'logicalOperationId', 'expectedSessionId', 'expectedTopicRevision', 'expectedArchivedAt'], 'Restore conversation');
+    const reference = this.resolveReference(input);
+    const logicalOperationId = assertLogicalOperationId(input.logicalOperationId);
+    const authority = runtime.creationAuthority;
+    const assertCurrent = () => {
+      if (!authority?.assertCurrent) throw sourceError('unauthenticated', 'Conversation write access is required.');
+      authority.assertCurrent();
+      const topic = this.metadata.getTopic(this.topicId);
+      if (!Number.isInteger(input.expectedTopicRevision) || topic?.revision !== input.expectedTopicRevision ||
+          topic.lifecycle !== 'active' || topic.paraCategory === 'archive' ||
+          this.metadata.listSourceRecovery(this.topicId).some(row => row.sourceKind === 'session' && row.state === 'required')) {
+        throw sourceError('conflict', 'Refresh the Topic before restoring this conversation.');
+      }
+    };
+    assertCurrent();
+    const read = async () => {
+      const result = await this.resolveStableState(reference.referenceId);
+      assertCurrent();
+      if (result.exact.row.sendPolicy === 'deny') throw sourceError('read-only', 'Chat access is disabled for this conversation.');
+      if (result.state.sessionId !== input.expectedSessionId) throw sourceError('conflict', 'The conversation identity changed.');
+      return result;
+    };
+    const { state, exact } = await read();
+    return runtime.withManagement({ sessionKey: exact.sessionKey, sessionId: state.sessionId }, guard => this.coordinator.mutate({
+      operationKind: 'sessions.reopen', logicalOperationId, requestId: input.requestId ?? logicalOperationId,
+      topicId: this.topicId, referenceId: reference.referenceId,
+      intent: { status: 'open', expectedTopicRevision: input.expectedTopicRevision, sessionId: state.sessionId,
+        sessionKey: exact.sessionKey, expectedArchivedAt: input.expectedArchivedAt ?? null, principalId: authority.principalId },
+      execute: async () => {
+        if ((exact.row.archivedAt ?? null) !== (input.expectedArchivedAt ?? null)) throw sourceError('conflict', 'Archive state changed. Refresh the Topic.');
+        if (isNativeArchived(exact.row)) {
+          await patchConversation({ store: this.sessionStore, metadata: this.metadata, reference, state, action: 'restore', expectedKey: exact.sessionKey, assertCurrent, authority: guard, expectedArchive: input.expectedArchivedAt });
+        }
+        const latest = await read();
+        if (latest.exact.sessionKey !== exact.sessionKey || isNativeArchived(latest.exact.row) ||
+            latest.state.isPrimary !== state.isPrimary || latest.state.updatedAt !== state.updatedAt) {
+          throw sourceError('conflict', 'The conversation changed. Review its current state.');
+        }
+        guard();
+        if (state.status === 'open') return state;
+        return this.metadata.setSessionState({ ...state, status: 'open', updatedAt: this.now() });
+      },
+      reconcile: async () => {
+        const latest = await read();
+        guard();
+        return latest.state.status === 'open' && !isNativeArchived(latest.exact.row) && latest.exact.sessionKey === exact.sessionKey
+          ? { outcome: 'applied', value: latest.state } : { outcome: 'unknown' };
+      }
+    }));
   }
 
   async setClosed(input, status) {
@@ -339,6 +410,7 @@ export class SessionAdapter {
     const reference = this.resolveReference(input);
     const { state, exact } = await this.resolveStableState(reference.referenceId, { selectExactKey: input.nativeChat === true });
     if (input.nativeChat === true && state.status !== 'open') throw sourceError('read-only', 'Closed Conversations are read-only. Reopen the Conversation before opening native Chat.');
+    if (input.nativeChat === true && exact.row.sendPolicy === 'deny') throw sourceError('read-only', 'Chat access is disabled for this conversation.');
     if (input.nativeChat === true && isNativeArchived(exact.row)) throw sourceError('read-only', 'OpenClaw has archived this Conversation. Restore it in Sessions before opening Chat.');
     return Object.freeze({ schemaVersion: 1, status: 'applied', sessionKey: exact.sessionKey, sessionId: state.sessionId, sourceReference: reference,
       ...(includeLifecycleRevision ? { lifecycleRevision: exact.row.lifecycleRevision ?? null } : {}) });
