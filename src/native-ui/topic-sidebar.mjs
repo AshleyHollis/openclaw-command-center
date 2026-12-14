@@ -43,6 +43,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   const { expandedTopics, collapsedCategories } = viewState;
   let hasRendered = false;
   let restoringScroll = false;
+  let pendingDirectory;
   let deferredRefresh;
   let cancelDeferredRefresh;
   const paraId = `topic-para-${crypto.randomUUID()}`;
@@ -591,7 +592,18 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     return deferredRefresh;
   }
 
-  async function load(initial = false, defer = false) {
+  async function load(initial = false, defer = false, passive = false) {
+    async function readDirectory() {
+      const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
+      if (!current(generationId)) return;
+      if (!['project', 'area', 'resource'].some(category => Array.isArray(listed?.activeGroups?.[category]))) throw new Error('Topics are unavailable.');
+      destination = listed;
+      return Promise.all([
+        Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
+        resolveSelectedBinding(activeContext.props.sessionKey)
+      ]);
+    }
+    let request;
     const generationId = ++generation; navigation.cancel(); clearInbox();
     catalogUnavailable = false;
     if (!defer || !current(generationId)) cancelDeferredRefresh?.();
@@ -610,15 +622,17 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       // before the fresh catalog and Inbox checks start.
       if (defer) await waitForHostPaint();
       if (!current(generationId)) return;
-      const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
+      // Roster changes can arrive in a burst during native Chat handoff.
+      // Discard the old result and let only the newest generation read again.
+      if (passive && pendingDirectory) {
+        await pendingDirectory.catch(() => {});
+        if (!current(generationId)) return;
+      }
+      request = readDirectory();
+      pendingDirectory = request;
+      const result = await request;
       if (!current(generationId)) return;
-      if (!['project', 'area', 'resource'].some(category => Array.isArray(listed?.activeGroups?.[category]))) throw new Error('Topics are unavailable.');
-      destination = listed;
-      const [rows, binding] = await Promise.all([
-        Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
-        resolveSelectedBinding(activeContext.props.sessionKey)
-      ]);
-      if (!current(generationId)) return;
+      const [rows, binding] = result;
       topicRows = rows.filter(Boolean); selectedBinding = binding; verifiedGeneration = generationId;
       if (viewState.active) viewState.topicProjection = { authority: authorityRevision(), rows: topicRows };
       render();
@@ -630,7 +644,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       status.textContent = host.redact(error?.message || 'Topics are unavailable.');
       if (viewState.inboxOpen) render();
     }
-    finally { if (generationId === generation) projection.removeAttribute('aria-busy'); }
+    finally {
+      if (pendingDirectory === request) pendingDirectory = undefined;
+      if (generationId === generation) projection.removeAttribute('aria-busy');
+    }
   }
   refresh.addEventListener('click', () => { closeOptions(); creationDialog?.cancel(); void load(); }, { signal });
   defaultView = context.mountDefault(nativeMount);
@@ -655,7 +672,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       loadMore.hidden = !next.props.nativeSessionsHaveMore || typeof next.props.loadMoreNativeSessions !== 'function';
       if (changed || authorityChanged) {
         const defer = !authorityChanged && (cancelDeferredRefresh !== undefined || (sessionChanged && topicRows.length > 0));
-        void load(false, defer);
+        void load(false, defer, !authorityChanged && !sessionChanged);
       }
     },
     focus() { optionsToggle.focus(); },

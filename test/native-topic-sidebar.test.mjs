@@ -154,6 +154,10 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
         ...context.props, sessions: context.props.sessions.map(row => ({ ...row }))
       } });
       window.updateWithCurrentInbox = () => { context = { ...context, props: { ...context.props, sessions: context.props.sessions.map(row => row.key === 'agent:main:inbox' ? { ...row, sessionId: 'inbox-id-current', updatedAt: 20, displayName: 'Inbox refreshed' } : row) } }; window.sidebar.update(context); };
+      window.toggleRosterPage = () => {
+        context = { ...context, props: { ...context.props, nativeSessionsHaveMore: !context.props.nativeSessionsHaveMore } };
+        window.sidebar.update(context);
+      };
       window.updatePendingRoster = () => {
         context = { ...context, props: { ...context.props, sessions: context.props.sessions.map(row =>
           row.key === 'agent:main:inbox' ? { ...row, updatedAt: row.updatedAt + 1 } : row) } };
@@ -394,11 +398,14 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     assert.equal(await primary.getAttribute('aria-disabled'), 'true', 'the retained row must wait for current authority');
     await page.evaluate(() => window.releaseHostIdle());
     assert.equal(await countTopicReads(), readsBeforeHandoff + 1, 'only the newest mount requests a fresh catalog');
+    await page.evaluate(() => { window.toggleRosterPage(); window.toggleRosterPage(); });
+    assert.equal(await countTopicReads(), readsBeforeHandoff + 1, 'passive roster changes do not overlap the pending directory request');
     const openCallsWhilePending = await page.evaluate(() => window.opened.length);
     await secondChat.press('Enter');
     assert.equal(await page.evaluate(() => window.opened.length), openCallsWhilePending, 'a stale action cannot navigate');
     await page.evaluate(() => { window.holdCatalogOnRemount = false; window.releaseSidebarCatalog(); });
     await page.locator('nav[aria-busy="true"]').waitFor({ state: 'detached' });
+    assert.equal(await countTopicReads(), readsBeforeHandoff + 2, 'the latest roster receives one fresh trailing read');
     assert.equal((await membershipReads()).length, membershipBeforeHandoff, 'a retained Chat handoff skips membership work while the Inbox stays closed');
     assert.equal(await page.getByRole('button', { name: 'Areas', exact: true }).getAttribute('aria-expanded'), 'false', 'Conversation navigation retains collapsed PARA groups across the host remount');
     assert.equal(await secondChat.isVisible(), true, 'a single live chat remains visible after remount');
