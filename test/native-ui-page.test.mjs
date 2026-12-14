@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { distRoot, readBuiltReceipt } from '../src/build.mjs';
 
-for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
+for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Main controls', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
   // Topic Search exercises an opt-in source fixture. The actual release
   // asset keeps Search disabled and cannot be altered after sealing.
   const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1' && scenario !== 'Topic Search';
@@ -82,6 +82,18 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         } },
         request: async (method, params) => {
           window.methods.push(method);
+          if (scenario === 'Main controls') {
+            if (method.endsWith('sessions.browse')) {
+              if (!params.includeClosed) throw new Error('The Topic must request its full conversation list.');
+              return { result: { topicId: params.topicId, conversations: [
+                { referenceId: 'fictional-secondary', sessionId: 'two', displayName: 'Reading club', isPrimary: !!window.promoted, status: 'open', lastActivity: 1767225600000, messageCount: 7 },
+                { referenceId: 'fictional-original', sessionId: 'one', displayName: 'Reading club', isPrimary: !window.promoted, status: 'open', lastActivity: 1767139200000, messageCount: 0 },
+                { referenceId: 'fictional-closed', sessionId: 'three', displayName: 'Past events', isPrimary: false, status: window.restored ? 'open' : 'closed' }
+              ] } };
+            }
+            if (method.endsWith('sessions.reopen')) { window.restored = params; return { result: { status: 'applied' } }; }
+            if (method.endsWith('topics.replace-primary-session')) { window.promoted = params; return { result: { value: { revision: 2 } } }; }
+          }
           if (method.endsWith('sessions.group-preview')) return { schemaVersion: 1, topicId: 'fictional-topic', name: 'Fictional project', revision: 1, members: [
             { referenceId: 'fixture-ref', sessionId: 'fixture-session', lifecycleRevision: 'fixture-revision', eligible: true },
             { referenceId: 'already-grouped-ref', eligible: false, grouped: true }
@@ -108,7 +120,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
               actions: [{ actionId: 'fixture.review', label: 'Review quote', kind: 'navigation' }]
             }] : [], inProgress: [] } };
           }
-          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', paraCategory: 'project', revision: 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
+          if (method.endsWith('topics.get')) return { result: { topic: { topicId: 'fictional-topic', name: 'Fictional project', paraCategory: 'project', revision: window.promoted ? 2 : 1, usable: scenario !== 'Read-only Archive overview', lifecycle: 'active', paraCategory: scenario === 'Read-only Archive overview' ? 'archive' : 'project' } } };
           if (scenario === 'Archived primary with linked chats and histories') {
             const histories = ['TV Shows', 'Movies'].map((name, index) => ({
               historyId: ['a', 'b'][index].repeat(64), topicId: 'fictional-topic',
@@ -489,6 +501,28 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional Note nested/second.md' }).waitFor();
       await page.evaluate(async () => { window.resolveFirstNote(); await new Promise((resolve) => setTimeout(resolve, 0)); });
       assert.doesNotMatch(await page.getByRole('region', { name: 'Note content' }).innerText(), /first\.md/u);
+      await page.evaluate(() => window.disposeNative());
+      return;
+    }
+    if (scenario === 'Main controls') {
+      await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.locator('summary', { hasText: 'Conversations and history' }).click();
+      const rows = page.locator('[data-topic-conversations] > li');
+      await rows.first().waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.match(await rows.first().innerText(), /Possible duplicate.*0 messages/su);
+      assert.match(await rows.last().innerText(), /7 messages/u);
+      assert.equal(await rows.first().getAttribute('data-session-id'), 'one');
+      assert.equal(await page.evaluate(() => window.promoted || window.restored), undefined);
+      await rows.last().getByRole('button', { name: /Make Main/u }).click();
+      await page.waitForFunction(() => document.querySelector('[data-topic-conversations] > li')?.dataset.sessionId === 'two');
+      assert.equal(await page.evaluate(() => window.promoted.expectedSessionId), 'two');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('summary', { hasText: 'Archived conversations (1)' }).click();
+      await page.getByRole('button', { name: 'Restore · Past events' }).click();
+      await rows.nth(2).waitFor();
+      assert.equal(await page.evaluate(() => window.restored.expectedSessionId), 'three');
+      assert.equal(await page.evaluate(() => window.restored.expectedTopicRevision), 2);
       await page.evaluate(() => window.disposeNative());
       return;
     }

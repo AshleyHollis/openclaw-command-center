@@ -138,3 +138,36 @@ test('An interrupted release resumes without substituting a conversation or repe
   assert.equal(entries.get('agent:main:book-0').lifecycleProtection, undefined);
   assert.equal(entries.get('agent:main:book-1').lifecycleProtection.sessionId, 'id-1');
 });
+
+test('Empty Topic has no fabricated Main and recovery never adopts another identity', async t => {
+  const { sessionStore, metadata, adapter, entries } = await fixture(t, 0);
+  assert.equal(await protectTopicMains(metadata, sessionStore, guard), 1);
+  assert.deepEqual((await adapter.list({}, { diagnose: true })).conversations, []);
+  assert.equal(entries.size, 0);
+});
+
+test('Denied and mislinked conversations are ineligible for promotion and restore', async t => {
+  const { entries, topics, target, adapter, metadata } = await fixture(t);
+  const denied = entries.get('agent:main:book-1');
+  denied.sendPolicy = 'deny';
+  await assert.rejects(topics.replacePrimarySession(target(1), runtime), /disabled/);
+  metadata.setSessionState({ ...metadata.getSessionState('ref-1'), status: 'closed' });
+  const item = (await adapter.list({ status: 'all' }, { diagnose: true })).conversations.find(row => row.sessionId === 'id-1');
+  assert.equal(item.availability, 'inaccessible');
+  await assert.rejects(adapter.reopen({ referenceId: 'ref-1', expectedSessionId: 'id-1',
+    expectedTopicRevision: metadata.getTopic(topicId).revision, logicalOperationId: randomUUID() }, runtime), /disabled/);
+  assert.equal(metadata.getSessionState('ref-1').status, 'closed');
+  await assert.rejects(topics.replacePrimarySession(target(1), runtime), /open linked/);
+  entries.get('agent:main:book-2').sessionId = 'unrelated';
+  await assert.rejects(topics.replacePrimarySession(target(2), runtime), /Verify the exact/);
+  assert.equal(metadata.getSessionState('ref-0').isPrimary, true);
+});
+
+test('Managed labels show Main while explicitly named conversations keep their names', async t => {
+  const { adapter, metadata } = await fixture(t);
+  const label = { referenceId: 'ref-0', aspect: 'display_label', expectedValue: 'Custom reading room' };
+  metadata.setSourceConventionState({ ...label, state: 'managed' });
+  assert.equal((await adapter.list()).conversations[0].displayName, 'Main');
+  metadata.setSessionState({ ...metadata.getSessionState('ref-0'), displayName: 'Primary Conversation' });
+  assert.equal((await adapter.list()).conversations[0].displayName, 'Primary Conversation');
+});
