@@ -42,8 +42,12 @@ export function createProducerIntakeAdapter({ processorVersion, extract, loadInt
 
   return Object.freeze({
     async process({ runId, sourceKind: selectedSourceKind, records, nextExpectedAt, enumeration, scope, purpose = 'producer', retryOfRunId, planDigest, unadmittedSourceCount }) {
-      if (!nonBlank(runId) || !Array.isArray(records) || records.length > 500 || !nonBlank(nextExpectedAt) || selectedSourceKind !== undefined && !kinds.has(selectedSourceKind)) fail('producer-batch-invalid');
-      if (!['producer', 'admitted-retry'].includes(purpose) || purpose === 'admitted-retry' && (!nonBlank(retryOfRunId) || !/^sha256:[a-f0-9]{64}$/u.test(planDigest) || enumeration !== undefined || selectedSourceKind !== 'email') || purpose === 'producer' && (retryOfRunId !== undefined || unadmittedSourceCount !== undefined) || unadmittedSourceCount !== undefined && (!Number.isSafeInteger(unadmittedSourceCount) || unadmittedSourceCount < 0) || planDigest !== undefined && !/^sha256:[a-f0-9]{64}$/u.test(planDigest)) fail('producer-batch-invalid');
+      const exact = purpose === 'exact-email';
+      if (exact && (selectedSourceKind !== 'email' || records?.length !== 1 || scope?.maxMessages !== 1 ||
+          enumeration !== undefined || records[0]?.enumeration !== undefined || nextExpectedAt !== undefined ||
+          !planDigest || retryOfRunId !== undefined || unadmittedSourceCount !== undefined)) fail('producer-batch-invalid');
+      if (!nonBlank(runId) || !Array.isArray(records) || records.length > 500 || (!exact && !nonBlank(nextExpectedAt)) || selectedSourceKind !== undefined && !kinds.has(selectedSourceKind)) fail('producer-batch-invalid');
+      if (!['producer', 'admitted-retry', 'exact-email'].includes(purpose) || purpose === 'admitted-retry' && (!nonBlank(retryOfRunId) || !/^sha256:[a-f0-9]{64}$/u.test(planDigest) || enumeration !== undefined || selectedSourceKind !== 'email') || purpose === 'producer' && (retryOfRunId !== undefined || unadmittedSourceCount !== undefined) || unadmittedSourceCount !== undefined && (!Number.isSafeInteger(unadmittedSourceCount) || unadmittedSourceCount < 0) || planDigest !== undefined && !/^sha256:[a-f0-9]{64}$/u.test(planDigest)) fail('producer-batch-invalid');
       const counts = { processedCount: 0, actionableCount: 0, noteCount: 0, skippedCount: 0, uncertainCount: 0, failedCount: 0 };
       let checkpoint = 'start';
       const observedAt = now();
@@ -66,7 +70,9 @@ export function createProducerIntakeAdapter({ processorVersion, extract, loadInt
           const enumerationValue = receiptEnumeration ?? { scope: 'complete', scannedCount: records.length, remainingCount: 0, failedReadCount: 0, scanCapReached: false };
           let durable = accountingResult(await loadIntakeSourceAccount({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion }));
           if (purpose === 'admitted-retry' && !durable) fail('producer-retry-source-not-admitted');
-          if (!durable) {
+          // Exact replay must compare the approved checkpoint and extraction
+          // with the retained source intent, even when an account already exists.
+          if (!durable || exact) {
             const proposed = record.acceptedExtraction === undefined
               ? acceptedExtraction(await extract({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion, rawText: record.rawText }))
               : acceptedExtraction(record.acceptedExtraction);
