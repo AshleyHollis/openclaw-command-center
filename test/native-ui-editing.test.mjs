@@ -1,6 +1,7 @@
 import { openTopicDetails } from './support/native-topic-workspace.mjs';
 import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { createHash } from 'node:crypto';
+import { assertFirstLiveCommand } from '../src/release-scope.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -164,11 +165,11 @@ async function fixture(run, { viewport } = {}) {
             const bytes = new TextEncoder().encode(note.text);
             return { result: { ...note, contentEncoding: 'identity', contentBase64: btoa(String.fromCharCode(...bytes)), byteOffset: 0, nextOffset: bytes.length, totalBytes: bytes.length, complete: true } };
           }
-          if (method.endsWith('sessions.history')) return { result: {
-            sessionKey: 'agent:fictional:primary', sessionId: window.changedChat ? 'different' : 'primary-session',
-            messages: [{ role: 'user', content: [{ type: 'text', text: 'Write the brief\nCheck the date\nVerification code 123456\n342567' }] },
-              { role: 'assistant', content: 'Do not import this reply' }]
-          } };
+          if (method.endsWith('conversation-plans.messages')) return { result: { messages: [{
+            source: { topicId: topic.topicId, referenceId: 'session:primary', messageId: 'plan-message', messageDigest: 'digest',
+              sessionKey: 'agent:fictional:primary', sessionId: window.changedChat ? 'different' : 'primary-session' },
+            text: 'Write the brief\nCheck the date\nVerification code 123456\n342567\nSMS code 651123\nYour code is 623478'
+          }] } };
           if (method.endsWith('sessions.browse')) return { result: { topicId: topic.topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-session', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-session', status: 'open', isPrimary: false, ...(window.linkedConversationTitle ? { displayName: window.linkedConversationTitle } : {}) }] } };
           if (method.endsWith('sessions.navigate') || method.endsWith('sessions.resolve-native')) {
             if (method.endsWith('sessions.resolve-native') && window.delayNativeResolve) {
@@ -253,8 +254,10 @@ test('selected Chat and Note lines require a scoped preview and explicit confirm
   await load.click();
   await page.getByLabel('Write the brief').check();
   await page.getByLabel('Check the date').check();
-  assert.equal(await page.getByText('Do not import this reply').count(), 0);
-  assert.equal(await page.getByText(/123456|342567/).count(), 0);
+  const messages = await page.evaluate(() => window.requests.find(r => r.method.endsWith('conversation-plans.messages')));
+  assertFirstLiveCommand('bridge', messages.method);
+  assert.deepEqual(messages.params, { schemaVersion: 1, topicId: '11111111-1111-4111-8111-111111111111', referenceId: 'session:primary' });
+  assert.equal(await page.getByText(/123456|342567|651123|623478/).count(), 0);
   await preview.click();
   await page.getByRole('heading', { name: 'Write the brief' }).waitFor();
   const latest = () => page.evaluate(() => window.requests.filter(r => r.method.endsWith('attention.plan-preview')).at(-1).params.draft);

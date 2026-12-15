@@ -99,7 +99,7 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
   batch.ontoggle = () => {
     if (!batch.open || source.options.length) return;
     noteChoices = listNotes();
-    source.replaceChildren(el('option', 'This conversation'), ...noteChoices.map(note => el('option', note.path)));
+    source.replaceChildren(el('option', 'Chat · recent assistant replies'), ...noteChoices.map(note => el('option', note.path)));
   };
   source.onchange = resetSelection;
   selected.onchange = invalidateReview;
@@ -117,21 +117,20 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
       } else {
         const target = await resolveConversation();
         if (!readable()) return;
-        const response = await host.request('command-center.v1.sessions.history', {
-          schemaVersion: 1, topicId, referenceId: conversation.referenceId, limit: 50
+        const { result } = await host.request('command-center.v1.conversation-plans.messages', {
+          schemaVersion: 1, topicId, referenceId: conversation.referenceId
         });
-        const history = response?.result ?? response;
-        if (history?.sessionId !== conversation.sessionId || history.sessionKey !== target.sessionKey || !Array.isArray(history.messages)) throw new Error();
-        text = history.messages.filter(m => m?.role === 'user').map(m =>
-          typeof m.content === 'string' ? m.content : Array.isArray(m.content)
-            ? m.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n') : ''
-        ).join('\n');
+        if (!Array.isArray(result?.messages) || result.messages.some(({ source, text }) =>
+          source?.topicId !== topicId || source.referenceId !== conversation.referenceId ||
+          source.sessionId !== conversation.sessionId || source.sessionKey !== target.sessionKey ||
+          !source.messageId || !source.messageDigest || typeof text !== 'string')) throw new Error();
+        text = result.messages.slice().reverse().map(message => message.text).join('\n');
       }
       if (!readable()) return;
       const lines = new Set();
       for (const raw of text.split(/\r?\n/u)) {
         const line = raw.replace(/^\s*[-*]\s+(?:\[ \]\s+)?/u, '').trim();
-        if (line && line.length <= 300 && !/^(?:#|\[[xX]\])|^\d{4,8}$|\b(?:otp|passcode|verification code|security code|one[- ]time (?:code|password))\b/iu.test(line)) lines.add(line);
+        if (line && line.length <= 300 && !/^(?:#|\[[xX]\])|^\d{4,8}$|\b(?:otp|passcode|password|(?:sms|login|auth|verification|security|access|one[- ]time)[- ](?:pin|code|password)|(?:pin|code)\s*(?:is|:|=)?\s*\d{4,8})\b/iu.test(line)) lines.add(line);
         if (lines.size === 100) break;
       }
       sourceStatus.textContent = lines.size ? 'Select up to 20 lines to review. Showing up to 100 distinct lines of 300 characters or fewer.' : 'No eligible lines found.';
