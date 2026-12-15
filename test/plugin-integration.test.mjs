@@ -2324,20 +2324,45 @@ test('authenticated quick capture uses the durable shared owner and survives res
     const handled = await submit({ ...selected, logicalOperationId: randomUUID(), channel: 'rcs' });
     assert.equal(handled.loop.state, 'resolved');
     assert.equal(handled.loop.title, selected.title);
+    // Two different invoices can have exactly the same selected boilerplate.
+    const invoice = { ...selected, title: 'Review fictional invoice', sharedDigest: createHash('sha256').update('Please review your invoice').digest('hex') };
+    const captureInvoice = id => submit({ ...invoice, sourceUrl: 'https://example.org/invoices/' + id,
+      logicalOperationId: randomUUID(), captureId: randomUUID() });
+    const invoiceA = await captureInvoice('one');
+    const invoiceB = await captureInvoice('two');
+    assert.notEqual(invoiceA.loop.loopId, invoiceB.loop.loopId);
+    await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.organize', {
+      schemaVersion: 1, loopId: invoiceA.loop.loopId, expectedRevision: invoiceA.loop.revision, action: 'complete', logicalOperationId: randomUUID()
+    });
+    const { plannedAt, ...unscheduled } = selected;
+    const response = await submit({ ...unscheduled, sharedDigest: 'b'.repeat(64), logicalOperationId: randomUUID() });
+    const highlighted = async () => (await qualifyRegisteredOpenLoop(host, 'command-center.v1.dashboard.get',
+      { schemaVersion: 1, activityOffset: 0, activityLimit: 10 })).openLoops.highlighted.map(row => row.loopId);
+    assert.deepEqual(await highlighted(), [response.loop.loopId]);
+    assert.equal(response.loop.dueAt, undefined);
+    const matched = await submit({ ...selected, channel: 'messenger', sharedDigest: 'b'.repeat(64), logicalOperationId: randomUUID() });
+    assert.deepEqual(matched.loop.attention, response.loop.attention);
+    assert.deepEqual(await highlighted(), [response.loop.loopId]);
     assert.match(service.openLoopsGet({ loopId: captured.loop.loopId }).evidence[0].summary, /example.org/);
     const first = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', params);
     const replay = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', params);
     assert.equal(first.loop.loopId, replay.loop.loopId);
     assert.equal(first.loop.state, 'confirmed');
-    assert.equal(service.openLoopsList({ limit: 20 }).total, 2);
+    assert.equal(service.openLoopsList({ limit: 20 }).total, 5);
     await service.stop(); service = undefined;
 
     host = fakePublishedApi(stateDir); plugin.register(host.api); service = host.services[0]; await service.start();
+    const invoiceReplay = await captureInvoice('one');
+    assert.equal(invoiceReplay.disposition, 'duplicate');
+    assert.equal(invoiceReplay.loop.loopId, invoiceA.loop.loopId);
+    assert.equal(invoiceReplay.loop.state, 'resolved');
+    assert.deepEqual(service.openLoopsGet({ loopId: invoiceB.loop.loopId }).loop, invoiceB.loop);
     const persisted = service.openLoopsGet({ loopId: first.loop.loopId });
+    assert.deepEqual(await highlighted(), [response.loop.loopId]);
     assert.equal(persisted.loop.title, 'Book the fictional electrician');
     assert.equal(persisted.evidence[0].sourceVersion, `quick-capture:${params.captureId}`);
     assert.doesNotMatch(persisted.evidence[0].sourceVersion, /^commitment:/u);
-    assert.equal(service.openLoopsList({ limit: 20 }).total, 2);
+    assert.equal(service.openLoopsList({ limit: 20 }).total, 5);
   } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 

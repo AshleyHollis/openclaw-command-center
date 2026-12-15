@@ -25,7 +25,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
     }
     return control;
   };
-  const route = select('Send to', [['task', 'Attention'], ['plan', 'Planner'], ['note', 'Topic Note draft (local only)'], ['ignore', 'Ignore FYI']]);
+  const route = select('Send to', [['task', 'Attention (response needed)'], ['plan', 'Planner'], ['note', 'Topic Note draft (local only)'], ['ignore', 'Ignore FYI']]);
   const topic = select('Destination Topic', (dashboard.topics ?? []).map(item => [item.topicId, item.name ?? item.topicId]));
   const channel = select('Message source', channels.map(key => [key, key.toUpperCase()]));
   const link = field('Original HTTPS link (optional)');
@@ -33,7 +33,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
   const file = field('Local preview'); file.type = 'file'; file.accept = '.txt,.md,image/png,image/jpeg,image/webp';
   const image = element('img'); image.alt = 'Selected screenshot'; image.hidden = true; image.style.maxWidth = '100%'; fields.append(image);
   const body = field('Selected text', 'textarea'); body.rows = 4;
-  fields.append(element('p', 'Note drafts stay on this device until you leave. Tasks use the title, source and a fingerprint to match identical text in this Topic.'));
+  fields.append(element('p', 'Note drafts stay on this device until you leave. Tasks match identical text and the same original link in this Topic. Without a link, identical text will match.'));
   const title = field('Short title'); title.maxLength = 300;
   const when = field('Plan for (local time)'); when.type = 'datetime-local'; when.parentElement.hidden = true;
   route.onchange = () => { when.parentElement.hidden = route.value !== 'plan'; };

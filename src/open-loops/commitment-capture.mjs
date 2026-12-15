@@ -115,6 +115,9 @@ export function planCommitmentCapture(input, existingLoop = null) {
   const preserveUserImportance = priorAttention.importanceOrigin === 'user';
   const attention = {
     actions: suggestion ? ['Review suggestion', 'Accept', 'Move to Someday', 'Drop'] : loopKind === 'payment' ? ['Open bill', 'Record payment status'] : ['Open source', 'Plan', 'Start', 'Complete'],
+    // A matching second channel contributes evidence, never a new urgency decision.
+    ...(value.selectedSource && !value.plannedAt
+      ? { reason: 'response-requested' } : {}),
     activated: false,
     currentEvidence: !value.historicalBaseline,
     provenance: value.provenance,
@@ -138,7 +141,7 @@ export function planCommitmentCapture(input, existingLoop = null) {
     ...(loopKind === 'payment' ? { paymentState: existingLoop?.paymentState ?? (suggestion ? 'potential' : 'unpaid') } : {}),
     ...(existingLoop?.dueAt ? { dueAt: existingLoop.dueAt } : value.dueAt ? { dueAt: value.dueAt } : {}),
     ...(existingLoop?.reviewAt ? { reviewAt: existingLoop.reviewAt } : value.reviewAt ? { reviewAt: value.reviewAt } : {}),
-    attention,
+    attention: value.selectedSource && existingLoop ? priorAttention : attention,
     evidenceObservationIds: [...new Set([...(existingLoop?.evidenceObservationIds ?? []), observationId])],
     revision: (existingLoop?.revision ?? 0) + 1
   });
