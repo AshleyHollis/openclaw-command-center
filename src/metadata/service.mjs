@@ -1333,7 +1333,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const transportRequestId = requiredString(value.transportRequestId, 'transportRequestId');
     const intentDigest = requiredString(value.intentDigest, 'intentDigest');
     const operationKind = requiredString(value.operationKind, 'operationKind');
-    const match = /^intake-receipt\.(email|chat|note)\.v1$/u.exec(operationKind);
+    const exactEmail = operationKind === 'exact-intake-receipt.email.v1';
+    const match = exactEmail ? [operationKind, 'email'] : /^intake-receipt\.(email|chat|note)\.v1$/u.exec(operationKind);
     if (!match) throw new CommandCenterMetadataError('invalid-value', 'Intake receipt operation kind is unsupported.');
     const state = enumValue(value.state, ['pending', 'applied', 'not-applied'], 'state');
     const resultStatus = requiredString(value.resultStatus, 'resultStatus');
@@ -1358,7 +1359,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
         if (state === 'pending' || existing.result_identity === resultIdentity) return Object.freeze({ disposition: 'duplicate', operation: mapOperation(existing) });
         throw new CommandCenterMetadataError('intent-mismatch', 'A terminal intake receipt cannot be replaced by a different result.');
       }
-      if (state !== 'pending' && latest?.rowid !== existing.rowid) {
+      if (!exactEmail && state !== 'pending' && latest?.rowid !== existing.rowid) {
         db.prepare("UPDATE operation_journal SET state = 'not-applied', result_status = 'superseded', updated_at = ? WHERE logical_operation_id = ?").run(updatedAt, logicalOperationId);
         return Object.freeze({ disposition: 'superseded', operation: mapOperation(db.prepare('SELECT * FROM operation_journal WHERE logical_operation_id = ?').get(logicalOperationId)) });
       }

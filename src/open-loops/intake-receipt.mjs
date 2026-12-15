@@ -14,7 +14,7 @@ function text(value, name, limit = 300) { if (typeof value !== 'string' || !valu
 function instant(value, name) { const result = text(value, name, 64); if (!Number.isFinite(Date.parse(result))) throw sourceError('invalid-request', `${name} is invalid.`); return new Date(result).toISOString(); }
 function count(value, name) { if (!Number.isSafeInteger(value) || value < 0) throw sourceError('invalid-request', `${name} is invalid.`); return value; }
 
-export function normalizeIntakeReceipt(input) {
+export function normalizeIntakeReceipt(input, { exactEmail = false } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw sourceError('invalid-request', 'Intake receipt is invalid.');
   const allowed = ['schemaVersion', 'sourceKind', 'runId', 'checkpoint', 'status', 'observedAt', 'lastSuccessfulAt', 'nextExpectedAt', 'processedCount', 'actionableCount', 'noteCount', 'continuation', 'scope', 'enumeration', 'purpose', 'retryOfRunId', 'planDigest', 'unadmittedSourceCount'];
   if (input.schemaVersion !== 1 || Object.keys(input).some(key => !allowed.includes(key)) || !sourceKinds.has(input.sourceKind) || !statuses.has(input.status)) throw sourceError('invalid-request', 'Intake receipt is invalid.');
@@ -26,7 +26,7 @@ export function normalizeIntakeReceipt(input) {
   if (continuation !== undefined && (!continuation || typeof continuation !== 'object' || Array.isArray(continuation) || Object.keys(continuation).some(key => !['scopeId', 'cursor', 'remainingCount', 'failedReadCount', 'scanCapReached'].includes(key)) || typeof continuation.scanCapReached !== 'boolean')) throw sourceError('invalid-request', 'Intake continuation is invalid.');
   if (input.status === 'incomplete' && continuation === undefined) throw sourceError('invalid-request', 'Incomplete intake requires an exact continuation.');
   if (healthy && continuation !== undefined) throw sourceError('invalid-request', 'Healthy intake cannot retain a continuation.');
-  if (purpose === 'producer' && input.sourceKind !== 'chat' && !['failed', 'never-connected'].includes(input.status) && input.nextExpectedAt === undefined) throw sourceError('invalid-request', 'A scheduled intake receipt requires nextExpectedAt.');
+  if (!exactEmail && purpose === 'producer' && input.sourceKind !== 'chat' && !['failed', 'never-connected'].includes(input.status) && input.nextExpectedAt === undefined) throw sourceError('invalid-request', 'A scheduled intake receipt requires nextExpectedAt.');
   const scope = input.scope;
   let normalizedScope;
   if (scope !== undefined) {
@@ -65,13 +65,36 @@ export function findIntakeContinuation(metadata, sourceKind) {
   return null;
 }
 
+export function requireExactEmailAdmission(metadata, runId, planDigest) {
+  const operation = metadata.getOperation(stableUuid(`command-center:exact-intake-receipt:email:${runId}`));
+  const receipt = parsedReceipt(operation);
+  if (operation?.operationKind !== 'exact-intake-receipt.email.v1' || operation.state !== 'applied' ||
+      receipt?.status !== 'healthy-processed' || receipt.runId !== runId || receipt.planDigest !== planDigest ||
+      receipt.processedCount !== 1 || receipt.actionableCount !== 1) {
+    throw sourceError('conflict', 'The original exact payment admission is unavailable.');
+  }
+}
+
+export function recordExactEmailReceipt(metadata, input) {
+  if (input.sourceKind !== 'email' || input.scope?.maxMessages !== 1 || !input.planDigest ||
+      input.purpose || input.nextExpectedAt !== undefined || input.continuation || input.enumeration) {
+    throw sourceError('invalid-request', 'Invalid one-message receipt.');
+  }
+  return commitReceipt(metadata, input, true);
+}
+
 export function recordIntakeReceipt(metadata, input) {
+  return commitReceipt(metadata, input, false);
+}
+
+function commitReceipt(metadata, input, exactEmail) {
   if (!metadata?.commitIntakeReceiptOperation) throw new TypeError('Intake receipts require metadata ownership.');
-  const receipt = normalizeIntakeReceipt(input);
+  const receipt = normalizeIntakeReceipt(input, { exactEmail });
   const identity = { schemaVersion: 1, sourceKind: receipt.sourceKind, runId: receipt.runId, ...(receipt.planDigest ? { planDigest: receipt.planDigest } : {}) };
-  const logicalOperationId = stableUuid(`command-center:intake-receipt:${receipt.sourceKind}:${receipt.runId}`);
+  const owner = exactEmail ? 'exact-intake-receipt' : 'intake-receipt';
+  const logicalOperationId = stableUuid(`command-center:${owner}:${receipt.sourceKind}:${receipt.runId}`);
   const committed = metadata.commitIntakeReceiptOperation({
-    logicalOperationId, transportRequestId: logicalOperationId, intentDigest: digest(identity), operationKind: `intake-receipt.${receipt.sourceKind}.v1`,
+    logicalOperationId, transportRequestId: logicalOperationId, intentDigest: digest(identity), operationKind: `${owner}.${receipt.sourceKind}.v1`,
     state: receipt.status === 'pending' ? 'pending' : receipt.status === 'failed' ? 'not-applied' : 'applied', resultStatus: receipt.status,
     resultIdentity: JSON.stringify(receipt), observedRevision: `${receipt.runId}:${receipt.checkpoint}`, createdAt: receipt.observedAt, updatedAt: receipt.observedAt
   });

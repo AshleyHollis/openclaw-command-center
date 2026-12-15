@@ -1,20 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-
-// Exercise the real registered handler with an isolated candidate policy. The
-// production release policy remains sealed and bill actions remain disabled.
-async function candidateBridge() {
-  const registerUrl = new URL('../src/bridge/register.mjs', import.meta.url);
-  const policyUrl = new URL('../src/release-scope.mjs', import.meta.url);
-  const absoluteImports = (source, base) => source.replace(/from (['"])(\.\.?\/[^'"]+)\1/g,
-    (_, quote, relative) => `from ${quote}${new URL(relative, base).href}${quote}`);
-  const policy = absoluteImports((await readFile(policyUrl, 'utf8')).replace('billActions: false', 'billActions: true'), policyUrl);
-  const policyModule = `data:text/javascript;base64,${Buffer.from(policy).toString('base64')}`;
-  const register = absoluteImports(await readFile(registerUrl, 'utf8'), registerUrl)
-    .replace(policyUrl.href, policyModule);
-  return import(`data:text/javascript;base64,${Buffer.from(register).toString('base64')}`);
-}
+import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
+import { registerBridgeMethods as registerWithoutFrame } from '../src/bridge/register.mjs';
 
 function connection() {
   let current = true;
@@ -34,10 +21,9 @@ function connection() {
   return { client, context, revoke: () => { current = false; } };
 }
 
-async function invokeDashboard(service, connectionValue) {
-  const { registerBridgeMethods } = await candidateBridge();
+async function invokeDashboard(service, connectionValue, register = registerBridgeMethods) {
   const handlers = new Map();
-  registerBridgeMethods({ registerGatewayMethod: (method, handler) => handlers.set(method, handler) }, service);
+  register({ registerGatewayMethod: (method, handler) => handlers.set(method, handler) }, service);
   let response;
   await handlers.get('command-center.v1.dashboard.get')({
     req: { id: 'fictional-request' }, params: { schemaVersion: 1, activityOffset: 0, activityLimit: 20 },
@@ -76,4 +62,12 @@ test('revocation after dashboard owner returns suppresses source-bearing bridge 
   assert.equal(result.payload, null);
   assert.match(JSON.stringify(result.error), /unauthenticated|no longer available/);
   assert.equal(JSON.stringify(result.error).includes('bills/BILL-101.md'), false);
+});
+
+test('a client claiming operator scopes without a host authority frame cannot read bills', async () => {
+  let called = false;
+  const result = await invokeDashboard({ dashboardGet() { called = true; } }, connection(), registerWithoutFrame);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'unauthenticated');
+  assert.equal(called, false);
 });

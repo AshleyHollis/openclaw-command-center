@@ -12,6 +12,7 @@ import { inspectTopicDiscoverability } from '../topics/discoverability.mjs';
 import { createHistoricalBackfill, historicalBackfillPlanDigest, withdrawHistoricalBackfill } from '../open-loops/historical-backfill.mjs';
 import { createHistoricalBackfillStore } from '../open-loops/historical-backfill-store.mjs';
 import { createHistoricalBackfillOperator } from '../open-loops/historical-backfill-operator.mjs';
+import { recordExactEmailReceipt, requireExactEmailAdmission } from '../open-loops/intake-receipt.mjs';
 import { createProducerIntakeAdapter } from '../open-loops/producer-intake.mjs';
 import { prepareAdmittedRetry, reconcileAdmittedRetry, producerSourceExternalId } from '../open-loops/intake-retry.mjs';
 import { normalizeProducerIntakePlan, producerIntakePlanDigest } from '../open-loops/producer-intake-plan.mjs';
@@ -196,8 +197,10 @@ export async function runConfiguredHistoricalBackfill({ mode, planPath, expected
   } finally { sourceService?.close(); metadata?.close(); releaseCoordinator(); releaseIdentityReader(); }
 }
 
-export async function runConfiguredProducerIntake({ planPath, expectedDigest, config, signal, hostFileAccess, resumeAttemptId }) {
+export async function runConfiguredProducerIntake({ planPath, expectedDigest, config, signal, hostFileAccess, resumeAttemptId, replayExact = false }) {
   const plan = await readPinnedProducerIntakePlan(planPath, expectedDigest);
+  const exact = plan.purpose === 'command-center-exact-email';
+  if ((exact && resumeAttemptId !== undefined) || (replayExact && !exact)) fail('producer-plan-invalid');
   const pluginConfig = structuredClone(config)?.plugins?.entries?.['command-center']?.config ?? {};
   if (pluginConfig.sourceCapabilities?.notes === false) fail('capability-unavailable');
   signal?.throwIfAborted();
@@ -213,6 +216,7 @@ export async function runConfiguredProducerIntake({ planPath, expectedDigest, co
   let metadata; let sourceService;
   try {
     metadata = openCommandCenterMetadataService({ stateDir: resolveStateDir({ ...process.env }), capabilities: { notes: true, sessions: true } });
+    if (replayExact) requireExactEmailAdmission(metadata, plan.runId, expectedDigest);
     const retry = resumeAttemptId === undefined ? null : prepareAdmittedRetry(metadata, plan, expectedDigest, resumeAttemptId);
     if (retry && retry.records.length === 0) return reconcileAdmittedRetry(metadata, plan, expectedDigest, resumeAttemptId, () => signal?.throwIfAborted());
     sourceService = createAuthoritativeSourceService({ metadata, capabilities: { notes: true, sessions: false } });
@@ -237,9 +241,13 @@ export async function runConfiguredProducerIntake({ planPath, expectedDigest, co
       },
       captureSourceCommitment: params => invoke(tools.capture, params),
       async captureChatCommitment() { fail('producer-source-kind-invalid'); },
-      recordIntakeSourcePlan: params => invoke(tools.plan, params), recordIntakeOutcome: params => invoke(tools.outcome, params), recordIntakeReceipt: params => invoke(tools.receipt, params)
+      recordIntakeSourcePlan: params => invoke(tools.plan, params), recordIntakeOutcome: params => invoke(tools.outcome, params), recordIntakeReceipt: params => {
+        if (!exact) return invoke(tools.receipt, params);
+        signal?.throwIfAborted();
+        return recordExactEmailReceipt(metadata, { schemaVersion: 1, ...params });
+      }
     });
-    const result = await adapter.process({ runId: retry?.runId ?? plan.runId, sourceKind: plan.sourceKind, records: retry?.records ?? plan.records.map(record => ({ ...record, sourceKind: plan.sourceKind, sourceExternalId: producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId) })), nextExpectedAt: plan.nextExpectedAt, planDigest: expectedDigest, ...(retry ? { purpose: 'admitted-retry', retryOfRunId: plan.runId, unadmittedSourceCount: retry.unadmittedSourceCount } : { enumeration: plan.enumeration }), scope: plan.scope });
+    const result = await adapter.process({ runId: retry?.runId ?? plan.runId, sourceKind: plan.sourceKind, records: retry?.records ?? plan.records.map(record => ({ ...record, sourceKind: plan.sourceKind, sourceExternalId: producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId) })), nextExpectedAt: plan.nextExpectedAt, planDigest: expectedDigest, ...(exact ? { purpose: 'exact-email' } : {}), ...(retry ? { purpose: 'admitted-retry', retryOfRunId: plan.runId, unadmittedSourceCount: retry.unadmittedSourceCount } : { enumeration: plan.enumeration }), scope: plan.scope });
     return retry ? Object.freeze({ ...result, retriedSources: retry.records.length, blockedOutcomeCount: retry.blockedOutcomeCount, unadmittedSourceCount: retry.unadmittedSourceCount }) : result;
   } finally { sourceService?.close(); metadata?.close(); releaseCoordinator(); releaseIdentityReader(); }
 }
@@ -498,13 +506,14 @@ export function registerReconciliationCli({ program, config, logger }) {
       catch (error) { logger.error(typeof error?.code === 'string' && /^[a-zA-Z0-9_-]{1,80}$/u.test(error.code) ? error.code : 'producer-intake-failed'); process.exitCode = 1; }
     });
   intake.command('apply')
+    .option('--replay-exact', 'Require a completed matching one-message payment receipt before replay')
     .requiredOption('--plan <absolute-path>', 'Private accepted-extraction batch JSON')
     .requiredOption('--digest <sha256>', 'Approved canonical batch SHA-256')
     .action(async options => {
       const cancellation = new AbortController();
       const abort = () => cancellation.abort(Object.assign(new Error('producer-intake-cancelled'), { code: 'producer-intake-cancelled' }));
       process.once('SIGINT', abort); process.once('SIGTERM', abort);
-      try { logger.info(JSON.stringify(await runConfiguredProducerIntake({ planPath: options.plan, expectedDigest: options.digest, config, signal: cancellation.signal }))); }
+      try { logger.info(JSON.stringify(await runConfiguredProducerIntake({ planPath: options.plan, expectedDigest: options.digest, replayExact: options.replayExact === true, config, signal: cancellation.signal }))); }
       catch (error) { logger.error(typeof error?.code === 'string' && /^[a-zA-Z0-9_-]{1,80}$/u.test(error.code) ? error.code : 'producer-intake-failed'); process.exitCode = 1; }
       finally { process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort); }
     });
