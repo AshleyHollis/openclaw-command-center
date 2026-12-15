@@ -66,35 +66,45 @@ function admissionError(error) {
   return error instanceof Error && error.name === 'AgentDatabaseAdmissionError';
 }
 
-// The listener can bind before the copied main database is admitted. Retry
-// only its read-only inventory, at the host's pending inspection interval.
-async function readStartupSessions(store, assertCurrent) {
+// Reads can be admitted before writable inspection finishes. Share one
+// startup budget across the inventory and all unprotected Main sessions.
+function startupAdmission(assertCurrent) {
   const deadline = performance.now() + 30_000;
+  let waits = 0;
   let pending;
-  for (let waits = 0; ; waits++) {
+  function check() {
     assertCurrent();
     if (pending && performance.now() >= deadline) throw pending;
-    let rows;
-    try {
-      rows = await store.listSessionEntries({ agentId: 'main', readOnly: true });
-    } catch (error) {
-      assertCurrent();
-      if (!admissionError(error) || error.refusal?.agentId !== 'main' ||
-          error.refusal.code !== 'agent-database-inspection-pending' || waits >= 120 ||
-          performance.now() + 250 >= deadline) throw error;
-      pending = error;
-      await new Promise(resolve => setTimeout(resolve, 250));
-      continue;
-    }
-    assertCurrent();
-    if (pending && performance.now() >= deadline) throw pending;
-    return rows;
   }
+  async function run(operation) {
+    let prepared = false;
+    const preparing = () => { prepared = true; check(); };
+    for (;;) {
+      check();
+      let result;
+      try {
+        result = await operation(preparing);
+      } catch (error) {
+        assertCurrent();
+        if (prepared || !admissionError(error) || error.refusal?.agentId !== 'main' ||
+            error.refusal.code !== 'agent-database-inspection-pending' || waits >= 120 ||
+            performance.now() + 250 >= deadline) throw error;
+        pending = error;
+        waits++;
+        await new Promise(resolve => setTimeout(resolve, 250));
+        continue;
+      }
+      check();
+      return result;
+    }
+  }
+  return { run, check };
 }
 
 export async function protectTopicMains(metadata, store, assertCurrent, topics = metadata.listTopics()) {
   if (!store?.prepareSessionEntryPatch || !store.listSessionEntries) return topics.filter(row => row.lifecycle === 'active' && row.paraCategory !== 'archive').length;
-  const rows = await readStartupSessions(store, assertCurrent);
+  const admission = startupAdmission(assertCurrent);
+  const rows = await admission.run(() => store.listSessionEntries({ agentId: 'main', readOnly: true }));
   assertCurrent();
   const entries = new Map(rows.map(row => [row.sessionKey, row.entry]));
   let failed = 0;
@@ -128,7 +138,29 @@ export async function protectTopicMains(metadata, store, assertCurrent, topics =
     if (!entry || entry.sessionId !== state.sessionId || archived(entry) || state.status !== 'open') { failed++; continue; }
     const held = entry.lifecycleProtection;
     if (claimRevision(held?.owner) !== null && held.sessionKey === key && held.sessionId === state.sessionId) continue;
-    try { await patchConversation({ store, metadata, reference, state, action: 'protect', assertCurrent, expectedKey: key }); }
+    // The SDK must call prepare to obtain a patch. Once entered, even a
+    // pending rejection could be a lost commit receipt. Never replay it.
+    const verify = () => {
+      admission.check();
+      if (metadata.getTopic(topic.topicId)?.revision !== topic.revision) {
+        throw sourceError('conflict', 'The Topic changed before Main protection.');
+      }
+    };
+    try {
+      await admission.run(preparing => patchConversation({
+        metadata, reference, state, action: 'protect', assertCurrent: verify, expectedKey: key,
+        store: {
+          prepareSessionEntryPatch: request => store.prepareSessionEntryPatch({
+            ...request,
+            prepare(entry, context) {
+              preparing();
+              if (entry.lifecycleProtection) throw sourceError('conflict', 'Main protection changed.');
+              return request.prepare(entry, context);
+            }
+          })
+        }
+      }));
+    }
     catch (error) { assertCurrent(); if (admissionError(error)) throw error; failed++; }
   }
   return failed;

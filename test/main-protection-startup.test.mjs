@@ -27,7 +27,7 @@ async function fixture(t, { empty = false, writeError } = {}) {
     }
   } finally { metadata.close(); }
 
-  const probe = { reads: 0, writes: 0, warnings: [], entry: { sessionId, updatedAt: 123, history: ['seedling'] } };
+  const probe = { reads: 0, writes: 0, prepares: 0, commits: 0, warnings: [], entry: { sessionId, updatedAt: 123, history: ['seedling'] } };
   const session = {
     resolveStorePath: () => path.join(stateDir, 'fictional-store'),
     listSessionEntries: () => assert.fail('Expected the published host reader'),
@@ -40,8 +40,13 @@ async function fixture(t, { empty = false, writeError } = {}) {
       assert.equal(request.sessionKey, sessionKey);
       assert.equal(request.agentId, 'main');
       request.authority.assertCurrent();
+      await probe.admit?.(probe.writes);
+      probe.prepares++;
+      const patch = request.prepare(probe.entry, { existingEntry: probe.entry });
       if (writeError) throw writeError;
-      Object.assign(probe.entry, request.prepare(probe.entry, { existingEntry: probe.entry }));
+      Object.assign(probe.entry, patch);
+      probe.commits++;
+      probe.afterCommit?.();
       return probe.entry;
     }
   };
@@ -50,7 +55,7 @@ async function fixture(t, { empty = false, writeError } = {}) {
     logger: { warn: message => probe.warnings.push(message) }
   });
   t.after(async () => { await service.stop(); await rm(stateDir, { recursive: true, force: true }); });
-  return { probe, service };
+  return { probe, service, stateDir };
 }
 
 function controlWaits(t, wait = resume => queueMicrotask(resume)) {
@@ -88,11 +93,110 @@ test('an empty active Topic remains empty after delayed admission', async t => {
   assert.ok(probe.warnings.some(message => message.includes('Main conversation protection')));
 });
 
+test('readable before writable protects the original open Main with just one preparation and commit', async t => {
+  const { probe, service } = await fixture(t);
+  const waits = controlWaits(t);
+  probe.admit = attempt => { if (attempt <= 2) throw pending(); };
+  await service.start();
+  assert.equal(waits(), 2);
+  assert.deepEqual([probe.writes, probe.prepares, probe.commits], [3, 1, 1]);
+  assert.deepEqual(probe.entry, { sessionId, updatedAt: 123, history: ['seedling'],
+    lifecycleProtection: { owner: 'command-center', sessionKey, sessionId } });
+  assert.ok(service.sourceService && service.dashboardService);
+});
+
+test('a pending error after commit cannot replay the patch or publish readiness', async t => {
+  const { probe, service } = await fixture(t);
+  const waits = controlWaits(t);
+  const error = pending();
+  probe.afterCommit = () => { throw error; };
+  await assert.rejects(service.start(), actual => actual === error);
+  assert.deepEqual([waits(), probe.writes, probe.prepares, probe.commits], [0, 1, 1, 1]);
+  assert.equal(service.sourceService, undefined);
+});
+
+test('a different agent or permanent admission refusal cannot retry preparation', async t => {
+  const { probe, service } = await fixture(t);
+  const waits = controlWaits(t);
+  for (const error of [pending('other'), pending('main', 'agent-database-access-denied')]) {
+    probe.admit = () => { throw error; };
+    await assert.rejects(service.start(), actual => actual === error);
+  }
+  assert.deepEqual([waits(), probe.writes, probe.prepares, probe.commits], [0, 2, 0, 0]);
+});
+
+test('inventory and pre-prepare refusals share one 30 second startup window', async t => {
+  const { probe, service } = await fixture(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const waits = controlWaits(t, resume => { now += 29_800; queueMicrotask(resume); });
+  probe.read = attempt => { if (attempt === 1) throw pending(); };
+  const error = pending();
+  probe.admit = () => { throw error; };
+  await assert.rejects(service.start(), actual => actual === error);
+  assert.deepEqual([waits(), probe.writes, probe.commits], [1, 1, 0]);
+});
+
+test('expired admission at preparation cannot supply a patch', async t => {
+  const { probe, service } = await fixture(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const waits = controlWaits(t);
+  const error = pending();
+  probe.admit = attempt => { if (attempt === 1) throw error; now = 30_001; };
+  await assert.rejects(service.start(), actual => actual === error);
+  assert.deepEqual([waits(), probe.writes, probe.commits], [1, 2, 0]);
+});
+
+test('a stopped activation cannot retry a pending Main write', async t => {
+  const { probe, service } = await fixture(t);
+  const pause = Promise.withResolvers();
+  controlWaits(t, pause.resolve);
+  probe.admit = () => { throw pending(); };
+  const start = service.start();
+  const resume = await Promise.race([pause.promise, start]);
+  await service.stop();
+  resume();
+  await assert.rejects(start, error => error.code === 'capability-unavailable');
+  assert.deepEqual([probe.writes, probe.prepares, probe.commits], [1, 0, 0]);
+  assert.equal(service.sourceService, undefined);
+});
+
+test('a changed Topic revision prevents a second SDK call', async t => {
+  const { probe, service, stateDir } = await fixture(t);
+  const waits = controlWaits(t, resume => {
+    const peer = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true } });
+    try {
+      peer.setTopicName({ topicId, name: 'Renamed orchard', expectedRevision: peer.getTopic(topicId).revision });
+    } finally { peer.close(); }
+    queueMicrotask(resume);
+  });
+  probe.admit = attempt => { if (attempt === 1) throw pending(); };
+  await service.start();
+  assert.deepEqual([waits(), probe.writes, probe.prepares, probe.commits], [1, 1, 0, 0]);
+  assert.ok(probe.warnings.some(message => message.includes('Main conversation protection')));
+  assert.equal(service.sourceService.metadata.getTopicName(topicId), 'Renamed orchard');
+});
+
+for (const change of [{ sessionId: 'other' }, { archivedAt: 123 }, { sendPolicy: 'deny' },
+  { lifecycleProtection: { owner: 'other', sessionKey, sessionId } }]) {
+  test('fresh preparation rejects changed ' + Object.keys(change)[0] + ' without writing', async t => {
+    const { probe, service } = await fixture(t);
+    const waits = controlWaits(t, resume => { Object.assign(probe.entry, change); queueMicrotask(resume); });
+    probe.admit = attempt => { if (attempt === 1) throw pending(); };
+    await service.start();
+    assert.deepEqual([waits(), probe.writes, probe.commits], [1, 2, 0]);
+    assert.ok(probe.warnings.some(message => message.includes('Main conversation protection')));
+    assert.deepEqual(probe.entry, { sessionId, updatedAt: 123, history: ['seedling'], ...change });
+  });
+}
+
 test('pending admission during a write refuses startup without repeating the write', async t => {
   const writeError = pending();
   const { probe, service } = await fixture(t, { writeError });
   const waits = controlWaits(t);
   await assert.rejects(service.start(), actual => actual === writeError);
+  assert.deepEqual([probe.prepares, probe.commits], [1, 0]);
   assert.equal(waits(), 0);
   assert.equal(probe.writes, 1);
   assert.equal(probe.entry.lifecycleProtection, undefined);
