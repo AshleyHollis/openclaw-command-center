@@ -520,6 +520,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
             planWorkspace?.dispose();
             const originalTopic = topicId;
             planWorkspace = mount(planHost, { host, signal, topicId, conversation, attempts,
+              listNotes: () => catalogAllNotes.filter(note => sourceKindFor(note) === 'note' && note.sourceReference?.topicId === originalTopic),
               current: () => presented && readable() && topicId === originalTopic && catalogConversations.includes(conversation),
               resolveConversation: () => navigation.resolve({ topicId: originalTopic,
                 referenceId: conversation.referenceId, expectedSessionId: conversation.sessionId }) });

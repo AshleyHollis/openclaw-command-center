@@ -1,4 +1,6 @@
 import { openTopicDetails } from './support/native-topic-workspace.mjs';
+import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -162,6 +164,11 @@ async function fixture(run, { viewport } = {}) {
             const bytes = new TextEncoder().encode(note.text);
             return { result: { ...note, contentEncoding: 'identity', contentBase64: btoa(String.fromCharCode(...bytes)), byteOffset: 0, nextOffset: bytes.length, totalBytes: bytes.length, complete: true } };
           }
+          if (method.endsWith('sessions.history')) return { result: {
+            sessionKey: 'agent:fictional:primary', sessionId: window.changedChat ? 'different' : 'primary-session',
+            messages: [{ role: 'user', content: [{ type: 'text', text: 'Write the brief\nCheck the date\nVerification code 123456\n342567' }] },
+              { role: 'assistant', content: 'Do not import this reply' }]
+          } };
           if (method.endsWith('sessions.browse')) return { result: { topicId: topic.topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-session', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-session', status: 'open', isPrimary: false, ...(window.linkedConversationTitle ? { displayName: window.linkedConversationTitle } : {}) }] } };
           if (method.endsWith('sessions.navigate') || method.endsWith('sessions.resolve-native')) {
             if (method.endsWith('sessions.resolve-native') && window.delayNativeResolve) {
@@ -233,6 +240,46 @@ async function fixture(run, { viewport } = {}) {
     await page.evaluate(() => window.dispose());
   } finally { await browser?.close(); await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); }
 }
+
+test('selected Chat and Note lines require a scoped preview and explicit confirmation', () => fixture(async page => {
+  const text = '# Plan\n- [ ] Check materials\n- [x] Finished\n- Get estimates';
+  const revision = 'sha256:' + createHash('sha256').update(text).digest('hex');
+  await page.evaluate(data => { Object.assign(window.notes[0], data); window.navigate('topic'); }, { text, revision });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  const load = page.getByRole('button', { name: 'Show source lines' });
+  const preview = page.getByRole('button', { name: 'Preview selected tasks' });
+  await load.click();
+  await page.getByLabel('Write the brief').check();
+  await page.getByLabel('Check the date').check();
+  assert.equal(await page.getByText('Do not import this reply').count(), 0);
+  assert.equal(await page.getByText(/123456|342567/).count(), 0);
+  await preview.click();
+  await page.getByRole('heading', { name: 'Write the brief' }).waitFor();
+  const latest = () => page.evaluate(() => window.requests.filter(r => r.method.endsWith('attention.plan-preview')).at(-1).params.draft);
+  const chat = await latest();
+  assert.doesNotThrow(() => previewAttentionPlan(chat, Date.now()));
+  assert.equal(chat.steps.length, 2);
+  assert.ok(chat.steps.every(step => step.due.kind === 'none' && step.reminder.kind === 'none'));
+  await page.evaluate(() => { window.changedChat = true; });
+  await load.click();
+  await page.getByText('Source unavailable. Refresh the Topic and try again.').waitFor();
+  assert.equal(await preview.isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Confirm cards and reminders' }).count(), 0);
+  await page.getByLabel('Capture source').selectOption({ label: 'brief.md' });
+  await load.click();
+  await page.getByLabel('Check materials').check();
+  await page.getByLabel('Get estimates').check();
+  await preview.click();
+  await page.getByRole('heading', { name: 'Check materials' }).waitFor();
+  const note = await latest();
+  assert.notEqual(chat.planId, note.planId);
+  assert.deepEqual(note.steps.map(s => s.title), ['Check materials', 'Get estimates']);
+  assert.ok(note.steps.every(step => step.note.referenceId === 'note:brief' && step.note.observedRevision === revision));
+  assert.doesNotThrow(() => previewAttentionPlan(note, Date.now()));
+  assert.equal(await page.evaluate(() => window.requests.some(r => r.method.endsWith('attention.plan-confirm'))), false);
+}));
 
 test('Attention review refreshes edited drafts, confirms by explicit click and retries the same operation', () => fixture(async page => {
   await page.evaluate(() => {

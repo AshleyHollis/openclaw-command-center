@@ -1,3 +1,4 @@
+import { readNativeNote } from './note-read.mjs';
 const dispositions = { create: 'New card', revise: 'Revise existing card', preserve: 'Keep existing card', blocked: 'Blocked',
   deferred: 'Deferred', unavailable: 'No existing card to revise' };
 const revisionReasons = { 'no-existing-card': 'No existing card to revise.', 'different-conversation': 'This card belongs to another Conversation.',
@@ -8,7 +9,7 @@ const revisionReasons = { 'no-existing-card': 'No existing card to revise.', 'di
 const reminderStatuses = { scheduled: 'Scheduled', unavailable: 'Unavailable', unknown: 'Outcome unknown',
   conflict: 'Needs review', 'not-applied': 'Unscheduled', partial: 'Partially scheduled' };
 
-export function mountAttentionPlanReview(container, { host, signal, topicId, conversation, resolveConversation, current, attempts }) {
+export function mountAttentionPlanReview(container, { host, signal, topicId, conversation, resolveConversation, current, attempts, listNotes = () => [] }) {
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
   const document = container.ownerDocument;
@@ -22,7 +23,13 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
   const details = el('details'); const label = el('label', 'Attention draft JSON');
   const editor = el('textarea'); editor.rows = 8; editor.maxLength = 65536; label.append(editor);
   details.append(el('summary', 'Edit draft'), label, update);
-  section.append(title, el('p', conversation.displayName), load, status, preview, details, confirm, receipt);
+  const batch = el('details');
+  const source = el('select'); source.setAttribute('aria-label', 'Capture source');
+  const fetchLines = button('Show source lines'), selected = el('fieldset'), prepare = button('Preview selected tasks');
+  const sourceStatus = el('p'); sourceStatus.setAttribute('role', 'status');
+  prepare.disabled = true;
+  batch.append(el('summary', 'Capture tasks from Chat or a Note'), source, fetchLines, sourceStatus, selected, prepare);
+  section.append(title, el('p', conversation.displayName), load, batch, status, preview, details, confirm, receipt);
   container.append(section);
 
   const scope = JSON.stringify([topicId, conversation.referenceId, conversation.sessionId]);
@@ -32,6 +39,8 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
   const writable = () => readable() && host.connection.canWrite;
   const syncControls = () => {
     const locked = busy || Boolean(attempt && !finished);
+    source.disabled = fetchLines.disabled = selected.disabled = locked || !readable();
+    prepare.disabled = selected.disabled || !selected.querySelector('input:checked');
     load.disabled = locked || !readable(); editor.disabled = locked; update.disabled = locked || !readable();
     confirm.hidden = !reviewed || finished;
     confirm.disabled = busy || !writable() || !reviewed?.steps.some(step => ['create', 'revise'].includes(step.disposition));
@@ -76,6 +85,83 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     } catch (error) { if (readable()) status.textContent = error?.message || 'The Attention draft is unavailable.'; }
     finally { busy = false; syncControls(); }
   }
+  let noteChoices = [], selectedNote;
+  const invalidateReview = () => {
+    reviewed = undefined; attempt = undefined; finished = false;
+    editor.value = ''; preview.replaceChildren(); receipt.replaceChildren(); status.textContent = '';
+    syncControls();
+  };
+  const resetSelection = () => {
+    invalidateReview();
+    selected.replaceChildren(); selectedNote = undefined; sourceStatus.textContent = '';
+    prepare.disabled = true;
+  };
+  batch.ontoggle = () => {
+    if (!batch.open || source.options.length) return;
+    noteChoices = listNotes();
+    source.replaceChildren(el('option', 'This conversation'), ...noteChoices.map(note => el('option', note.path)));
+  };
+  source.onchange = resetSelection;
+  selected.onchange = invalidateReview;
+  fetchLines.onclick = async () => {
+    if (!readable() || fetchLines.disabled) return;
+    resetSelection();
+    const note = noteChoices[source.selectedIndex - 1];
+    busy = true; syncControls();
+    try {
+      let text;
+      if (note) {
+        const descriptor = { topicId, referenceId: note.sourceReference.referenceId, observedRevision: note.revision };
+        text = (await readNativeNote(host, { ...descriptor, path: note.path, sourceKind: 'note' })).text;
+        selectedNote = { referenceId: descriptor.referenceId, observedRevision: descriptor.observedRevision };
+      } else {
+        const target = await resolveConversation();
+        if (!readable()) return;
+        const response = await host.request('command-center.v1.sessions.history', {
+          schemaVersion: 1, topicId, referenceId: conversation.referenceId, limit: 50
+        });
+        const history = response?.result ?? response;
+        if (history?.sessionId !== conversation.sessionId || history.sessionKey !== target.sessionKey || !Array.isArray(history.messages)) throw new Error();
+        text = history.messages.filter(m => m?.role === 'user').map(m =>
+          typeof m.content === 'string' ? m.content : Array.isArray(m.content)
+            ? m.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n') : ''
+        ).join('\n');
+      }
+      if (!readable()) return;
+      const lines = new Set();
+      for (const raw of text.split(/\r?\n/u)) {
+        const line = raw.replace(/^\s*[-*]\s+(?:\[ \]\s+)?/u, '').trim();
+        if (line && line.length <= 300 && !/^(?:#|\[[xX]\])|^\d{4,8}$|\b(?:otp|passcode|verification code|security code|one[- ]time (?:code|password))\b/iu.test(line)) lines.add(line);
+        if (lines.size === 100) break;
+      }
+      sourceStatus.textContent = lines.size ? 'Select up to 20 lines to review. Showing up to 100 distinct lines of 300 characters or fewer.' : 'No eligible lines found.';
+      for (const line of lines) {
+        const label = el('label'); label.style.display = 'block';
+        const check = el('input'); check.type = 'checkbox'; check.value = line;
+        label.append(check, ' ', line); selected.append(label);
+      }
+    } catch { if (readable()) sourceStatus.textContent = 'Source unavailable. Refresh the Topic and try again.'; }
+    finally { busy = false; if (readable()) syncControls(); }
+  };
+  const digest = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(JSON.stringify(value)))), byte => byte.toString(16).padStart(2, '0')).join('');
+  prepare.onclick = async () => {
+    if (!readable() || prepare.disabled) return;
+    const lines = Array.from(selected.querySelectorAll('input:checked'), item => item.value);
+    if (!lines.length || lines.length > 20) { sourceStatus.textContent = 'Choose between 1 and 20 lines.'; return; }
+    busy = true; syncControls();
+    let draft;
+    try {
+      const planId = await digest(['selected-lines', scope, selectedNote?.referenceId]);
+      const steps = await Promise.all(lines.map(async line => ({
+        stepId: await digest([planId, line]), title: line, completionCondition: line,
+        due: { kind: 'none' }, reminder: { kind: 'none' }, ...(selectedNote ? { note: selectedNote } : {})
+      })));
+      draft = { planId, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, steps };
+    } catch { sourceStatus.textContent = 'Could not prepare the selected tasks.'; }
+    finally { busy = false; if (readable()) syncControls(); }
+    if (draft && readable()) await review(draft);
+  };
   load.onclick = () => void review();
   update.onclick = () => {
     let draft;
