@@ -262,6 +262,13 @@ test('selected Chat and Note lines require a scoped preview and explicit confirm
   assert.doesNotThrow(() => previewAttentionPlan(chat, Date.now()));
   assert.equal(chat.steps.length, 2);
   assert.ok(chat.steps.every(step => step.due.kind === 'none' && step.reminder.kind === 'none'));
+  await page.getByLabel('Write the brief').uncheck();
+  assert.equal(await page.getByRole('button', { name: 'Confirm cards and reminders' }).count(), 0);
+  await preview.click();
+  await page.getByRole('heading', { name: 'Check the date' }).waitFor();
+  const revised = await latest();
+  assert.equal(chat.planId, revised.planId);
+  assert.deepEqual(revised.steps, [chat.steps[1]]);
   await page.evaluate(() => { window.changedChat = true; });
   await load.click();
   await page.getByText('Source unavailable. Refresh the Topic and try again.').waitFor();
@@ -303,6 +310,9 @@ test('Attention review refreshes edited drafts, confirms by explicit click and r
   await page.getByRole('heading', { name: 'Retest the fictional pool' }).waitFor();
   await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
   await page.getByRole('button', { name: 'Retry same confirmation' }).waitFor();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  assert.equal(await page.getByLabel('Capture source').isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Show source lines' }).isDisabled(), true);
   await page.evaluate(() => window.navigate('topic'));
   await openTopicDetails(page);
   await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
@@ -683,7 +693,7 @@ test('a phone Pool Log records a check, backdates two additions, and reconciles 
   await history.getByText('Linked entry').waitFor();
   await history.getByText('Fictional acid · 1.5 mL').waitFor();
   await openTopicDetails(page);
-  await page.getByRole('button', { name: 'Pool — replace the chlorinator' }).click();
+  await page.getByRole('button', { name: 'Pool — replace the chlorinator', exact: true }).click();
   await page.waitForFunction(() => window.opened.length > 0);
   assert.ok(await page.evaluate(() => window.requests.some(request => request.method.endsWith('sessions.resolve-native') && request.params.referenceId === 'session:new' && request.params.expectedSessionId === 'new-session')));
   await history.getByText('Fictional acid · 1.5 mL').waitFor();

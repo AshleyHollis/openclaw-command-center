@@ -71,6 +71,14 @@ test('selected Planner work survives move, reschedule, completion and repeated c
   assert.deepEqual(instance.metadata.confirmAttentionPlanCards(input, authority, { clock }), receipt);
   assert.equal(instance.metadata.getOpenLoop(loopId).state, 'resolved');
   assert.equal(instance.metadata.listOpenLoops().length, 2);
+  const additional = { ...batch.steps[0], stepId: '2'.repeat(64), title: 'Get a second quote', completionCondition: 'Get a second quote' };
+  const next = command('fictional-second-selection', { ...batch, steps: [batch.steps[0], additional] });
+  const second = instance.metadata.confirmAttentionPlanCards(next, authority, { clock });
+  assert.deepEqual(second.steps.map(step => step.status), ['preserved', 'created']);
+  assert.equal(second.steps[0].loopId, loopId);
+  instance.restart();
+  assert.equal(instance.metadata.getOpenLoop(loopId).state, 'resolved');
+  assert.equal(instance.metadata.listOpenLoops().length, 3);
 });
 
 test('one confirmation records the ready cards atomically and replays the exact receipt after restart', async t => {
