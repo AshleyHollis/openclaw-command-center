@@ -470,7 +470,9 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
         if (entry.error && !recoveryLabel) notices.push(host.redact(entry.error.message || `The exact Topic catalog for ${entry.topic.name} is unavailable.`));
         if (notesRecovering) notices.push('Notes require Source Recovery. Independently verified Conversations remain available.');
         if (sessionsRecovering) notices.push('Conversations require Source Recovery.');
-        if (entry.conversations.some(row => row.isPrimary && row.availability)) notices.push('Main is unavailable. Open Conversations and history in the Topic to review it.');
+        const mainIssue = entry.conversations.find(row => row.isPrimary && row.availability)?.availability;
+        if (mainIssue === 'native-archived') notices.push('Main is archived in OpenClaw. Open More → Topic overview → Conversations and history → Archived conversations to review it.');
+        else if (mainIssue) notices.push('Main is unavailable. Open Conversations and history in the Topic to review it.');
         const chats = liveChats(entry).map(conversation => {
           const label = conversation.displayName || (conversation.isPrimary ? 'Main' : 'Linked Conversation');
           const control = catalogButton(label, () => void openConversation(entry, conversation).catch(publishNavigationError));

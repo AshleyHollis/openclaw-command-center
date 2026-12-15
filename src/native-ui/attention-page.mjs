@@ -1,3 +1,4 @@
+import { renderSelectedCapture } from './selected-capture.mjs';
 import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 import { renderBillActionCards } from './bill-action-cards.mjs';
@@ -475,6 +476,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       finally { if (current(pending)) save.disabled = false; }
     }, { signal });
     module.append(form); parent.append(module);
+    renderSelectedCapture(module, { element, host, unwrap, dashboard, load, active: () => current(pending) && writable() });
   }
 
   function configureSelectedDocumentIntake() {

@@ -25,6 +25,7 @@ import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-an
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
+import { validateSelection } from './native-ui/shared-selection.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
@@ -1706,6 +1707,20 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const capture = createCommitmentCaptureService({ metadata: metadataService, sourceService });
       let result;
       try {
+        const shared = [input.sharedDigest, input.channel, input.sourceUrl, input.plannedAt].some(value => value !== undefined);
+        let selected;
+        if (shared) {
+          if (topic.paraCategory === 'archive' || input.captureKind !== 'task' || typeof input.sharedDigest !== 'string' ||
+              !/^[0-9a-f]{64}$/u.test(input.sharedDigest)) throw new Error('Select a message and an active Topic.');
+          validateSelection(input.channel, input.title, input.sourceUrl);
+          const identity = operationDigest([operatorId, topic.topicId, input.sharedDigest]);
+          selected = {
+            obligationId: `selection:${identity}`,
+            sourceVersion: operationDigest([identity, input.channel, input.sourceUrl ?? null]),
+            selectedSource: `Selected ${input.channel.toUpperCase()} · ${input.sourceUrl ?? 'No original link supplied'}`,
+            plannedAt: input.plannedAt
+          };
+        }
         result = await capture.capture({
           schemaVersion: 1,
           logicalOperationId: input.logicalOperationId,
@@ -1715,6 +1730,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           topicId: input.topicId,
           title: input.title,
           obligationId: input.captureId,
+          ...selected,
           provenance: input.captureKind === 'idea' ? 'idea' : 'explicit',
           occurredAt: now,
           observedAt: now,

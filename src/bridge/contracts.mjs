@@ -303,6 +303,7 @@ function parameterSchema(field, method) {
   if (field === 'expectedRevision' && method.startsWith('command-center.v1.finance-plan.')) return Object.freeze({ type: 'integer', minimum: 0 });
   if (field === 'expectedRevision') return Object.freeze({ type: method.includes('.topics.') || method.includes('.open-loops.') || method.includes('.routines.') || method === 'command-center.v1.sessions.create' || method === 'command-center.v1.attention.plan-reminders-stop' ? 'integer' : 'string' });
   if (field === 'decision') return Object.freeze({ type: 'string', enum: ['confirm', 'defer', 'dismiss', 'resolve', 'correct-date'] });
+  if (['sharedDigest', 'channel', 'sourceUrl'].includes(field)) return Object.freeze({ type: 'string' });
   if (field === 'captureKind') return Object.freeze({ type: 'string', enum: ['task', 'idea'] });
   if (field === 'paymentState') return Object.freeze({ type: 'string', enum: ['partially-paid', 'payment-pending', 'paid', 'disputed', 'cancelled', 'uncertain'] });
   if (field === 'outcome') return Object.freeze({ type: 'string', enum: ['clear', 'ambiguous'] });
@@ -1203,7 +1204,7 @@ const fields = Object.freeze({
   'command-center.v1.pool-log.restock': ['topicId', 'referenceId', 'path', 'expectedRevision', 'poolLogEntryId', 'sourceUrl'],
   'command-center.v1.open-loops.list': ['offset', 'limit', 'cursor', 'filters', 'sessionKey', 'sessionId'],
   'command-center.v1.open-loops.get': ['loopId'],
-  'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title'],
+  'command-center.v1.open-loops.capture': ['topicId', 'captureId', 'captureKind', 'capturedAt', 'title', 'sharedDigest', 'channel', 'sourceUrl', 'plannedAt'],
   'command-center.v1.open-loops.intake-selected': ['authorization', 'baselineThrough', 'selections', 'logicalOperationId'],
   'command-center.v1.open-loops.decide': ['loopId', 'expectedRevision', 'decision', 'reviewAt', 'dueAt', 'dueDate', 'dueTimeZone', 'amount', 'currency', 'rationale', 'logicalOperationId'],
   'command-center.v1.open-loops.clarify': ['loopId', 'expectedRevision', 'rationale', 'logicalOperationId'],
