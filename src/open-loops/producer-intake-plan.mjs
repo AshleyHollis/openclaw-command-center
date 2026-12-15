@@ -38,7 +38,7 @@ function enumeration(value, recordCount, maxMessages) {
 }
 
 export function normalizeProducerIntakePlan(input) {
-  const keys = ['schemaVersion', 'purpose', 'runId', 'sourceKind', 'sourceNamespace', 'scope', 'processorVersion', 'nextExpectedAt', 'enumeration', 'records'];
+  const keys = ['schemaVersion', 'purpose', 'runId', 'sourceKind', 'sourceNamespace', 'scope', 'processorVersion', 'nextExpectedAt', 'enumeration', 'records', 'exactReviewDigest'];
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !keys.includes(key)) || input.schemaVersion !== 1 || !['command-center-producer-intake', 'command-center-exact-email'].includes(input.purpose) || input.sourceKind !== 'email' || !Array.isArray(input.records) || input.records.length > 50) fail('producer-plan-invalid');
   const records = input.records.map(record => {
     const recordKeys = ['schemaVersion', 'sourceExternalId', 'sourceVersion', 'checkpoint', 'retainedNoteRevision', 'acceptedExtraction'];
@@ -53,7 +53,10 @@ export function normalizeProducerIntakePlan(input) {
   if (new Set(records.map(record => `${record.sourceExternalId}\0${record.sourceVersion}`)).size !== records.length) fail('producer-plan-invalid');
   const scope = normalizeProducerIntakeScope(input.scope, records.length);
   const exact = input.purpose === 'command-center-exact-email';
-  if (exact && (input.nextExpectedAt !== undefined || scope.maxMessages !== 1 || scope.folders.length !== 1 ||
+  // The frozen operator review includes the exact reader URL and observation
+  // time as well as the payment intent. A fresh review cannot reuse this admission.
+  if (!exact && input.exactReviewDigest !== undefined) fail('producer-plan-invalid');
+  if (exact && (!/^sha256:[a-f0-9]{64}$/u.test(text(input.exactReviewDigest, 71)) || input.nextExpectedAt !== undefined || scope.maxMessages !== 1 || scope.folders.length !== 1 ||
       records.length !== 1 || input.enumeration !== undefined || !records[0].retainedNoteRevision ||
       !records[0].acceptedExtraction.notePath || records[0].acceptedExtraction.obligations.length !== 1 ||
       records[0].acceptedExtraction.knowledgeMarkdown || records[0].acceptedExtraction.noAction ||
@@ -61,7 +64,7 @@ export function normalizeProducerIntakePlan(input) {
       records[0].acceptedExtraction.obligations[0].provenance !== 'explicit' ||
       records[0].acceptedExtraction.obligations[0].classification !== 'obligation')) fail('producer-plan-invalid');
   return Object.freeze({ schemaVersion: 1, purpose: input.purpose, runId: text(input.runId, 300), sourceKind: input.sourceKind, sourceNamespace: text(input.sourceNamespace, 300), scope,
-    processorVersion: text(input.processorVersion, 300), ...(exact ? {} : { nextExpectedAt: instant(input.nextExpectedAt), enumeration: enumeration(input.enumeration, records.length, scope.maxMessages) }), records: Object.freeze(records) });
+    processorVersion: text(input.processorVersion, 300), ...(exact ? { exactReviewDigest: input.exactReviewDigest } : { nextExpectedAt: instant(input.nextExpectedAt), enumeration: enumeration(input.enumeration, records.length, scope.maxMessages) }), records: Object.freeze(records) });
 }
 
 export function producerIntakePlanDigest(input) {

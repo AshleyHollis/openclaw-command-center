@@ -16,14 +16,15 @@ const acceptedExtraction = { schemaVersion: 1, proposedTopic: 'Fictional', noteP
   knowledgeMarkdown: '', obligations: [obligation] };
 const record = { schemaVersion: 1, sourceExternalId: 'fictional', sourceVersion: 'v1', checkpoint: 'message:one',
   retainedNoteRevision: 'sha256:' + '1'.repeat(64), acceptedExtraction };
-const plan = { schemaVersion: 1, purpose: 'command-center-exact-email', sourceKind: 'email', runId: 'exact-1',
+const plan = { schemaVersion: 1, purpose: 'command-center-exact-email', sourceKind: 'email', runId: 'exact-1', exactReviewDigest: 'sha256:' + 'a'.repeat(64),
   sourceNamespace: 'fictional', processorVersion: 'exact-v1', scope, records: [record] };
 
 test('exact email is a distinct, single approved payment with no scheduled coverage', () => {
   const normalized = normalizeProducerIntakePlan(plan);
   assert.equal(producerIntakePlanDigest(plan), producerIntakePlanDigest(normalized));
   assert.equal(normalized.nextExpectedAt, undefined);
-  for (const change of [{ nextExpectedAt: observedAt }, { enumeration: {} }, { records: [] },
+  assert.notEqual(producerIntakePlanDigest(plan), producerIntakePlanDigest({ ...plan, exactReviewDigest: 'sha256:' + 'b'.repeat(64) }));
+  for (const change of [{ exactReviewDigest: undefined }, { exactReviewDigest: 'bad' }, { nextExpectedAt: observedAt }, { enumeration: {} }, { records: [] },
     { scope: { ...scope, maxMessages: 2 } }, { scope: { ...scope, folders: ['inbox', 'other'] } },
     { records: [record, { ...record, sourceExternalId: 'second' }] }, { purpose: 'command-center-producer-intake' }]) {
     assert.throws(() => normalizeProducerIntakePlan({ ...plan, ...change }), { code: 'producer-plan-invalid' });
