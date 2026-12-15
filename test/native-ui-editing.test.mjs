@@ -1,4 +1,7 @@
 import { openTopicDetails } from './support/native-topic-workspace.mjs';
+import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
+import { createHash } from 'node:crypto';
+import { assertFirstLiveCommand } from '../src/release-scope.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -162,6 +165,11 @@ async function fixture(run, { viewport } = {}) {
             const bytes = new TextEncoder().encode(note.text);
             return { result: { ...note, contentEncoding: 'identity', contentBase64: btoa(String.fromCharCode(...bytes)), byteOffset: 0, nextOffset: bytes.length, totalBytes: bytes.length, complete: true } };
           }
+          if (method.endsWith('conversation-plans.messages')) return { result: { messages: [{
+            source: { topicId: topic.topicId, referenceId: 'session:primary', messageId: 'plan-message', messageDigest: 'digest',
+              sessionKey: 'agent:fictional:primary', sessionId: window.changedChat ? 'different' : 'primary-session' },
+            text: 'Write the brief\nCheck the date\nVerification code 123456\n342567\nSMS code 651123\nYour code is 623478'
+          }] } };
           if (method.endsWith('sessions.browse')) return { result: { topicId: topic.topicId, conversations: [{ referenceId: 'session:primary', sessionId: 'primary-session', status: 'open', isPrimary: true }, { referenceId: 'session:new', sessionId: 'new-session', status: 'open', isPrimary: false, ...(window.linkedConversationTitle ? { displayName: window.linkedConversationTitle } : {}) }] } };
           if (method.endsWith('sessions.navigate') || method.endsWith('sessions.resolve-native')) {
             if (method.endsWith('sessions.resolve-native') && window.delayNativeResolve) {
@@ -234,6 +242,55 @@ async function fixture(run, { viewport } = {}) {
   } finally { await browser?.close(); await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); }
 }
 
+test('selected Chat and Note lines require a scoped preview and explicit confirmation', () => fixture(async page => {
+  const text = '# Plan\n- [ ] Check materials\n- [x] Finished\n- Get estimates';
+  const revision = 'sha256:' + createHash('sha256').update(text).digest('hex');
+  await page.evaluate(data => { Object.assign(window.notes[0], data); window.navigate('topic'); }, { text, revision });
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  const load = page.getByRole('button', { name: 'Show source lines' });
+  const preview = page.getByRole('button', { name: 'Preview selected tasks' });
+  await load.click();
+  await page.getByLabel('Write the brief').check();
+  await page.getByLabel('Check the date').check();
+  const messages = await page.evaluate(() => window.requests.find(r => r.method.endsWith('conversation-plans.messages')));
+  assertFirstLiveCommand('bridge', messages.method);
+  assert.deepEqual(messages.params, { schemaVersion: 1, topicId: '11111111-1111-4111-8111-111111111111', referenceId: 'session:primary' });
+  assert.equal(await page.getByText(/123456|342567|651123|623478/).count(), 0);
+  await preview.click();
+  await page.getByRole('heading', { name: 'Write the brief' }).waitFor();
+  const latest = () => page.evaluate(() => window.requests.filter(r => r.method.endsWith('attention.plan-preview')).at(-1).params.draft);
+  const chat = await latest();
+  assert.doesNotThrow(() => previewAttentionPlan(chat, Date.now()));
+  assert.equal(chat.steps.length, 2);
+  assert.ok(chat.steps.every(step => step.due.kind === 'none' && step.reminder.kind === 'none'));
+  await page.getByLabel('Write the brief').uncheck();
+  assert.equal(await page.getByRole('button', { name: 'Confirm cards and reminders' }).count(), 0);
+  await preview.click();
+  await page.getByRole('heading', { name: 'Check the date' }).waitFor();
+  const revised = await latest();
+  assert.equal(chat.planId, revised.planId);
+  assert.deepEqual(revised.steps, [chat.steps[1]]);
+  await page.evaluate(() => { window.changedChat = true; });
+  await load.click();
+  await page.getByText('Source unavailable. Refresh the Topic and try again.').waitFor();
+  assert.equal(await preview.isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Confirm cards and reminders' }).count(), 0);
+  await page.getByLabel('Capture source').selectOption({ label: 'brief.md' });
+  await load.click();
+  await page.getByLabel('Check materials').check();
+  await page.getByLabel('Get estimates').check();
+  await preview.click();
+  await page.getByRole('heading', { name: 'Check materials' }).waitFor();
+  const note = await latest();
+  assert.notEqual(chat.planId, note.planId);
+  assert.deepEqual(note.steps.map(s => s.title), ['Check materials', 'Get estimates']);
+  assert.ok(note.steps.every(step => step.note.referenceId === 'note:brief' && step.note.observedRevision === revision));
+  assert.doesNotThrow(() => previewAttentionPlan(note, Date.now()));
+  assert.equal(await page.evaluate(() => window.requests.some(r => r.method.endsWith('attention.plan-confirm'))), false);
+}));
+
 test('Attention review refreshes edited drafts, confirms by explicit click and retries the same operation', () => fixture(async page => {
   await page.evaluate(() => {
     window.notes[0].text = '# Fictional Pool\n\n## Test result\n\nFictional test observation.';
@@ -256,6 +313,9 @@ test('Attention review refreshes edited drafts, confirms by explicit click and r
   await page.getByRole('heading', { name: 'Retest the fictional pool' }).waitFor();
   await page.getByRole('button', { name: 'Confirm cards and reminders' }).click();
   await page.getByRole('button', { name: 'Retry same confirmation' }).waitFor();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  assert.equal(await page.getByLabel('Capture source').isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Show source lines' }).isDisabled(), true);
   await page.evaluate(() => window.navigate('topic'));
   await openTopicDetails(page);
   await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
@@ -636,7 +696,7 @@ test('a phone Pool Log records a check, backdates two additions, and reconciles 
   await history.getByText('Linked entry').waitFor();
   await history.getByText('Fictional acid · 1.5 mL').waitFor();
   await openTopicDetails(page);
-  await page.getByRole('button', { name: 'Pool — replace the chlorinator' }).click();
+  await page.getByRole('button', { name: 'Pool — replace the chlorinator', exact: true }).click();
   await page.waitForFunction(() => window.opened.length > 0);
   assert.ok(await page.evaluate(() => window.requests.some(request => request.method.endsWith('sessions.resolve-native') && request.params.referenceId === 'session:new' && request.params.expectedSessionId === 'new-session')));
   await history.getByText('Fictional acid · 1.5 mL').waitFor();

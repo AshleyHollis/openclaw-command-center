@@ -277,7 +277,7 @@ test('Conversation snapshot reads durable names and former-Primary provenance af
       return { sessionKey: sessionIdentity, sessionId, messages: [entry(`message:${sessionIdentity}`, `searchable ${sessionIdentity}`, '2026-08-23T00:00:00.000Z')], hasMore: false };
     } } });
     assert.deepEqual(snapshot.conversations.map(({ name, primaryState }) => [name, primaryState]).sort(), [
-      ['Host agent:main:command-center:first', 'former-primary'], ['Host agent:main:command-center:replacement', 'primary']
+      ['Fictional Replacement Primary', 'primary'], ['Host agent:main:command-center:first', 'former-primary']
     ]);
   } finally {
     durable?.close();

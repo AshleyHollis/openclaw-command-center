@@ -1014,7 +1014,15 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const row = element('article'); row.className = 'cc-work-card'; row.dataset.workspaceLoopId = card.loopId;
         row.dataset.loopKind = card.kind ?? 'general'; row.dataset.cardTitle = card.title.toLocaleLowerCase();
         row.dataset.cardTopic = card.topicId ?? ''; row.dataset.cardState = card.state ?? ''; row.dataset.cardPriority = card.planning?.importance ?? 'normal';
-        row.append(element('h3', card.title));
+        const words = Array.from(card.title);
+        const shortened = pageMode === 'planner' && words.length > 72;
+        const heading = shortened ? words.slice(0, 69).join('').replace(/\s+\S*$/u, '').trimEnd() : card.title;
+        row.append(element('h3', shortened ? heading + '\u2026' : heading));
+        if (shortened) {
+          const details = element('details');
+          details.append(element('summary', 'Details'), element('p', card.title));
+          row.append(details);
+        }
         const planning = card.planning ?? {};
         row.append(element('p', [reason, planning.importance ? `${planning.importance} importance` : null, planning.effortMinutes ? `${planning.effortMinutes} min` : null, planning.contexts?.length ? planning.contexts.join(', ') : null].filter(Boolean).join(' · ')));
         if (card.clarificationPending) row.append(element('p', card.clarificationStatus === 'review-required' ? 'Clarification needs your review' : card.clarificationStatus === 'processing-failed' ? 'Clarification processing failed · review available' : card.clarificationStatus === 'proposal-saved' ? 'Interpretation saved · applying pending' : 'Clarification saved · interpretation pending'));

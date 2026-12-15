@@ -44,6 +44,43 @@ async function fixture(t) {
   };
 }
 
+test('selected Planner work survives move, reschedule, completion and repeated capture', async t => {
+  const instance = await fixture(t);
+  const batch = { planId: 'a'.repeat(64), timeZone: 'Australia/Brisbane', steps: ['Check supplies', 'Compare estimates'].map((title, index) => ({
+    stepId: String(index).repeat(64), title, completionCondition: title, due: { kind: 'none' }, reminder: { kind: 'none' }
+  })) };
+  const input = command('fictional-selection', batch);
+  const receipt = instance.metadata.confirmAttentionPlanCards(input, authority, { clock });
+  assert.deepEqual(receipt.steps.map(step => step.status), ['created', 'created']);
+  const loopId = receipt.steps[0].loopId;
+  const move = organization => {
+    const before = instance.metadata.getOpenLoop(loopId);
+    const request = { logicalOperationId: 'fictional-organize-' + before.revision, expectedRevision: before.revision,
+      loopId, actorId: authority.principalId, organization, updatedAt: new Date(clock()).toISOString() };
+    const applied = instance.metadata.organizeOpenLoop(request);
+    instance.restart();
+    assert.deepEqual(instance.metadata.getOpenLoop(loopId), applied.loop);
+    assert.equal(instance.metadata.organizeOpenLoop(request).disposition, 'duplicate');
+    return applied.loop;
+  };
+  assert.equal(move({ action: 'start' }).state, 'action-running');
+  for (const plannedAt of ['2032-02-28T03:00:00.000Z', '2032-02-29T04:00:00.000Z']) {
+    assert.equal(move({ action: 'plan', plannedAt }).attention.plannedAt, plannedAt);
+  }
+  assert.equal(move({ action: 'complete' }).state, 'resolved');
+  assert.deepEqual(instance.metadata.confirmAttentionPlanCards(input, authority, { clock }), receipt);
+  assert.equal(instance.metadata.getOpenLoop(loopId).state, 'resolved');
+  assert.equal(instance.metadata.listOpenLoops().length, 2);
+  const additional = { ...batch.steps[0], stepId: '2'.repeat(64), title: 'Get a second quote', completionCondition: 'Get a second quote' };
+  const next = command('fictional-second-selection', { ...batch, steps: [batch.steps[0], additional] });
+  const second = instance.metadata.confirmAttentionPlanCards(next, authority, { clock });
+  assert.deepEqual(second.steps.map(step => step.status), ['preserved', 'created']);
+  assert.equal(second.steps[0].loopId, loopId);
+  instance.restart();
+  assert.equal(instance.metadata.getOpenLoop(loopId).state, 'resolved');
+  assert.equal(instance.metadata.listOpenLoops().length, 3);
+});
+
 test('one confirmation records the ready cards atomically and replays the exact receipt after restart', async t => {
   const instance = await fixture(t);
   const first = command('fictional-confirmation');

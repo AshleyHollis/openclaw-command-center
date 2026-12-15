@@ -1204,6 +1204,7 @@ test('Planner uses the full workspace and exposes every card in real Kanban lane
   await page.evaluate(() => {
     window.cards = [];
     const ready = Array.from({ length: 25 }, (_, index) => ({ loopId: `planner-ready-${index + 1}`, kind: 'general', topicId: 'topic-fictional-renovation', title: `Ready item ${index + 1}`, state: 'confirmed', evidenceCount: 1, revision: 1, planning: { importance: 'normal', importanceOrigin: 'processing', contexts: [], dependencies: [], someday: false } }));
+    ready[0].title = 'Check the fictional supply order and compare the delivery window against the latest approved schedule.';
     window.openLoops = { total: ready.length, attentionTotal: 0, highlighted: [], comingUpTotal: 0, comingUp: [], waitingTotal: 0, waiting: [], suggestedTotal: 0, suggested: [], deferredTotal: 0, deferred: [], reconciliationTotal: 0, reconciliation: [], workspace: { today: { mandatory: [], planned: [] }, upcoming: [], capacity: ready.slice(0, 20), capacityTotal: ready.length, waiting: [], someday: [], review: { batch: [], remaining: 0, eligibleTotal: 0 }, board: { ready, doing: [], waiting: [], done: [], suggestions: [] }, agenda: [] } };
     window.mountPlanner();
   });
@@ -1214,6 +1215,10 @@ test('Planner uses the full workspace and exposes every card in real Kanban lane
   assert.equal(await page.locator('.cc-planner-board').evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 5);
   assert.equal(await page.locator('[data-board-lane="ready"] article[data-workspace-loop-id]').count(), 25);
   await page.locator('[data-board-lane="ready"]').getByRole('heading', { name: 'Ready item 25', exact: true }).waitFor();
+  const first = page.locator('[data-board-lane="ready"] article').first();
+  assert.ok((await first.locator('h3').innerText()).length <= 72);
+  await first.getByText('Details', { exact: true }).click();
+  assert.match(await first.innerText(), /latest approved schedule/);
   if (process.env.COMMAND_CENTER_PLANNER_SCREENSHOT) { await page.setViewportSize({ width: 1440, height: 1000 }); await page.screenshot({ path: process.env.COMMAND_CENTER_PLANNER_SCREENSHOT, fullPage: true }); }
   await page.getByLabel('Search').fill('Ready item 25');
   assert.equal(await page.locator('[data-board-lane="ready"] article[data-workspace-loop-id]:visible').count(), 1);
