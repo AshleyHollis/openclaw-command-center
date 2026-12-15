@@ -132,6 +132,18 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const previousNotes = element('button', 'Previous Notes'); previousNotes.type = 'button'; previousNotes.disabled = true;
   const nextNotes = element('button', 'Next Notes'); nextNotes.type = 'button'; nextNotes.disabled = true;
   const notePagination = element('nav'); notePagination.setAttribute('aria-label', 'Note pages'); notePagination.append(previousNotes, nextNotes);
+  const findNotes = element('details');
+  const findForm = element('form');
+  const findLabel = element('label', 'Find text in saved Notes');
+  const findInput = element('input'); findInput.type = 'search'; findInput.required = true; findInput.maxLength = 120;
+  findLabel.append(findInput);
+  const findSubmit = element('button', 'Find in Notes'); findSubmit.type = 'submit'; findSubmit.disabled = true;
+  const findStatus = element('p'); findStatus.setAttribute('role', 'status');
+  const findResults = element('ul');
+  findForm.append(findLabel, findSubmit);
+  findNotes.append(element('summary', 'Find text in Topic Notes'),
+    element('p', 'Checks the first 20 Notes in the current filename filter. Counts matching lines and checklist marks in saved text.'),
+    findForm, findStatus, findResults);
   const searchPane = element('section'); searchPane.setAttribute('aria-label', 'Search this Topic');
   const searchForm = element('form');
   const searchLabel = element('label', 'Search this Topic');
@@ -221,6 +233,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     detailBody.append(conversationSection, historySection);
     details.append(element('summary', 'Conversations and history'), detailBody);
     sections.push(header, details);
+    if (FIRST_LIVE_FEATURES.noteRead) sections.push(findNotes);
   }
   status.className = 'reader-status';
   const paneHelp = element('details'); paneHelp.append(element('summary', 'Workspace help'), element('p', 'Use the native pane controls alongside Chat to return Chat to the centre or change its docking. Hide or Show Files keeps this browser available. Session files are separate from Topic Notes; uploads are not automatically filed or incorporated into Notes.'));
@@ -341,6 +354,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     return query ? catalogAllNotes.filter(note => note.path.toLocaleLowerCase().includes(query)) : null;
   }
   function changeCatalogQuery(query) {
+    clearFind();
     filter.value = query;
     if (viewState) viewState.filter = query;
     filterOffset = 0;
@@ -797,6 +811,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const readerAtLoad = generation;
     filterOffset = 0;
     back.textContent = activeContext.props?.routineSourceReferenceId === undefined ? 'All Topics' : 'Back to Dashboard';
+    clearFind(); findInput.value = ''; findSubmit.disabled = true;
     searchResults.replaceChildren(); searchStatus.textContent = ''; searchInput.value = '';
     pendingCatalogOffset = null;
     showReaderPath(); status.title = ''; overview?.reset();
@@ -926,6 +941,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       if (!currentCatalog(pending)) return;
       if (!catalog) return;
       catalogAllNotes = catalog.notes;
+      findSubmit.disabled = false;
       catalogTotal = catalog.total;
       overview?.notes(catalog.notes);
       const requestedOffset = pendingCatalogOffset;
@@ -1013,6 +1029,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       if (currentCatalog(pending)) {
         if (!topic) overviewUnavailable();
         else overview?.notes(null);
+        clearFind(); findSubmit.disabled = true;
         catalogAllNotes = []; catalogTotal = 0; fileTree.clear(); presentCatalogPage(0);
         filter.disabled = true; filterStatus.textContent = '';
         report(error);
@@ -1057,6 +1074,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         if (receipt.status === 'applied' && note.sourceReference?.topicId === input.topicId && note.sourceReference?.referenceId === input.referenceId && note.path === input.path) note.revision = result.revision;
       }
       if (receipt.status === 'applied') {
+        clearFind();
         selected.observedRevision = result.revision;
         verifiedCitation = undefined;
         noteText = receipt.text;
@@ -1140,6 +1158,62 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   reload.addEventListener('click', () => void reloadNote(), { signal });
   discard.addEventListener('click', () => void reloadNote(true), { signal });
   filter.addEventListener('input', () => changeCatalogQuery(filter.value), { signal });
+  let finding;
+  function clearFind() {
+    finding?.abort(); finding = undefined;
+    findStatus.textContent = ''; findResults.replaceChildren();
+  }
+  findInput.addEventListener('input', clearFind, { signal });
+  findNotes.addEventListener('toggle', () => { if (!findNotes.open) clearFind(); }, { signal });
+  findForm.addEventListener('submit', async event => {
+    event.preventDefault(); clearFind();
+    const query = findInput.value.trim().normalize('NFC').toLowerCase();
+    const pending = catalogGeneration;
+    if (!FIRST_LIVE_FEATURES.noteRead || !query || findSubmit.disabled || !currentCatalog(pending) || topic?.topicId !== topicId) return;
+    const notes = (catalogMatches() ?? catalogAllNotes).filter(note =>
+      sourceKindFor(note) === 'note' && note.sourceReference?.topicId === topicId);
+    finding = new AbortController();
+    const scope = AbortSignal.any([signal, finding.signal]);
+    const live = () => !scope.aborted && currentCatalog(pending);
+    const results = [];
+    let checked = 0;
+    for (const note of notes.slice(0, 20)) {
+      findStatus.textContent = 'Checking saved Notes…';
+      const descriptor = { topicId, referenceId: note.sourceReference.referenceId, path: note.path,
+        observedRevision: note.revision, sourceKind: 'note' };
+      try {
+        const { text } = await readNativeNote({ signal: scope, request: (method, params) => host.request(method, params) }, descriptor);
+        if (!live()) return;
+        let matches = 0, open = 0, done = 0;
+        for (const line of text.split(/\r?\n/u)) {
+          if (!line.normalize('NFC').toLowerCase().includes(query)) continue;
+          matches++;
+          const mark = /^\s*[-*+]\s+\[([ xX])\]\s/u.exec(line);
+          if (mark?.[1] === ' ') open++;
+          else if (mark) done++;
+        }
+        checked++;
+        if (!matches) continue;
+        const row = element('li');
+        const button = element('button', note.path); button.type = 'button';
+        button.style.overflowWrap = 'anywhere'; button.style.whiteSpace = 'normal';
+        button.onclick = () => {
+          if (!live() || note.revision !== descriptor.observedRevision) return;
+          clearFind();
+          void openNote(note, { userInitiated: true });
+        };
+        row.append(button, element('span', ' · Matching lines ' + matches + ' · Unchecked ' + open + ' · Checked ' + done));
+        results.push(row);
+      } catch {
+        if (!live()) return;
+        findStatus.textContent = 'A Note changed or is unavailable. Refresh the Topic and try again.';
+        return;
+      }
+    }
+    findResults.replaceChildren(...results);
+    findStatus.textContent = 'Checked ' + checked + ' of ' + notes.length + ' Notes. Matches in ' + results.length + '.'
+      + (checked < notes.length ? ' Partial results. Narrow the filename filter.' : '');
+  }, { signal });
   searchForm.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!FIRST_LIVE_FEATURES.search || !presented || !readable() || !topic || !searchInput.value.trim()) return;

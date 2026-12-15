@@ -161,6 +161,7 @@ async function fixture(run, { viewport } = {}) {
             return { result: { notes, total: notes.length, offset: 0, hasMore: false, nextOffset: null, cursor: 'fictional-note-cursor' } };
           }
           if (method.endsWith('notes.read')) {
+            if (window.holdRead) { window.holdRead = false; await new Promise(resolve => { window.releaseRead = resolve; }); }
             const note = window.notes.find((note) => note.sourceReference.referenceId === params.referenceId);
             const bytes = new TextEncoder().encode(note.text);
             return { result: { ...note, contentEncoding: 'identity', contentBase64: btoa(String.fromCharCode(...bytes)), byteOffset: 0, nextOffset: bytes.length, totalBytes: bytes.length, complete: true } };
@@ -241,6 +242,62 @@ async function fixture(run, { viewport } = {}) {
     await page.evaluate(() => window.dispose());
   } finally { await browser?.close(); await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }); }
 }
+
+test('Topic Note find checks saved text per revision and denies stale or foreign results', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.notes[0].text = '- [ ] Compare door prices\n- [x] Buy a DOOR stop\nDoor schedule';
+    window.notes[1].text = 'No match';
+  });
+  await page.getByText('Find text in Topic Notes').click();
+  const input = page.getByLabel('Find text in saved Notes');
+  await input.fill('door');
+  const submit = page.getByRole('button', { name: 'Find in Notes' });
+  await submit.click();
+  const matches = page.getByText(/Matching lines 3 · Unchecked 1 · Checked 1/);
+  await matches.waitFor();
+  await page.getByText('Checked 2 of 2 Notes. Matches in 1.').waitFor();
+  await page.locator('details').filter({ has: input }).getByRole('button', { name: 'brief.md' }).click();
+  await page.waitForFunction(() => window.requests.filter(r => r.method.endsWith('notes.read') && r.params.referenceId === 'note:brief').length >= 2);
+  assert.equal(await matches.count(), 0);
+  await page.evaluate(() => { window.notes[0].revision = 'stale'; });
+  await submit.click();
+  const denied = page.getByText('A Note changed or is unavailable. Refresh the Topic and try again.');
+  await denied.waitFor();
+  assert.equal(await matches.count(), 0);
+  await page.evaluate(() => { window.notes[0].revision = 'r1'; window.notes[0].sourceReference.topicId = 'other-topic'; });
+  await submit.click();
+  await denied.waitFor();
+  assert.equal(await matches.count(), 0);
+  await page.evaluate(() => {
+    window.notes[0].sourceReference.topicId = '11111111-1111-4111-8111-111111111111';
+    window.holdRead = true;
+  });
+  await submit.click();
+  await page.waitForFunction(() => !!window.releaseRead);
+  await page.evaluate(() => { window.updateTopic('other-topic'); window.releaseRead(); });
+  await page.waitForFunction(() => document.body.textContent.includes('exact Topic is unavailable'));
+  assert.equal(await matches.count(), 0);
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await page.evaluate(() => window.requests.some(({ method, params }) =>
+    method.endsWith('search.query') || method.endsWith('notes.read') && params.topicId !== '11111111-1111-4111-8111-111111111111')), false);
+}, { viewport: { width: 360, height: 780 } }));
+
+test('Topic Note find reports a bounded scan and clears results after read access loss', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.notes = Array.from({ length: 25 }, (_, index) => ({
+      ...window.notes[0], text: 'Fictional task', path: 'task-' + index + '.md',
+      sourceReference: { ...window.notes[0].sourceReference, referenceId: 'note:task-' + index }
+    }));
+    window.navigate('topic');
+  });
+  await page.getByText('Find text in Topic Notes').click();
+  await page.getByLabel('Find text in saved Notes').fill('fictional');
+  await page.getByRole('button', { name: 'Find in Notes' }).click();
+  await page.getByText(/Checked 20 of 25 Notes. Matches in 20. Partial results/).waitFor();
+  assert.equal(await page.getByText(/Matching lines 1/).count(), 20);
+  await page.evaluate(() => window.setConnection({ canRead: false }));
+  assert.equal(await page.getByText(/Matching lines 1/).count(), 0);
+}));
 
 test('selected Chat and Note lines require a scoped preview and explicit confirmation', () => fixture(async page => {
   const text = '# Plan\n- [ ] Check materials\n- [x] Finished\n- Get estimates';
