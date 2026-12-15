@@ -1,7 +1,12 @@
-import { channels, validateSelection } from './shared-selection.mjs';
+import { channels, containsCredential, validateSelection } from './shared-selection.mjs';
 
-async function fingerprint(text) {
-  const bytes = new TextEncoder().encode(text.trim().normalize('NFC').replaceAll('\r\n', '\n'));
+async function fingerprint(text, reference) {
+  const normalized = text.trim().normalize('NFC').replaceAll('\r\n', '\n');
+  const encoder = new TextEncoder();
+  // 0xff is never valid UTF-8. Referenced messages cannot match raw pasted JSON.
+  const payload = encoder.encode(reference ? JSON.stringify([reference, normalized]) : normalized);
+  const bytes = reference ? new Uint8Array(payload.length + 1) : payload;
+  if (reference) { bytes[0] = 0xff; bytes.set(payload, 1); }
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -29,14 +34,22 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
   const topic = select('Destination Topic', (dashboard.topics ?? []).map(item => [item.topicId, item.name ?? item.topicId]));
   const channel = select('Message source', channels.map(key => [key, key.toUpperCase()]));
   const link = field('Original HTTPS link (optional)');
+  const reference = field('Item reference (optional, without a link)');
+  reference.maxLength = 100; reference.autocomplete = 'off';
+  const syncReference = () => {
+    reference.disabled = Boolean(link.value.trim()) || !['task', 'plan'].includes(route.value);
+    reference.parentElement.style.display = reference.disabled ? 'none' : 'block';
+    if (reference.disabled) reference.value = '';
+  };
+  link.oninput = syncReference; syncReference();
   fields.append(element('p', 'Paste text or drop one text file or screenshot here. Images stay on this device. Transcribe the relevant part. Leave out verification codes and passwords.'));
   const file = field('Local preview'); file.type = 'file'; file.accept = '.txt,.md,image/png,image/jpeg,image/webp';
   const image = element('img'); image.alt = 'Selected screenshot'; image.hidden = true; image.style.maxWidth = '100%'; fields.append(image);
   const body = field('Selected text', 'textarea'); body.rows = 4;
-  fields.append(element('p', 'Note drafts stay on this device until you leave. Tasks match identical text and the same original link in this Topic. Without a link, identical text will match.'));
+  fields.append(element('p', 'Note drafts stay on this device until you leave. Tasks match identical text and the same original link in this Topic. Without a link, use distinct references for identical messages. Reuse the same reference on retry.'));
   const title = field('Short title'); title.maxLength = 300;
   const when = field('Plan for (local time)'); when.type = 'datetime-local'; when.parentElement.hidden = true;
-  route.onchange = () => { when.parentElement.hidden = route.value !== 'plan'; };
+  route.onchange = () => { syncReference(); when.parentElement.hidden = route.value !== 'plan'; };
   const save = element('button', 'Apply selection'); save.type = 'submit'; fields.append(save);
   const draft = element('textarea'); draft.readOnly = true; draft.hidden = true;
   draft.setAttribute('aria-label', 'Local Topic Note draft'); draft.rows = 8;
@@ -46,7 +59,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
   async function preview(files) {
     if (fields.disabled) return;
     const item = files[0];
-    form.oninput(); fields.disabled = true; image.hidden = true; image.removeAttribute('src'); status.textContent = ''; body.value = '';
+    form.oninput(); reference.value = ''; fields.disabled = true; image.hidden = true; image.removeAttribute('src'); status.textContent = ''; body.value = '';
     try {
       if (files.length !== 1 || item.size > 5 * 1024 * 1024) throw new Error('Select one file up to 5 MB.');
       if (['image/png', 'image/jpeg', 'image/webp'].includes(item.type)) {
@@ -61,7 +74,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
         if (text.length > 16000 || text.includes('\0')) throw new Error('Select up to 16,000 characters of plain text.');
         body.value = text;
       } else throw new Error('Select a text, Markdown, PNG, JPEG or WebP file.');
-    } catch (error) { title.value = link.value = ''; status.textContent = error.message; }
+    } catch (error) { title.value = link.value = ''; syncReference(); status.textContent = error.message; }
     finally { fields.disabled = false; file.value = ''; }
   }
   file.onchange = () => preview(file.files);
@@ -69,7 +82,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
   fields.ondrop = event => {
     event.preventDefault();
     if (fields.disabled) return;
-    form.oninput();
+    form.oninput(); reference.value = '';
     if (event.dataTransfer.files.length) void preview(event.dataTransfer.files);
     else {
       image.hidden = true; image.removeAttribute('src');
@@ -82,7 +95,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
     event.preventDefault();
     if (fields.disabled || !active()) return;
     if (route.value === 'ignore') {
-      form.oninput(); form.reset(); image.removeAttribute('src'); image.hidden = true; when.parentElement.hidden = true;
+      form.oninput(); form.reset(); syncReference(); image.removeAttribute('src'); image.hidden = true; when.parentElement.hidden = true;
       retry = undefined; status.textContent = 'Ignored. Nothing saved.'; return;
     }
     const sourceUrl = link.value.trim() || undefined;
@@ -91,12 +104,17 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
     if (!route.value || !topicId || !text || route.value === 'plan' && !when.value) {
       status.textContent = 'Choose a destination, Topic and text or link. Planner needs a time.'; return;
     }
-    try { validateSelection(channel.value, title.value, sourceUrl, text); }
+    const itemRef = sourceUrl || reference.disabled ? '' : reference.value.trim().normalize('NFC');
+    try {
+      validateSelection(channel.value, title.value, sourceUrl, text);
+      if (containsCredential(itemRef)) throw new Error('Leave out passwords and verification codes.');
+    }
     catch (error) { status.textContent = error.message; return; }
     fields.disabled = true;
     status.textContent = 'Saving…';
     try {
-      const sharedDigest = await fingerprint(text);
+      // The optional reference stays local. Keep previous unreferenced digests stable.
+      const sharedDigest = await fingerprint(text, itemRef);
       const common = { schemaVersion: 1, topicId };
       const request = async (method, params) => {
         if (!active()) throw new Error();

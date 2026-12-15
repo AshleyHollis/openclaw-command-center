@@ -1307,6 +1307,44 @@ test('Selected references and Planner reject credentials and retain only explici
   assert.equal(await panel.getByLabel('Local Topic Note draft').isVisible(), false);
 }));
 
+test('Unlinked selections can distinguish identical wording without publishing the reference', () => fixture(async page => {
+  await page.evaluate(() => { window.cards = []; window.quickCaptureMode = 'unknown'; window.mountInbox(); });
+  await page.getByText('Capture a selected message or file').click();
+  const panel = page.locator('details').filter({ hasText: 'Capture a selected message or file' });
+  await panel.getByLabel('Send to').selectOption('task');
+  await panel.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+  await panel.getByLabel('Message source').selectOption('sms');
+  await panel.getByLabel('Short title').fill('Review invoice');
+  await panel.getByLabel('Selected text').fill('Please review the attached invoice');
+  const reference = panel.getByLabel('Item reference');
+  const capture = async value => {
+    await reference.fill(value);
+    await panel.getByText('Apply selection').click();
+    await panel.getByText(/Save unconfirmed/u).waitFor();
+    return page.evaluate(() => window.requests.filter(entry => entry.method.endsWith('open-loops.capture')).at(-1).params);
+  };
+  const first = await capture('fictional-east');
+  const second = await capture('fictional-west');
+  assert.notEqual(first.sharedDigest, second.sharedDigest);
+  await panel.getByLabel('Message source').selectOption('messenger');
+  assert.equal((await capture(' fictional-east ')).sharedDigest, first.sharedDigest);
+  assert.doesNotMatch(JSON.stringify([first, second]), /fictional-east|fictional-west/);
+  await reference.fill('Verification code 123456');
+  await panel.getByText('Apply selection').click();
+  await panel.getByText('Leave out passwords and verification codes.').waitFor();
+  await panel.getByLabel('Original HTTPS link').fill('https://example.org/one');
+  assert.equal(await reference.isVisible(), false);
+  await panel.getByLabel('Local preview').setInputFiles({ name: 'invalid.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
+  await panel.getByText('Select a text, Markdown, PNG, JPEG or WebP file.').waitFor();
+  assert.equal(await reference.isVisible(), true);
+  assert.equal(await reference.inputValue(), '');
+  await panel.getByLabel('Short title').fill('Review invoice');
+  for (const prefix of [[], ['item-reference']]) {
+    await panel.getByLabel('Selected text').fill(JSON.stringify([...prefix, 'fictional-east', 'Please review the attached invoice']));
+    assert.notEqual((await capture('')).sharedDigest, first.sharedDigest);
+  }
+}));
+
 test('Dashboard selected capture keeps message text local for tasks, retries unchanged and ignores FYI', () => fixture(async page => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.evaluate(() => { window.cards = []; window.mountInbox(); });
