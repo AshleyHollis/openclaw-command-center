@@ -9,7 +9,7 @@ import { createNativeCreationForm } from './creation-form.mjs';
 import { createNativeState } from './mutations.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountTopicSidebar, createTopicSidebarState } from './topic-sidebar.mjs';
-import { topicSourceAvailable } from './topic-source-availability.mjs';
+import { readTopicDirectory, topicSourceAvailable } from './topic-source-availability.mjs';
 
 /** Native Control UI contribution. OpenClaw owns Chat, its roster and its drafts. */
 export function mountTopics(container, context, state = createNativeState(), mountDirectory, readInitialTopics) {
@@ -137,10 +137,9 @@ export function mountTopics(container, context, state = createNativeState(), mou
     }
     status.textContent = 'Loading Topics…';
     try {
-      const [response, statusResponse] = await Promise.all([
-        initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 }),
-        host.request('command-center.v1.sources.status', { schemaVersion: 1 })
-      ]);
+      const [response, statusResponse] = await readTopicDirectory(host, {
+        initial, readInitialTopics, includeStatus: true, current: () => current(pending), status
+      });
       if (!current(pending)) return;
       const mode = (statusResponse?.result ?? statusResponse)?.mode;
       if (!['ready', 'degraded', 'recovery-only'].includes(mode)) throw new Error('The operating mode is unavailable. Refresh Topics before continuing.');
@@ -303,8 +302,8 @@ export function createNativePlugin({
     let initialTopics;
     const started = new Set();
     const authority = () => {
-      const { connected, canRead, canWrite } = host.connection;
-      return JSON.stringify([connected, canRead, canWrite]);
+      const { connected, canRead, canWrite, assistantAgentId } = host.connection;
+      return JSON.stringify([connected, canRead, canWrite, assistantAgentId]);
     };
     let readAuthority = authority();
     const stopTrackingTopicAuthority = host.subscribe(() => {

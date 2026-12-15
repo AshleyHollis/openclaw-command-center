@@ -616,3 +616,9 @@ test('Intake Gateway returns only exact applied receipts, reconciliations, or bo
     assert.throws(() => sanitizeBridgeResult(method, result), { code: 'source-recovery' });
   }
 });
+
+test('Topics startup reports the same typed refusal as sources before an owner is published', async () => {
+  await assert.rejects(invokeBridgeMethod({ topics: undefined }, 'command-center.v1.topics.list', { schemaVersion: 1 }),
+    { name: 'SourceServiceError', code: 'source-not-ready' });
+  await assert.rejects(invokeBridgeMethod({ topics: {} }, 'command-center.v1.topics.list', { schemaVersion: 1 }), TypeError);
+});

@@ -1,5 +1,5 @@
 import { BRIDGE_CONTRACTS, CONVERSATION_RECOVERY_METHODS, READ_METHODS, WRITE_METHODS, sanitizeBridgeResult, validateBridgeRequest } from './contracts.mjs';
-import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError } from '../sources/errors.mjs';
+import { assertNoUnexpectedKeys, errorResult, nonBlank, SourceServiceError, SOURCE_SERVICE_NOT_READY_MESSAGE } from '../sources/errors.mjs';
 import { assertFirstLiveCommand, FIRST_LIVE_COMMANDS, FIRST_LIVE_FEATURES } from '../release-scope.mjs';
 import { assertWorkspaceAccess, captureOperatorReadAuthority } from './read-authority.mjs';
 import { createRequestScopedConversationRuntime, loadScopedAttachmentAdmission } from './gateway-method-dispatch.mjs';
@@ -193,7 +193,11 @@ const handlerMap = Object.freeze({
   'command-center.v1.migration.status': (service) => service.migrationStatus(),
   'command-center.v1.migration.review-failures': (service) => service.migrationReview(),
   'command-center.v1.migration.resume': (service, params) => service.migrationResume(params),
-  'command-center.v1.topics.list': async (service) => service.topics.listDestinationVerified ? service.topics.listDestinationVerified() : service.topics.listDestination(),
+  'command-center.v1.topics.list': async (service) => {
+    const topics = service.topics;
+    if (!topics) throw new SourceServiceError('source-not-ready', SOURCE_SERVICE_NOT_READY_MESSAGE);
+    return topics.listDestinationVerified ? topics.listDestinationVerified() : topics.listDestination();
+  },
   'command-center.v1.topics.get': async (service, params) => ({ topic: service.topics.getVerified ? await service.topics.getVerified(params.topicId) : service.topics.get(params.topicId) }),
   'command-center.v1.topics.recovery.status': async (service, params) => ({ recovery: await service.topics.inspectSourceRecovery(params) }),
   'command-center.v1.topics.create': async (service, params, runtime) => {

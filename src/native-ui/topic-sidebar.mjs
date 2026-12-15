@@ -2,7 +2,7 @@ import { createNativeTopicNavigation } from './topic-navigation.mjs';
 import { mountTopicConversationDialog } from './topic-creation-dialog.mjs';
 import { mountTopicPage } from './topic-page.mjs';
 import { createNativeState } from './mutations.mjs';
-import { topicSourceAvailable } from './topic-source-availability.mjs';
+import { readTopicDirectory, topicSourceAvailable } from './topic-source-availability.mjs';
 
 const liveChats = entry => entry.topic.paraCategory !== 'archive' && topicSourceAvailable(entry.topic, 'session')
   ? entry.conversations.filter(row => !row.availability) : [];
@@ -28,7 +28,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   let activeContext = context;
   let presented = context.presented;
   let generation = 0;
-  const authorityRevision = () => JSON.stringify([host.connection.connected, host.connection.canRead, host.connection.canWrite]);
+  const authorityRevision = () => JSON.stringify([host.connection.connected, host.connection.canRead, host.connection.canWrite, host.connection.assistantAgentId]);
   let observedAuthority = authorityRevision();
   let defaultView;
   let destination;
@@ -596,7 +596,10 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
 
   async function load(initial = false, defer = false, passive = false) {
     async function readDirectory() {
-      const listed = unwrap(await (initial && readInitialTopics ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
+      const [response] = await readTopicDirectory(host, {
+        initial, readInitialTopics, current: () => current(generationId), status
+      });
+      const listed = unwrap(response);
       if (!current(generationId)) return;
       if (!['project', 'area', 'resource'].some(category => Array.isArray(listed?.activeGroups?.[category]))) throw new Error('Topics are unavailable.');
       destination = listed;
