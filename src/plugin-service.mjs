@@ -166,6 +166,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
   let dailyWorkspace;
   let topicService;
   let stopPromise;
+  let activation;
   let clarificationWorker;
   let clarificationWorkerTimer;
   let clarificationWorkerCursor;
@@ -706,12 +707,19 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
   const service = {
     id: 'command-center-metadata',
     async start(context = {}) {
+      if (stopPromise) await stopPromise;
       stopPromise = undefined;
+      const owner = Symbol();
+      activation = owner;
+      const assertActive = () => {
+        if (stopPromise || activation !== owner) throw new SourceServiceError('capability-unavailable', 'Command Center stopped.');
+      };
       try {
       const [{ setHostDurableFolderStager, setHostFilesystemIdentityReader }, { setHostNoteFilesystemCoordinator }, fileAccess, sqlite] = await Promise.all([
         import('./sources/note-folder-identity.mjs'), import('./sources/note-filesystem-owner.mjs'),
         import('openclaw/plugin-sdk/file-access-runtime'), import('openclaw/plugin-sdk/sqlite-runtime')
       ]);
+      assertActive();
       const fixtureFileAccess = api.runtime?.fileAccess ?? {};
       releaseDurableFolderStager = setHostDurableFolderStager(fixtureFileAccess.stageDurableFileInDirectory);
       releaseFilesystemIdentityReader = setHostFilesystemIdentityReader(fixtureFileAccess.readDurableFilesystemIdentity ?? fileAccess.readDurableFilesystemIdentity);
@@ -751,6 +759,17 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       }
       const migrationService = createLegacyDiscordMigrationService({ metadata: metadataService, api, gateway: api.runtime?.gateway, config: api.pluginConfig?.legacyDiscordMigration, logger: api.logger });
       const activatedMetadata = metadataService;
+      // Reconcile imported Mains before publishing operational services.
+      const migrationResult = await migrationService.start();
+      assertActive();
+      const store = api.runtime?.agent?.session;
+      const protectionStore = store?.listSessionEntries && store.prepareSessionEntryPatch ? {
+        listSessionEntries: params => readPublishedSessionRows(store, params),
+        prepareSessionEntryPatch: params => store.prepareSessionEntryPatch(params)
+      } : null;
+      const unprotected = await protectTopicMains(activatedMetadata, protectionStore, assertActive);
+      assertActive();
+      if (unprotected) api.logger?.warn?.(`Review Main conversation protection for ${unprotected} Topics.`);
       if (FIRST_LIVE_FEATURES.dashboard) {
         attentionService = createAttentionService({
           metadata: metadataService,
@@ -798,18 +817,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         const serviceCron = context.getCron?.();
         capacityReview = createCapacityReviewService({ metadata: metadataService, sourceService, scheduler: serviceCron, gateway: serviceCron ? undefined : api.runtime.gateway, config: api.pluginConfig.capacityReview });
         await capacityReview.reconcileSchedule();
+        assertActive();
       }
       topicService = createTopicService({ metadata: metadataService, api, noteVaultRoot: api.pluginConfig?.topics?.noteRoot });
-      const migrationResult = await migrationService.start();
-      const store = api.runtime?.agent?.session;
-      const protectionStore = store?.listSessionEntries && store.prepareSessionEntryPatch ? {
-        listSessionEntries: params => readPublishedSessionRows(store, params),
-        prepareSessionEntryPatch: params => store.prepareSessionEntryPatch(params)
-      } : null;
-      const unprotected = await protectTopicMains(metadataService, protectionStore, () => {
-        if (stopPromise || metadataService !== activatedMetadata) throw new SourceServiceError('capability-unavailable', 'Command Center stopped.');
-      });
-      if (unprotected) api.logger?.warn?.(`Review Main conversation protection for ${unprotected} Topics.`);
       // A running Gateway is insufficient evidence that existing Topics and
       // their Main conversations survived startup. Report the bounded audit
       // without making an unavailable Note source hide healthy Conversations.
@@ -819,11 +829,13 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       } catch (error) {
         api.logger?.error?.(`Command Center discoverability ${JSON.stringify({ code: error?.code ?? 'topic-discoverability-check-failed', ...(error?.summary ? { summary: error.summary } : {}) })}`);
       }
+      assertActive();
       releaseTopicMaintenanceOwners = publishTopicMaintenanceOwners(Object.freeze({ sourceService, metadata: metadataService, capacityReview, dailyWorkspace,
         interpretClarification: (input, runtime) => service.openLoopsInterpretClarification(input, runtime) }));
       if (FIRST_LIVE_FEATURES.dashboard) {
         try { await sourceService.refreshReminderAttention(); }
         catch { api.logger?.warn?.('Command Center could not refresh Reminder attention during startup.'); }
+        assertActive();
         dashboardService = createDashboardService({
           sourceService,
           attentionService,
@@ -914,7 +926,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       }
       return migrationResult;
       } catch (error) {
-        closeActivation();
+        if (activation === owner) closeActivation();
         throw error;
       }
     },

@@ -62,9 +62,40 @@ export async function patchConversation({ store, metadata, reference, state, act
       (action === 'release' && held)) throw sourceError('source-recovery', 'OpenClaw did not confirm the conversation update. Refresh before retrying.');
 }
 
+function admissionError(error) {
+  return error instanceof Error && error.name === 'AgentDatabaseAdmissionError';
+}
+
+// The listener can bind before the copied main database is admitted. Retry
+// only its read-only inventory, at the host's pending inspection interval.
+async function readStartupSessions(store, assertCurrent) {
+  const deadline = performance.now() + 30_000;
+  let pending;
+  for (let waits = 0; ; waits++) {
+    assertCurrent();
+    if (pending && performance.now() >= deadline) throw pending;
+    let rows;
+    try {
+      rows = await store.listSessionEntries({ agentId: 'main', readOnly: true });
+    } catch (error) {
+      assertCurrent();
+      if (!admissionError(error) || error.refusal?.agentId !== 'main' ||
+          error.refusal.code !== 'agent-database-inspection-pending' || waits >= 120 ||
+          performance.now() + 250 >= deadline) throw error;
+      pending = error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+      continue;
+    }
+    assertCurrent();
+    if (pending && performance.now() >= deadline) throw pending;
+    return rows;
+  }
+}
+
 export async function protectTopicMains(metadata, store, assertCurrent, topics = metadata.listTopics()) {
   if (!store?.prepareSessionEntryPatch || !store.listSessionEntries) return topics.filter(row => row.lifecycle === 'active' && row.paraCategory !== 'archive').length;
-  const rows = await store.listSessionEntries({ agentId: 'main', readOnly: true });
+  const rows = await readStartupSessions(store, assertCurrent);
+  assertCurrent();
   const entries = new Map(rows.map(row => [row.sessionKey, row.entry]));
   let failed = 0;
   for (const topic of topics) {
@@ -85,7 +116,7 @@ export async function protectTopicMains(metadata, store, assertCurrent, topics =
       const revision = operation.intent.expectedRevision;
       if (reserved === null || reserved > revision || entry.sessionId !== old.sessionId) continue;
       try { await patchConversation({ store, metadata, reference, state, action: 'release', assertCurrent, expectedKey, revision }); }
-      catch { assertCurrent(); failed++; }
+      catch (error) { assertCurrent(); if (admissionError(error)) throw error; failed++; }
     }
     const matches = metadata.listSourceReferences(topic.topicId).filter(ref => ref.sourceKind === 'session' &&
       ref.sourceSystem === 'openclaw' && metadata.getSessionState(ref.referenceId)?.isPrimary);
@@ -98,7 +129,7 @@ export async function protectTopicMains(metadata, store, assertCurrent, topics =
     const held = entry.lifecycleProtection;
     if (claimRevision(held?.owner) !== null && held.sessionKey === key && held.sessionId === state.sessionId) continue;
     try { await patchConversation({ store, metadata, reference, state, action: 'protect', assertCurrent, expectedKey: key }); }
-    catch { assertCurrent(); failed++; }
+    catch (error) { assertCurrent(); if (admissionError(error)) throw error; failed++; }
   }
   return failed;
 }

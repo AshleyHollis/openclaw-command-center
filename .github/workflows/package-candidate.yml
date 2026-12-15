@@ -79,7 +79,7 @@ jobs:
               node --test test/plugin-artifact.test.mjs test/note-folder-identity-migration.test.mjs \
                 test/historical-backfill-operator.test.mjs test/historical-backfill.test.mjs \
                 test/historical-backfill-store.test.mjs test/reconcile-cli.test.mjs
-              node --test test/topics-lifecycle.test.mjs test/conversation-main.test.mjs test/session-adapter.test.mjs test/session-replacement.test.mjs
+              node --test test/topics-lifecycle.test.mjs test/conversation-main.test.mjs test/main-protection-startup.test.mjs test/first-live-startup.test.mjs test/session-adapter.test.mjs test/session-replacement.test.mjs
               node --test test/graph-supplier-provider.test.mjs test/supplier-outbound.test.mjs
               node --test test/scoped-mailbox-intake.test.mjs test/intake-resume-selection.test.mjs test/open-loop-decision-follow-up.test.mjs
               node --test --test-name-pattern="selected-source plugin route composes the descriptor-backed document owner|authenticated quick capture|built package processes a mixed email" test/plugin-integration.test.mjs
