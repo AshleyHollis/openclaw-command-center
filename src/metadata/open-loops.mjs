@@ -742,6 +742,13 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       if (replay) return replay;
       if (value.interpretationFence) enforceInterpretationFence(db, value.interpretationFence, loop.loopId, value.expectedRevision, observation);
       const stored = storeObservation(db, observation);
+      if (stored.existing && value.intent?.selectedSource && operationKind === 'commitment.capture.v1') {
+        const current = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(loop.loopId));
+        if (!current?.evidenceObservationIds.includes(observation.observationId)) fail('open-loop-observation-conflict');
+        return receipt(db, logicalOperationId, CHANGE_OPERATION, intentDigest, {
+          schemaVersion: 1, disposition: 'duplicate', observation: stored.observation, loop: current
+        }, updatedAt);
+      }
       const changed = loop ? storeLoop(db, loop, value.expectedRevision, roles, updatedAt,
         operationKind.startsWith('decision-') || operationKind === 'payment-status' || operationKind === 'clarification-submit') : null;
       if (operationKind === 'clarification-submit' && changed?.loop.attention?.priorUserActionOperationId) {

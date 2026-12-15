@@ -277,7 +277,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
   const alternateKitchen = Buffer.from(JSON.stringify({ schemaVersion: 1, pantry: [{ ingredient: 'Beans', unit: 'g', quantity: 250 }] }));
   statements.set('fictional-kitchen-other', { bytes: alternateKitchen, sha256: createHash('sha256').update(alternateKitchen).digest('hex'),
     filename: 'fictional-kitchen.json' });
-  const pageFiles = new Set(['supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-knowledge-source.mjs',
+  const pageFiles = new Set(['topic-navigation.mjs', 'supplier-outbound-page.mjs', 'topic-mailbox-panel.mjs', 'linked-topic-view.mjs', 'cooking.css', 'finance-topic-page.mjs', 'finance-paypal-panel.mjs', 'finance-paypal-evidence.mjs', 'finance-knowledge-source.mjs',
     'finance-statement-evidence.mjs', 'finance-statement-selection-controls.mjs', 'finance-cash-panel.mjs', 'finance-cash-chart.mjs', 'finance-cash-projection.mjs', 'finance-subscription-impact.mjs',
     'finance-dashboard.mjs', 'finance-dashboard.css', 'finance-csv.mjs', 'topic-knowledge.mjs',
     'finance-plan-controls.mjs', 'finance-bill-controls.mjs',
@@ -286,7 +286,7 @@ test('Supplier Requests reviews exact details and reconciles a lost result after
     'savings-watch-controls.mjs', 'savings-collection-settings.mjs', 'retailer-nodes.mjs', 'topic-attachment-picker.mjs', 'topic-purchase-preview.mjs',
     'research-topic-page.mjs', 'research-options.mjs',
     'cooking-topic-page.mjs', 'cooking-offer-comparison.mjs', 'cooking-plan.mjs', 'shopping-plan-controls.mjs',
-    'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
+    'selected-capture.mjs', 'shared-selection.mjs', 'attention-page.mjs', 'attention-styles.mjs', 'outlook-web-link.mjs', 'bill-action-cards.mjs', 'bill-action-time.mjs',
     'conversation-plan.mjs', 'conversation-plan-workspace.mjs', 'intake-coverage.mjs', 'intake-review.mjs',
     'topic-source-navigation.mjs', 'topic-overview.mjs', 'release-scope.mjs']);
   let insuranceRecordAvailable = true;
@@ -1847,9 +1847,9 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
       let response;
       // Open-loop tests inject their Scheduler adapter directly because this
       // focused host does not emulate OpenClaw's AsyncLocalStorage-backed
-      // Gateway dispatch scope. Other native routes retain their client grant.
+      // Gateway dispatch scope. Keep the authenticated operator's read/write grant.
       const client = { connId: 'fictional-current-connection', authenticatedUserProfile: { profileId },
-        ...(name.startsWith('command-center.v1.open-loops.') ? {} : { connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } }) };
+        connect: { role: 'operator', scopes: ['operator.read', 'operator.write'] } };
       const context = { authenticated: true, getClientConnIds: predicate => new Set(predicate(client) ? [client.connId] : []),
         ...(gateway || knowledgeAction || nodeList ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
           method === 'plugins.sessionAction' && knowledgeAction ? ({ params, respond }) => respond(true, knowledgeAction(params))
@@ -2305,11 +2305,31 @@ test('authenticated quick capture uses the durable shared owner and survives res
     seed.close();
     let host = fakePublishedApi(stateDir); plugin.register(host.api); service = host.services[0]; await service.start();
     const params = { schemaVersion: 1, logicalOperationId: randomUUID(), captureId: randomUUID(), capturedAt: '2026-09-20T01:00:00.000Z', topicId: 'topic-quick-capture', captureKind: 'task', title: 'Book the fictional electrician' };
+    const selected = { ...params, logicalOperationId: randomUUID(), sharedDigest: 'a'.repeat(64), channel: 'sms', sourceUrl: 'https://example.org/message/1', plannedAt: '2026-09-23T01:00:00.000Z' };
+    const submit = data => qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', data);
+    const captured = await submit(selected);
+    assert.equal(captured.loop.attention.plannedAt, selected.plannedAt);
+    assert.equal(captured.loop.dueAt, undefined);
+    await service.stop();
+    host = fakePublishedApi(stateDir); plugin.register(host.api); service = host.services[0]; await service.start();
+    const repeated = await submit({ ...selected, title: 'Different title', logicalOperationId: randomUUID(), capturedAt: '2026-09-21T01:00:00.000Z' });
+    assert.equal(repeated.disposition, 'duplicate');
+    assert.equal(repeated.loop.revision, captured.loop.revision);
+    const second = await submit({ ...selected, logicalOperationId: randomUUID(), channel: 'messenger' });
+    assert.equal(second.loop.loopId, captured.loop.loopId);
+    assert.equal(second.loop.evidenceObservationIds.length, 2);
+    await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.organize', {
+      schemaVersion: 1, loopId: second.loop.loopId, expectedRevision: second.loop.revision, action: 'complete', logicalOperationId: randomUUID()
+    });
+    const handled = await submit({ ...selected, logicalOperationId: randomUUID(), channel: 'rcs' });
+    assert.equal(handled.loop.state, 'resolved');
+    assert.equal(handled.loop.title, selected.title);
+    assert.match(service.openLoopsGet({ loopId: captured.loop.loopId }).evidence[0].summary, /example.org/);
     const first = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', params);
     const replay = await qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', params);
     assert.equal(first.loop.loopId, replay.loop.loopId);
     assert.equal(first.loop.state, 'confirmed');
-    assert.equal(service.openLoopsList({ limit: 20 }).total, 1);
+    assert.equal(service.openLoopsList({ limit: 20 }).total, 2);
     await service.stop(); service = undefined;
 
     host = fakePublishedApi(stateDir); plugin.register(host.api); service = host.services[0]; await service.start();
@@ -2317,7 +2337,7 @@ test('authenticated quick capture uses the durable shared owner and survives res
     assert.equal(persisted.loop.title, 'Book the fictional electrician');
     assert.equal(persisted.evidence[0].sourceVersion, `quick-capture:${params.captureId}`);
     assert.doesNotMatch(persisted.evidence[0].sourceVersion, /^commitment:/u);
-    assert.equal(service.openLoopsList({ limit: 20 }).total, 1);
+    assert.equal(service.openLoopsList({ limit: 20 }).total, 2);
   } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 

@@ -464,6 +464,8 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     await topicOption('Refresh Topic workspace');
     const activeChats = page.getByRole('list', { name: 'Fictional Project conversations' });
     await activeChats.waitFor();
+    await page.getByText('Main is archived in OpenClaw. Open More → Topic overview → Conversations and history → Archived conversations to review it.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Main is unavailable/).count(), 0);
     assert.deepEqual(await activeChats.getByRole('button').allTextContents(), ['Fictional Films', 'Fictional Reports']);
     assert.equal(await activeChats.evaluate(list => list.scrollWidth <= list.clientWidth), true);
     assert.equal(await page.getByText('Primary · Archived', { exact: true }).count(), 0);

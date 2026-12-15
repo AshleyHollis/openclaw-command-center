@@ -178,7 +178,40 @@ async function activityPage({ sourceService, attentionService, metadata, offset,
   return Object.freeze({ schemaVersion: 1, records: Object.freeze(navigable), nextOffset: result?.nextOffset ?? null, hasMore: result?.hasMore === true });
 }
 
-function intakeReceiptCoverage(metadata, sourceKind, serverTime) {
+// Group retained source revisions by observation month. Outcomes reflect current
+// reconciliation, including later retries, rather than a historical snapshot.
+function monthlyIntakeAudit(accounts, serverTime, timeZone) {
+  const calendar = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit' });
+  const monthOf = instant => {
+    const parts = calendar.formatToParts(instant);
+    return parts.find(part => part.type === 'year').value + '-' + parts.find(part => part.type === 'month').value;
+  };
+  const now = Date.parse(serverTime);
+  const current = monthOf(now);
+  const [year, month] = current.split('-').map(Number);
+  const previous = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
+  const periods = [current, previous].map(month => ({
+    month, observed: 0, resolved: 0, expected: 0, missing: 0, failedOrUnknown: 0, pendingDecisions: 0, unresolvedTopics: 0
+  }));
+  let excluded = 0;
+  for (const account of accounts) {
+    const at = Date.parse(account.observedAt);
+    if (!Number.isFinite(at) || at > now) { excluded++; continue; }
+    const key = monthOf(at);
+    const period = periods.find(item => item.month === key);
+    if (!period) continue;
+    period.observed++;
+    if (account.resolved) period.resolved++;
+    period.expected += account.counts.expected;
+    period.missing += account.counts.expected - account.counts.accounted;
+    period.failedOrUnknown += account.counts.failed;
+    period.pendingDecisions += account.counts.decisionsPending;
+    period.unresolvedTopics += account.counts.unresolvedTopics;
+  }
+  return Object.freeze({ timeZone, excluded, periods: Object.freeze(periods.map(Object.freeze)) });
+}
+
+function intakeReceiptCoverage(metadata, sourceKind, serverTime, timeZone) {
   const allReceipts = typeof metadata?.listOperations === 'function'
     ? metadata.listOperations().filter(item => item.operationKind === `intake-receipt.${sourceKind}.v1` && item.resultStatus !== 'superseded')
     : [];
@@ -279,6 +312,7 @@ function intakeReceiptCoverage(metadata, sourceKind, serverTime) {
     ...(lastSuccess?.scope ? { lastSuccessfulScope: Object.freeze({ folders: lastSuccess.scope.folders, sinceUtc: lastSuccess.scope.sinceUtc, beforeUtc: lastSuccess.scope.beforeUtc, maxMessages: lastSuccess.scope.maxMessages, batchKind: lastSuccess.scope.batchKind }) } : {}),
     discovery: receipt.enumeration ? Object.freeze({ ...receipt.enumeration, canResume: receipt.continuation !== undefined }) : Object.freeze({ scope: 'unknown' }),
     counts: Object.freeze({ processed: receipt.processedCount, actionable: receipt.actionableCount, notes: receipt.noteCount }),
+    monthlyAudit: monthlyIntakeAudit(accounts, serverTime, timeZone),
     sourceCounts: Object.freeze({ observed: accounts.length, accounted: accountedSources, resolved: resolvedSources }),
     outcomeCounts: Object.freeze({ expected: expectedOutcomes, accounted: accountedOutcomes, pendingDecisions, failed: failedOutcomes, unresolvedTopics }),
     recentSources: Object.freeze(accounts.slice(0, 10).map(account => Object.freeze({
@@ -301,11 +335,11 @@ function intakeReceiptCoverage(metadata, sourceKind, serverTime) {
   });
 }
 
-function intakeCoverage(metadata, serverTime) {
+function intakeCoverage(metadata, serverTime, timeZone) {
   const rows = [
-    intakeReceiptCoverage(metadata, 'email', serverTime) ?? { source: 'Email intake', sourceKind: 'email', status: 'unknown', explanation: 'No maintained email-intake receipt is available.' },
-    intakeReceiptCoverage(metadata, 'chat', serverTime) ?? { source: 'Chat commitments', sourceKind: 'chat', status: 'unknown', explanation: 'No maintained Chat-commitment receipt is available. Coverage of unsubmitted Chat messages is unknown.' },
-    intakeReceiptCoverage(metadata, 'note', serverTime) ?? { source: 'Note processing', sourceKind: 'note', status: 'unknown', explanation: 'No maintained Note-processing receipt is available.' }
+    intakeReceiptCoverage(metadata, 'email', serverTime, timeZone) ?? { source: 'Email intake', sourceKind: 'email', status: 'unknown', explanation: 'No maintained email-intake receipt is available.' },
+    intakeReceiptCoverage(metadata, 'chat', serverTime, timeZone) ?? { source: 'Chat commitments', sourceKind: 'chat', status: 'unknown', explanation: 'No maintained Chat-commitment receipt is available. Coverage of unsubmitted Chat messages is unknown.' },
+    intakeReceiptCoverage(metadata, 'note', serverTime, timeZone) ?? { source: 'Note processing', sourceKind: 'note', status: 'unknown', explanation: 'No maintained Note-processing receipt is available.' }
   ];
   const operations = typeof metadata?.listOperations === 'function' ? metadata.listOperations().filter(item => item.operationKind === 'selected-source-intake-root') : [];
   const selected = operations.at(-1);
@@ -389,7 +423,7 @@ export async function projectDashboard({ sourceService, attentionService, metada
     openLoops,
     topics: Object.freeze(topics.map((topic) => Object.freeze({ topicId: topic.topicId, name: topicName(topic), paraCategory: topic.paraCategory }))),
     activity,
-    intakeCoverage: intakeCoverage(metadata, new Date(serverTimeMs).toISOString()),
+    intakeCoverage: intakeCoverage(metadata, new Date(serverTimeMs).toISOString(), timeZone),
     ...(dailyWorkspace ? dailyWorkspace.get() : {}),
     activityOffset,
     activityLimit,

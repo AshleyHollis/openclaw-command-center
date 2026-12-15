@@ -24,7 +24,7 @@ function legacySubject(value) { return `commitment:${stable([value.sourceKind, v
 
 export function normalizeCommitmentCapture(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('capture must be an object');
-  const allowed = ['schemaVersion', 'logicalOperationId', 'sourceKind', 'sourceExternalId', 'sourceVersion', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'topicId', 'title', 'obligationId', 'obligationKind', 'correlationNamespace', 'correlationId', 'provenance', 'confidence', 'occurredAt', 'observedAt', 'historicalBaseline', 'dueAt', 'reviewAt', 'plannedAt', 'importance', 'importanceOrigin', 'effortMinutes', 'contexts', 'dependencies', 'paymentIdentity', 'classification'];
+  const allowed = ['schemaVersion', 'logicalOperationId', 'sourceKind', 'sourceExternalId', 'sourceVersion', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'topicId', 'title', 'obligationId', 'obligationKind', 'correlationNamespace', 'correlationId', 'provenance', 'confidence', 'occurredAt', 'observedAt', 'historicalBaseline', 'dueAt', 'reviewAt', 'plannedAt', 'importance', 'importanceOrigin', 'effortMinutes', 'contexts', 'dependencies', 'paymentIdentity', 'classification', 'selectedSource'];
   const extra = Object.keys(input).find(key => !allowed.includes(key));
   if (extra) fail(`capture contains unsupported field ${extra}`);
   if (input.schemaVersion !== 1 || !sourceKinds.has(input.sourceKind) || !provenanceKinds.has(input.provenance)) fail('capture vocabulary is unsupported');
@@ -59,6 +59,7 @@ export function normalizeCommitmentCapture(input) {
     ...(input.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: text(input.sourceReferenceVersion, 'sourceReferenceVersion', 300) }),
     topicId: text(input.topicId, 'topicId', 300),
     title: text(input.title, 'title', 300),
+    ...(input.selectedSource === undefined ? {} : { selectedSource: text(input.selectedSource, 'selectedSource', 800) }),
     obligationId: text(input.obligationId, 'obligationId', 300),
     ...(input.obligationKind === undefined ? {} : { obligationKind: input.obligationKind }),
     ...(input.correlationId === undefined ? {} : { correlationNamespace: text(input.correlationNamespace, 'correlationNamespace', 120), correlationId: text(input.correlationId, 'correlationId', 300) }),
@@ -85,7 +86,8 @@ export function retainCommitmentCaptureTimestamps(metadata, input) {
   const value = normalizeCommitmentCapture(input);
   const observationId = `commitment-observation:${stable([value.sourceKind, value.sourceExternalId, value.sourceVersion, value.obligationId])}`;
   const retained = metadata.getOpenLoopObservation?.(observationId);
-  return retained ? { ...value, occurredAt: retained.occurredAt, observedAt: retained.observedAt } : value;
+  return retained ? { ...value, occurredAt: retained.occurredAt, observedAt: retained.observedAt,
+    ...(value.selectedSource ? { title: retained.facts.title } : {}) } : value;
 }
 
 export function planCommitmentCapture(input, existingLoop = null) {
@@ -104,7 +106,7 @@ export function planCommitmentCapture(input, existingLoop = null) {
     historicalBaseline: value.historicalBaseline,
     topicId: value.topicId,
     entityRefs: [{ kind: 'obligation', id: value.obligationId }],
-    facts: { ...(value.classification === undefined ? {} : { classification: value.classification }), ...(value.paymentIdentity === undefined ? {} : { paymentIdentity: value.paymentIdentity }), title: value.title, obligationId: value.obligationId, sourceVersion: value.sourceVersion, ...(loopKind === 'payment' ? { obligationKind: 'payment' } : {}), ...(value.correlationId === undefined ? {} : { correlationNamespace: value.correlationNamespace, correlationId: value.correlationId }), provenance: value.provenance, ...(value.confidence === undefined ? {} : { confidence: value.confidence }), ...(value.sourceReferenceId === undefined ? {} : { sourceReferenceId: value.sourceReferenceId, sourcePath: value.sourcePath, ...(value.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: value.sourceReferenceVersion }) }) }
+    facts: { ...(value.selectedSource ? { summary: value.selectedSource } : {}), ...(value.classification === undefined ? {} : { classification: value.classification }), ...(value.paymentIdentity === undefined ? {} : { paymentIdentity: value.paymentIdentity }), title: value.title, obligationId: value.obligationId, sourceVersion: value.sourceVersion, ...(loopKind === 'payment' ? { obligationKind: 'payment' } : {}), ...(value.correlationId === undefined ? {} : { correlationNamespace: value.correlationNamespace, correlationId: value.correlationId }), provenance: value.provenance, ...(value.confidence === undefined ? {} : { confidence: value.confidence }), ...(value.sourceReferenceId === undefined ? {} : { sourceReferenceId: value.sourceReferenceId, sourcePath: value.sourcePath, ...(value.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: value.sourceReferenceVersion }) }) }
   });
   const { digest: _digest, ...observation } = normalizedObservation;
   const stableSubjectId = subject(value);
@@ -185,7 +187,9 @@ export function createCommitmentCaptureService({ metadata, sourceService } = {})
       const sameSourceLegacy = value.correlationId ? metadata.findOpenLoopBySubject('general', legacySubject(value)) : null;
       if (otherKind || loopKind === 'payment' && sameSourceLegacy || distinctLegacy.length > 1 || current && distinctLegacy.length || !current && distinctLegacy.length && !sameSourceLegacy) throw new TypeError('capture correlation requires explicit duplicate review');
       const existing = current ?? sameSourceLegacy ?? null;
-      const planned = planCommitmentCapture(value, existing);
+      if (value.selectedSource && value.sourceKind !== 'manual') fail('Only manual captures can label a selected source');
+      const evidence = value.selectedSource ? retainCommitmentCaptureTimestamps(metadata, value) : value;
+      const planned = planCommitmentCapture(evidence, existing);
       if (value.sourceKind === 'chat') assertAcceptedChatEffect(metadata, value, 'capture');
       return metadata.applyOpenLoopChange({
         schemaVersion: 1,

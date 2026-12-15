@@ -20,6 +20,14 @@ export function intakeCoverageView(rows, formatInstant) {
       if (row.lastSuccessfulAt && (!row.lastSuccessfulScope || JSON.stringify(row.lastSuccessfulScope) !== JSON.stringify(row.attemptScope))) paragraphs.push(row.lastSuccessfulScope ? `Last successful scope: ${scopeText(row.lastSuccessfulScope)}.` : 'Last successful scope is unknown for an older receipt.');
       if (row.sourceKind === 'email') paragraphs.push(!row.discovery || row.discovery.scope === 'unknown' ? 'Upstream discovery scope is unknown for this receipt; accounted sources do not establish whole-mailbox coverage.' : `Upstream discovery in the recorded scope: ${row.discovery.scannedCount} scanned · ${row.discovery.remainingCount} remaining · ${row.discovery.failedReadCount} failed reads${row.discovery.scanCapReached ? ' · scan cap reached' : ''}${row.discovery.canResume ? ' · continuation retained' : ''}.`);
       if (row.explanation) paragraphs.push(row.explanation);
+      if (row.monthlyAudit) {
+        const { timeZone, periods, excluded } = row.monthlyAudit;
+        paragraphs.push(`Monthly audit (${timeZone}) · Current outcomes for retained source versions by month observed, across all recorded scopes. Discovery outside these records is unverified.`);
+        for (const period of periods) paragraphs.push(period.observed
+          ? `${period.month} · ${period.resolved} of ${period.observed} versions resolved · ${period.expected} expected outcomes · ${period.missing} missing · ${period.failedOrUnknown} failed or unknown · ${period.pendingDecisions} pending decisions · ${period.unresolvedTopics} awaiting a Topic`
+          : `${period.month} · No retained versions observed. Coverage is unknown.`);
+        if (excluded) paragraphs.push(`${excluded} versions excluded from the audit because their observation times are invalid or in the future.`);
+      }
       const hasCounts = row.sourceCounts || row.outcomeCounts;
       const counts = hasCounts
         ? `${row.sourceCounts?.accounted ?? 0} of ${row.sourceCounts?.observed ?? 0} admitted sources accounted for · ${row.sourceCounts?.resolved ?? 0} resolved · ${row.outcomeCounts?.accounted ?? 0} of ${row.outcomeCounts?.expected ?? 0} outcomes accounted for · ${row.outcomeCounts?.pendingDecisions ?? 0} decisions pending · ${row.outcomeCounts?.failed ?? 0} failed outcomes`

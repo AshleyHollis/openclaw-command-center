@@ -260,3 +260,39 @@ test('Dashboard distinguishes source accounting from outcome resolution and expo
   assert.equal(clarified.intakeCoverage[0].status, 'receipt-current');
   assert.equal(clarified.intakeCoverage[0].sourceCounts.resolved, 1);
 });
+
+test('monthly audit counts all retained versions by local observation month and current outcome', async () => {
+  const operations = [];
+  const record = (kind, data) => operations.push({ operationKind: 'intake-' + kind + '.email.v1', state: 'applied', resultIdentity: JSON.stringify(data) });
+  const admit = (version, observedAt, status) => {
+    const source = { sourceExternalId: 'private-id', sourceVersion: String(version) };
+    record('source', { ...source, observedAt, enumeration: { scope: 'unknown' }, outcomes: [{ outcomeId: 'one' }] });
+    if (status) record('outcome', { ...source, outcomeId: 'one', status });
+  };
+  for (let i = 0; i < 12; i++) admit(i, '2026-12-31T13:59:59Z', 'quiet');
+  admit(12, '2026-12-31T14:00:00Z', 'pending-decision');
+  admit(13, '2026-12-31T14:00:01Z', 'unresolved-topic');
+  admit(14, '2026-12-31T14:00:02Z', 'failed');
+  admit(15, '2026-12-31T14:00:03Z', 'unknown');
+  admit(16, '2026-12-31T14:00:04Z');
+  admit(17, '2026-11-20T00:00:00Z', 'quiet');
+  admit(18, '2027-01-20T00:00:00Z', 'quiet');
+  record('receipt', { sourceKind: 'email', status: 'failed', observedAt: '2027-01-02T00:00:00Z' });
+  const metadata = { listOperations: () => operations, listUsableTopics: () => [] };
+  const project = async () => (await projectDashboard({ metadata, sourceService: {}, timeZone: 'Australia/Brisbane', now: () => '2027-01-03T00:00:00Z' })).intakeCoverage;
+  const [email, chat] = await project();
+  assert.equal(chat.monthlyAudit, undefined);
+  assert.equal(email.receiptStatus, 'failed');
+  assert.equal(email.recentSources.length, 10);
+  assert.equal(email.monthlyAudit.excluded, 1);
+  assert.equal(email.monthlyAudit.periods[1].resolved, 12);
+  assert.deepEqual(email.monthlyAudit.periods[0], {
+    month: '2027-01', observed: 5, resolved: 0, expected: 5, missing: 1, failedOrUnknown: 2, pendingDecisions: 1, unresolvedTopics: 1
+  });
+  assert.ok(!JSON.stringify(email.monthlyAudit).includes('private-id'));
+  record('outcome', { sourceExternalId: 'private-id', sourceVersion: '16', outcomeId: 'one', status: 'applied' });
+  const retry = (await project())[0].monthlyAudit.periods[0];
+  assert.equal(retry.observed, 5);
+  assert.equal(retry.missing, 0);
+  assert.equal(retry.resolved, 1);
+});
