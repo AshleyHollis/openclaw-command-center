@@ -1713,7 +1713,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           if (topic.paraCategory === 'archive' || input.captureKind !== 'task' || typeof input.sharedDigest !== 'string' ||
               !/^[0-9a-f]{64}$/u.test(input.sharedDigest)) throw new Error('Select a message and an active Topic.');
           validateSelection(input.channel, input.title, input.sourceUrl);
-          const identity = operationDigest([operatorId, topic.topicId, input.sharedDigest]);
+          const identity = operationDigest([operatorId, topic.topicId, input.sharedDigest, ...(input.sourceUrl ? [input.sourceUrl] : [])]);
           selected = {
             obligationId: `selection:${identity}`,
             sourceVersion: operationDigest([identity, input.channel, input.sourceUrl ?? null]),

@@ -476,7 +476,12 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       finally { if (current(pending)) save.disabled = false; }
     }, { signal });
     module.append(form); parent.append(module);
-    renderSelectedCapture(module, { element, host, unwrap, dashboard, load, active: () => current(pending) && writable() });
+    renderSelectedCapture(module, { element, host, unwrap, dashboard, active: () => current(pending) && writable(),
+      load: async message => {
+        await load(message);
+        if (status.isConnected && status.textContent.includes(message)) status.focus();
+      }
+    });
   }
 
   function configureSelectedDocumentIntake() {
