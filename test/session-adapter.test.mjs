@@ -521,6 +521,53 @@ test('Session send uses the authenticated host turn dispatcher for an exact Conv
   assert.deepEqual(calls[0], { sessionKey: reference.externalSourceId, sessionId: 'embedded-session-id', message: 'Hello from the authenticated frame', runId: logicalOperationId });
 });
 
+test('Session list scans the mixed Topic once, rechecks exact ownership and never reuses a prior catalog', async () => {
+  const topicId = 'garden';
+  const metadata = metadataFixture();
+  const rows = [];
+  for (let i = 0; i < 100; i++) {
+    const referenceId = 'session:' + i, sessionId = 'fictional-' + i, sessionKey = 'agent:main:garden-' + i;
+    metadata.refs.push({ referenceId, topicId, sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: sessionKey });
+    metadata.setSessionState({ referenceId, sessionId, isPrimary: i === 0, status: 'open',
+      displayName: 'Garden ' + i, updatedAt: '2026-08-27T00:00:00.000Z' });
+    rows.push({ sessionKey, entry: { sessionId } });
+  }
+  for (let i = 0; i < 5000; i++) {
+    metadata.refs.push({ referenceId: 'note:' + i, topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: 'garden-' + i + '.md' });
+  }
+  let scans = 0;
+  metadata.listSourceReferences = id => { assert.equal(id, topicId); scans++; return metadata.refs; };
+  const adapter = createSessionAdapter({ topicId, metadata, sessionStore: { listSessionEntries: () => rows } });
+  const result = await adapter.list({}, { diagnose: true });
+  assert.equal(result.conversations.length, 100);
+  assert.equal(result.conversations[0].referenceId, 'session:0');
+  assert.equal(scans, 1);
+
+  rows[0].entry.archivedAt = 123;
+  const next = await adapter.list({}, { diagnose: true });
+  assert.equal(next.conversations[0].availability, 'native-archived');
+  assert.equal(scans, 2);
+
+  const first = metadata.refs[0];
+  const original = metadata.getSourceReference;
+  const refused = () => assert.rejects(() => adapter.list({}, { diagnose: true }), error => error.code === 'source-recovery');
+  for (const changed of [null, { ...first, topicId: 'foreign' }, { ...first, sourceKind: 'note' },
+    { ...first, sourceSystem: 'obsidian' }, { ...first, referenceId: 'other' }, { ...first, externalSourceId: 'replaced' }]) {
+    metadata.getSourceReference = id => id === first.referenceId ? changed : original(id);
+    await refused();
+  }
+  let reads = 0;
+  metadata.getSourceReference = id => id === first.referenceId && ++reads === 2 ? { ...first, topicId: 'foreign' } : original(id);
+  await refused();
+  assert.equal(reads, 2);
+  metadata.getSourceReference = original;
+  metadata.refs[0] = { ...first, referenceId: ' ' };
+  await assert.rejects(() => adapter.list(), error => error.code === 'invalid-request');
+  metadata.refs[0] = first;
+  metadata.refs.push({ ...first });
+  await refused();
+});
+
 test('Session list returns exact Topic-linked records with open default and explicit Closed filters', async () => {
   const metadata = metadataFixture();
   const primary = { version: 1, referenceId: 'session:list-primary', topicId: 'topic-list', sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: 'agent:main:primary', observedRevision: null };

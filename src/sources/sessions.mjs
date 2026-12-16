@@ -280,7 +280,11 @@ export class SessionAdapter {
       byKey.get(key).push(row);
       ids.add(responseSessionId(row));
     }
-    for (const reference of this.references()) {
+    const references = this.references();
+    if (new Set(references.map(reference => reference.referenceId)).size !== references.length) {
+      throw sourceError('source-recovery', 'The linked Conversation references are ambiguous.');
+    }
+    for (const reference of references) {
       const rows = byKey.get(effectiveSourceLocator(this.metadata, reference)) ?? [];
       const persisted = this.metadata.getSessionState(reference.referenceId);
       const missing = !rows.some(row => responseSessionId(row) === persisted?.sessionId);
@@ -416,11 +420,24 @@ export class SessionAdapter {
       ...(includeLifecycleRevision ? { lifecycleRevision: exact.row.lifecycleRevision ?? null } : {}) });
   }
 
+  // The catalog already enumerated this Topic. Recheck ownership by primary
+  // key around the async resolution instead of loading every Note per row.
+  listedReference(referenceId) {
+    nonBlank(referenceId, 'sessionReferenceId');
+    const reference = this.metadata.getSourceReference(referenceId);
+    if (!reference || reference.referenceId !== referenceId || reference.topicId !== this.topicId ||
+        reference.sourceSystem !== 'openclaw' || reference.sourceKind !== 'session') {
+      throw sourceError('source-recovery', 'The exact linked Session Source Reference was not found in this Topic.');
+    }
+    return reference;
+  }
+
   async resolveStableState(referenceId, options) {
     const exact = await this.resolveExact({ referenceId }, options);
     const state = this.metadata?.getSessionState?.(referenceId);
     if (!state || typeof state.sessionId !== 'string' || state.sessionId.trim() === '' || !['open', 'closed'].includes(state.status)) throw sourceError('source-recovery', 'The linked Session state is missing or incomplete.');
-    if (state.sessionId !== exact.sessionId || effectiveSourceLocator(this.metadata, this.metadata.getSourceReference(referenceId)) !== exact.sessionKey) throw sourceError('source-recovery', 'The exact persisted Session identity changed during authoritative resolution.');
+    const reference = options?.catalogRows ? this.listedReference(referenceId) : this.metadata.getSourceReference(referenceId);
+    if (state.sessionId !== exact.sessionId || effectiveSourceLocator(this.metadata, reference) !== exact.sessionKey) throw sourceError('source-recovery', 'The exact persisted Session identity changed during authoritative resolution.');
     return { state, exact };
   }
 
@@ -432,7 +449,7 @@ export class SessionAdapter {
   }
 
   async resolveExact(input = {}, { catalogRows, selectExactKey = false } = {}) {
-    const reference = this.resolveReference(input);
+    const reference = catalogRows ? this.listedReference(input.referenceId) : this.resolveReference(input);
     const state = this.metadata?.getSessionState?.(reference.referenceId);
     const sessionKey = effectiveSourceLocator(this.metadata, reference);
     if (!state?.sessionId) throw sourceError('source-recovery', 'The linked Session does not have an exact persisted identity.');
