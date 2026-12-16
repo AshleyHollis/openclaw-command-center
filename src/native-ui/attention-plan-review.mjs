@@ -96,23 +96,52 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     selected.replaceChildren(); selectedNote = undefined; sourceStatus.textContent = '';
     prepare.disabled = true;
   };
-  batch.ontoggle = () => {
-    if (!batch.open || source.options.length) return;
-    noteChoices = listNotes();
-    source.replaceChildren(el('option', 'Chat · recent assistant replies'), ...noteChoices.map(note => el('option', note.path)));
-  };
+  const matchesChoice = (choice, note) => choice && note && choice.referenceId === note.sourceReference.referenceId &&
+    choice.path === note.path && choice.revision === note.revision;
+  // A Topic cursor only appends to its validated snapshot. Keep existing
+  // option nodes, checked lines and edits intact as later pages arrive.
+  function refreshNotes() {
+    if ((!batch.open && !source.options.length) || !readable()) return;
+    if (!source.options.length) source.append(el('option', 'Chat · recent assistant replies'));
+    const notes = listNotes();
+    // If the snapshot was invalidated, do not reuse a position for a
+    // different Note or let the browser silently select Chat.
+    let nextIndex = source.selectedIndex;
+    if (noteChoices.some((choice, index) => !matchesChoice(choice, notes[index]))) {
+      const previous = source.selectedIndex;
+      const chosen = noteChoices[previous - 1];
+      source.options.length = 1;
+      noteChoices = [];
+      const match = notes.findIndex(note => matchesChoice(chosen, note));
+      nextIndex = previous === 0 ? 0 : match < 0 ? -1 : match + 1;
+      if (nextIndex < 0) {
+        selected.replaceChildren(); selectedNote = undefined; prepare.disabled = true;
+        sourceStatus.textContent = 'Source unavailable. Refresh the Topic and try again.';
+      }
+    }
+    // Local saves update catalog rows in place. Pin each offered revision.
+    for (const note of notes.slice(noteChoices.length)) {
+      noteChoices.push({ path: note.path, revision: note.revision, referenceId: note.sourceReference.referenceId });
+      source.append(el('option', note.path));
+    }
+    if (source.selectedIndex !== nextIndex) source.selectedIndex = nextIndex;
+  }
+  batch.ontoggle = refreshNotes;
   source.onchange = resetSelection;
   selected.onchange = invalidateReview;
   fetchLines.onclick = async () => {
-    if (!readable() || fetchLines.disabled) return;
+    if (!readable() || fetchLines.disabled || source.selectedIndex < 0) return;
     resetSelection();
-    const note = noteChoices[source.selectedIndex - 1];
+    const index = source.selectedIndex;
+    const note = noteChoices[index - 1];
     busy = true; syncControls();
     try {
       let text;
-      if (note) {
-        const descriptor = { topicId, referenceId: note.sourceReference.referenceId, observedRevision: note.revision };
+      if (index !== 0) {
+        if (!note || !listNotes().some(row => matchesChoice(note, row))) throw new Error();
+        const descriptor = { topicId, referenceId: note.referenceId, observedRevision: note.revision };
         text = (await readNativeNote(host, { ...descriptor, path: note.path, sourceKind: 'note' })).text;
+        if (!readable() || !listNotes().some(row => matchesChoice(note, row))) throw new Error();
         selectedNote = { referenceId: descriptor.referenceId, observedRevision: descriptor.observedRevision };
       } else {
         const target = await resolveConversation();
@@ -149,17 +178,18 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     const lines = Array.from(selected.querySelectorAll('input:checked'), item => item.value);
     if (!lines.length || lines.length > 20) { sourceStatus.textContent = 'Choose between 1 and 20 lines.'; return; }
     busy = true; syncControls();
+    const preparedNote = selectedNote;
     let draft;
     try {
-      const planId = await digest(['selected-lines', scope, selectedNote?.referenceId]);
+      const planId = await digest(['selected-lines', scope, preparedNote?.referenceId]);
       const steps = await Promise.all(lines.map(async line => ({
         stepId: await digest([planId, line]), title: line, completionCondition: line,
-        due: { kind: 'none' }, reminder: { kind: 'none' }, ...(selectedNote ? { note: selectedNote } : {})
+        due: { kind: 'none' }, reminder: { kind: 'none' }, ...(preparedNote ? { note: preparedNote } : {})
       })));
       draft = { planId, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, steps };
     } catch { sourceStatus.textContent = 'Could not prepare the selected tasks.'; }
     finally { busy = false; if (readable()) syncControls(); }
-    if (draft && readable()) await review(draft);
+    if (draft && selectedNote === preparedNote && readable()) await review(draft);
   };
   load.onclick = () => void review();
   update.onclick = () => {
@@ -477,5 +507,5 @@ export function mountAttentionPlanReview(container, { host, signal, topicId, con
     showReview(reviewed);
     status.textContent = 'Retry the same confirmation to recover its receipt.';
   } else void review();
-  return { dispose: () => lifetime.abort() };
+  return { refreshNotes, dispose: () => lifetime.abort() };
 }
