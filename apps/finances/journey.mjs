@@ -61,6 +61,7 @@ try {
       if (reload) await page.reload();
       else await page.goto(origin);
       await page.locator('main[data-view="' + view + '"]').waitFor();
+      assert.equal(await page.title(), 'Cash Plan · Fictional forecast');
       for (const [path, hash] of Object.entries(assets[view])) {
         const response = responses.get(path);
         assert.ok(response?.ok(), 'Missing response for ' + path);
