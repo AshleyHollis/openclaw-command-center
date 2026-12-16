@@ -54,6 +54,15 @@ export function normalizeProducerIntakePlan(input) {
   const scope = normalizeProducerIntakeScope(input.scope, records.length);
   const exact = input.purpose === 'command-center-exact-email';
   const selected = /^outlook-selected-(payment|reply|approval)-v2$/u.exec(input.processorVersion)?.[1];
+  if (String(input.processorVersion).startsWith('outlook-selected-') && !selected) fail('producer-plan-invalid');
+  const selectedDate = records[0]?.checkpoint.slice(74);
+  const action = records[0]?.acceptedExtraction.obligations[0];
+  if (selected && (scope.folders[0] !== 'inbox' || scope.batchKind !== 'canary' ||
+      !/^sha256:[a-f0-9]{64}$/u.test(scope.accountBinding) || !/^[a-f0-9]{64}$/u.test(action?.obligationId) ||
+      action.correlationId !== undefined || action.correlationNamespace !== undefined || action.paymentIdentity !== undefined ||
+      (selectedDate && (action.dueAt !== undefined || !action.title.endsWith('(due ' + selectedDate + ')') ||
+        instant(selectedDate).slice(0, 10) !== selectedDate)) ||
+      (action.dueAt !== undefined && instant(action.dueAt) !== action.dueAt.replace(/Z$/u, '.000Z')))) fail('producer-plan-invalid');
   if (selected && (!exact || input.sourceNamespace !== 'microsoft-graph:' + scope.accountBinding ||
       !/^selected:[a-f0-9]{64}(?::\d{4}-\d\d-\d\d)?$/u.test(records[0]?.checkpoint) ||
       input.runId !== 'outlook-exact-' + records[0]?.acceptedExtraction.obligations[0]?.obligationId)) fail('producer-plan-invalid');

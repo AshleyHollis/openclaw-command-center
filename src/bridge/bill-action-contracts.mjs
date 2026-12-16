@@ -7,7 +7,7 @@ const source = object({ kind: { enum: ['outlook', 'note'] }, url: string, topicI
 const events = { type: 'array', items: object({ id: string, kind: string, at: number, fromStatus: string, toStatus: string }) };
 const row = object({
   schemaVersion: { const: 1 }, loopId: string, actionId: string, title: string, topicId: string,
-  availability: string, outcome: string, reason: string, canWrite: boolean, admissionAvailable: boolean, previewDigest: string,
+  availability: string, outcome: string, reason: string, emailRequest: string, canWrite: boolean, admissionAvailable: boolean, previewDigest: string,
   deadline: object({ known: boolean, date: string, instant: string, provenance: string }), source,
   predecessor: object({ loopId: string, observationId: string, explanation: string, title: string, source,
     native: object({ availability: { enum: ['available', 'unavailable'] }, status: string, updatedAt: number }) }),

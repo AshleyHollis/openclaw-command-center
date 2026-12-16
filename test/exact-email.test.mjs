@@ -66,8 +66,10 @@ test('one-shot receipts survive restart and cannot replace a paused Inbox contin
 });
 
 test('selected requests require explicit reviewed obligations and exact source binding', () => {
-  const request = { ...obligation, obligationKind: undefined };
-  const selected = { ...plan, runId: 'outlook-exact-invoice', processorVersion: 'outlook-selected-reply-v2', sourceNamespace: 'microsoft-graph:' + scope.accountBinding,
+  const request = { ...obligation, obligationId: 'd'.repeat(64), obligationKind: undefined };
+  const accountBinding = 'sha256:' + 'c'.repeat(64);
+  const selected = { ...plan, scope: { ...scope, accountBinding }, runId: 'outlook-exact-' + request.obligationId,
+    processorVersion: 'outlook-selected-reply-v2', sourceNamespace: 'microsoft-graph:' + accountBinding,
     records: [{ ...record, checkpoint: 'selected:' + 'e'.repeat(64), acceptedExtraction: { ...acceptedExtraction, obligations: [request] } }] };
   for (const kind of ['reply', 'approval']) normalizeProducerIntakePlan({ ...selected, processorVersion: 'outlook-selected-' + kind + '-v2' });
   for (const change of [{ processorVersion: 'exact-v1' }, { records: [record] }, { sourceNamespace:'wrong' }])

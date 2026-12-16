@@ -21,7 +21,7 @@ export function renderBillActionCards(parent, projection, context) {
   const el = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   const button = (text, run) => { const node = el('button', text); node.type = 'button'; node.addEventListener('click', run, { signal }); return node; };
   const section = el('section'); section.className = 'cc-module'; section.dataset.billActions = 'true';
-  const mixed = projection?.rows?.some?.(row => /^(Reply|Decide) — /u.test(row?.title));
+  const mixed = Array.isArray(projection?.rows) && projection.rows.some(row => ['reply', 'approval'].includes(row?.emailRequest));
   const heading = el('h2', mixed ? (focused ? 'Email action' : 'Email actions') : (focused ? 'Bill action' : 'Bill actions')); heading.tabIndex = -1; heading.dataset.attentionEmpty = 'true'; section.append(heading);
   parent.append(section);
   if (!focused && (projection?.schemaVersion !== 1 || !Array.isArray(projection.rows) || !Number.isSafeInteger(projection.total) || !['partial', 'bound-actions-only'].includes(projection.coverage))) {
@@ -96,7 +96,7 @@ export function renderBillActionCards(parent, projection, context) {
             if (!current()) return;
             if (saved?.loopId !== row.loopId || saved.availability !== 'available' || !nonBlank(saved.binding?.cardId)) throw new Error('The exact Workboard card could not be confirmed.');
             operations.delete(key);
-            await reload('Bill action added to Workboard.');
+            await reload(mixed ? 'Email action added to Workboard.' : 'Bill action added to Workboard.');
           } catch (error) {
             if (current()) { add.textContent = 'Retry adding to Workboard'; report(error?.message || 'Workboard admission could not be confirmed.'); }
           } finally { if (current()) add.disabled = false; }
