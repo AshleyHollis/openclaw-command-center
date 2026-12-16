@@ -89,6 +89,12 @@ export function createProducerIntakeAdapter({ processorVersion, extract, loadInt
           const account = durable.account;
           const shouldProcess = outcomeId => purpose === 'admitted-retry' ? accountOutcome(account, outcomeId)?.status === 'missing' : unfinished(account, outcomeId);
           const obligations = extraction.obligations;
+          // A lost receipt or an item resumed through Needs review may already
+          // have its only applied outcome. Never recapture or reassign it.
+          if (exact && processorVersion.startsWith('outlook-selected-') && obligations.length === 1 &&
+              accountOutcome(account, obligations[0].obligationId)?.status === 'applied') {
+            counts.processedCount++; counts.actionableCount++; checkpoint = record.checkpoint; continue;
+          }
           const knowledgeOutcomeId = extraction.knowledgeMarkdown.trim() ? extraction.knowledgeOutcomeId ?? `${record.sourceExternalId}:information` : null;
           const noAction = extraction.noAction;
           if (noAction && obligations.length === 0 && !knowledgeOutcomeId) {
@@ -138,6 +144,7 @@ export function createProducerIntakeAdapter({ processorVersion, extract, loadInt
               const recorded = accountOutcome(latest?.account, obligation.obligationId);
               if (recorded?.status !== 'applied' || recorded.sourceKind !== record.sourceKind
                 || recorded.sourceExternalId !== record.sourceExternalId || recorded.sourceVersion !== record.sourceVersion || !nonBlank(recorded.loopId)) throw error;
+              if (exact) counts.actionableCount++;
               continue;
             }
             const loop = captured?.loop ?? captured?.details?.loop;

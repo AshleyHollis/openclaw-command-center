@@ -65,6 +65,33 @@ export function findIntakeContinuation(metadata, sourceKind) {
   return null;
 }
 
+// Keep terminal failures immutable. A matching, revalidated selection can
+// continue under the next attempt without advancing any scheduled cursor.
+export function selectedEmailRun(metadata, original, planDigest) {
+  let runId = original;
+  for (let attempt = 1; ; attempt++) {
+    const operation = metadata.getOperation(stableUuid('command-center:exact-intake-receipt:email:' + runId));
+    const receipt = parsedReceipt(operation);
+    if (receipt?.status !== 'failed') return runId;
+    if (planDigest && receipt.planDigest !== planDigest) throw sourceError('conflict', 'Review the original selection.');
+    runId = original + '-retry-' + attempt;
+  }
+}
+
+export function selectedCheckpoint({ sourceExternalId, sourceVersion, processorVersion, acceptedExtraction, retainedNoteRevision, checkpoint }) {
+  return digest({ sourceExternalId, sourceVersion, processorVersion, acceptedExtraction, retainedNoteRevision, checkpoint });
+}
+
+export function hasSelectedEmailReceipt(metadata, obligationId, plan) {
+  const runId = selectedEmailRun(metadata, 'outlook-exact-' + obligationId);
+  const checkpoint = selectedCheckpoint(plan);
+  const operation = metadata.getOperation(stableUuid(`command-center:exact-intake-receipt:email:${runId}`));
+  const receipt = operation && parsedReceipt(operation);
+  return operation?.operationKind === 'exact-intake-receipt.email.v1' && operation.state === 'applied' &&
+    receipt?.status === 'healthy-processed' && receipt.runId === runId && receipt.checkpoint === checkpoint &&
+    receipt.processedCount === 1 && receipt.actionableCount === 1;
+}
+
 export function requireExactEmailAdmission(metadata, runId, planDigest) {
   const operation = metadata.getOperation(stableUuid(`command-center:exact-intake-receipt:email:${runId}`));
   const receipt = parsedReceipt(operation);

@@ -12,7 +12,7 @@ import { inspectTopicDiscoverability } from '../topics/discoverability.mjs';
 import { createHistoricalBackfill, historicalBackfillPlanDigest, withdrawHistoricalBackfill } from '../open-loops/historical-backfill.mjs';
 import { createHistoricalBackfillStore } from '../open-loops/historical-backfill-store.mjs';
 import { createHistoricalBackfillOperator } from '../open-loops/historical-backfill-operator.mjs';
-import { recordExactEmailReceipt, requireExactEmailAdmission } from '../open-loops/intake-receipt.mjs';
+import { recordExactEmailReceipt, requireExactEmailAdmission, selectedEmailRun, selectedCheckpoint } from '../open-loops/intake-receipt.mjs';
 import { createProducerIntakeAdapter } from '../open-loops/producer-intake.mjs';
 import { prepareAdmittedRetry, reconcileAdmittedRetry, producerSourceExternalId } from '../open-loops/intake-retry.mjs';
 import { normalizeProducerIntakePlan, producerIntakePlanDigest } from '../open-loops/producer-intake-plan.mjs';
@@ -216,7 +216,9 @@ export async function runConfiguredProducerIntake({ planPath, expectedDigest, co
   let metadata; let sourceService;
   try {
     metadata = openCommandCenterMetadataService({ stateDir: resolveStateDir({ ...process.env }), capabilities: { notes: true, sessions: true } });
-    if (replayExact) requireExactEmailAdmission(metadata, plan.runId, expectedDigest);
+    const selected = exact && plan.processorVersion.startsWith('outlook-selected-');
+    const runId = selected ? selectedEmailRun(metadata, plan.runId, expectedDigest) : plan.runId;
+    if (replayExact) requireExactEmailAdmission(metadata, runId, expectedDigest);
     const retry = resumeAttemptId === undefined ? null : prepareAdmittedRetry(metadata, plan, expectedDigest, resumeAttemptId);
     if (retry && retry.records.length === 0) return reconcileAdmittedRetry(metadata, plan, expectedDigest, resumeAttemptId, () => signal?.throwIfAborted());
     sourceService = createAuthoritativeSourceService({ metadata, capabilities: { notes: true, sessions: false } });
@@ -248,10 +250,23 @@ export async function runConfiguredProducerIntake({ planPath, expectedDigest, co
       recordIntakeSourcePlan: params => invoke(tools.plan, params), recordIntakeOutcome: params => invoke(tools.outcome, params), recordIntakeReceipt: params => {
         if (!exact) return invoke(tools.receipt, params);
         signal?.throwIfAborted();
+        if (selected && params.status === 'healthy-processed') {
+          const [record] = plan.records;
+          const sourceExternalId = producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId);
+          params.checkpoint = selectedCheckpoint({ ...record, sourceExternalId, processorVersion: plan.processorVersion });
+        }
         return recordExactEmailReceipt(metadata, { schemaVersion: 1, ...params });
       }
     });
-    const result = await adapter.process({ runId: retry?.runId ?? plan.runId, sourceKind: plan.sourceKind, records: retry?.records ?? plan.records.map(record => ({ ...record, sourceKind: plan.sourceKind, sourceExternalId: producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId) })), nextExpectedAt: plan.nextExpectedAt, planDigest: expectedDigest, ...(exact ? { purpose: 'exact-email' } : {}), ...(retry ? { purpose: 'admitted-retry', retryOfRunId: plan.runId, unadmittedSourceCount: retry.unadmittedSourceCount } : { enumeration: plan.enumeration }), scope: plan.scope });
+    const result = await adapter.process({ runId: retry?.runId ?? runId, sourceKind: plan.sourceKind, records: retry?.records ?? plan.records.map(record => ({ ...record, sourceKind: plan.sourceKind, sourceExternalId: producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId) })), nextExpectedAt: plan.nextExpectedAt, planDigest: expectedDigest, ...(exact ? { purpose: 'exact-email' } : {}), ...(retry ? { purpose: 'admitted-retry', retryOfRunId: plan.runId, unadmittedSourceCount: retry.unadmittedSourceCount } : { enumeration: plan.enumeration }), scope: plan.scope });
+    if (selected && result.status === 'healthy-processed') {
+      const [record] = plan.records;
+      const sourceExternalId = producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId);
+      const durable = await invoke(tools.account, { sourceKind: 'email', sourceExternalId, sourceVersion: record.sourceVersion });
+      const outcome = durable?.account?.outcomes.find(item => item.outcomeId === record.acceptedExtraction.obligations[0].obligationId);
+      if (outcome?.status !== 'applied' || !outcome.loopId) fail('producer-outcome-evidence-required');
+      return Object.freeze({ ...result, loopId: outcome.loopId });
+    }
     return retry ? Object.freeze({ ...result, retriedSources: retry.records.length, blockedOutcomeCount: retry.blockedOutcomeCount, unadmittedSourceCount: retry.unadmittedSourceCount }) : result;
   } finally { sourceService?.close(); metadata?.close(); releaseCoordinator(); releaseIdentityReader(); }
 }

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
-import { findIntakeContinuation, requireExactEmailAdmission, recordExactEmailReceipt, recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
+import { hasSelectedEmailReceipt, selectedCheckpoint, selectedEmailRun, findIntakeContinuation, requireExactEmailAdmission, recordExactEmailReceipt, recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
 import { normalizeProducerIntakePlan, producerIntakePlanDigest } from '../src/open-loops/producer-intake-plan.mjs';
 
 const observedAt = '2026-10-01T12:00:00Z';
@@ -63,4 +63,38 @@ test('one-shot receipts survive restart and cannot replace a paused Inbox contin
   assert.throws(() => recordExactEmailReceipt(db, { ...input, planDigest: 'sha256:' + '2'.repeat(64) }), { code: 'intent-mismatch' });
   assert.deepEqual(findIntakeContinuation(db, 'email'), continuation);
   assert.equal(db.listOperations().filter(op => op.operationKind === 'intake-receipt.email.v1').length, 1);
+});
+
+test('selected requests require explicit reviewed obligations and exact source binding', () => {
+  const request = { ...obligation, obligationId: 'd'.repeat(64), obligationKind: undefined };
+  const accountBinding = 'sha256:' + 'c'.repeat(64);
+  const selected = { ...plan, scope: { ...scope, accountBinding }, runId: 'outlook-exact-' + request.obligationId,
+    processorVersion: 'outlook-selected-reply-v2', sourceNamespace: 'microsoft-graph:' + accountBinding,
+    records: [{ ...record, checkpoint: 'selected:' + 'e'.repeat(64), acceptedExtraction: { ...acceptedExtraction, obligations: [request] } }] };
+  for (const kind of ['reply', 'approval']) normalizeProducerIntakePlan({ ...selected, processorVersion: 'outlook-selected-' + kind + '-v2' });
+  for (const change of [{ processorVersion: 'exact-v1' }, { records: [record] }, { sourceNamespace:'wrong' }])
+    assert.throws(() => normalizeProducerIntakePlan({ ...selected, ...change }), { code: 'producer-plan-invalid' });
+});
+
+test('selected retries keep failures immutable and authorize only the matching source intent', async t => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'selected-retry-'));
+  const db = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+  t.after(async () => { db.close(); await rm(stateDir, { recursive: true, force: true }); });
+  const original = 'outlook-exact-invoice';
+  const source = { ...record, processorVersion: 'outlook-selected-payment-v2' };
+  const input = { schemaVersion: 1, sourceKind: 'email', runId: original, status: 'failed', checkpoint: 'start',
+    planDigest: producerIntakePlanDigest(plan), scope, observedAt, processedCount: 1, actionableCount: 0, noteCount: 0 };
+  recordExactEmailReceipt(db, input);
+  assert.throws(() => selectedEmailRun(db, original, 'sha256:' + 'f'.repeat(64)), { code: 'conflict' });
+  const runId = selectedEmailRun(db, original, input.planDigest);
+  assert.notEqual(runId, original);
+  assert.equal(hasSelectedEmailReceipt(db, 'invoice', source), false);
+  recordExactEmailReceipt(db, { ...input, runId, checkpoint: selectedCheckpoint(source), status: 'healthy-processed',
+    lastSuccessfulAt: observedAt, actionableCount: 1 });
+  assert.equal(selectedEmailRun(db, original, input.planDigest), runId);
+  assert.equal(hasSelectedEmailReceipt(db, 'invoice', source), true);
+  for (const field of ['sourceExternalId', 'sourceVersion', 'processorVersion', 'retainedNoteRevision', 'checkpoint'])
+    assert.equal(hasSelectedEmailReceipt(db, 'invoice', { ...source, [field]: 'changed' }), false);
+  assert.equal(hasSelectedEmailReceipt(db, 'invoice', { ...source, acceptedExtraction: { ...acceptedExtraction, proposedTopic: 'Other' } }), false);
+  assert.throws(() => requireExactEmailAdmission(db, original, input.planDigest), { code: 'conflict' });
 });
