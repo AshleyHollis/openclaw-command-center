@@ -462,14 +462,14 @@ export async function exerciseAttentionCompiledJourney({ signal, intakeResumeOnl
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByRole('heading', { name: 'Bill actions', exact: true }).waitFor({ timeout: 60_000 });
-        await root.getByText('Deferred bill actions', { exact: true }).click();
+        await root.getByText('Deferred actions', { exact: true }).click();
         const card = root.locator('article[data-bill-action-id]').filter({ hasText: obligation.title });
         await card.getByRole('button', { name: 'Review source', exact: true }).click();
         await root.getByRole('region', { name: 'Note content', exact: true }).getByRole('heading', { name: 'Fictional BILL-100', exact: true }).waitFor({ timeout: 30_000 });
         await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 });
         await root.getByRole('heading', { name: 'Bill actions', exact: true }).waitFor({ timeout: 60_000 });
         milestones.push('installed-Note-review-and-return');
-        if (!await card.isVisible()) await root.getByText('Deferred bill actions', { exact: true }).click();
+        if (!await card.isVisible()) await root.getByText('Deferred actions', { exact: true }).click();
         await card.getByRole('button', { name: 'Later', exact: true }).click();
         const localTime = new Date(Date.now() + 2 * 86_400_000 + 600 * 60_000).toISOString().slice(0, 16);
         const expectedReviewAt = new Date(Date.parse(`${localTime}:00.000Z`) - 600 * 60_000).toISOString();
