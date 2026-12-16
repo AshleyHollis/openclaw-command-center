@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { hasSelectedEmailReceipt } from './intake-receipt.mjs';
+import { createHash, randomUUID } from 'node:crypto';
 import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
 import { resolvePaymentPredecessor } from './payment-identity.mjs';
 import { BILL_ACTION_WEB_PUSH_RECORD, billActionDigest } from '../metadata/bill-actions.mjs';
@@ -28,8 +29,8 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
   }
   function admitted(loopId) {
     const loop = metadata.getOpenLoop(loopId);
-    if (!loop || loop.kind !== 'payment' || loop.state !== 'confirmed') fail('unavailable', 'The accepted explicit email payment action is unavailable.');
-    const candidates = loop.evidenceObservationIds.map(id => metadata.getOpenLoopObservation(id)).filter(observation => observation?.source.system === 'command-center-capture' && observation.source.kind === 'email' && !observation.historicalBaseline && observation.facts.provenance === 'explicit' && observation.facts.obligationKind === 'payment');
+    if (!loop || !['payment', 'general'].includes(loop.kind) || loop.state !== 'confirmed') fail('unavailable', 'The accepted explicit email payment action is unavailable.');
+    const candidates = loop.evidenceObservationIds.map(id => metadata.getOpenLoopObservation(id)).filter(observation => observation?.source.system === 'command-center-capture' && observation.source.kind === 'email' && !observation.historicalBaseline && observation.facts.provenance === 'explicit');
     if (!candidates.length) fail('unavailable', 'Exact admitted email evidence is unavailable.');
     const accepted = candidates.map(observation => {
       const account = loadIntakeSourceAccount(metadata, { sourceKind: 'email', sourceExternalId: observation.source.externalId, sourceVersion: observation.facts.sourceVersion });
@@ -38,7 +39,12 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
       if (obligation?.paymentIdentity !== undefined || observation.facts.paymentIdentity !== undefined) {
         if (billActionDigest(obligation?.paymentIdentity ?? null) !== billActionDigest(observation.facts.paymentIdentity ?? null)) fail('conflict', 'Accepted payment identity does not match its captured evidence.');
       }
-      return obligation?.classification === 'obligation' && obligation.obligationKind === 'payment' && obligation.provenance === 'explicit' && outcome?.status === 'applied' && outcome.loopId === loopId ? { observation, obligation } : null;
+      const selected = /^outlook-selected-(payment|reply|approval)-v2$/u.exec(account?.plan.processorVersion)?.[1];
+      if (selected && !hasSelectedEmailReceipt(metadata, observation.facts.obligationId, account.plan.checkpoint)) return null;
+      const payment = loop.kind === 'payment' && obligation?.obligationKind === 'payment' && observation.facts.obligationKind === 'payment';
+      const response = loop.kind === 'general' && ['reply', 'approval'].includes(selected) &&
+        obligation?.obligationKind === undefined && observation.facts.obligationKind === undefined;
+      return obligation?.classification === 'obligation' && (payment || response) && obligation.provenance === 'explicit' && outcome?.status === 'applied' && outcome.loopId === loopId ? { observation, obligation, selected, checkpoint: account.plan.checkpoint } : null;
     }).filter(Boolean);
     if (!accepted.length) fail('unavailable', 'A durable accepted email outcome is required.');
     const keys = new Set(accepted.map(({ observation }) => observation.facts.correlationId ? JSON.stringify([observation.facts.correlationNamespace, observation.facts.correlationId]) : JSON.stringify([observation.source.externalId, observation.facts.obligationId])));
@@ -49,6 +55,7 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     return { loop, ...selected, semanticKey: [...keys][0] };
   }
   function commitFence(value, write) {
+    if (value.selected) sourceCurrent(value, value.evidence);
     const authorityValue = authorize({ loopId: value.loop.loopId, write, observation: value.observation });
     if (authorityValue?.then || authorityValue?.principalId !== value.principalId) fail('unauthenticated', 'The original bill operator authority changed.');
     if (value.admissionPredecessor) predecessorFence(value.admissionPredecessor, value);
@@ -62,6 +69,7 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     authority(loopId, write);
     const latest = admitted(loopId);
     if (latest.loop.revision !== value.loop.revision || latest.observation.observationId !== value.observation.observationId || !evidence?.available || evidence.topicId !== latest.loop.topicId) fail('unavailable', 'Current authorized exact evidence is unavailable.');
+    if (latest.selected) sourceCurrent(latest, evidence);
     return { ...latest, evidence, principalId };
   }
   function bindingFor(value) {
@@ -86,12 +94,14 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     if (auth?.then || auth?.principalId !== value.principalId || fresh.loop.revision !== predecessor.loop.revision) fail('unavailable', 'Original predecessor evidence or authority changed.');
   }
   function sourceCurrent(value, evidence) {
+    if (value.selected && (evidence?.source?.kind !== 'outlook' ||
+        value.checkpoint.slice(0, 73) !== 'selected:' + createHash('sha256').update(evidence.source.url).digest('hex'))) fail('unavailable', 'Review the original Outlook selection.');
     if (evidence?.source?.kind !== 'outlook') return evidence.source;
     const locator = metadata.getEmailReaderLocator(value.observation.source.externalId, value.observation.facts.sourceVersion);
     let url;
     try { url = locator?.status === 'available' ? validatedOutlookWebLink(locator.webLink) : null; } catch { /* Refuse a replaced exact destination. */ }
     if (url === evidence.source.url) return evidence.source;
-    if (evidence.retainedNote?.kind === 'note') return evidence.retainedNote;
+    if (!value.selected && evidence.retainedNote?.kind === 'note') return evidence.retainedNote;
     fail('unavailable', 'The exact source destination changed during publication.');
   }
   function admissionPreviewDigest(value, source) {
@@ -180,7 +190,7 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     const unresolved = metadata.listOperations().filter(item => ['bill-action.handle.v1', 'bill-action.defer.v1'].includes(item.operationKind) && ['pending', 'unknown'].includes(item.state)).map(item => JSON.parse(item.resultIdentity)).find(item => item.actionId === binding.actionId);
     if (unresolved && unresolved.actorId !== authority(loopId)) fail('unavailable', 'An operation owned by another operator requires reconciliation.');
     const eligibility = { revision: binding.eligibilityRevision, reviewAt: binding.reviewAt, timeZone: binding.timeZone ?? null, offsetMinutes: binding.offsetMinutes ?? null, eligible: !unresolved && card.status === 'todo' && (!binding.reviewAt || Date.parse(now()) >= Date.parse(binding.reviewAt)) };
-    const row = { schemaVersion: 1, loopId, actionId: binding.actionId, title: value.obligation.title, topicId: value.loop.topicId, availability: 'available', outcome: card.status === 'done' ? 'handled-observed' : unresolved ? 'unknown' : card.status === 'todo' ? 'pending' : 'conflict', ...(unresolved ? { pendingOperation: { logicalOperationId: unresolved.logicalOperationId, kind: unresolved.action, intent: unresolved.action === 'handle' ? { schemaVersion: 1, loopId: unresolved.loopId, logicalOperationId: unresolved.logicalOperationId, expectedUpdatedAt: unresolved.expectedUpdatedAt } : { schemaVersion: 1, loopId: unresolved.loopId, logicalOperationId: unresolved.logicalOperationId, expectedEligibilityRevision: unresolved.expectedEligibilityRevision, reviewAt: unresolved.reviewAt, timeZone: unresolved.timeZone, offsetMinutes: unresolved.offsetMinutes } } } : {}), ...(predecessor ? { predecessor } : {}), reason: 'Accepted explicit email payment request', deadline: value.obligation.dueAt ? { known: true, instant: value.obligation.dueAt, provenance: 'accepted-source' } : { known: false }, source, sourceIdentity: { externalId: value.observation.source.externalId, version: value.observation.facts.sourceVersion, outcomeId: value.observation.facts.obligationId, observationId: value.observation.observationId }, binding: { tenantId: binding.tenantId, boardId: binding.boardId, cardId: binding.cardId, idempotencyKey: binding.createIntent.idempotencyKey }, native: { status: card.status, updatedAt: card.updatedAt, ...(Number.isFinite(card.completedAt) ? { completedAt: card.completedAt } : {}), events: (card.events ?? []).filter(event => typeof event.id === 'string' && typeof event.kind === 'string' && Number.isFinite(event.at)).map(({ id, kind, at, fromStatus, toStatus }) => ({ id, kind, at, ...(fromStatus ? { fromStatus } : {}), ...(toStatus ? { toStatus } : {}) })) }, eligibility };
+    const row = { schemaVersion: 1, loopId, actionId: binding.actionId, title: value.obligation.title, topicId: value.loop.topicId, availability: 'available', outcome: card.status === 'done' ? 'handled-observed' : unresolved ? 'unknown' : card.status === 'todo' ? 'pending' : 'conflict', ...(unresolved ? { pendingOperation: { logicalOperationId: unresolved.logicalOperationId, kind: unresolved.action, intent: unresolved.action === 'handle' ? { schemaVersion: 1, loopId: unresolved.loopId, logicalOperationId: unresolved.logicalOperationId, expectedUpdatedAt: unresolved.expectedUpdatedAt } : { schemaVersion: 1, loopId: unresolved.loopId, logicalOperationId: unresolved.logicalOperationId, expectedEligibilityRevision: unresolved.expectedEligibilityRevision, reviewAt: unresolved.reviewAt, timeZone: unresolved.timeZone, offsetMinutes: unresolved.offsetMinutes } } } : {}), ...(predecessor ? { predecessor } : {}), reason: value.selected === 'reply' ? 'Reply requested by email' : value.selected === 'approval' ? 'Decision requested by email' : 'Accepted explicit email payment request', deadline: value.obligation.dueAt ? { known: true, instant: value.obligation.dueAt, provenance: 'accepted-source' } : value.selected && value.checkpoint.length > 73 ? { known: true, date: value.checkpoint.slice(74), provenance: 'accepted-source' } : { known: false }, source, sourceIdentity: { externalId: value.observation.source.externalId, version: value.observation.facts.sourceVersion, outcomeId: value.observation.facts.obligationId, observationId: value.observation.observationId }, binding: { tenantId: binding.tenantId, boardId: binding.boardId, cardId: binding.cardId, idempotencyKey: binding.createIntent.idempotencyKey }, native: { status: card.status, updatedAt: card.updatedAt, ...(Number.isFinite(card.completedAt) ? { completedAt: card.completedAt } : {}), events: (card.events ?? []).filter(event => typeof event.id === 'string' && typeof event.kind === 'string' && Number.isFinite(event.at)).map(({ id, kind, at, fromStatus, toStatus }) => ({ id, kind, at, ...(fromStatus ? { fromStatus } : {}), ...(toStatus ? { toStatus } : {}) })) }, eligibility };
     publicationSnapshots.set(row, { value, binding, unresolvedId: unresolved?.logicalOperationId });
     return row;
   }
@@ -219,6 +229,7 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     const row = await read(input);
     if (!sendPrivateWebPush || binding.webPushRecordId || binding.actorId !== authority(row.loopId, true) ||
         !row.eligibility?.eligible) return row;
+    if (value.selected) return row;
     const deadline = Date.parse(row.deadline?.instant);
     const nowMs = Date.parse(now());
     if (!(deadline > nowMs && deadline <= nowMs + urgentWindowMs)) return row;

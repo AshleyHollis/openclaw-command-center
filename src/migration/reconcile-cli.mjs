@@ -252,6 +252,14 @@ export async function runConfiguredProducerIntake({ planPath, expectedDigest, co
       }
     });
     const result = await adapter.process({ runId: retry?.runId ?? plan.runId, sourceKind: plan.sourceKind, records: retry?.records ?? plan.records.map(record => ({ ...record, sourceKind: plan.sourceKind, sourceExternalId: producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId) })), nextExpectedAt: plan.nextExpectedAt, planDigest: expectedDigest, ...(exact ? { purpose: 'exact-email' } : {}), ...(retry ? { purpose: 'admitted-retry', retryOfRunId: plan.runId, unadmittedSourceCount: retry.unadmittedSourceCount } : { enumeration: plan.enumeration }), scope: plan.scope });
+    if (exact && plan.processorVersion.startsWith('outlook-selected-') && result.status === 'healthy-processed') {
+      const [record] = plan.records;
+      const sourceExternalId = producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId);
+      const durable = await invoke(tools.account, { sourceKind: 'email', sourceExternalId, sourceVersion: record.sourceVersion });
+      const outcome = durable?.account?.outcomes.find(item => item.outcomeId === record.acceptedExtraction.obligations[0].obligationId);
+      if (outcome?.status !== 'applied' || !outcome.loopId) fail('producer-outcome-evidence-required');
+      return Object.freeze({ ...result, loopId: outcome.loopId });
+    }
     return retry ? Object.freeze({ ...result, retriedSources: retry.records.length, blockedOutcomeCount: retry.blockedOutcomeCount, unadmittedSourceCount: retry.unadmittedSourceCount }) : result;
   } finally { sourceService?.close(); metadata?.close(); releaseCoordinator(); releaseIdentityReader(); }
 }

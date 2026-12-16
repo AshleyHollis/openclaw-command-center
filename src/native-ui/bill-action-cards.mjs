@@ -21,7 +21,8 @@ export function renderBillActionCards(parent, projection, context) {
   const el = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   const button = (text, run) => { const node = el('button', text); node.type = 'button'; node.addEventListener('click', run, { signal }); return node; };
   const section = el('section'); section.className = 'cc-module'; section.dataset.billActions = 'true';
-  const heading = el('h2', focused ? 'Bill action' : 'Bill actions'); heading.tabIndex = -1; heading.dataset.attentionEmpty = 'true'; section.append(heading);
+  const mixed = projection?.rows?.some?.(row => /^(Reply|Decide) — /u.test(row?.title));
+  const heading = el('h2', mixed ? (focused ? 'Email action' : 'Email actions') : (focused ? 'Bill action' : 'Bill actions')); heading.tabIndex = -1; heading.dataset.attentionEmpty = 'true'; section.append(heading);
   parent.append(section);
   if (!focused && (projection?.schemaVersion !== 1 || !Array.isArray(projection.rows) || !Number.isSafeInteger(projection.total) || !['partial', 'bound-actions-only'].includes(projection.coverage))) {
     section.append(el('p', 'Bill action coverage is unavailable. Refresh to check again.')); return;
@@ -31,7 +32,7 @@ export function renderBillActionCards(parent, projection, context) {
     if (projection.unavailableCount) section.append(el('p', 'Some native actions or sources could not be read. Their current status is unknown.'));
   }
   const active = el('div'); active.dataset.billActionGroup = 'active'; section.append(active);
-  const deferred = el('details'); deferred.dataset.billDeferred = 'true'; deferred.append(el('summary', 'Deferred bill actions'));
+  const deferred = el('details'); deferred.dataset.billDeferred = 'true'; deferred.append(el('summary', 'Deferred actions'));
   const handled = el('details'); handled.dataset.billHandled = 'true'; handled.append(el('summary', 'Recent handled'));
   if (!focused) section.append(deferred, handled);
   const serverTime = projection.observedAt;
@@ -51,7 +52,7 @@ export function renderBillActionCards(parent, projection, context) {
     article.append(el('h3', row.title ?? 'Bill action'));
     const state = el('p'); state.setAttribute('role', 'status'); state.tabIndex = -1; article.append(state);
     if (admission) {
-      state.textContent = 'Review the accepted source before adding a manual bill action.';
+      state.textContent = 'Review the accepted source before adding a manual action.';
       const source = row.source;
       if (source.kind === 'note' && source.topicId === row.topicId && [source.referenceId, source.path, source.revision].every(nonBlank)) {
         article.append(button('Open exact retained Note', () => {
@@ -104,10 +105,10 @@ export function renderBillActionCards(parent, projection, context) {
       }
       continue;
     }
-    const status = () => { state.textContent = done ? messages['handled-observed'] : op ? (op.params?.reviewAt && op.state === 'unknown' ? 'Could not confirm whether Later was saved. Reconcile the original operation before choosing another action.' : op.params?.reviewAt ? messages[op.state] : op.state === 'unknown' ? 'Could not confirm whether this was handled. Reconcile the original operation before choosing another action.' : messages[op.state]) : !qualified ? messages.unavailable : row.outcome === 'conflict' ? messages.conflict : later ? 'Deferred. You can review or handle it early.' : 'Current native Backlog. Handling is manual and does not make a payment.'; };
+    const status = () => { state.textContent = done ? (mixed ? 'Handled status confirmed. No email was sent or payment made.' : messages['handled-observed']) : op ? (op.params?.reviewAt && op.state === 'unknown' ? 'Could not confirm whether Later was saved. Reconcile the original operation before choosing another action.' : op.params?.reviewAt ? messages[op.state] : op.state === 'unknown' ? 'Could not confirm whether this was handled. Reconcile the original operation before choosing another action.' : messages[op.state]) : !qualified ? messages.unavailable : row.outcome === 'conflict' ? messages.conflict : later ? 'Deferred. You can review or handle it early.' : (mixed ? 'Handling updates Workboard only.' : 'Current native Backlog. Handling is manual and does not make a payment.'); };
     status();
     if (!qualified) continue;
-    article.append(el('p', row.reason), el('p', row.deadline?.known === true && nonBlank(row.deadline.instant) ? `Accepted deadline: ${row.deadline.instant}` : 'Deadline unknown'));
+    article.append(el('p', row.reason), el('p', row.deadline?.known === true && nonBlank(row.deadline.instant) ? `Accepted deadline: ${row.deadline.instant}` : row.deadline?.known && row.deadline.date ? 'Due on ' + row.deadline.date : 'Deadline unknown'));
     if (later) article.append(el('p', `Review time: ${formatBillActionTime({ reviewAt: row.eligibility.reviewAt, timeZone: row.eligibility.timeZone, offsetMinutes: row.eligibility.offsetMinutes })}`));
     if (done) {
       article.append(el('p', 'Current native Done is confirmed. Native evidence does not identify who handled it.'));

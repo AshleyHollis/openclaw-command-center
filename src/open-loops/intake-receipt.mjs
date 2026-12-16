@@ -65,6 +65,15 @@ export function findIntakeContinuation(metadata, sourceKind) {
   return null;
 }
 
+export function hasSelectedEmailReceipt(metadata, obligationId, checkpoint) {
+  const runId = 'outlook-exact-' + obligationId;
+  const operation = metadata.getOperation(stableUuid(`command-center:exact-intake-receipt:email:${runId}`));
+  const receipt = operation && parsedReceipt(operation);
+  return operation?.operationKind === 'exact-intake-receipt.email.v1' && operation.state === 'applied' &&
+    receipt?.status === 'healthy-processed' && receipt.runId === runId && receipt.checkpoint === checkpoint &&
+    receipt.processedCount === 1 && receipt.actionableCount === 1;
+}
+
 export function requireExactEmailAdmission(metadata, runId, planDigest) {
   const operation = metadata.getOperation(stableUuid(`command-center:exact-intake-receipt:email:${runId}`));
   const receipt = parsedReceipt(operation);

@@ -64,3 +64,12 @@ test('one-shot receipts survive restart and cannot replace a paused Inbox contin
   assert.deepEqual(findIntakeContinuation(db, 'email'), continuation);
   assert.equal(db.listOperations().filter(op => op.operationKind === 'intake-receipt.email.v1').length, 1);
 });
+
+test('selected requests require explicit reviewed obligations and exact source binding', () => {
+  const request = { ...obligation, obligationKind: undefined };
+  const selected = { ...plan, runId: 'outlook-exact-invoice', processorVersion: 'outlook-selected-reply-v2', sourceNamespace: 'microsoft-graph:' + scope.accountBinding,
+    records: [{ ...record, checkpoint: 'selected:' + 'e'.repeat(64), acceptedExtraction: { ...acceptedExtraction, obligations: [request] } }] };
+  for (const kind of ['reply', 'approval']) normalizeProducerIntakePlan({ ...selected, processorVersion: 'outlook-selected-' + kind + '-v2' });
+  for (const change of [{ processorVersion: 'exact-v1' }, { records: [record] }, { sourceNamespace:'wrong' }])
+    assert.throws(() => normalizeProducerIntakePlan({ ...selected, ...change }), { code: 'producer-plan-invalid' });
+});

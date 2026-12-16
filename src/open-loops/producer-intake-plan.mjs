@@ -53,14 +53,18 @@ export function normalizeProducerIntakePlan(input) {
   if (new Set(records.map(record => `${record.sourceExternalId}\0${record.sourceVersion}`)).size !== records.length) fail('producer-plan-invalid');
   const scope = normalizeProducerIntakeScope(input.scope, records.length);
   const exact = input.purpose === 'command-center-exact-email';
+  const selected = /^outlook-selected-(payment|reply|approval)-v2$/u.exec(input.processorVersion)?.[1];
+  if (selected && (!exact || input.sourceNamespace !== 'microsoft-graph:' + scope.accountBinding ||
+      !/^selected:[a-f0-9]{64}(?::\d{4}-\d\d-\d\d)?$/u.test(records[0]?.checkpoint) ||
+      input.runId !== 'outlook-exact-' + records[0]?.acceptedExtraction.obligations[0]?.obligationId)) fail('producer-plan-invalid');
   // The frozen operator review includes the exact reader URL and observation
-  // time as well as the payment intent. A fresh review cannot reuse this admission.
+  // time as well as the action intent. A fresh review cannot reuse this admission.
   if (!exact && input.exactReviewDigest !== undefined) fail('producer-plan-invalid');
   if (exact && (!/^sha256:[a-f0-9]{64}$/u.test(text(input.exactReviewDigest, 71)) || input.nextExpectedAt !== undefined || scope.maxMessages !== 1 || scope.folders.length !== 1 ||
       records.length !== 1 || input.enumeration !== undefined || !records[0].retainedNoteRevision ||
       !records[0].acceptedExtraction.notePath || records[0].acceptedExtraction.obligations.length !== 1 ||
       records[0].acceptedExtraction.knowledgeMarkdown || records[0].acceptedExtraction.noAction ||
-      records[0].acceptedExtraction.obligations[0].obligationKind !== 'payment' ||
+      records[0].acceptedExtraction.obligations[0].obligationKind !== (selected && selected !== 'payment' ? undefined : 'payment') ||
       records[0].acceptedExtraction.obligations[0].provenance !== 'explicit' ||
       records[0].acceptedExtraction.obligations[0].classification !== 'obligation')) fail('producer-plan-invalid');
   return Object.freeze({ schemaVersion: 1, purpose: input.purpose, runId: text(input.runId, 300), sourceKind: input.sourceKind, sourceNamespace: text(input.sourceNamespace, 300), scope,

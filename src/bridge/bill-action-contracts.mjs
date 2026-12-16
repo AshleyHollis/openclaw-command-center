@@ -8,7 +8,7 @@ const events = { type: 'array', items: object({ id: string, kind: string, at: nu
 const row = object({
   schemaVersion: { const: 1 }, loopId: string, actionId: string, title: string, topicId: string,
   availability: string, outcome: string, reason: string, canWrite: boolean, admissionAvailable: boolean, previewDigest: string,
-  deadline: object({ known: boolean, instant: string, provenance: string }), source,
+  deadline: object({ known: boolean, date: string, instant: string, provenance: string }), source,
   predecessor: object({ loopId: string, observationId: string, explanation: string, title: string, source,
     native: object({ availability: { enum: ['available', 'unavailable'] }, status: string, updatedAt: number }) }),
   sourceIdentity: object({ externalId: string, version: string, outcomeId: string, observationId: string }),
