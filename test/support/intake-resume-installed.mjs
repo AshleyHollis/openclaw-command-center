@@ -1,7 +1,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { findIntakeContinuation } from '../../src/open-loops/intake-receipt.mjs';
 import { loadIntakeSourceAccount } from '../../src/open-loops/intake-accounting.mjs';
@@ -205,6 +205,108 @@ export async function exerciseInstalledIntakeResume({ world, topic, makePlan, cl
   assert.deepEqual(snapshot(), committed);
   const walkthroughs = visuals ? await exerciseDecisionWalkthroughs({ world, topic, page, plugin, rpc,
     capture: (stage, target) => captureWalkthrough(page, visuals, stage, target) }) : [];
+  await exerciseMissingNote({ page, attentionUrl, stateDir, topic, makePlan, cli, rpc });
   return ['exact-admitted-outcome-via-installed-Intake', 'lost-assignment-response-and-restart',
-    'competing-assignment-refused', 'producer-retry-preserved-sibling-and-cursor', ...walkthroughs];
+    'competing-assignment-refused', 'producer-retry-preserved-sibling-and-cursor', ...walkthroughs,
+    'missing-note-restored-and-sibling-retried'];
+}
+
+async function exerciseMissingNote({ page, attentionUrl, stateDir, topic, makePlan, cli, rpc }) {
+  const notePath = 'Fictional retained delivery.md';
+  const file = path.join(topic.folder, notePath);
+  const original = '# Fictional delivery\nConfirm the address and arrival date.\n';
+  const revision = 'sha256:' + createHash('sha256').update(original).digest('hex');
+  const selected = { obligationId: 'verify-address', title: 'Confirm fictional address', provenance: 'explicit', classification: 'obligation' };
+  const sibling = { ...selected, obligationId: 'verify-date', title: 'Confirm fictional arrival date' };
+  const rawId = 'fictional-missing-note';
+  const plan = makePlan(rawId, 'v1', notePath, revision, selected);
+  plan.records[0].acceptedExtraction.obligations.push(sibling);
+  plan.scope.batchKind = 'bounded';
+  plan.enumeration = { scope: 'bounded', scannedCount: 1, remainingCount: 2, failedReadCount: 0,
+    scanCapReached: true, scopeId: 'fictional-inbox', resumeCursor: 'after-delivery' };
+  const source = { sourceKind: 'email', sourceExternalId: producerSourceExternalId(plan.sourceNamespace, rawId), sourceVersion: 'v1' };
+  const snapshot = () => {
+    const metadata = openCommandCenterMetadataService({ stateDir, readOnly: true });
+    try {
+      const durable = loadIntakeSourceAccount(metadata, source);
+      const outcome = id => durable.account.outcomes.find(row => row.outcomeId === id);
+      const chosen = outcome(selected.obligationId);
+      return { chosen, sibling: outcome(sibling.obligationId), plan: durable.plan, cursor: findIntakeContinuation(metadata, 'email'),
+        loop: chosen.loopId ? metadata.getOpenLoop(chosen.loopId) : null,
+        observations: chosen.loopId ? metadata.getOpenLoop(chosen.loopId).evidenceObservationIds.map(id => metadata.getOpenLoopObservation(id)) : [] };
+    } finally { metadata.close(); }
+  };
+
+  // Observe a separate real fixture file through the installed gateway. Never
+  // remove the shared overview Note used by the other installed journeys.
+  const catalogEntry = async () => {
+    const catalog = await rpc('command-center.v1.notes.browse', { schemaVersion: 1, topicId: topic.topicId, offset: 0, limit: 50 });
+    const note = catalog.notes.find(row => row.path === notePath);
+    assert.equal(note?.revision, revision);
+    assert.equal(note.sourceReference.topicId, topic.topicId);
+    assert.equal(note.sourceReference.observedRevision, revision);
+    assert.ok(note.sourceReference.referenceId);
+    return note.sourceReference.referenceId;
+  };
+  await writeFile(file, original, { flag: 'wx' });
+  const referenceId = await catalogEntry();
+  await unlink(file);
+  await cli(plan, { expectedFailure: 'producer-evidence-unavailable' });
+  const before = snapshot();
+  assert.deepEqual(before.plan.acceptedExtraction.obligations, [selected, sibling]);
+  assert.equal(before.chosen.status, 'missing');
+  assert.equal(before.sibling.status, 'missing');
+  assert.equal(before.cursor.cursor, plan.enumeration.resumeCursor);
+
+  await page.goto(attentionUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  const review = page.locator('openclaw-plugin-page details[data-intake-review]');
+  await review.waitFor({ timeout: 30_000 });
+  if (!await review.evaluate(node => node.open)) await review.getByText('Needs review', { exact: true }).click();
+  await review.getByRole('combobox', { name: 'Reason' }).selectOption('failed');
+  const row = review.getByRole('listitem').filter({ hasText: selected.title });
+  const inspect = row.getByRole('button', { name: 'Inspect receipt for ' + selected.title, exact: true });
+  const choose = row.getByRole('button', { name: 'Choose Topic', exact: true });
+  const denied = async () => {
+    await inspect.click({ timeout: 30_000 });
+    await row.getByText('The exact source is unavailable.', { exact: true }).waitFor({ timeout: 30_000 });
+    assert.equal(await choose.count(), 0);
+    assert.equal(await row.getByRole('button', { name: 'Open exact source' }).count(), 0);
+  };
+  await denied();
+  await writeFile(file, 'Different fictional revision', { flag: 'wx' });
+  await denied();
+  assert.deepEqual(snapshot(), before);
+  await unlink(file);
+  await writeFile(file, original, { flag: 'wx' });
+  assert.equal(await catalogEntry(), referenceId);
+  await inspect.click({ timeout: 30_000 });
+  await row.getByRole('button', { name: 'Open exact source', exact: true }).waitFor({ timeout: 30_000 });
+  await choose.click();
+  const destination = row.getByRole('combobox', { name: 'Destination Topic' });
+  await destination.waitFor({ timeout: 30_000 });
+  assert.deepEqual(await destination.evaluate(node => [...node.options].map(option => option.value)), ['', topic.topicId]);
+  await destination.selectOption(topic.topicId);
+  await row.getByRole('button', { name: 'Assign and resume', exact: true }).click();
+  await row.getByText('Assignment recorded and outcome resumed.', { exact: true }).waitFor({ timeout: 30_000 });
+  const assigned = snapshot();
+  assert.equal(assigned.chosen.status, 'applied');
+  assert.equal(assigned.chosen.summary, selected.title);
+  assert.equal(assigned.loop.topicId, topic.topicId);
+  assert.equal(assigned.observations.length, 1);
+  const [{ facts }] = assigned.observations;
+  assert.equal(facts.sourceReferenceId, referenceId);
+  assert.equal(facts.sourceReferenceVersion, revision);
+  assert.equal(facts.obligationId, selected.obligationId);
+  for (const key of ['sibling', 'plan', 'cursor']) assert.deepEqual(assigned[key], before[key]);
+  await row.getByRole('button', { name: 'Open assigned Topic', exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get('p.topicId') === topic.topicId, { timeout: 30_000 });
+
+  const retryAttempt = 'fictional-restored-note';
+  await cli(plan, { status: 'healthy-processed', retryAttempt });
+  const resumed = snapshot();
+  assert.equal(resumed.sibling.status, 'applied');
+  assert.notEqual(resumed.sibling.loopId, assigned.chosen.loopId);
+  for (const key of ['chosen', 'loop', 'observations', 'plan', 'cursor']) assert.deepEqual(resumed[key], assigned[key]);
+  await cli(plan, { status: 'nothing-to-retry', retryAttempt });
+  assert.deepEqual(snapshot(), resumed);
 }

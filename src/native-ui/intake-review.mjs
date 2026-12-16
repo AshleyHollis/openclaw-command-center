@@ -190,7 +190,9 @@ export function createIntakeReview({ document, host, signal, current, formatInst
           operations.delete(key);
           box.replaceChildren(choose, notice);
           notice.textContent = result.reason === 'source-unavailable'
-            ? 'The exact retained Note is unavailable in that Topic. Choose another Topic.'
+            ? requiredTopicId
+              ? 'Restore the original Note in this Topic and inspect the receipt again.'
+              : 'The exact retained Note is unavailable in that Topic. Choose another Topic.'
             : 'The selected outcome, Topic, or Note changed. Inspect the receipt again before choosing a Topic.';
           choose.focus();
           return;

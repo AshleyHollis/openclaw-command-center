@@ -249,7 +249,7 @@ export function inspectEmailIntakeResumeSelection(metadata, input) {
 export function projectIntakeAccounts(metadata, sourceKind, limit, { review = false } = {}) {
   if (!sourceKinds.has(sourceKind) || limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) fail('invalid-request', 'Intake account projection is invalid.');
   const operations = metadata?.listOperations?.() ?? [];
-  const markers = sourceKind === 'email'
+  const markers = review && sourceKind === 'email'
     ? new Map(operations.filter(item => item.operationKind === missingKind).map(item => [item.logicalOperationId, item])) : null;
   const allPlans = operations.filter(item => item.operationKind === `intake-source.${sourceKind}.v1`).map(operation => ({ operation, plan: parsedResult(operation) })).filter(item => item.plan).reverse();
   const plans = limit === undefined ? allPlans : allPlans.slice(0, limit);
