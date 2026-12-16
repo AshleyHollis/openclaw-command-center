@@ -1,6 +1,6 @@
 # Finances portal
 
-This private exercise displays one fictional Cash Plan. The forecast adds AUD 900 each month to AUD 3,475. The only interaction changes the projection period in memory. There is no API client, account, agent identity, private input, persistent ledger or save action. Keep real Finances in the native app.
+This exercise displays one fictional Cash Plan. The forecast adds AUD 900 each month to AUD 3,475. The only interaction changes the projection period in memory. There is no API client, account, agent identity, private input, persistent ledger or save action. Keep real Finances in the native app.
 
 The app has a separate lockfile and build. The Command Center plugin packager excludes this directory. The [hosting and CI guide](../hosting/README.md) describes the independent build, bundle verification and promotion path in this checkout.
 
@@ -17,6 +17,12 @@ npm run test:browser
 ```
 
 The baseline produces horizontal bars in `build/baseline`. The default build produces columns in `dist`. Both are ordinary Vite static builds. The browser check reads both builds, starts a disposable local server and tests selection, old tabs, restoration, keyboard input and phone and desktop layouts. Its report and screenshots are in the displayed `.tmp` directory.
+
+## Check the review artifacts
+
+On an existing `review/finances/**` branch, a push limited to the listed app inputs should skip the `host` job. Check `review-safety`, `review-package` and the separate `rehearsal` result on the same commit. Compare the release IDs in the build log with the ones served by Kubernetes. The baseline and candidate are two builds of that commit. A new source commit changes the bundle metadata even when it produces identical static files.
+
+For a visual check, both versions should show “Cash Plan · Fictional forecast” in a standalone tab. Reopen the same address after each switch. Confirm the chart changes from horizontal bars to columns and back. The six-month projection should remain AUD 8,875 throughout.
 
 ## Exercise a release on loopback
 
