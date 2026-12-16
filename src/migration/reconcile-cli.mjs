@@ -230,9 +230,13 @@ export async function runConfiguredProducerIntake({ planPath, expectedDigest, co
       processorVersion: plan.processorVersion,
       async extract() { fail('producer-extractor-unavailable'); },
       loadIntakeSourceAccount: params => invoke(tools.account, params),
-      async resolveTopic({ proposedTopic, notePath, expectedNoteRevision }) {
+      async resolveTopic({ proposedTopic, notePath, expectedNoteRevision, firstAdmission }) {
         if (typeof proposedTopic !== 'string' || !proposedTopic.trim()) return null;
-        const result = await invoke(tools.resolve, { topicName: proposedTopic, ...(notePath ? { notePath } : {}), ...(expectedNoteRevision ? { expectedNoteRevision } : {}) });
+        const resolver = firstAdmission ? sourceTopicResolverToolFactory({ getOwners, onMissingNote(proof) {
+          signal?.throwIfAborted();
+          metadata.recordMissingEmailNote(firstAdmission, proof);
+        } })() : tools.resolve;
+        const result = await invoke(resolver, { topicName: proposedTopic, ...(notePath ? { notePath } : {}), ...(expectedNoteRevision ? { expectedNoteRevision } : {}) });
         return result?.status === 'resolved' ? result : null;
       },
       async saveSourceNote(params) {

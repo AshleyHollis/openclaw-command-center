@@ -34,7 +34,7 @@ export function sourceNoteOperationId(params) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${(Number.parseInt(hex[16], 16) & 3 | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export async function resolveSourceTopic({ metadata, sourceService, topicName: requestedTopicName, notePath, expectedNoteRevision } = {}) {
+export async function resolveSourceTopic({ metadata, sourceService, topicName: requestedTopicName, notePath, expectedNoteRevision, onMissingNote } = {}) {
   if (!metadata || typeof metadata.listTopics !== 'function' || typeof metadata.listSourceReferences !== 'function') throw sourceError('capability-unavailable', 'Source Topic ownership is not ready.');
   const topicName = requestedTopicName?.trim();
   if (!topicName || topicName !== requestedTopicName) throw sourceError('invalid-request', 'Source Topic resolution requires one exact canonical Topic name.');
@@ -78,13 +78,18 @@ export async function resolveSourceTopic({ metadata, sourceService, topicName: r
         if (reference?.referenceId && reference.topicId === match.topicId && reference.sourceKind === 'note' && note.revision === reference.observedRevision) evidence = Object.freeze({ sourceReferenceId: reference.referenceId, revision: note.revision, path: note.path });
       } catch (error) {
         if (!['not-found', 'source-unavailable'].includes(error?.code)) throw error;
+        if (error.code === 'not-found' && candidates.length === 1 && references.length === 1 &&
+            references[0].observedRevision === expectedNoteRevision) {
+          onMissingNote?.({ topicId: match.topicId, sourceReferenceId: references[0].referenceId,
+            sourcePath: notePath, sourceReferenceVersion: expectedNoteRevision });
+        }
       }
     }
   }
   return Object.freeze({ status: 'resolved', topicId: match.topicId, noteFolderReferenceId: match.noteFolderReferenceId, ...(evidence ? { evidence } : {}) });
 }
 
-export function sourceTopicResolverToolFactory({ getOwners } = {}) {
+export function sourceTopicResolverToolFactory({ getOwners, onMissingNote } = {}) {
   if (typeof getOwners !== 'function') throw new TypeError('Source Topic resolution requires authoritative owners.');
   return () => ({
     name: 'command_center_resolve_source_topic',
@@ -94,7 +99,7 @@ export function sourceTopicResolverToolFactory({ getOwners } = {}) {
     }, required: ['topicName'] }),
     async execute(_toolCallId, params) {
       const { metadata, sourceService } = getOwners() ?? {};
-      const result = await resolveSourceTopic({ metadata, sourceService, topicName: params.topicName, notePath: params.notePath, expectedNoteRevision: params.expectedNoteRevision });
+      const result = await resolveSourceTopic({ metadata, sourceService, topicName: params.topicName, notePath: params.notePath, expectedNoteRevision: params.expectedNoteRevision, onMissingNote });
       return Object.freeze({ content: [{ type: 'text', text: JSON.stringify(result) }], details: result });
     }
   });

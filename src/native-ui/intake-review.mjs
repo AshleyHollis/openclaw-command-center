@@ -107,7 +107,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
     return result;
   }
 
-  function assignmentControls(key, selection, pending, allowRetry = true) {
+  function assignmentControls(key, selection, pending, allowRetry = true, requiredTopicId) {
     const box = element('div');
     const notice = element('p');
     notice.setAttribute('role', 'status');
@@ -124,6 +124,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
         const topics = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
         if (!canWrite()) return;
         const candidates = Object.values(topics?.activeGroups ?? {}).flat().filter(topic =>
+          (!requiredTopicId || requiredTopicId === topic.topicId) &&
           topic.lifecycle === 'active' && topic.paraCategory !== 'archive' && topic.usable !== false && Number.isInteger(topic.revision));
         const chooser = element('select');
         const placeholder = element('option', 'Choose a Topic');
@@ -258,7 +259,8 @@ export function createIntakeReview({ document, host, signal, current, formatInst
           detail.append(element('p', 'The exact source is unavailable.'));
         }
         if (receipt.selection || operations.has('intake-resume:' + row.receiptId)) {
-          detail.append(assignmentControls('intake-resume:' + row.receiptId, receipt.selection, pending));
+          detail.append(assignmentControls('intake-resume:' + row.receiptId, receipt.selection, pending, true,
+            row.status === 'failed' ? receipt.source?.topicId : undefined));
         }
       } catch {
         if (active(pending)) detail.replaceChildren(element('p', 'This receipt is no longer available for review. Refresh the list.'));

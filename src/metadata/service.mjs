@@ -60,7 +60,7 @@ import { installOpenLoopMetadata } from './open-loops.mjs';
 import { BILL_ACTION_KINDS, installBillActionMetadata } from './bill-actions.mjs';
 import { PLAN_KINDS } from '../conversation-plans/contract.mjs';
 import { installConversationPlanMetadata } from './conversation-plans.mjs';
-import { planIntakeOutcomeOperation } from '../open-loops/intake-accounting.mjs';
+import { assertMissingEmailDestination, planIntakeOutcomeOperation, planMissingEmailNote } from '../open-loops/intake-accounting.mjs';
 import { installMessageIntake } from './message-intake.mjs';
 import { supplierOutboundKind } from '../open-loops/supplier-outbound.mjs';
 import { financePlanCheckpoint, financePlanReceipt, installFinancePlan } from './finance-plan.mjs';
@@ -1239,13 +1239,14 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   }));
   service.listProjectionBookkeeping = () => readMany('SELECT * FROM projection_bookkeeping ORDER BY projection_id', [], mapProjection);
 
-  function commitIntakeAccountingOperation(input, db, assignedTopicId) {
+  function commitIntakeAccountingOperation(input, db, assignedTopicId, missingNote = false) {
     const value = objectValue(input, 'intake accounting operation');
     allowedKeys(value, ['logicalOperationId', 'intentDigest', 'operationKind', 'state', 'resultStatus', 'resultIdentity', 'observedRevision', 'createdAt'], 'intake accounting operation');
     const logicalOperationId = requiredString(value.logicalOperationId, 'logicalOperationId');
     const intentDigest = requiredString(value.intentDigest, 'intentDigest');
     const operationKind = requiredString(value.operationKind, 'operationKind');
-    const match = /^(intake-source|intake-outcome)\.(email|chat|note)\.v1$/u.exec(operationKind);
+    const match = missingNote ? /^(intake-outcome)\.(email)\.pre-effect\.v1$/u.exec(operationKind)
+      : /^(intake-source|intake-outcome)\.(email|chat|note)\.v1$/u.exec(operationKind);
     if (!match) throw new CommandCenterMetadataError('invalid-value', 'Intake accounting operation kind is unsupported.');
     const state = enumValue(value.state, ['applied', 'not-applied', 'unknown'], 'state');
     const resultStatus = requiredString(value.resultStatus, 'resultStatus');
@@ -1262,7 +1263,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
         if (existing.operation_kind !== operationKind || existing.intent_digest !== intentDigest) throw new CommandCenterMetadataError('intent-mismatch', 'Intake accounting identity was reused with a different result.');
         return Object.freeze({ disposition: 'duplicate', operation: mapOperation(existing) });
       }
-      if (match[1] === 'intake-outcome') {
+      if (match[1] === 'intake-outcome' && !missingNote) {
+        if (result.status === 'quiet' || result.status === 'unresolved-topic') assertMissingEmailDestination(service, result);
         const plans = db.prepare('SELECT * FROM operation_journal WHERE operation_kind = ? AND observed_revision = ? ORDER BY rowid').all(`intake-source.${result.sourceKind}.v1`, result.sourceVersion)
           .filter(row => { try { const plan = JSON.parse(row.result_identity); return plan.sourceExternalId === result.sourceExternalId; } catch { return false; } });
         if (plans.length !== 1) throw new CommandCenterMetadataError('conflict', 'The exact intake source plan is unavailable.');
@@ -1325,6 +1327,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   }
 
   service.commitIntakeAccountingOperation = input => commitIntakeAccountingOperation(input);
+  service.recordMissingEmailNote = (admission, proof) => mutate(null, db =>
+    commitIntakeAccountingOperation(planMissingEmailNote(service, admission, proof), db, undefined, true));
 
   service.commitIntakeReceiptOperation = (input) => {
     const value = objectValue(input, 'intake receipt operation');

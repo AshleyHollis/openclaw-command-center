@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { unlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,10 @@ import { producerIntakePlanDigest } from '../src/open-loops/producer-intake-plan
 import { emailReaderPlanDigest } from '../src/open-loops/email-reader-plan.mjs';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { loadIntakeSourceAccount, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
-import { recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
+import { findIntakeContinuation, recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
+import { createIntakeReviewService } from '../src/open-loops/intake-review.mjs';
+import { createEmailIntakeResumeOwner } from '../src/open-loops/intake-resume.mjs';
+import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
 import { prepareAdmittedRetry } from '../src/open-loops/intake-retry.mjs';
 import { revisionForBytes } from '../src/sources/reference.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
@@ -158,6 +162,156 @@ test('producer intake CLI consumes accepted extraction with distinct upstream an
       assert.equal(verification.getEmailReaderLocator(observation.source.externalId, observation.facts.sourceVersion).webLink, readerPlan.records[0].webLink);
     } finally { verification.close(); }
   } finally { if (saved === undefined) delete process.env.OPENCLAW_STATE_DIR; else process.env.OPENCLAW_STATE_DIR = saved; }
+});
+
+async function prepareNoteLossFixture(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'producer-note-loss-'));
+  const saved = process.env.OPENCLAW_STATE_DIR;
+  t.after(async () => {
+    if (saved === undefined) delete process.env.OPENCLAW_STATE_DIR;
+    else process.env.OPENCLAW_STATE_DIR = saved;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.OPENCLAW_STATE_DIR = root;
+  const topicId = 'fictional-project';
+  const name = 'Fictional project';
+  const vault = path.join(root, 'vault');
+  const notePath = 'Fictional delivery.md';
+  const file = path.join(vault, notePath);
+  const bytes = Buffer.from('# Fictional delivery\n');
+  const retainedNoteRevision = revisionForBytes(bytes);
+  await mkdir(vault);
+  await writeFile(file, bytes);
+  const metadata = openCommandCenterMetadataService({ stateDir: root, capabilities: { notes: true } });
+  try {
+    metadata.createTopic({ topicId, name, paraCategory: 'project', lifecycle: 'active' });
+    metadata.createSourceReference({ version: 1, referenceId: 'fictional-folder', topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: vault });
+    await enrollFixtureFolder(metadata, 'fictional-folder', vault);
+    metadata.createSourceReference({ version: 1, referenceId: 'fictional-note', topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: file, observedRevision: retainedNoteRevision });
+  } finally { metadata.close(); }
+
+  const record = { schemaVersion: 1, sourceExternalId: 'fictional-delivery', sourceVersion: 'v1', checkpoint: 'first', retainedNoteRevision,
+    acceptedExtraction: { schemaVersion: 1, proposedTopic: name, notePath, knowledgeMarkdown: '', obligations: [
+      { obligationId: 'sibling', title: 'Confirm fictional address', provenance: 'explicit' },
+      { obligationId: 'remaining', title: 'Confirm fictional date', provenance: 'explicit' }
+    ] } };
+  const plan = { schemaVersion: 1, purpose: 'command-center-producer-intake', runId: 'fixture-note-loss', sourceKind: 'email',
+    sourceNamespace: 'fictional-graph:account-one', processorVersion: 'fictional-v1', nextExpectedAt: '2026-09-23T00:00:00.000Z',
+    scope: { accountBinding: 'fictional-account-one', folders: ['inbox'], sinceUtc: '2026-09-15T00:00:00.000Z', beforeUtc: '2026-09-22T00:00:00.000Z', maxMessages: 1, batchKind: 'bounded' },
+    enumeration: { scope: 'bounded', scannedCount: 1, remainingCount: 2, failedReadCount: 0, scanCapReached: true, scopeId: 'fictional-mailbox', resumeCursor: 'page-two' },
+    records: [record] };
+  const planPath = path.join(root, 'producer-plan.json');
+  await writeFile(planPath, JSON.stringify(plan));
+  const options = { planPath, expectedDigest: producerIntakePlanDigest(plan), config: {}, hostFileAccess: createHostFileAccessFixture() };
+  const source = { sourceKind: plan.sourceKind, sourceExternalId: producerSourceExternalId(plan.sourceNamespace, record.sourceExternalId), sourceVersion: record.sourceVersion };
+  const snapshot = () => {
+    const reader = openCommandCenterMetadataService({ stateDir: root, readOnly: true });
+    try {
+      const durable = loadIntakeSourceAccount(reader, source);
+      const sibling = durable?.account.outcomes.find(row => row.outcomeId === 'sibling');
+      const remaining = durable?.account.outcomes.find(row => row.outcomeId === 'remaining');
+      const original = reader.listOperations().find(item => item.operationKind === 'intake-receipt.email.v1' && JSON.parse(item.resultIdentity).runId === plan.runId);
+      return { sibling, siblingLoop: sibling?.loopId && reader.getOpenLoop(sibling.loopId), remaining,
+        cursor: findIntakeContinuation(reader, 'email'), original, plan: durable?.plan, loops: reader.listOpenLoops() };
+    } finally { reader.close(); }
+  };
+  return { root, options, file, bytes, plan, snapshot };
+}
+
+test('first-admission Note loss permits one restored item and leaves only its sibling for CLI retry', { skip: process.platform !== 'linux' }, async t => {
+  const { root, options, file, bytes, snapshot } = await prepareNoteLossFixture(t);
+  unlinkSync(file);
+  await assert.rejects(runConfiguredProducerIntake(options), { code: 'producer-evidence-unavailable' });
+  const before = snapshot();
+  assert.equal(before.original.resultStatus, 'failed');
+  assert.equal(before.cursor.cursor, 'page-two');
+  assert.equal(before.loops.length, 0);
+  assert.equal(before.sibling.status, 'missing');
+  assert.equal(before.remaining.status, 'missing');
+
+  const metadata = openCommandCenterMetadataService({ stateDir: root, capabilities: { notes: true } });
+  const sourceService = createAuthoritativeSourceService({ metadata, capabilities: { notes: true, sessions: false } });
+  try {
+    const authority = { principalId: 'fictional-operator', assertCurrent() {} };
+    const review = createIntakeReviewService({ metadata, sourceService });
+    const failures = () => review.list({ reason: 'failed' }, authority.assertCurrent).rows;
+    const rows = failures();
+    assert.equal(rows.length, 2);
+    const row = rows.find(item => item.summary === 'Confirm fictional address');
+    assert.ok(row);
+    const inspect = () => review.get({ receiptId: row.receiptId }, authority.assertCurrent);
+    assert.equal((await inspect()).selection, undefined);
+    await writeFile(file, 'Incorrect retained bytes');
+    assert.equal((await inspect()).selection, undefined);
+    assert.equal(metadata.listOpenLoops().length, 0);
+    await writeFile(file, bytes);
+    const { selection, source } = await inspect();
+    assert.equal(source.sourceReferenceId, 'fictional-note');
+    assert.equal(source.sourceVersion, revisionForBytes(bytes));
+    assert.equal(selection.outcomeId, 'sibling');
+    const { title, ...fields } = selection;
+    const input = { ...fields, schemaVersion: 1, topicId: source.topicId,
+      expectedTopicRevision: metadata.getTopic(source.topicId).revision, logicalOperationId: randomUUID() };
+    const owner = createEmailIntakeResumeOwner({ metadata, sourceService });
+    const applied = await owner.apply(input, authority);
+    assert.equal(applied.status, 'applied');
+    assert.deepEqual(await owner.apply(input, authority), applied);
+    assert.deepEqual(failures(), rows.filter(item => item.receiptId !== row.receiptId));
+  } finally { sourceService.close(); metadata.close(); }
+
+  const assigned = snapshot();
+  assert.equal(assigned.loops.length, 1);
+  assert.equal(assigned.sibling.status, 'applied');
+  assert.equal(assigned.remaining.status, 'missing');
+  const retry = () => runConfiguredProducerIntake({ ...options, resumeAttemptId: 'after-operator' });
+  assert.equal((await retry()).actionableCount, 1);
+  const after = snapshot();
+  assert.equal(after.remaining.status, 'applied');
+  assert.notEqual(after.remaining.loopId, assigned.sibling.loopId);
+  assert.equal(after.loops.length, 2);
+  assert.deepEqual(after.sibling, assigned.sibling);
+  assert.deepEqual(after.siblingLoop, assigned.siblingLoop);
+  for (const key of ['plan', 'cursor', 'original']) assert.deepEqual(after[key], before[key]);
+  assert.equal((await retry()).status, 'nothing-to-retry');
+  assert.deepEqual(snapshot(), after);
+});
+
+test('admitted CLI retry waits for the pinned Note without processing a sibling twice or moving the mailbox cursor', { skip: process.platform !== 'linux' }, async t => {
+  const { options, file, bytes, plan, snapshot } = await prepareNoteLossFixture(t);
+  // At the first CLI authority boundary after the sibling commits, simulate a
+  // file disappearing. All resolution, accounting and capture use real owners.
+  let lost = false;
+  const signal = { throwIfAborted() {
+    if (!lost && snapshot().sibling?.status === 'applied') {
+      unlinkSync(file);
+      lost = true;
+    }
+  } };
+  await assert.rejects(runConfiguredProducerIntake({ ...options, signal }), { code: 'not-found' });
+  assert.equal(lost, true);
+  const before = snapshot();
+  assert.equal(before.sibling.status, 'applied');
+  assert.equal(before.remaining.status, 'missing');
+  assert.equal(before.loops.length, 1);
+  assert.equal(before.cursor.cursor, plan.enumeration.resumeCursor);
+  assert.equal(before.original.resultStatus, 'failed');
+
+  const retry = resumeAttemptId => runConfiguredProducerIntake({ ...options, resumeAttemptId });
+  await assert.rejects(retry('missing'), { code: 'producer-evidence-unavailable' });
+  assert.deepEqual(snapshot(), before);
+  await writeFile(file, 'Different revision');
+  await assert.rejects(retry('changed'), { code: 'conflict' });
+  assert.deepEqual(snapshot(), before);
+  await writeFile(file, bytes);
+  const resumed = await retry('restored');
+  assert.equal(resumed.actionableCount, 1);
+  const after = snapshot();
+  assert.equal(after.remaining.status, 'applied');
+  assert.equal(after.loops.length, 2);
+  assert.notEqual(after.remaining.loopId, before.sibling.loopId);
+  for (const key of ['plan', 'sibling', 'siblingLoop', 'cursor', 'original']) assert.deepEqual(after[key], before[key]);
+  assert.equal((await retry('restored')).status, 'nothing-to-retry');
+  assert.deepEqual(snapshot(), after);
 });
 
 test('producer source namespace encoding cannot collide across ambiguous separators', () => {

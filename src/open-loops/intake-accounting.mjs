@@ -149,6 +149,53 @@ export function recordIntakeOutcome(metadata, input) {
 
 function parsedResult(operation) { try { return JSON.parse(operation?.resultIdentity ?? 'null'); } catch { return null; } }
 
+// Separate evidence from effect accounting. A missing Note must leave CLI
+// retry eligibility intact and must never turn a generic failure into consent.
+const missingKind = 'intake-outcome.email.pre-effect.v1';
+const missingId = source => stableUuid(JSON.stringify([missingKind, source.sourceExternalId, source.sourceVersion]));
+
+export function planMissingEmailNote(metadata, admission, proof) {
+  const source = sourceIdentity(admission);
+  const selected = readIntakePlan(metadata, source);
+  const plan = selected?.plan;
+  const reference = metadata.getSourceReference(proof.sourceReferenceId);
+  const topics = metadata.listTopics().filter(topic => topic.lifecycle === 'active' && topic.name === plan?.acceptedExtraction.proposedTopic);
+  if (source.sourceKind !== 'email' || !plan || !plan.retainedNoteRevision || topics.length !== 1 ||
+      topics[0].topicId !== proof.topicId || reference?.topicId !== proof.topicId || reference.sourceKind !== 'note' ||
+      reference.sourceSystem !== 'obsidian' || reference.observedRevision !== plan.retainedNoteRevision ||
+      proof.sourcePath !== plan.acceptedExtraction.notePath || proof.sourceReferenceVersion !== plan.retainedNoteRevision) {
+    fail('conflict', 'The retained email evidence changed.');
+  }
+  const marker = { schemaVersion: 1, ...source, topicId: proof.topicId, sourceReferenceId: reference.referenceId,
+    sourcePath: proof.sourcePath, sourceReferenceVersion: proof.sourceReferenceVersion, recordedAt: plan.observedAt };
+  return { logicalOperationId: missingId(source), intentDigest: digest(marker), operationKind: missingKind,
+    state: 'not-applied', resultStatus: 'missing-note', resultIdentity: JSON.stringify(marker),
+    observedRevision: source.sourceVersion, createdAt: plan.observedAt };
+}
+
+function missingNoteOutcome(operation, plan, outcomeId) {
+  if (operation?.operationKind !== missingKind || operation.state !== 'not-applied') return;
+  const marker = parsedResult(operation);
+  const obligation = plan.acceptedExtraction.obligations.find(item => item.obligationId === outcomeId);
+  if (!marker || marker.sourceExternalId !== plan.sourceExternalId || marker.sourceVersion !== plan.sourceVersion ||
+      !obligation || obligation.classification !== 'obligation' || obligation.provenance !== 'explicit' ||
+      obligation.correlationId || obligation.obligationKind === 'payment' || obligation.paymentIdentity) return;
+  return { ...marker, outcomeId, status: 'failed', kind: 'obligation', summary: obligation.title,
+    revision: digest([marker, outcomeId]) };
+}
+
+export function assertMissingEmailDestination(metadata, value) {
+  if (value?.sourceKind !== 'email') return;
+  const operation = metadata.getOperation(missingId(value));
+  if (!operation) return;
+  const marker = parsedResult(operation);
+  if (value.status === 'unresolved-topic' || operation.operationKind !== missingKind || !marker || marker.topicId !== value.topicId ||
+      marker.sourceReferenceId !== value.sourceReferenceId || marker.sourcePath !== value.sourcePath ||
+      marker.sourceReferenceVersion !== value.sourceReferenceVersion) {
+    fail('conflict', 'The original email Note and Topic are required.');
+  }
+}
+
 // Internal preflight for an exact routing decision. The write owner must
 // repeat these checks in the capture transaction and verify the retained Note.
 export function inspectEmailIntakeResumeSelection(metadata, input) {
@@ -162,10 +209,14 @@ export function inspectEmailIntakeResumeSelection(metadata, input) {
   if (!/^sha256:[a-f0-9]{64}$/u.test(expectedOutcomeRevision)) fail('invalid-request', 'The reviewed outcome revision is required.');
   const selected = readIntakePlan(metadata, source);
   const outcomeFor = status => parsedResult(metadata.getOperation(outcomeOperationId({ ...source, outcomeId, status })));
-  const outcome = outcomeFor('unresolved-topic');
+  const unresolved = outcomeFor('unresolved-topic');
   const failed = outcomeFor('failed');
-  if (!selected || !outcome || outcome.kind !== 'obligation' || digest(outcome) !== expectedOutcomeRevision || outcomeFor('applied') ||
-      failed && Date.parse(failed.recordedAt) >= Date.parse(outcome.recordedAt)) {
+  const marker = metadata.getOperation(missingId(source));
+  if (marker && (unresolved || failed)) fail('conflict', 'The original email outcome changed.');
+  const missing = selected && missingNoteOutcome(marker, selected.plan, outcomeId);
+  const outcome = missing || unresolved;
+  if (!selected || !outcome || outcome.kind !== 'obligation' || (missing ? missing.revision : digest(outcome)) !== expectedOutcomeRevision ||
+      outcomeFor('applied') || (missing && missing.topicId !== topicId) || failed && Date.parse(failed.recordedAt) >= Date.parse(outcome.recordedAt)) {
     fail('conflict', 'The exact unresolved intake outcome changed or is unavailable.');
   }
   if (outcomeFor('unknown')) {
@@ -190,17 +241,21 @@ export function inspectEmailIntakeResumeSelection(metadata, input) {
   return Object.freeze({
     schemaVersion: 1, source, outcomeId, expectedOutcomeRevision, topicId,
     expectedTopicRevision: topic.revision, observedAt: selected.plan.observedAt, obligation: Object.freeze(obligation),
-    notePath: extraction.notePath, retainedNoteRevision: selected.plan.retainedNoteRevision
+    notePath: extraction.notePath, retainedNoteRevision: selected.plan.retainedNoteRevision,
+    ...(missing ? { requiredReferenceId: missing.sourceReferenceId } : {})
   });
 }
 
-export function projectIntakeAccounts(metadata, sourceKind, limit) {
+export function projectIntakeAccounts(metadata, sourceKind, limit, { review = false } = {}) {
   if (!sourceKinds.has(sourceKind) || limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) fail('invalid-request', 'Intake account projection is invalid.');
   const operations = metadata?.listOperations?.() ?? [];
+  const markers = sourceKind === 'email'
+    ? new Map(operations.filter(item => item.operationKind === missingKind).map(item => [item.logicalOperationId, item])) : null;
   const allPlans = operations.filter(item => item.operationKind === `intake-source.${sourceKind}.v1`).map(operation => ({ operation, plan: parsedResult(operation) })).filter(item => item.plan).reverse();
   const plans = limit === undefined ? allPlans : allPlans.slice(0, limit);
   const outcomes = operations.filter(item => item.operationKind === `intake-outcome.${sourceKind}.v1`).map(parsedResult).filter(Boolean);
   return Object.freeze(plans.map(({ plan }) => {
+    const missingNote = markers?.size ? markers.get(missingId(plan)) : undefined;
     const matching = new Map();
     for (const item of outcomes) {
       if (item.sourceExternalId !== plan.sourceExternalId || item.sourceVersion !== plan.sourceVersion) continue;
@@ -209,10 +264,13 @@ export function projectIntakeAccounts(metadata, sourceKind, limit) {
     }
     const projected = plan.outcomes.map(expected => {
       const outcome = matching.get(expected.outcomeId);
-      if (!outcome) return Object.freeze({ ...expected, status: 'missing' });
+      if (!outcome) {
+        const marker = review && missingNoteOutcome(missingNote, plan, expected.outcomeId);
+        return Object.freeze(marker || { ...expected, status: 'missing' });
+      }
       const loop = outcome.loopId ? metadata.getOpenLoop?.(outcome.loopId) : null;
       const clarified = outcome.status === 'pending-decision' && loop && !unsettledLoopStates.has(loop.state);
-      return Object.freeze({ ...outcome, ...(outcome.status === 'unresolved-topic' ? { revision: digest(outcome) } : {}),
+      return Object.freeze({ ...outcome, ...(outcome.status === 'unresolved-topic' && !missingNote ? { revision: digest(outcome) } : {}),
         ...(clarified ? { status: 'clarified', loopRevision: loop.revision } : loop ? { loopRevision: loop.revision } : {}) });
     });
     const accounted = projected.every(item => item.status !== 'missing');

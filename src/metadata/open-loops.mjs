@@ -5,7 +5,7 @@ import { assertAcceptedChatEffect } from '../open-loops/accepted-chat-scope.mjs'
 import { planOrganizationChange } from '../open-loops/capacity-workspace.mjs';
 import { normalizeLoop, normalizeLoopInventoryFilters, normalizeObservation } from '../open-loops/contracts.mjs';
 import { planCommitmentCapture } from '../open-loops/commitment-capture.mjs';
-import { inspectEmailIntakeResumeSelection } from '../open-loops/intake-accounting.mjs';
+import { assertMissingEmailDestination, inspectEmailIntakeResumeSelection } from '../open-loops/intake-accounting.mjs';
 import { openLoopReminderOperationId, openLoopReminderReferenceId, planOpenLoopReminder } from '../open-loops/reminder-coordinator.mjs';
 import { selectSupportingNoteTarget } from '../open-loops/supporting-note-target.mjs';
 import { supportingNoteOperationId } from '../open-loops/supporting-note-annotation.mjs';
@@ -735,6 +735,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
             observation.topicId && observation.topicId !== intakeFence.topicId) fail('conflict', 'The mailbox Topic changed before recording.');
       }
       const replay = operation(db, logicalOperationId, CHANGE_OPERATION, intentDigest);
+      if (operationKind === 'commitment.capture.v1') assertMissingEmailDestination(service, value.intent);
       if (value.intent?.sourceKind === 'chat' || observation.source.system === 'command-center-capture' && observation.source.kind === 'chat') {
         if (operationKind !== 'commitment.capture.v1') fail('open-loop-intent-invalid');
         assertAcceptedChatEffect(service, value.intent, 'capture');
@@ -835,7 +836,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       const selected = inspectEmailIntakeResumeSelection(service, value.selection);
       if (selected.obligation.correlationId) fail('conflict', 'Assign and resume requires a source-local obligation.');
       const reference = service.getSourceReference(sourceReferenceId);
-      if (reference?.topicId !== selected.topicId || reference.sourceSystem !== 'obsidian'
+      if ((selected.requiredReferenceId && sourceReferenceId !== selected.requiredReferenceId) ||
+        reference?.topicId !== selected.topicId || reference.sourceSystem !== 'obsidian'
         || reference.sourceKind !== 'note' || reference.observedRevision !== selected.retainedNoteRevision) {
         fail('conflict', 'The exact retained Note changed or is unavailable.');
       }
