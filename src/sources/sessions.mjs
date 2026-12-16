@@ -71,7 +71,7 @@ export class SessionAdapter {
   }
 
   references() {
-    return (this.metadata?.listSourceReferences?.(this.topicId) ?? []).filter((reference) => reference.topicId === this.topicId && reference.sourceSystem === 'openclaw' && reference.sourceKind === 'session');
+    return (this.metadata?.listSourceReferences?.(this.topicId, { sourceSystem: 'openclaw', sourceKind: 'session' }) ?? []).filter((reference) => reference.topicId === this.topicId && reference.sourceSystem === 'openclaw' && reference.sourceKind === 'session');
   }
 
   resolveReference(input) {

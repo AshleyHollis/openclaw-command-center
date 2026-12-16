@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { planCommitmentCapture } from '../src/open-loops/commitment-capture.mjs';
-import { normalizeAcceptedExtraction, projectIntakeAccounts, recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
+import { loadIntakeSourceAccount, normalizeAcceptedExtraction, projectIntakeAccounts, recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { findIntakeContinuation, recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -38,6 +39,53 @@ function sourcePlan() {
     enumeration: { scope: 'bounded', scannedCount: 25, remainingCount: 4, failedReadCount: 1, scanCapReached: true, scopeId: 'mailbox-fixture', resumeCursor: 'page-2' }
   };
 }
+
+test('exact intake reads avoid journal scans and retain source versions, precedence and missing siblings', async () => {
+  const temporary = await temporaryStateDir('intake-exact-');
+  const store = openCommandCenterMetadataService({ stateDir: temporary.path });
+  try {
+    const exact = { ...store, listOperations() { assert.fail('exact lookup scanned the journal'); } };
+    for (const sourceVersion of ['v1', 'v2']) {
+      const plan = { ...sourcePlan(), sourceVersion };
+      const created = recordIntakeSourcePlan(exact, plan);
+      assert.equal(created.account.counts.accounted, 0);
+      for (const status of ['failed', 'unknown']) {
+        recordIntakeOutcome(store, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: plan.sourceExternalId,
+          sourceVersion, outcomeId: 'pay-invoice', kind: 'obligation', status, summary: sourceVersion,
+          recordedAt: status === 'failed' ? '2026-09-22T01:01:00.000Z' : '2026-09-22T01:02:00.000Z' });
+      }
+    }
+    const all = projectIntakeAccounts(store, 'email');
+    assert.equal(all.length, 2);
+    for (const account of all) {
+      const current = loadIntakeSourceAccount(exact, account);
+      assert.deepEqual(current.account, account);
+      assert.equal(account.outcomes[0].status, 'unknown');
+      assert.equal(account.outcomes[0].summary, account.sourceVersion);
+      assert.equal(account.outcomes[1].status, 'missing');
+    }
+  } finally { store.close(); await temporary.cleanup(); }
+});
+
+test('Planner bulk reads preserve per-item evidence and dates in a bounded number of statements', async t => {
+  const temporary = await temporaryStateDir('planner-read-');
+  const store = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+  try {
+    addTopic(store);
+    for (let i = 0; i < 24; i++) addObligationLoop(store, 'item-' + i, 'Fictional item ' + i);
+    const original = DatabaseSync.prototype.prepare;
+    const probe = t.mock.method(DatabaseSync.prototype, 'prepare', function (...args) { return original.apply(this, args); });
+    const rows = store.listOpenLoops();
+    const statements = probe.mock.callCount();
+    probe.mock.restore();
+    assert.equal(rows.length, 24);
+    assert.deepEqual(rows, rows.map(row => store.getOpenLoop(row.loopId)));
+    const page = store.listOpenLoopsPage({ limit: 10 });
+    assert.equal(page.loops.length, 10);
+    assert.deepEqual(page.loops, page.loops.map(row => store.getOpenLoop(row.loopId)));
+    assert.ok(statements <= 3, 'unexpected statement count ' + statements);
+  } finally { store.close(); await temporary.cleanup(); }
+});
 
 test('accepted extraction retains an explicit payment kind and rejects payment typed as a decision', () => {
   const extraction = { schemaVersion: 1, proposedTopic: 'Fictional home', notePath: 'Inbox/bill.md', knowledgeMarkdown: '# Fictional bill\n', obligations: [{ obligationId: 'bill-1', title: 'Pay fictional bill', classification: 'obligation', obligationKind: 'payment', provenance: 'explicit' }] };
@@ -458,6 +506,9 @@ test('email reader location changes after a move without changing accepted effec
     const before = { plan: projectIntakeAccounts(metadata, 'email'), loop: metadata.getOpenLoop(decision.loopId) };
     const first = { sourceExternalId: 'fictional-message-42', sourceVersion: 'change-key-7', messageId: 'fictional-inbox-id', status: 'available', webLink: 'https://outlook.office.com/mail/inbox/id/fictional-inbox-id', observedAt: '2026-09-22T01:02:00.000Z' };
     assert.equal(metadata.recordEmailReaderLocator(first).disposition, 'recorded');
+    const firstCoverage = metadata.readEmailReaderCoverage(metadata.listOperations());
+    assert.deepEqual(firstCoverage(first.sourceExternalId, first.sourceVersion), { status: 'available', observedAt: first.observedAt });
+    assert.equal(firstCoverage(first.sourceExternalId, 'other'), null);
     assert.equal(metadata.recordEmailReaderLocator(first).disposition, 'duplicate');
     const moved = { ...first, messageId: 'fictional-moved-id', webLink: 'https://outlook.office.com/mail/archive/id/fictional-moved-id', observedAt: '2026-09-22T01:03:00.000Z' };
     assert.equal(metadata.recordEmailReaderLocator(moved).disposition, 'updated');
@@ -467,8 +518,16 @@ test('email reader location changes after a move without changing accepted effec
     assert.equal(metadata.recordEmailReaderLocator(unavailable).disposition, 'updated');
     assert.equal(metadata.getEmailReaderLocator(first.sourceExternalId, first.sourceVersion).status, 'unavailable');
     assert.equal(metadata.getEmailReaderLocator(first.sourceExternalId, first.sourceVersion).webLink, undefined);
+    assert.equal(metadata.readEmailReaderCoverage(metadata.listOperations())(first.sourceExternalId, first.sourceVersion).status, 'unavailable');
     const recovered = { ...moved, observedAt: '2026-09-22T01:05:00.000Z' };
     assert.equal(metadata.recordEmailReaderLocator(recovered).disposition, 'updated');
+    const rows = metadata.listOperations().filter(item => item.operationKind === 'email-reader.locator.v1');
+    const latest = rows.find(row => row.updatedAt === recovered.observedAt);
+    const read = entries => metadata.readEmailReaderCoverage(entries)(first.sourceExternalId, first.sourceVersion);
+    assert.deepEqual(read([...rows].reverse()), { status: 'available', observedAt: recovered.observedAt });
+    assert.equal(read([...rows, { ...latest, updatedAt: '2026-09-23T00:00:00.000Z', resultIdentity: '{' }]), null);
+    assert.equal(read([...rows, { ...latest, updatedAt: '2026-09-23T00:00:00.000Z',
+      resultIdentity: JSON.stringify({ ...recovered, webLink: 'https://evil.example/not-outlook' }) }]), null);
     assert.equal(metadata.listOperations().filter(operation => operation.operationKind === 'email-reader.locator.v1').length, 4, 'each accepted location observation remains immutable');
     assert.deepEqual(projectIntakeAccounts(metadata, 'email'), before.plan);
     assert.deepEqual(metadata.getOpenLoop(decision.loopId), before.loop);

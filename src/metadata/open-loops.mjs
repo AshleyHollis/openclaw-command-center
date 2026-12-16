@@ -99,16 +99,25 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       digest: row.observation_digest
     });
   }
-  function mapLoop(db, row) {
-    if (!row) return null;
-    const evidenceObservationIds = db.prepare('SELECT observation_id FROM open_loop_evidence WHERE loop_id = ? ORDER BY observation_id').all(row.loop_id).map(item => item.observation_id);
-    const attention = JSON.parse(row.attention_json);
-    const dateTiming = row.due_at === null ? db.prepare(`SELECT json_extract(o.facts_json, '$.dueDate') AS due_date, json_extract(o.facts_json, '$.dueTimeZone') AS due_time_zone
+  // Preserve the latest plan revision even when it clears the previous date.
+  const dateTimingQuery = loopKey => `SELECT json_object('due_date', json_extract(o.facts_json, '$.dueDate'),
+        'due_time_zone', json_extract(o.facts_json, '$.dueTimeZone')) AS timing
       FROM open_loop_evidence e JOIN source_observations o ON o.observation_id = e.observation_id
-      WHERE e.loop_id = ? AND (
+      WHERE e.loop_id = ${loopKey} AND (
         (json_type(o.facts_json, '$.dueDate') = 'text' AND json_type(o.facts_json, '$.dueTimeZone') = 'text')
         OR (o.source_system = 'command-center' AND o.source_kind = 'attention-plan-revision'))
-      ORDER BY e.linked_at DESC, json_extract(o.facts_json, '$.planCardRevision') DESC, e.observation_id DESC LIMIT 1`).get(row.loop_id) : null;
+      ORDER BY e.linked_at DESC, json_extract(o.facts_json, '$.planCardRevision') DESC, e.observation_id DESC LIMIT 1`;
+  const inventoryFields = `inventory.*,
+    (SELECT json_group_array(e.observation_id ORDER BY e.observation_id)
+     FROM open_loop_evidence e WHERE e.loop_id = inventory.loop_id) AS evidence_ids,
+    CASE WHEN inventory.due_at IS NULL THEN (${dateTimingQuery('inventory.loop_id')}) END AS timing`;
+  function mapLoop(db, row) {
+    if (!row) return null;
+    const evidenceObservationIds = row.evidence_ids !== undefined ? JSON.parse(row.evidence_ids)
+      : db.prepare('SELECT observation_id FROM open_loop_evidence WHERE loop_id = ? ORDER BY observation_id').all(row.loop_id).map(item => item.observation_id);
+    const attention = JSON.parse(row.attention_json);
+    const timing = row.timing !== undefined ? row.timing : row.due_at === null ? db.prepare(dateTimingQuery('?')).get(row.loop_id)?.timing : null;
+    const dateTiming = timing ? JSON.parse(timing) : null;
     return freeze({
       schemaVersion: 1,
       loopId: row.loop_id,
@@ -1256,7 +1265,7 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       WHERE o.source_system = ? AND o.source_kind = ? AND o.external_source_id = ?
       ORDER BY l.loop_id LIMIT ?`).all(text(system, 'source.system', 80), text(kind, 'source.kind', 80), text(externalId, 'source.externalId', 500), boundedLimit).map(row => mapLoop(db, row)));
   };
-  service.listOpenLoops = () => inspect(db => db.prepare('SELECT * FROM open_loops ORDER BY updated_at, loop_id').all().map(row => mapLoop(db, row)));
+  service.listOpenLoops = () => inspect(db => db.prepare(`SELECT ${inventoryFields} FROM open_loops inventory ORDER BY updated_at, loop_id`).all().map(row => mapLoop(db, row)));
   service.listAttentionPlansPage = ({ offset, limit, planId }, { topicId, referenceId, sessionId }) => inspect(db => {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > maxSteps) {
       fail('invalid-request', 'Plan inventory requires a bounded page.');
@@ -1314,8 +1323,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
     return inspect(db => {
       const total = db.prepare(`SELECT COUNT(*) AS total FROM open_loops inventory${where(predicates)}`).get(...bindings).total;
       const rows = cursor === undefined
-        ? db.prepare(`SELECT * FROM open_loops inventory${where(predicates)} ORDER BY loop_id LIMIT ? OFFSET ?`).all(...bindings, limit + 1, offset)
-        : db.prepare(`SELECT * FROM open_loops inventory${where([...predicates, 'loop_id > ?'])} ORDER BY loop_id LIMIT ?`).all(...bindings, cursor, limit + 1);
+        ? db.prepare(`SELECT ${inventoryFields} FROM open_loops inventory${where(predicates)} ORDER BY loop_id LIMIT ? OFFSET ?`).all(...bindings, limit + 1, offset)
+        : db.prepare(`SELECT ${inventoryFields} FROM open_loops inventory${where([...predicates, 'loop_id > ?'])} ORDER BY loop_id LIMIT ?`).all(...bindings, cursor, limit + 1);
       const hasMore = rows.length > limit;
       const loops = rows.slice(0, limit).map(row => mapLoop(db, row));
       return freeze({ schemaVersion: 1, loops, total, offset, nextOffset: hasMore ? offset + loops.length : null, nextCursor: hasMore ? loops.at(-1).loopId : null, hasMore });

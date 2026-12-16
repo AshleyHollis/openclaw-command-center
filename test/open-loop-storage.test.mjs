@@ -135,6 +135,8 @@ test('direct reconciliation preserves evidence-backed calendar timing', async ()
     assert.equal(result.loop.dueAt, undefined);
     assert.equal(result.loop.dueDate, '2026-10-04');
     assert.equal(service.getOpenLoop(loop.loopId).dueTimeZone, 'Australia/Brisbane');
+    assert.deepEqual(service.listOpenLoops(), [result.loop]);
+    assert.deepEqual(service.listOpenLoopsPage().loops, [result.loop]);
   });
 });
 

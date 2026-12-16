@@ -4,6 +4,16 @@ import { projectDashboard } from '../src/dashboard/service.mjs';
 import { createReminderAdapter } from '../src/sources/reminders.mjs';
 import { openLoopReminderReferenceId } from '../src/open-loops/reminder-coordinator.mjs';
 
+test('Dashboard coverage reads one journal snapshot per refresh across all source kinds', async () => {
+  let reads = 0;
+  const metadata = { listOperations() { reads++; return []; } };
+  for (const expected of [1, 2]) {
+    const result = await projectDashboard({ metadata, sourceService: {}, now: () => '2026-09-22T02:00:00.000Z' });
+    assert.equal(reads, expected);
+    assert.deepEqual(result.intakeCoverage.map(row => row.sourceKind), ['email', 'chat', 'note']);
+  }
+});
+
 test('dashboard partitions current and future Reminder occurrences and pages Activity', async () => {
   const serverTime = '2026-08-27T12:00:00.000Z';
   const topics = [{ topicId: 'topic-one', name: 'Fictional Topic', paraCategory: 'project', lifecycle: 'active' }];

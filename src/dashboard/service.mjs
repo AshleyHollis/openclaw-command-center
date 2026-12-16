@@ -211,10 +211,8 @@ function monthlyIntakeAudit(accounts, serverTime, timeZone) {
   return Object.freeze({ timeZone, excluded, periods: Object.freeze(periods.map(Object.freeze)) });
 }
 
-function intakeReceiptCoverage(metadata, sourceKind, serverTime, timeZone) {
-  const allReceipts = typeof metadata?.listOperations === 'function'
-    ? metadata.listOperations().filter(item => item.operationKind === `intake-receipt.${sourceKind}.v1` && item.resultStatus !== 'superseded')
-    : [];
+function intakeReceiptCoverage(metadata, sourceKind, serverTime, timeZone, journal) {
+  const allReceipts = journal.filter(item => item.operationKind === `intake-receipt.${sourceKind}.v1` && item.resultStatus !== 'superseded');
   const operations = allReceipts.filter(item => {
     try { return JSON.parse(item.resultIdentity ?? 'null')?.purpose !== 'admitted-retry'; } catch { return true; }
   });
@@ -235,7 +233,8 @@ function intakeReceiptCoverage(metadata, sourceKind, serverTime, timeZone) {
     return sameBoundAccount && candidate?.sourceKind === sourceKind && ['healthy-empty', 'healthy-processed'].includes(candidate.status) && candidate.lastSuccessfulAt && (!last || Date.parse(candidate.lastSuccessfulAt) > Date.parse(last.at)) ? { at: candidate.lastSuccessfulAt, scope: candidate.scope } : last;
   }, null);
   const overdue = receipt.nextExpectedAt && Date.parse(receipt.nextExpectedAt) < Date.parse(serverTime);
-  const accounts = projectIntakeAccounts(metadata, sourceKind);
+  const accounts = projectIntakeAccounts({ listOperations: () => journal, getOpenLoop: id => metadata.getOpenLoop?.(id) },
+    sourceKind, undefined, { coverage: true });
   const readerRefresh = sourceKind === 'email' && receipt.scope?.accountBinding && typeof metadata?.listEmailReaderRefreshOperations === 'function'
     ? (() => {
       let operations;
@@ -257,9 +256,10 @@ function intakeReceiptCoverage(metadata, sourceKind, serverTime, timeZone) {
       const latestBySource = new Map();
       for (const account of accounts) if (!latestBySource.has(account.sourceExternalId)) latestBySource.set(account.sourceExternalId, account);
       let available = 0; let unavailable = 0; let missing = 0; let lookupFailed = 0; let lastObservedAt;
+      const lookup = metadata.readEmailReaderCoverage?.(journal) ?? metadata.getEmailReaderLocator.bind(metadata);
       for (const account of latestBySource.values()) {
         let locator;
-        try { locator = metadata.getEmailReaderLocator(account.sourceExternalId, account.sourceVersion); }
+        try { locator = lookup(account.sourceExternalId, account.sourceVersion); }
         catch { lookupFailed += 1; continue; }
         if (!locator) { missing += 1; continue; }
         if (locator.status === 'available') available += 1;
@@ -336,13 +336,14 @@ function intakeReceiptCoverage(metadata, sourceKind, serverTime, timeZone) {
 }
 
 function intakeCoverage(metadata, serverTime, timeZone) {
+  const journal = metadata?.listOperations?.() ?? [];
+  const coverage = kind => intakeReceiptCoverage(metadata, kind, serverTime, timeZone, journal);
   const rows = [
-    intakeReceiptCoverage(metadata, 'email', serverTime, timeZone) ?? { source: 'Email intake', sourceKind: 'email', status: 'unknown', explanation: 'No maintained email-intake receipt is available.' },
-    intakeReceiptCoverage(metadata, 'chat', serverTime, timeZone) ?? { source: 'Chat commitments', sourceKind: 'chat', status: 'unknown', explanation: 'No maintained Chat-commitment receipt is available. Coverage of unsubmitted Chat messages is unknown.' },
-    intakeReceiptCoverage(metadata, 'note', serverTime, timeZone) ?? { source: 'Note processing', sourceKind: 'note', status: 'unknown', explanation: 'No maintained Note-processing receipt is available.' }
+    coverage('email') ?? { source: 'Email intake', sourceKind: 'email', status: 'unknown', explanation: 'No maintained email-intake receipt is available.' },
+    coverage('chat') ?? { source: 'Chat commitments', sourceKind: 'chat', status: 'unknown', explanation: 'No maintained Chat-commitment receipt is available. Coverage of unsubmitted Chat messages is unknown.' },
+    coverage('note') ?? { source: 'Note processing', sourceKind: 'note', status: 'unknown', explanation: 'No maintained Note-processing receipt is available.' }
   ];
-  const operations = typeof metadata?.listOperations === 'function' ? metadata.listOperations().filter(item => item.operationKind === 'selected-source-intake-root') : [];
-  const selected = operations.at(-1);
+  const selected = journal.findLast(item => item.operationKind === 'selected-source-intake-root');
   if (!selected) return Object.freeze(rows.map(Object.freeze));
   let result;
   try { result = JSON.parse(selected.resultIdentity ?? 'null'); } catch { result = null; }

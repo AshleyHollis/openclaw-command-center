@@ -170,10 +170,10 @@ export class AuthoritativeSourceService {
     return reference;
   }
 
-  listTopicSourceReferences(topicId) {
+  listTopicSourceReferences(topicId, filter) {
     const id = String(topicId ?? '').trim();
     if (!this.metadata.getTopic?.(id)) throw sourceError('source-recovery', 'The requested Topic does not exist.');
-    const references = this.metadata.listSourceReferences?.(id) ?? [];
+    const references = this.metadata.listSourceReferences?.(id, filter) ?? [];
     if (references.some((reference) => reference.topicId !== id)) throw sourceError('source-recovery', 'Topic ownership metadata returned a foreign Source Reference.');
     return references;
   }
@@ -182,7 +182,7 @@ export class AuthoritativeSourceService {
     if (input.referenceId === undefined) return;
     const topicId = String(input.topicId ?? '').trim();
     const reference = this.getTopicSourceReference({ topicId, referenceId: input.referenceId });
-    const folders = this.listTopicSourceReferences(topicId).filter((source) => source.sourceSystem === 'obsidian' && source.sourceKind === 'note_folder');
+    const folders = this.listTopicSourceReferences(topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' }).filter((source) => source.sourceSystem === 'obsidian' && source.sourceKind === 'note_folder');
     if (folders.length > 1) throw sourceError('source-recovery', 'The Topic Note Folder binding is ambiguous.');
     const folder = folders[0];
     if (create) {
@@ -370,9 +370,16 @@ export class AuthoritativeSourceService {
     if (bytes.length > maximumBytes) throw sourceError('invalid-request', input.sourceKind === 'document' ? 'The authoritative original attachment exceeds the supported download size.' : 'The authoritative Note exceeds the bounded Topic Page size.');
     if (input.offset > bytes.length) throw sourceError('invalid-request', 'The Note byte offset exceeds its authoritative length.');
     const remaining = bytes.subarray(input.offset);
-    const compressed = remaining.length > 1_048_576 ? gzipSync(remaining) : null;
-    const contentEncoding = compressed && compressed.length <= 524_288 ? 'gzip' : 'identity';
-    const contentBytes = contentEncoding === 'gzip' ? compressed : bytes.subarray(input.offset, Math.min(input.offset + 524_288, bytes.length));
+    const chunkLimit = 524_288;
+    let compressed;
+    if (remaining.length > 1_048_576) {
+      // Stop as soon as gzip cannot fit in this response. Each following
+      // chunk still reads and validates the current authoritative revision.
+      try { compressed = gzipSync(remaining, { maxOutputLength: chunkLimit }); }
+      catch (error) { if (error.code !== 'ERR_BUFFER_TOO_LARGE') throw error; }
+    }
+    const contentEncoding = compressed ? 'gzip' : 'identity';
+    const contentBytes = compressed ?? remaining.subarray(0, chunkLimit);
     const nextOffset = contentEncoding === 'gzip' ? bytes.length : input.offset + contentBytes.length;
     return {
       schemaVersion: 1,
@@ -389,7 +396,7 @@ export class AuthoritativeSourceService {
   }
   async readOutboundAttachment({ topicId, referenceId, revision, maxBytes }) {
     const reference = this.getTopicSourceReference({ topicId, referenceId });
-    const folders = this.listTopicSourceReferences(topicId).filter(source => source.sourceSystem === 'obsidian' && source.sourceKind === 'note_folder');
+    const folders = this.listTopicSourceReferences(topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' }).filter(source => source.sourceSystem === 'obsidian' && source.sourceKind === 'note_folder');
     if (folders.length !== 1 || reference.sourceSystem !== 'obsidian' || !['note', 'document'].includes(reference.sourceKind) ||
         reference.observedRevision !== revision) {
       throw sourceError('conflict', 'The reviewed attachment is unavailable or has changed.');

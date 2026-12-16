@@ -573,3 +573,102 @@ test('sealed Solid Topic sidebar projects exact links, General and the loaded un
     await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
   }
 });
+
+test('General only reads opened Topic categories and ignores expired reads', { timeout: 90_000 }, async () => {
+  const files = new Set((await build()).files.map(file => file.path));
+  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
+  try {
+    for (const width of [1440, 360]) {
+      const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width === 360 });
+      page.setDefaultTimeout(5000);
+      await page.route('**/*', route => {
+        const { origin, pathname } = new URL(route.request().url());
+        if (origin !== 'https://fictional.invalid') return route.abort();
+        if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><main></main><input aria-label="Outside composer">' });
+        if (!files.has(pathname.slice(1)) || !pathname.endsWith('.mjs')) return route.abort();
+        return route.fulfill({ contentType: 'text/javascript', path: path.join(distRoot, pathname.slice(1)) });
+      });
+      await page.goto('https://fictional.invalid');
+      await page.evaluate(async () => {
+        const { default: plugin } = await import('/native-ui/entry.mjs');
+        const signal = new AbortController().signal;
+        const activeGroups = { project: [], area: [], resource: [] };
+        for (let i = 0; i < 40; i++) {
+          const paraCategory = i < 10 ? 'project' : 'area';
+          activeGroups[paraCategory].push({ topicId: 't' + i, name: i === 2 ? 'Fictional' + 'Project'.repeat(12) : 'Topic ' + i, lifecycle: 'active', paraCategory, usable: true, revision: 1 });
+        }
+        const hold = new Promise(resolve => { window.release = resolve; });
+        window.reads = [];
+        const host = {
+          signal, connection: { connected: true, canRead: true, canWrite: false }, sessions: {}, subscribe: () => () => {}, redact: text => text,
+          ui: { registerReplacement(spec) { if (spec.id === 'topic-sidebar') window.mount = spec.mount; return () => {}; },
+            registerPage: () => () => {}, registerNavigation: () => () => {}, selectReplacement() {} },
+          async request(method, { topicId }) {
+            window.reads.push([method, topicId]);
+            if (method.endsWith('topics.list')) return { result: { activeGroups } };
+            if (method.endsWith('histories.list')) return { result: { histories: [] } };
+            if (method.endsWith('sessions.browse')) {
+              if (topicId === 't1') throw new Error('Fictional refusal');
+              if (topicId === 't11' && window.holdAreas) await hold;
+              return { result: { topicId, conversations: [{ sessionId: topicId, referenceId: 'r-' + topicId, status: 'open', isPrimary: true }] } };
+            }
+            throw new Error('Unexpected call');
+          }
+        };
+        plugin.activate(host);
+        const context = { host, signal, presented: true, props: { sessionKey: 'agent:main:main', mainSessionKey: 'agent:main:main', sessions: [] }, mountDefault() {} };
+        const view = window.mount(document.querySelector('main'), context);
+        window.revoke = () => { host.connection.canRead = false; view.update(context); };
+        window.reconnect = () => {
+          host.connection.canRead = true;
+          view.update({ ...context, props: { ...context.props, sessionKey: 'agent:main:deep', sessions: [{ key: 'agent:main:deep', sessionId: 't22' }] } });
+        };
+      });
+      const reads = () => page.evaluate(() => window.reads);
+      await page.locator('nav[aria-busy]').waitFor({ state: 'detached' });
+      assert.deepEqual(await reads(), [['command-center.v1.topics.list', undefined]]);
+      const projects = page.getByRole('button', { name: 'Projects', exact: true });
+      await projects.press('Enter');
+      await page.getByRole('button', { name: 'Topic 1 · unavailable' }).waitFor();
+      assert.equal(await projects.evaluate(node => document.activeElement === node), true);
+      await page.getByRole('button', { name: 'Topic 0', exact: true }).press('Enter');
+      await page.getByRole('button', { name: 'Main', exact: true }).waitFor();
+      if (width === 360) {
+        await page.locator('summary[aria-label="Topic options"]').tap();
+        const sizes = await page.locator('.topic-sidebar :is(button,summary,select):visible').evaluateAll(controls =>
+          controls.map(control => [control.offsetWidth, control.offsetHeight, control.scrollWidth - control.clientWidth, control.scrollHeight - control.clientHeight]));
+        assert.ok(sizes.length > 10);
+        assert.ok(sizes.every(([w, h, dx, dy]) => w >= 44 && h >= 44 && dx <= 1 && dy <= 1), JSON.stringify(sizes));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.keyboard.press('Escape');
+      }
+      await projects.press('Enter');
+      await projects.press('Enter');
+      const observed = await reads();
+      assert.equal(observed.length, 21);
+      for (const method of ['sessions.browse', 'histories.list']) {
+        assert.deepEqual(observed.filter(([name]) => name.endsWith(method)).map(([, id]) => id), Array.from({ length: 10 }, (_, i) => 't' + i));
+      }
+      await page.evaluate(() => { window.holdAreas = true; });
+      const areas = page.getByRole('button', { name: 'Areas', exact: true });
+      await areas.press('Enter');
+      await areas.press('Enter');
+      await areas.press('Enter');
+      const complete = await reads();
+      assert.equal(complete.length, 81);
+      for (const method of ['sessions.browse', 'histories.list']) {
+        assert.deepEqual(complete.filter(([name]) => name.endsWith(method)).map(([, id]) => id), Array.from({ length: 40 }, (_, i) => 't' + i));
+      }
+      await areas.press('Enter');
+      assert.equal(await areas.getAttribute('aria-expanded'), 'false');
+      await page.evaluate(async () => { window.revoke(); window.release(); await new Promise(resolve => requestAnimationFrame(resolve)); });
+      assert.equal(await page.locator('[data-topic-id]').count(), 0);
+      await page.evaluate(() => window.reconnect());
+      const selected = page.locator('[data-topic-id="t22"] button[aria-current="page"]');
+      await selected.waitFor();
+      assert.equal(await selected.textContent(), 'Main');
+      assert.equal(await areas.getAttribute('aria-expanded'), 'true');
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

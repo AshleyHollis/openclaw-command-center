@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { invokeBridgeMethod } from '../src/bridge/register.mjs';
 import { registerBridgeMethods } from './support/gateway-request-authority.mjs';
 import { readNativeNote, readNativeDocument } from '../src/native-ui/note-read.mjs';
@@ -266,6 +266,24 @@ test('public source service writes durable authoritative Markdown and keeps meta
       path: 'nested/compressible.md', observedRevision: compressed.revision });
     assert.equal(native.text, 'z'.repeat(2 * 1024 * 1024));
     assert.equal(native.revision, compressed.revision);
+    // A high-entropy prefix overflows the first gzip response. Split one
+    // UTF-8 character across the raw prefix and the compressible remainder.
+    const prefix = createHash('shake256', { outputLength: 600_000 }).update('fictional').digest('base64');
+    const mixedText = prefix.slice(0, 524_287) + '🌿' + prefix.slice(524_287) + 'x'.repeat(1_100_000);
+    const mixed = await service.notesCreate({ schemaVersion: 1, topicId: 'topic-integration',
+      path: 'nested/mixed.md', text: mixedText, logicalOperationId: randomUUID() });
+    const chunks = [];
+    const restored = await readNativeNote({ signal: new AbortController().signal,
+      request: async (method, input) => {
+        const result = await invokeBridgeMethod(service, method, input);
+        chunks.push([result.byteOffset, result.contentEncoding]);
+        return { result };
+      }
+    }, { topicId: 'topic-integration', referenceId: mixed.value.note.sourceReference.referenceId,
+      path: 'nested/mixed.md', observedRevision: mixed.value.note.revision });
+    assert.deepEqual(chunks, [[0, 'identity'], [524_288, 'gzip']]);
+    assert.equal(restored.text, mixedText);
+    assert.equal(restored.revision, mixed.value.note.revision);
     const originalBytes = Buffer.from([0, 255, 17, 128, 65, 0, 66]);
     const original = await service.notesCreate({ schemaVersion: 1, topicId: 'topic-integration', path: 'Documents/return.pdf', content: originalBytes, sourceKind: 'document', logicalOperationId: randomUUID() });
     const originalRead = await service.notesRead({ schemaVersion: 1, topicId: 'topic-integration', referenceId: original.value.note.sourceReference.referenceId, path: 'Documents/return.pdf', sourceKind: 'document', offset: 0 });

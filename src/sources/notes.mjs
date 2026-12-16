@@ -31,6 +31,23 @@ function mutationResult(status, note, extra = {}) {
   return Object.freeze({ schemaVersion: 1, status, note: Object.freeze(note), ...extra });
 }
 
+function fileBindings(metadata, topicId, path) {
+  if (metadata?.listTopicFileBindings) return metadata.listTopicFileBindings(topicId, path);
+  return (metadata?.listSourceReferences?.(topicId) ?? [])
+    .filter(reference => reference.sourceSystem === 'obsidian' && ['note', 'document'].includes(reference.sourceKind))
+    .map(reference => ({ reference, locator: effectiveSourceLocator(metadata, reference) }));
+}
+
+function catalogReferences(metadata, topicId) {
+  const references = new Map();
+  for (const { reference, locator } of fileBindings(metadata, topicId)) {
+    const matches = references.get(locator) ?? [];
+    matches.push(reference);
+    references.set(locator, matches);
+  }
+  return references;
+}
+
 export class NoteAdapter {
   constructor(options = {}) {
     this.metadata = options.metadata;
@@ -114,7 +131,9 @@ export class NoteAdapter {
     this.assertCurrentRoot(root);
     const externalSourceId = `${root}/${relativePath}`;
     const matches = referencesByExternalSourceId === null
-      ? this.metadata?.listSourceReferences?.(this.topicId)?.filter((reference) => reference.sourceSystem === 'obsidian' && reference.sourceKind === sourceKind && effectiveSourceLocator(this.metadata, reference) === externalSourceId) ?? []
+      ? fileBindings(this.metadata, this.topicId, externalSourceId)
+        .filter(({ reference, locator }) => reference.sourceKind === sourceKind && locator === externalSourceId)
+        .map(({ reference }) => reference)
       : referencesByExternalSourceId.get(externalSourceId) ?? [];
     if (matches.length > 1) throw sourceError('source-recovery', 'The Note Source Reference is ambiguous.');
     return createSourceReference({
@@ -424,14 +443,7 @@ export class NoteAdapter {
     this.recovery.assertReadAdmission();
     const root = await this.resolveRoot();
     const notes = [];
-    const referencesByExternalSourceId = new Map();
-    for (const reference of this.metadata?.listSourceReferences?.(this.topicId) ?? []) {
-      if (reference.sourceSystem !== 'obsidian' || !['note', 'document'].includes(reference.sourceKind)) continue;
-      const locator = effectiveSourceLocator(this.metadata, reference);
-      const matches = referencesByExternalSourceId.get(locator) ?? [];
-      matches.push(reference);
-      referencesByExternalSourceId.set(locator, matches);
-    }
+    const referencesByExternalSourceId = catalogReferences(this.metadata, this.topicId);
     const rootStat = this.rootStat;
     const rootHandle = await this.duplicateRootHandle();
     const visit = async (directoryHandle, relative = '', chain = [{ namedPath: root, stat: rootStat }]) => {
@@ -511,14 +523,7 @@ export class NoteAdapter {
   async scanCatalog(input = {}) {
     const root = await this.resolveRoot();
     const entries = [];
-    const referencesByExternalSourceId = new Map();
-    for (const reference of this.metadata?.listSourceReferences?.(this.topicId) ?? []) {
-      if (reference.sourceSystem !== 'obsidian' || !['note', 'document'].includes(reference.sourceKind)) continue;
-      const locator = effectiveSourceLocator(this.metadata, reference);
-      const matches = referencesByExternalSourceId.get(locator) ?? [];
-      matches.push(reference);
-      referencesByExternalSourceId.set(locator, matches);
-    }
+    const referencesByExternalSourceId = catalogReferences(this.metadata, this.topicId);
     const rootStat = this.rootStat;
     const rootHandle = await this.duplicateRootHandle();
     const visit = async (directoryHandle, relative = '', chain = [{ namedPath: root, stat: rootStat }]) => {

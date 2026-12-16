@@ -162,7 +162,7 @@ export function createCurrentTopicNoteRecallPolicy({ metadata, searchService, as
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EXCERPTS) throw sourceError('invalid-request', 'Recall limit must be between 1 and 8.');
     const normalized = normalizeSearchQuery(query);
     const tokens = parseLexicalQuery(normalized);
-    const folders = () => (metadata.listSourceReferences(binding.topic.topicId) ?? []).filter(reference => reference.sourceSystem === 'obsidian' && reference.sourceKind === 'note_folder');
+    const folders = () => (metadata.listSourceReferences(binding.topic.topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' }) ?? []).filter(reference => reference.sourceSystem === 'obsidian' && reference.sourceKind === 'note_folder');
     const folder = folders();
     if (folder.length !== 1) throw sourceError('source-recovery', 'Recall requires one exact Topic Note Folder.');
     const folderFence = JSON.stringify([folder[0], metadata.getSourceLocator?.(folder[0].referenceId)]);

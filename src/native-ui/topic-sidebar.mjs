@@ -107,6 +107,11 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     .topic-sidebar .topic-general { display:block; width:100%; }
     .topic-sidebar > details { margin-top:8px; border-top:1px solid var(--border,color-mix(in srgb,currentColor 12%,transparent)); }
     .topic-sidebar select { max-width:100%; font:inherit; background:var(--bg,transparent); color:inherit; border:1px solid var(--border,currentColor); border-radius:6px; padding:5px; }
+    @media (pointer:coarse) {
+      .topic-sidebar :is(button,summary,select) { min-height:44px; min-inline-size:44px; }
+      .topic-sidebar .topic-options > summary { min-inline-size:44px; }
+      .topic-sidebar li button { white-space:normal; overflow-wrap:anywhere; }
+    }
     @media (prefers-reduced-motion:reduce) { .topic-sidebar h2 > button::before { transition:none; } }
   `;
   const shellContents = { styles, header, status, projection, native, dialogContainer };
@@ -214,6 +219,30 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       histories: histories.histories.filter(row => row?.topicId === topic.topicId && row?.readOnly === true && typeof row.historyId === 'string' && typeof row.title === 'string').sort((left, right) => left.title.localeCompare(right.title) || left.historyId.localeCompare(right.historyId)),
       historyUnavailable: historyResponse?.unavailable === true
     };
+  }
+
+  async function readTopicRow(topic, generationId) {
+    try { return await browseTopic(topic, generationId); }
+    catch (error) { return { topic, conversations: [], histories: [], error }; }
+  }
+
+  // Only General can skip discovery by session ID. A selected or deep-linked
+  // Conversation must still reveal its exact Topic, even in a closed category.
+  const pendingRows = new WeakMap();
+  async function revealCategories(generationId) {
+    const active = () => current(generationId) && verifiedGeneration === generationId && observedAuthority === authorityRevision();
+    if (!active()) return;
+    // Finish any deferred reads before mounting Inbox assignment controls so
+    // a later category response cannot replace a pending assignment picker.
+    const needed = topicRows.filter(row => row.deferred && (viewState.inboxOpen || !collapsedCategories.has(row.topic.paraCategory)));
+    if (!needed.length) return;
+    const rows = await Promise.all(needed.map(row => {
+      if (!pendingRows.has(row)) pendingRows.set(row, readTopicRow(row.topic, generationId));
+      return pendingRows.get(row);
+    }));
+    if (!active()) return;
+    for (const [index, row] of needed.entries()) Object.assign(row, rows[index], { deferred: false });
+    render();
   }
 
   function assignmentView(generationId) {
@@ -340,7 +369,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     }
   }
   const collapseAllTopics = () => { for (const category of ['project', 'area', 'resource', 'archive']) collapsedCategories.add(category); expandedTopics.clear(); renderedSnapshot = ''; render({ preserveDomExpansion: false }); };
-  const expandAllTopics = () => { for (const category of ['project', 'area', 'resource', 'archive']) collapsedCategories.delete(category); for (const entry of topicRows) expandedTopics.add(entry.topic.topicId); renderedSnapshot = ''; render({ preserveDomExpansion: false }); };
+  const expandAllTopics = () => { for (const category of ['project', 'area', 'resource', 'archive']) collapsedCategories.delete(category); for (const entry of topicRows) expandedTopics.add(entry.topic.topicId); renderedSnapshot = ''; render({ preserveDomExpansion: false }); void revealCategories(verifiedGeneration); };
   const options = document.createElement('details'); options.className = 'topic-options';
   const optionsToggle = document.createElement('summary'); optionsToggle.textContent = '⋯'; optionsToggle.setAttribute('aria-label', 'Topic options');
   const closeOptions = () => { options.open = false; optionsToggle.focus({ preventScroll: true }); };
@@ -427,7 +456,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       }
     }
     const inboxSnapshot = viewState.inboxOpen ? { assignments: assignments ? [...assignments] : null, assignmentFailures, catalogUnavailable } : null;
-    const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.availability, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), inbox: inboxSnapshot, more: activeContext.props.nativeSessionsHaveMore === true });
+    const snapshot = JSON.stringify({ selectedKey, selectedSessionId: selectedSessionIdValue, expandedTopics: [...expandedTopics].sort(), collapsedCategories: [...collapsedCategories].sort(), main: activeContext.props.mainSessionKey, topics: topicRows.map(entry => ({ id: entry.topic.topicId, revision: entry.topic.revision, name: entry.topic.name, category: entry.topic.paraCategory, lifecycle: entry.topic.lifecycle, deferred: entry.deferred, health: entry.topic.health ?? null, recoveries: entry.topic.recovery?.filter(row => row.state === 'required').map(row => [row.referenceId, row.sourceKind]), error: entry.error?.message ?? null, historyUnavailable: entry.historyUnavailable, conversations: entry.conversations?.map(row => [row.referenceId, row.sessionId, row.status, row.availability, row.displayName, row.isPrimary]), histories: entry.histories?.map(row => [row.historyId, row.title]) })), inbox: inboxSnapshot, more: activeContext.props.nativeSessionsHaveMore === true });
     const renderIdentity = `${generation}:${verifiedGeneration}:${authorityRevision()}:${JSON.stringify(binding)}:${snapshot}`;
     if (renderIdentity === renderedSnapshot) return;
     for (const picker of assignmentPickers.splice(0)) picker.dispose();
@@ -443,11 +472,17 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       const disclosure = button(label, () => {
         if (collapsedCategories.has(category)) collapsedCategories.delete(category); else collapsedCategories.add(category);
         body.hidden = collapsedCategories.has(category); disclosure.setAttribute('aria-expanded', String(!body.hidden));
+        if (!body.hidden) void revealCategories(verifiedGeneration);
       });
       disclosure.setAttribute('aria-label', label); disclosure.setAttribute('aria-expanded', String(!body.hidden)); disclosure.setAttribute('aria-controls', body.id); disclosure.setAttribute('data-topic-control-key', `para:${category}`);
       const entries = topicRows.filter(row => row.topic.paraCategory === category);
       const categoryView = { body, disclosure, entries: [], empty: entries.length ? '' : `No ${label.toLocaleLowerCase()}` };
       categories.push(categoryView);
+      if (entries.some(row => row.deferred)) {
+        categoryView.empty = 'Loading Topics…';
+        body.setAttribute('aria-busy', 'true');
+        continue;
+      }
       for (const entry of entries) {
         const details = document.createElement('section'); details.className = 'topic-entry'; details.dataset.topicId = entry.topic.topicId;
         const children = document.createElement('div'); children.className = 'topic-entry-children'; children.id = `${paraId}-topic-${entry.topic.topicId}`;
@@ -562,6 +597,8 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     if (!canCheck() || inboxRequest) return;
     const request = {};
     inboxRequest = request;
+    await revealCategories(generationId);
+    if (!canCheck() || inboxRequest !== request) return;
     let failures = 0;
     const memberships = await Promise.all(eligibleSessions().map(async ({ key }) => {
       try {
@@ -603,8 +640,12 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       if (!current(generationId)) return;
       if (!['project', 'area', 'resource'].some(category => Array.isArray(listed?.activeGroups?.[category]))) throw new Error('Topics are unavailable.');
       destination = listed;
+      const { sessionKey, mainSessionKey } = activeContext.props;
+      const general = !!mainSessionKey && sessionKey === mainSessionKey && !viewState.inboxOpen;
       return Promise.all([
-        Promise.all(visibleTopics().map(async topic => { try { return await browseTopic(topic, generationId); } catch (error) { return { topic, conversations: [], histories: [], error }; } })),
+        Promise.all(visibleTopics().map(topic => general && collapsedCategories.has(topic.paraCategory)
+          ? { topic, deferred: true, conversations: [], histories: [] }
+          : readTopicRow(topic, generationId))),
         resolveSelectedBinding(activeContext.props.sessionKey)
       ]);
     }
@@ -655,6 +696,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       if (viewState.active) viewState.topicProjection = { authority: authorityRevision(), rows: topicRows };
       render();
       status.textContent = '';
+      if (!viewState.inboxOpen) void revealCategories(generationId);
       void loadInbox(generationId);
     } catch (error) {
       if (!current(generationId)) return;

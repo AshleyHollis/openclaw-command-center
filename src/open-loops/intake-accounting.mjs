@@ -84,7 +84,7 @@ export function recordIntakeSourcePlan(metadata, input) {
   const committed = metadata.commitIntakeAccountingOperation({ logicalOperationId, intentDigest, operationKind: `intake-source.${plan.sourceKind}.v1`, state: 'applied', resultStatus: 'planned', resultIdentity: JSON.stringify(plan), observedRevision: plan.sourceVersion, createdAt: plan.observedAt });
   let durablePlan;
   try { durablePlan = JSON.parse(committed.operation.resultIdentity); } catch { fail('conflict', 'The durable intake source plan is unavailable.'); }
-  const account = projectIntakeAccounts(metadata, plan.sourceKind).find(item => item.sourceExternalId === plan.sourceExternalId && item.sourceVersion === plan.sourceVersion);
+  const account = exactAccount(metadata, durablePlan);
   return Object.freeze({ schemaVersion: 1, disposition: committed.disposition, logicalOperationId, plan: Object.freeze(durablePlan), account });
 }
 
@@ -93,7 +93,7 @@ export function loadIntakeSourceAccount(metadata, input) {
   const source = sourceIdentity(input);
   const selected = readIntakePlan(metadata, source);
   if (!selected) return null;
-  const account = projectIntakeAccounts(metadata, source.sourceKind).find(item => item.sourceExternalId === source.sourceExternalId && item.sourceVersion === source.sourceVersion);
+  const account = exactAccount(metadata, selected.plan);
   return Object.freeze({ schemaVersion: 1, ...selected, account });
 }
 
@@ -246,29 +246,47 @@ export function inspectEmailIntakeResumeSelection(metadata, input) {
   });
 }
 
-export function projectIntakeAccounts(metadata, sourceKind, limit, { review = false } = {}) {
+function exactAccount(metadata, plan) {
+  // All final states share one key. Each provisional state has a distinct key.
+  const operations = metadata.listIntakeOutcomeOperations
+    ? metadata.listIntakeOutcomeOperations(plan.outcomes.flatMap(({ outcomeId }) =>
+      ['applied', ...provisionalStatuses].map(status => outcomeOperationId({ ...plan, outcomeId, status }))))
+    : metadata.listOperations();
+  return projectPlans(metadata, plan.sourceKind, [plan], operations)[0];
+}
+
+export function projectIntakeAccounts(metadata, sourceKind, limit, options = {}) {
   if (!sourceKinds.has(sourceKind) || limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) fail('invalid-request', 'Intake account projection is invalid.');
   const operations = metadata?.listOperations?.() ?? [];
+  const plans = operations.filter(item => item.operationKind === `intake-source.${sourceKind}.v1`).map(parsedResult).filter(Boolean).reverse();
+  return projectPlans(metadata, sourceKind, plans.slice(0, limit), operations, options);
+}
+
+function projectPlans(metadata, sourceKind, plans, operations, { review = false, coverage = false } = {}) {
   const markers = review && sourceKind === 'email'
     ? new Map(operations.filter(item => item.operationKind === missingKind).map(item => [item.logicalOperationId, item])) : null;
-  const allPlans = operations.filter(item => item.operationKind === `intake-source.${sourceKind}.v1`).map(operation => ({ operation, plan: parsedResult(operation) })).filter(item => item.plan).reverse();
-  const plans = limit === undefined ? allPlans : allPlans.slice(0, limit);
-  const outcomes = operations.filter(item => item.operationKind === `intake-outcome.${sourceKind}.v1`).map(parsedResult).filter(Boolean);
-  return Object.freeze(plans.map(({ plan }) => {
+  // Build once per read, in journal order. A late provisional result cannot
+  // displace a committed outcome. Never combine different source revisions.
+  const key = item => JSON.stringify([item.sourceExternalId, item.sourceVersion]);
+  const index = new Map(plans.map(plan => [key(plan), new Map()]));
+  for (const operation of operations) {
+    if (operation.operationKind !== `intake-outcome.${sourceKind}.v1`) continue;
+    const item = parsedResult(operation);
+    const matching = item && index.get(key(item));
+    if (!matching) continue;
+    const previous = matching.get(item.outcomeId);
+    if (!previous || provisionalStatuses.has(previous.status) || !provisionalStatuses.has(item.status)) matching.set(item.outcomeId, item);
+  }
+  return Object.freeze(plans.map(plan => {
     const missingNote = markers?.size ? markers.get(missingId(plan)) : undefined;
-    const matching = new Map();
-    for (const item of outcomes) {
-      if (item.sourceExternalId !== plan.sourceExternalId || item.sourceVersion !== plan.sourceVersion) continue;
-      const previous = matching.get(item.outcomeId);
-      if (!previous || provisionalStatuses.has(previous.status) || !provisionalStatuses.has(item.status)) matching.set(item.outcomeId, item);
-    }
+    const matching = index.get(key(plan));
     const projected = plan.outcomes.map(expected => {
       const outcome = matching.get(expected.outcomeId);
       if (!outcome) {
         const marker = review && missingNoteOutcome(missingNote, plan, expected.outcomeId);
         return Object.freeze(marker || { ...expected, status: 'missing' });
       }
-      const loop = outcome.loopId ? metadata.getOpenLoop?.(outcome.loopId) : null;
+      const loop = outcome.loopId && (!coverage || outcome.status === 'pending-decision') ? metadata.getOpenLoop?.(outcome.loopId) : null;
       const clarified = outcome.status === 'pending-decision' && loop && !unsettledLoopStates.has(loop.state);
       return Object.freeze({ ...outcome, ...(outcome.status === 'unresolved-topic' && !missingNote ? { revision: digest(outcome) } : {}),
         ...(clarified ? { status: 'clarified', loopRevision: loop.revision } : loop ? { loopRevision: loop.revision } : {}) });

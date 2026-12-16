@@ -23,7 +23,7 @@ function assertDescriptorReference(descriptorReference, reference) {
 }
 
 function currentScope(metadata, topicId) {
-  const references = metadata?.listSourceReferences?.(topicId);
+  const references = metadata?.listSourceReferences?.(topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' });
   if (!Array.isArray(references) || references.some((reference) => reference?.topicId !== topicId)) return null;
   const folders = references.filter((reference) => reference.sourceSystem === 'obsidian' && reference.sourceKind === 'note_folder');
   return folders.length === 1 ? { folder: folders[0] } : null;

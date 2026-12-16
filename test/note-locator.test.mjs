@@ -45,3 +45,50 @@ test('folder relocation atomically preserves existing Note identities and fences
     assert.deepEqual(metadata.getSourceReference(note.referenceId), note);
   } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
 });
+
+test('one exact Note binding never resolves the whole Topic row by row and preserves aliases', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-note-binding-'));
+  const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true } });
+  try {
+    const topicId = 'fictional-garden';
+    for (const id of [topicId, 'other']) metadata.createTopic({ topicId: id, paraCategory: 'project', lifecycle: 'active' });
+    const root = '/fictional/garden';
+    const reference = (id, owner = topicId, sourceKind = 'note') => ({
+      version: 1, referenceId: id, topicId: owner, sourceSystem: 'obsidian', sourceKind,
+      externalSourceId: root + '/' + id + '.md', observedRevision: 'v1'
+    });
+    for (let i = 0; i < 256; i += 32) {
+      metadata.observeSourceReferences(Array.from({ length: 32 }, (_, j) => reference('note-' + (i + j))));
+    }
+    const move = referenceId => metadata.setSourceLocator({ referenceId, locator: root + '/today.md' });
+    metadata.createSourceReference(reference('foreign', 'other'));
+    metadata.createSourceReference(reference('attachment', topicId, 'document'));
+    move('foreign');
+    move('attachment');
+    const calls = [];
+    const adapter = new NoteAdapter({ topicId, metadata: { ...metadata,
+      getSourceLocator() { assert.fail('individual locator lookup'); },
+      listSourceReferences() { assert.fail('whole Topic loaded'); },
+      listTopicFileBindings(id, locator) {
+        const rows = metadata.listTopicFileBindings(id, locator);
+        calls.push([id, locator, rows.length]);
+        return rows;
+      }
+    } });
+    const resolve = path => adapter.noteReference(root, path, 'v2');
+    assert.equal(resolve('note-255.md').referenceId, 'note-255');
+    assert.deepEqual(calls, [[topicId, root + '/note-255.md', 1]]);
+    move('note-255');
+    const moved = resolve('today.md');
+    assert.equal(moved.referenceId, 'note-255');
+    assert.equal(moved.externalSourceId, root + '/note-255.md');
+    assert.equal(moved.observedRevision, 'v2');
+    assert.notEqual(resolve('note-255.md').referenceId, 'note-255');
+    assert.equal(metadata.listTopicFileBindings(topicId).length, 257);
+    move('note-0');
+    assert.throws(() => resolve('today.md'), { code: 'source-recovery' });
+  } finally {
+    metadata.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

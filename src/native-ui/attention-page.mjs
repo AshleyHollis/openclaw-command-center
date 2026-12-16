@@ -148,7 +148,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     if (node.dataset.focusIdentity) return node.dataset.focusIdentity;
     const owner = node.closest('[data-open-loop-id],[data-workspace-loop-id]');
     const identity = owner?.dataset.openLoopId ?? owner?.dataset.workspaceLoopId ?? '';
-    return `${identity}|${node.getAttribute('aria-label') ?? node.closest('label')?.firstChild?.textContent?.trim() ?? ''}|${node.name ?? ''}|${node.textContent?.trim() ?? ''}`;
+    const actionView = owner?.dataset.workspaceLoopId && node.closest('.cc-card-actions')?.dataset.workspaceSection;
+    return `${identity}|${actionView || ''}|${node.getAttribute('aria-label') ?? node.closest('label')?.firstChild?.textContent?.trim() ?? ''}|${node.name ?? ''}|${node.textContent?.trim() ?? ''}`;
   };
   const captureTransientUiState = () => {
     transientUiState.disclosures = new Set([...content.querySelectorAll('details[open]')].map(disclosureKey));
@@ -1016,7 +1017,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     const afterAttention = [];
     const workspace = openLoops.workspace;
     if (workspace && typeof workspace === 'object') {
-      const renderPlanningCard = (parent, card, reason, compactActions = false) => {
+      const renderPlanningCard = (parent, card, reason, actionView) => {
         if (!nonBlank(card?.loopId) || !nonBlank(card?.title)) return;
         const row = element('article'); row.className = 'cc-work-card'; row.dataset.workspaceLoopId = card.loopId;
         row.dataset.loopKind = card.kind ?? 'general'; row.dataset.cardTitle = card.title.toLocaleLowerCase();
@@ -1037,6 +1038,19 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           appendReopenControl(row, card, pending);
           parent.append(row); return;
         }
+        if (actionView) {
+          const actions = element('details'); actions.className = 'cc-card-actions'; actions.dataset.workspaceSection = actionView;
+          actions.append(element('summary', 'Actions')); row.append(actions);
+          const ensureForm = () => {
+            if (current(pending) && writable() && !actions.querySelector('form')) actions.append(planningForm(card, planning));
+          };
+          actions.addEventListener('toggle', () => { if (actions.open) ensureForm(); }, { signal });
+          // Refresh restores focus before the browser delivers toggle.
+          if (transientUiState.disclosures.size && transientUiState.disclosures.has(disclosureKey(actions))) ensureForm();
+        } else row.append(planningForm(card, planning));
+        parent.append(row);
+      };
+      function planningForm(card, planning) {
         const form = element('form'); const actionLabel = element('label', 'Action '); const action = element('select');
         const choices = [['plan', 'Plan time'], ['set-priority', 'Set priority'], ['start', 'Start'], ['wait', 'Waiting / blocked'], ['review-later', 'Review later'], ['someday', 'Move to Someday'], ['keep', 'Keep available'], ['drop', 'Drop']];
         if (card.kind === 'general') choices.splice(3, 0, ['complete', 'Complete']);
@@ -1055,10 +1069,8 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           } catch (error) { if (current(pending)) report(error?.message || 'The planning outcome is unknown. Retry the same action.'); }
           finally { if (current(pending)) save.disabled = false; }
         }, { signal });
-        if (compactActions) { const actions = element('details'); actions.className = 'cc-card-actions'; actions.append(element('summary', 'Actions'), form); row.append(actions); }
-        else row.append(form);
-        parent.append(row);
-      };
+        return form;
+      }
       const todayMandatory = focusCards(workspace.today?.mandatory);
       const todayPlanned = focusCards(workspace.today?.planned);
       if (planner || todayMandatory.length || todayPlanned.length || openLoops.attentionTotal === 0) primary.append(element('h2', 'Today'));
@@ -1132,7 +1144,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           .map(([key, label]) => {
             const cards = openLoopsArray(workspace.board?.[key]);
             const rows = document.createDocumentFragment();
-            for (const card of cards) renderPlanningCard(rows, card, label, true);
+            for (const card of cards) renderPlanningCard(rows, card, label, 'board');
             return { key, heading: `${label} (${cards.length})`, empty: cards.length ? '' : `No ${label.toLowerCase()} items.`, rows: Array.from(rows.children) };
           });
         if (mountPlannerLanes) disposePlannerLanes = mountPlannerLanes(lanes, laneViews);
@@ -1146,7 +1158,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         primary.append(board);
         const list = element('section'); list.className = 'cc-planner-list'; list.hidden = true; list.setAttribute('aria-label', 'Planner list');
         const uniqueCards = [...new Map(completeBoard.map(card => [card.loopId, card])).values()];
-        for (const card of uniqueCards) renderPlanningCard(list, card, 'Planner list', true);
+        for (const card of uniqueCards) renderPlanningCard(list, card, 'Planner list', 'list');
         primary.append(list);
         const agenda = element('details'); agenda.className = 'cc-planner-agenda'; agenda.hidden = true; agenda.open = true; agenda.dataset.agenda = 'true'; agenda.append(element('summary', `Agenda (${workspace.agenda?.length ?? 0})`));
         for (const entry of workspace.agenda ?? []) {
