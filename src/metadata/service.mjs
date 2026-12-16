@@ -821,6 +821,18 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     return mapper(database.prepare(sql).get(...values));
   }
 
+  // Retain only each fixed statement. Every read still checks service
+  // lifetime and resolves its row against the current SQLite snapshot.
+  function referenceReader(sql, mapper) {
+    let statement;
+    return referenceId => {
+      const id = requiredString(referenceId, 'referenceId');
+      assertOpen();
+      statement ??= database.prepare(sql);
+      return mapper(statement.get(id)) || null;
+    };
+  }
+
   function readMany(sql, values, mapper) {
     assertOpen();
     return database.prepare(sql).all(...values).map(mapper);
@@ -1089,10 +1101,17 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     });
   };
 
-  service.getSourceReference = (referenceId) => readOne('SELECT * FROM source_references WHERE reference_id = ?', [requiredString(referenceId, 'referenceId')], mapSourceReference) || null;
-  service.listSourceReferences = (topicId = undefined) => topicId === undefined
-    ? readMany('SELECT * FROM source_references ORDER BY reference_id', [], mapSourceReference)
-    : readMany('SELECT * FROM source_references WHERE topic_id = ? ORDER BY reference_id', [requiredString(topicId, 'topicId')], mapSourceReference);
+  service.getSourceReference = referenceReader('SELECT * FROM source_references WHERE reference_id = ?', mapSourceReference);
+  service.listSourceReferences = (topicId = undefined, filter = undefined) => {
+    if (filter !== undefined) {
+      allowedKeys(objectValue(filter, 'source filter'), ['sourceSystem', 'sourceKind'], 'source filter');
+      return readMany('SELECT * FROM source_references WHERE topic_id = ? AND source_system = ? AND source_kind = ? ORDER BY reference_id',
+        [requiredString(topicId, 'topicId'), requiredString(filter.sourceSystem, 'sourceSystem'), requiredString(filter.sourceKind, 'sourceKind')], mapSourceReference);
+    }
+    return topicId === undefined
+      ? readMany('SELECT * FROM source_references ORDER BY reference_id', [], mapSourceReference)
+      : readMany('SELECT * FROM source_references WHERE topic_id = ? ORDER BY reference_id', [requiredString(topicId, 'topicId')], mapSourceReference);
+  };
 
   service.setSourceConventionState = (input) => {
     const value = objectValue(input, 'convention state');
@@ -1485,6 +1504,13 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   const privateFinanceOperations = [financePlanCheckpoint, subscriptionReviewCheckpoint, savingsWatchCheckpoint, shoppingPlanCheckpoint, insuranceStage, insuranceReceipt];
   service.getOperation = (logicalOperationId) => readOne('SELECT * FROM operation_journal WHERE logical_operation_id = ? AND operation_kind NOT IN (?, ?, ?, ?, ?, ?)', [requiredString(logicalOperationId, 'logicalOperationId'), ...privateFinanceOperations], mapOperation) || null;
   service.listOperations = () => readMany('SELECT * FROM operation_journal WHERE operation_kind NOT IN (?, ?, ?, ?, ?, ?) ORDER BY created_at, logical_operation_id', privateFinanceOperations, mapOperation);
+  service.listIntakeOutcomeOperations = ids => {
+    if (!Array.isArray(ids) || ids.length > 400) throw new CommandCenterMetadataError('invalid-value', 'Expected outcome keys for one intake plan.');
+    return readMany(`SELECT * FROM operation_journal
+      WHERE logical_operation_id IN (SELECT value FROM json_each(?))
+        AND operation_kind IN ('intake-outcome.email.v1', 'intake-outcome.chat.v1', 'intake-outcome.note.v1')
+      ORDER BY created_at, logical_operation_id`, [JSON.stringify(ids)], mapOperation);
+  };
 
   // A reader location may change after an Outlook folder move. It is not an
   // intake outcome or an observation and must never reconcile an open loop.
@@ -1534,13 +1560,37 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   service.getEmailReaderLocator = (sourceExternalId, sourceVersion) => {
     const prefix = emailReaderLocatorOperationPrefix(requiredString(sourceExternalId, 'sourceExternalId'), requiredString(sourceVersion, 'sourceVersion'));
     const row = readOne("SELECT * FROM operation_journal WHERE logical_operation_id LIKE ? AND operation_kind = 'email-reader.locator.v1' ORDER BY updated_at DESC, logical_operation_id DESC LIMIT 1", [`${prefix}%`], mapOperation);
+    return verifiedEmailLocator(row, sourceExternalId, sourceVersion);
+  };
+
+  // Dashboard already owns a journal snapshot. Select the same newest row as
+  // getEmailReaderLocator before validation. A bad latest row must never
+  // resurrect an older working link. This projection cannot return a URL.
+  service.readEmailReaderCoverage = journal => {
+    const latest = new Map();
+    const prefixLength = emailReaderLocatorOperationPrefix('', '').length;
+    for (const row of journal) {
+      if (row.operationKind !== 'email-reader.locator.v1') continue;
+      const prefix = row.logicalOperationId.slice(0, prefixLength).toLowerCase();
+      const previous = latest.get(prefix);
+      if (!previous || row.updatedAt > previous.updatedAt ||
+          (row.updatedAt === previous.updatedAt && row.logicalOperationId > previous.logicalOperationId)) latest.set(prefix, row);
+    }
+    return (sourceExternalId, sourceVersion) => {
+      const prefix = emailReaderLocatorOperationPrefix(requiredString(sourceExternalId, 'sourceExternalId'), requiredString(sourceVersion, 'sourceVersion'));
+      const locator = verifiedEmailLocator(latest.get(prefix), sourceExternalId, sourceVersion);
+      return locator && { status: locator.status, observedAt: locator.observedAt };
+    };
+  };
+
+  function verifiedEmailLocator(row, sourceExternalId, sourceVersion) {
     if (!row || row.state !== 'applied') return null;
     try {
       const locator = JSON.parse(row.resultIdentity);
       if (locator.sourceExternalId !== sourceExternalId || locator.sourceVersion !== sourceVersion || typeof locator.messageId !== 'string' || typeof locator.observedAt !== 'string' || !Number.isFinite(Date.parse(locator.observedAt)) || !['available', 'unavailable'].includes(locator.status) || (locator.status === 'available' ? validatedOutlookWebLink(locator.webLink) !== locator.webLink : locator.webLink !== undefined)) return null;
       return Object.freeze(locator);
     } catch { return null; }
-  };
+  }
 
   service.commitDailyWorkspaceOperation = (input) => {
     const value = objectValue(input, 'daily workspace operation');
@@ -1689,7 +1739,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       return Object.freeze({ reference: created, state: mapSessionState(db.prepare('SELECT * FROM session_state WHERE reference_id = ?').get(referenceId)) });
     });
   };
-  service.getSessionState = (referenceId) => readOne('SELECT * FROM session_state WHERE reference_id = ?', [requiredString(referenceId, 'referenceId')], mapSessionState) || null;
+  service.getSessionState = referenceReader('SELECT * FROM session_state WHERE reference_id = ?', mapSessionState);
   service.listSessionStates = () => readMany('SELECT * FROM session_state ORDER BY reference_id', [], mapSessionState);
 
   service.getMigrationState = () => readOne('SELECT * FROM migration_state WHERE state_id = ?', ['legacy-discord-v1'], mapMigrationState) || null;
@@ -2187,7 +2237,19 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     return mapLocator(db.prepare('SELECT * FROM source_locators WHERE reference_id = ?').get(folder.reference_id));
   }
   service.relocateNoteFolder = (input = {}) => mutate('notes', db => relocateNoteFolder(db, input));
-  service.getSourceLocator = (referenceId) => readOne('SELECT * FROM source_locators WHERE reference_id = ?', [requiredString(referenceId, 'referenceId')], mapLocator) || null;
+  // One SQLite statement sees both the immutable identity and the current path.
+  // Return every match so the Note owner can still reject ambiguous bindings.
+  service.listTopicFileBindings = (topicId, locator) => readMany(`
+    SELECT reference.*, COALESCE(current.locator, reference.external_source_id) AS effective_locator
+    FROM source_references AS reference
+    LEFT JOIN source_locators AS current ON current.reference_id = reference.reference_id
+    WHERE reference.topic_id = ? AND reference.source_system = 'obsidian'
+      AND reference.source_kind IN ('note', 'document')
+      AND (? IS NULL OR COALESCE(current.locator, reference.external_source_id) = ?)
+    ORDER BY reference.reference_id`,
+    [requiredString(topicId, 'topicId'), locator ?? null, locator ?? null],
+    row => ({ reference: mapSourceReference(row), locator: row.effective_locator }));
+  service.getSourceLocator = referenceReader('SELECT * FROM source_locators WHERE reference_id = ?', mapLocator);
   service.listSourceLocators = (topicId = undefined) => topicId === undefined
     ? readMany('SELECT * FROM source_locators ORDER BY reference_id', [], mapLocator)
     : readMany('SELECT locator.* FROM source_locators AS locator JOIN source_references AS reference ON reference.reference_id = locator.reference_id WHERE reference.topic_id = ? ORDER BY locator.reference_id', [requiredString(topicId, 'topicId')], mapLocator);

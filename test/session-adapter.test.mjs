@@ -822,3 +822,67 @@ test('Session create rejects logical operation reuse with changed primary or Top
     await rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test('Session reads select just the Topic Session references and preserve all-source callers', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'session-filter-'));
+  const metadata = openCommandCenterMetadataService({ stateDir, capabilities: { sessions: true, notes: true } });
+  try {
+    const topicId = 'garden';
+    for (const owner of [topicId, 'other']) {
+      metadata.createTopic({ topicId: owner, lifecycle: 'active', paraCategory: 'project' });
+      for (const suffix of ['b', 'a']) {
+        metadata.createSourceReference({ version: 1, referenceId: owner + suffix, topicId: owner, sourceKind: 'session',
+          sourceSystem: 'openclaw', externalSourceId: 'agent:main:' + owner + suffix });
+      }
+      metadata.createSourceReference({ version: 1, referenceId: owner + '-folder', topicId: owner,
+        sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/' + owner });
+    }
+    const filter = { sourceSystem: 'openclaw', sourceKind: 'session' };
+    const rows = metadata.listSourceReferences(topicId, filter);
+    assert.deepEqual(rows.map(row => row.referenceId), ['gardena', 'gardenb']);
+    assert.deepEqual(rows, metadata.listSourceReferences(topicId).filter(row => row.sourceKind === 'session'));
+    assert.equal(metadata.listSourceReferences().length, 6);
+    assert.equal(metadata.listSourceReferences(topicId, { ...filter, sourceSystem: 'obsidian' }).length, 0);
+    assert.throws(() => metadata.listSourceReferences(undefined, filter));
+    assert.throws(() => metadata.listSourceReferences(topicId, { sourceKind: 'session' }));
+    const adapter = createSessionAdapter({ topicId, sessionStore: { listSessionEntries: () => [] }, metadata: {
+      ...metadata,
+      listSourceReferences(id, selection) {
+        assert.equal(id, topicId);
+        assert.deepEqual(selection, filter);
+        // A legacy owner may return extra kinds and Topics even with a filter.
+        return metadata.listSourceReferences();
+      }
+    } });
+    assert.deepEqual(adapter.references(), rows);
+  } finally { metadata.close(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test('prepared Session readers observe peer commits and refuse reads after close', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'session-reader-'));
+  const config = { stateDir, capabilities: { sessions: true } };
+  const reader = openCommandCenterMetadataService(config);
+  let writer;
+  try {
+    writer = openCommandCenterMetadataService(config);
+    const referenceId = 'session-peer';
+    const topicId = 'peer';
+    writer.createTopic({ topicId, lifecycle: 'active', paraCategory: 'project' });
+    const reads = [reader.getSourceReference, reader.getSourceLocator, reader.getSessionState];
+    for (const read of reads) assert.equal(read(referenceId), null);
+    writer.createSessionBinding({
+      reference: { version: 1, referenceId, topicId, sourceKind: 'session', sourceSystem: 'openclaw', externalSourceId: 'agent:main:peer' },
+      state: { referenceId, status: 'open', isPrimary: false, sessionId: 'peer-id', displayName: 'First' }
+    });
+    for (const version of ['first', 'second']) {
+      writer.observeSourceReference({ referenceId, observedRevision: version });
+      writer.setSourceLocator({ referenceId, locator: 'agent:main:' + version });
+      writer.setSessionState({ referenceId, status: 'open', isPrimary: false, sessionId: 'peer-id', displayName: version });
+      assert.equal(reader.getSourceReference(referenceId).observedRevision, version);
+      assert.equal(reader.getSourceLocator(referenceId).locator, 'agent:main:' + version);
+      assert.equal(reader.getSessionState(referenceId).displayName, version);
+    }
+    reader.close();
+    for (const read of reads) assert.throws(() => read(referenceId), { code: 'service-closed' });
+  } finally { writer?.close(); reader.close(); await rm(stateDir, { recursive: true, force: true }); }
+});
