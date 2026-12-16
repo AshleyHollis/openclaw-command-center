@@ -156,7 +156,12 @@ async function fixture(run, { viewport } = {}) {
           }
           if (method.endsWith('notes.browse')) {
             if (window.notesUnavailable) throw new Error('Notes capability is unavailable.');
-            const notes = structuredClone(window.notes);
+            const notes = window.shareCatalogRows ? window.notes : structuredClone(window.notes);
+            if (window.splitBrowse) {
+              if (params.offset) await new Promise(resolve => { window.finishBrowse = resolve; });
+              return { result: { notes: [notes[params.offset]], total: 2, offset: params.offset,
+                hasMore: !params.offset, nextOffset: params.offset ? null : 1, cursor: 'fictional-note-cursor' } };
+            }
             if (window.delayBrowse) { window.delayBrowse = false; await new Promise((resolve) => { window.finishBrowse = resolve; (window.finishBrowses ??= []).push(resolve); }); }
             return { result: { notes, total: notes.length, offset: 0, hasMore: false, nextOffset: null, cursor: 'fictional-note-cursor' } };
           }
@@ -297,6 +302,125 @@ test('Topic Note find reports a bounded scan and clears results after read acces
   assert.equal(await page.getByText(/Matching lines 1/).count(), 20);
   await page.evaluate(() => window.setConnection({ canRead: false }));
   assert.equal(await page.getByText(/Matching lines 1/).count(), 0);
+}));
+
+test('late Topic Notes reach the open capture picker without replacing a Chat selection or draft', () => fixture(async page => {
+  await page.evaluate(() => { window.delayBrowse = true; window.navigate('topic'); });
+  await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  const picker = page.getByLabel('Capture source');
+  const load = page.getByRole('button', { name: 'Show source lines' });
+  await load.click();
+  await page.getByLabel('Write the brief').check();
+  await page.getByText('Edit draft', { exact: true }).click();
+  const draft = page.getByLabel('Attention draft JSON');
+  await draft.fill('Keep this draft');
+  await page.evaluate(() => window.finishBrowse());
+  await picker.locator('option', { hasText: 'brief.md' }).waitFor({ state: 'attached' });
+  assert.equal(await picker.inputValue(), 'Chat · recent assistant replies');
+  assert.equal(await draft.inputValue(), 'Keep this draft');
+  assert.ok(await page.getByLabel('Write the brief').isChecked());
+  await picker.selectOption({ label: 'brief.md' });
+  await page.evaluate(() => { window.notes[0].revision = 'r2'; });
+  await load.click();
+  await page.getByText('Source unavailable. Refresh the Topic and try again.').waitFor();
+  assert.equal(await picker.inputValue(), 'brief.md');
+  assert.equal(await page.evaluate(() => window.requests.filter(r => r.method.endsWith('conversation-plans.messages')).length), 1);
+  assert.equal(await page.evaluate(() => window.requests.findLast(r => r.method.endsWith('notes.read')).params.observedRevision), 'r1');
+}));
+
+test('a later catalog page preserves the selected Note and its checked lines', () => fixture(async page => {
+  await page.evaluate(() => { window.splitBrowse = true; window.navigate('topic'); });
+  await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  const picker = page.getByLabel('Capture source');
+  await picker.selectOption({ label: 'brief.md' });
+  await page.getByRole('button', { name: 'Show source lines' }).click();
+  const line = page.getByLabel('Authoritative brief');
+  await line.check();
+  await page.evaluate(() => window.finishBrowse());
+  await picker.locator('option', { hasText: 'other.md' }).waitFor({ state: 'attached' });
+  assert.equal(await picker.inputValue(), 'brief.md');
+  assert.equal(await picker.locator('option').count(), 3);
+  assert.ok(await line.isChecked());
+  assert.equal(await page.evaluate(() => window.requests.some(r => r.method.endsWith('conversation-plans.messages'))), false);
+}));
+
+test('a delayed catalog cannot repopulate the picker after losing read access', () => fixture(async page => {
+  await page.evaluate(() => { window.delayBrowse = true; window.navigate('topic'); });
+  await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  await page.getByLabel('Capture source').locator('option').waitFor({ state: 'attached' });
+  await page.evaluate(() => { window.setConnection({ canRead: false }); window.finishBrowse(); });
+  assert.equal(await page.getByLabel('Capture source').count(), 0);
+}));
+
+test('reopening capture never follows a saved revision in a same-length catalog', () => fixture(async page => {
+  await page.evaluate(() => { window.shareCatalogRows = true; window.splitBrowse = true; window.navigate('topic'); });
+  await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  const toggle = page.getByText('Capture tasks from Chat or a Note');
+  await toggle.click();
+  const picker = page.getByLabel('Capture source');
+  await picker.selectOption({ label: 'brief.md' });
+  await toggle.click();
+  await page.evaluate(() => { window.notes[0].revision = 'r2'; });
+  await toggle.click();
+  await page.getByText('Source unavailable. Refresh the Topic and try again.').waitFor();
+  assert.equal(await picker.evaluate(node => node.selectedIndex), -1);
+  await page.evaluate(() => window.finishBrowse());
+  await picker.locator('option', { hasText: 'other.md' }).waitFor({ state: 'attached' });
+  assert.equal(await picker.evaluate(node => node.selectedIndex), -1);
+  await picker.selectOption({ label: 'brief.md' });
+  await page.getByRole('button', { name: 'Show source lines' }).click();
+  await page.getByLabel('Authoritative brief').waitFor();
+  assert.equal(await page.evaluate(() => window.requests.findLast(r => r.method.endsWith('notes.read')).params.observedRevision), 'r2');
+}));
+
+test('a foreign next page invalidates Note choices without switching the source to Chat', () => fixture(async page => {
+  await page.evaluate(() => {
+    window.splitBrowse = true;
+    window.notes[1].sourceReference.topicId = 'different-topic';
+    window.navigate('topic');
+  });
+  await page.waitForFunction(() => window.finishBrowse);
+  await openTopicDetails(page);
+  await page.getByRole('button', { name: 'Review Attention draft' }).first().click();
+  await page.getByText('Capture tasks from Chat or a Note').click();
+  const picker = page.getByLabel('Capture source');
+  await picker.selectOption({ label: 'brief.md' });
+  const load = page.getByRole('button', { name: 'Show source lines' });
+  await load.click();
+  await page.getByLabel('Authoritative brief').check();
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    crypto.subtle.digest = async (...args) => {
+      crypto.subtle.digest = digest;
+      await new Promise(resolve => { window.resumeDigest = resolve; });
+      return digest(...args);
+    };
+  });
+  await page.getByRole('button', { name: 'Preview selected tasks' }).click();
+  await page.waitForFunction(() => window.resumeDigest);
+  await page.evaluate(() => window.finishBrowse());
+  await picker.locator('option', { hasText: 'brief.md' }).waitFor({ state: 'detached' });
+  await page.evaluate(() => window.resumeDigest());
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Capture source"]').disabled);
+  assert.equal(await page.evaluate(() => window.requests.some(r => r.method.endsWith('attention.plan-preview') && r.params.draft)), false);
+  assert.equal(await picker.evaluate(node => node.selectedIndex), -1);
+  assert.equal(await picker.locator('option').count(), 1);
+  assert.equal(await page.getByLabel('Authoritative brief').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Preview selected tasks' }).isDisabled(), true);
+  await load.click();
+  assert.equal(await page.evaluate(() => window.requests.some(r => r.method.endsWith('conversation-plans.messages'))), false);
+  assert.equal(await page.evaluate(() => window.requests.filter(r => r.method.endsWith('notes.read')).length), 1);
 }));
 
 test('selected Chat and Note lines require a scoped preview and explicit confirmation', () => fixture(async page => {

@@ -874,6 +874,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const notesCatalog = loadCatalog(pending, firstPage => {
         if (!currentCatalog(pending)) return;
         catalogAllNotes = firstPage.notes;
+        planWorkspace?.refreshNotes?.();
         catalogTotal = firstPage.total;
         filter.disabled = false;
         presentCatalogPage(0);
@@ -881,6 +882,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       }, page => {
         if (!currentCatalog(pending) || page.offset === 0) return;
         catalogAllNotes = page.notes;
+        planWorkspace?.refreshNotes?.();
         if (pendingCatalogOffset !== null && pendingCatalogOffset < catalogAllNotes.length) {
           const requestedOffset = pendingCatalogOffset;
           pendingCatalogOffset = null;
@@ -1031,6 +1033,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         else overview?.notes(null);
         clearFind(); findSubmit.disabled = true;
         catalogAllNotes = []; catalogTotal = 0; fileTree.clear(); presentCatalogPage(0);
+        planWorkspace?.refreshNotes?.();
         filter.disabled = true; filterStatus.textContent = '';
         report(error);
       }
@@ -1074,6 +1077,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
         if (receipt.status === 'applied' && note.sourceReference?.topicId === input.topicId && note.sourceReference?.referenceId === input.referenceId && note.path === input.path) note.revision = result.revision;
       }
       if (receipt.status === 'applied') {
+        planWorkspace?.refreshNotes?.();
         clearFind();
         selected.observedRevision = result.revision;
         verifiedCitation = undefined;
