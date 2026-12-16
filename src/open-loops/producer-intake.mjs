@@ -95,7 +95,10 @@ export function createProducerIntakeAdapter({ processorVersion, extract, loadInt
             if (shouldProcess(noAction.outcomeId)) await recordIntakeOutcome({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion, outcomeId: noAction.outcomeId, kind: 'no-action', status: 'no-action', summary: noAction.summary, recordedAt: now() });
             counts.skippedCount += 1; counts.processedCount += 1; checkpoint = record.checkpoint; continue;
           }
-          const topic = await resolveTopic({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, proposedTopic: extraction.proposedTopic, notePath: extraction.notePath, expectedNoteRevision: record.retainedNoteRevision });
+          // Only a newly admitted ordinary email is known to precede every capture.
+          const firstAdmission = purpose === 'producer' && record.sourceKind === 'email' && durable.disposition === 'recorded';
+          const topic = await resolveTopic({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, proposedTopic: extraction.proposedTopic, notePath: extraction.notePath, expectedNoteRevision: record.retainedNoteRevision,
+            ...(firstAdmission ? { firstAdmission: durable.plan } : {}) });
           if (!topic || !nonBlank(topic.topicId)) {
             for (const outcome of plannedOutcomes.filter(item => shouldProcess(item.outcomeId))) await recordIntakeOutcome({ sourceKind: record.sourceKind, sourceExternalId: record.sourceExternalId, sourceVersion: record.sourceVersion, outcomeId: outcome.outcomeId, kind: outcome.kind, status: 'unresolved-topic', summary: 'Topic ownership requires review', recordedAt: now() });
             counts.uncertainCount += 1; counts.processedCount += 1; checkpoint = record.checkpoint; continue;

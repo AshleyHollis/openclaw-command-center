@@ -34,7 +34,7 @@ function readRows(metadata) {
   const topics = new Map();
   const rows = [];
   for (const sourceKind of sourceKinds) {
-    for (const account of projectIntakeAccounts(snapshot, sourceKind)) {
+    for (const account of projectIntakeAccounts(snapshot, sourceKind, undefined, { review: true })) {
       for (const outcome of account.outcomes) {
         if (!Object.hasOwn(reasons, outcome.status) || !Number.isFinite(Date.parse(outcome.recordedAt))) continue;
         if (outcome.topicId) {
@@ -51,7 +51,9 @@ function readRows(metadata) {
           recordedAt: new Date(outcome.recordedAt).toISOString(),
           status: outcome.status,
           summary: outcome.summary,
-          reason: reasons[outcome.status],
+          reason: outcome.status === 'failed' && outcome.revision
+            ? 'The retained Note was missing. Restore the original revision and inspect again to retry this item.'
+            : reasons[outcome.status],
           outcome
         });
       }
@@ -65,7 +67,7 @@ function publicRow({ outcome: _outcome, ...row }) {
 }
 
 function resumeSelection(metadata, outcome) {
-  if (outcome.sourceKind !== 'email' || outcome.status !== 'unresolved-topic' || outcome.kind !== 'obligation' || !outcome.revision) return undefined;
+  if (outcome.sourceKind !== 'email' || !['unresolved-topic', 'failed'].includes(outcome.status) || outcome.kind !== 'obligation' || !outcome.revision) return undefined;
   const operation = metadata.getOperation(intakeSourceOperationId(outcome.sourceExternalId, outcome.sourceVersion));
   let plan;
   try { plan = JSON.parse(operation?.resultIdentity ?? 'null'); } catch { return undefined; }
@@ -137,7 +139,8 @@ export function createIntakeReviewService({ metadata, sourceService }) {
       assertCurrent();
       const current = lookup();
       if (!current) throw sourceError('not-found', 'The Intake receipt is no longer available for review.');
-      const selection = resumeSelection(metadata, current.outcome);
+      const selection = current.status === 'failed' && source.availability !== 'available'
+        ? undefined : resumeSelection(metadata, current.outcome);
       return { schemaVersion: 1, receipt: publicRow(current), source, ...(selection ? { selection } : {}) };
     }
   });

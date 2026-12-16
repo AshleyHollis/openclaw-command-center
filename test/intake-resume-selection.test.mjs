@@ -8,6 +8,9 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createCommitmentCaptureService } from '../src/open-loops/commitment-capture.mjs';
 import { createProducerIntakeAdapter } from '../src/open-loops/producer-intake.mjs';
 import { recordIntakeReceipt } from '../src/open-loops/intake-receipt.mjs';
+import { createIntakeReviewService } from '../src/open-loops/intake-review.mjs';
+import { createEmailIntakeResumeOwner } from '../src/open-loops/intake-resume.mjs';
+import { resolveSourceTopic } from '../src/open-loops/source-intake-tool.mjs';
 import { sourceError } from '../src/sources/errors.mjs';
 import { inspectEmailIntakeResumeSelection, loadIntakeSourceAccount, recordIntakeOutcome, recordIntakeSourcePlan } from '../src/open-loops/intake-accounting.mjs';
 
@@ -34,6 +37,82 @@ function sourcePlan() {
     enumeration: { scope: 'bounded', scannedCount: 25, remainingCount: 4, failedReadCount: 1, scanCapReached: true, scopeId: 'fictional-mailbox', resumeCursor: 'page-2' }
   };
 }
+
+test('a missing pinned Note exposes only the selected explicit email after exact restoration', async () => {
+  const temporary = await temporaryStateDir('intake-note-recovery-');
+  const metadata = openCommandCenterMetadataService({ stateDir: temporary.path, capabilities: { notes: true } });
+  try {
+    addTopic(metadata);
+    const plan = sourcePlan();
+    plan.acceptedExtraction.proposedTopic = 'Fictional home';
+    plan.retainedNoteRevision = 'sha256:' + 'a'.repeat(64);
+    const topicId = 'topic-fictional-home';
+    const referenceId = 'note:fictional-retained';
+    metadata.createSourceReference({ version: 1, referenceId: 'folder:fictional', topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/fictional' });
+    metadata.createSourceReference({ version: 1, referenceId, topicId, sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/fictional/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+    recordIntakeSourcePlan(metadata, plan);
+    let restored = false;
+    const sourceService = {
+      async notesRead({ path }) {
+        if (!restored) throw sourceError('not-found', 'Missing Note');
+        return { path, revision: plan.retainedNoteRevision, sourceReference: metadata.getSourceReference(referenceId) };
+      },
+      async commitWithExactNoteRevision(evidence, commit) {
+        assert.equal(evidence.referenceId, referenceId);
+        assert.equal(evidence.topicId, topicId);
+        assert.equal(evidence.path, plan.acceptedExtraction.notePath);
+        assert.equal(evidence.observedRevision, plan.retainedNoteRevision);
+        assert.ok(restored);
+        return commit(() => {});
+      }
+    };
+    const authority = { principalId: 'operator-fictional', assertCurrent() {} };
+    const review = createIntakeReviewService({ metadata, sourceService });
+    const failures = () => review.list({ reason: 'failed' }, authority.assertCurrent);
+    const inspect = receiptId => review.get({ receiptId }, authority.assertCurrent);
+    const resolve = onMissingNote => resolveSourceTopic({ metadata, sourceService, topicName: 'Fictional home',
+      notePath: plan.acceptedExtraction.notePath, expectedNoteRevision: plan.retainedNoteRevision, onMissingNote });
+    await resolve();
+    assert.equal(failures().total, 0);
+    await resolve(proof => metadata.recordMissingEmailNote(plan, proof));
+    assert.equal(failures().total, 2);
+    const [first, second] = failures().rows;
+    assert.equal((await inspect(first.receiptId)).selection, undefined);
+    restored = true;
+    const { selection, source } = await inspect(first.receiptId);
+    assert.equal(source.sourceReferenceId, referenceId);
+    const { title, ...fields } = selection;
+    const input = { ...fields, schemaVersion: 1, topicId, expectedTopicRevision: 0, logicalOperationId: 'resume-restored' };
+    const owner = createEmailIntakeResumeOwner({ metadata, sourceService });
+    metadata.createTopic({ topicId: 'other', name: 'Other', lifecycle: 'active', paraCategory: 'project' });
+    metadata.createSourceReference({ version: 1, referenceId: 'other-folder', topicId: 'other', sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: '/other' });
+    metadata.createSourceReference({ version: 1, referenceId: 'other-note', topicId: 'other', sourceSystem: 'obsidian', sourceKind: 'note', externalSourceId: '/other/Inbox/reference.md', observedRevision: plan.retainedNoteRevision });
+    await assert.rejects(owner.apply({ ...input, topicId: 'other' }, authority), { code: 'conflict' });
+    await assert.rejects(createCommitmentCaptureService({ metadata }).capture({
+      schemaVersion: 1, logicalOperationId: 'other-capture', sourceKind: 'email', sourceExternalId: plan.sourceExternalId,
+      sourceVersion: plan.sourceVersion, topicId: 'other', sourceReferenceId: 'other-note', sourcePath: plan.acceptedExtraction.notePath,
+      sourceReferenceVersion: plan.retainedNoteRevision, obligationId: fields.outcomeId, title, provenance: 'explicit',
+      occurredAt: plan.observedAt, observedAt: plan.observedAt
+    }), { code: 'conflict' });
+    const applied = await owner.apply(input, authority);
+    assert.equal(applied.status, 'applied');
+    assert.deepEqual(await owner.apply(input, authority), applied);
+    assert.deepEqual(failures().rows, [second]);
+    assert.equal(metadata.listOpenLoops().length, 1);
+    const remaining = (await inspect(second.receiptId)).selection;
+    assert.throws(() => recordIntakeOutcome(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: plan.sourceExternalId,
+      sourceVersion: plan.sourceVersion, outcomeId: remaining.outcomeId, status: 'unresolved-topic', kind: 'obligation',
+      summary: 'Later rerouting attempt', recordedAt: '2026-09-22T01:55:00.000Z' }), { code: 'conflict' });
+    assert.deepEqual(failures().rows, [second]);
+    recordIntakeOutcome(metadata, { schemaVersion: 1, sourceKind: 'email', sourceExternalId: plan.sourceExternalId,
+      sourceVersion: plan.sourceVersion, outcomeId: remaining.outcomeId, status: 'unknown', kind: 'obligation',
+      summary: 'Unconfirmed effect', recordedAt: '2026-09-22T02:00:00.000Z' });
+    assert.equal(failures().total, 0);
+    await assert.rejects(owner.apply({ ...input, outcomeId: remaining.outcomeId,
+      expectedOutcomeRevision: remaining.expectedOutcomeRevision, logicalOperationId: 'stale-retry' }, authority), { code: 'unknown' });
+    assert.equal(metadata.listOpenLoops().length, 1);
+  } finally { metadata.close(); await temporary.cleanup(); }
+});
 
 async function addEffects(metadata) {
   const capture = createCommitmentCaptureService({ metadata });
