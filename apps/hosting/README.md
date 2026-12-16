@@ -18,13 +18,17 @@ The final `package` job requires successful routing and every selected job to pa
 
 Review builds are for inspection only. For a release, use a successful approved main build. Record its source commit, run and artifact identity, file SHA-256 and the release ID printed by the pack step in a trusted record. Verify those against the downloaded file. The release ID covers the static files. It cannot establish who built them. Use reviewed, fixed hosting tools for delivery. Never run an installer supplied by an app artifact.
 
-## Review-only Kubernetes exercise
+## Standalone Kubernetes exercise
 
 Pushes to `review/finances/**` run the same checks under the names `review-safety` and `review-package`. This keeps the results for one push separate from the required checks on the entire pull request. Only these review pushes run a separate job after `finances` succeeds. It creates a disposable kind cluster and does not gate merges.
 
 The job downloads baseline A and candidate B by artifact name from the same workflow run and checks both release IDs against the values recorded by the build job. It uses the standalone `setup` plan to verify A → B → A, rejection of a stale update and recovery after reader pod replacement. It reads back the served files and compares their exact bytes with the selected bundle.
 
-The exercise uses no production or persistent environment. It runs without a Gateway, portal or Command Center. Test portal integration separately in an isolated Gateway.
+## Combined Kubernetes exercise
+
+When a push to the review branch or main builds both packages, `gateway-rehearsal` downloads those exact bundles and the Command Center archive and receipt. It checks the locked Gateway build, installs the plugin and runs a disposable kind cluster with fictional data. Chromium opens a personal Cash Lab pin and reloads it normally. The test checks the served files, a rejected stale rollback, A → B → A, and recovery from a pod replacement. The Gateway and reader must keep their container identities until the deliberate replacement.
+
+Check the rehearsal result separately from `package`. This lab uses a local diagnostic image. Release qualification still requires the protected main artifacts, installed pair, performance checks and rollback evidence.
 
 ## Place the listener once
 
