@@ -3,18 +3,41 @@ name: Package rehearsal candidate
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'review/finances/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: package-candidate-${{ github.ref }}
+  group: package-candidate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  package:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      host: ${{ steps.scope.outputs.host }}
+      app: ${{ steps.scope.outputs.app }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/delivery-scope.mjs
+
+  host:
+    needs: changes
+    if: needs.changes.outputs.host == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -116,3 +139,109 @@ jobs:
       - name: Record qualification boundary
         run: |
           printf '%s\n' 'Candidate archive only. Matching-host rehearsal, performance, coherent acceptance and independent evaluation remain required before deployment.' >> "$GITHUB_STEP_SUMMARY"
+
+  finances:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      baseline: ${{ steps.build.outputs.baseline }}
+      candidate: ${{ steps.build.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Test static hosting and isolated delivery
+        run: node --test apps/hosting/*.test.mjs
+      - name: Build and exercise the app without the host
+        id: build
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir "$RUNNER_TEMP/app"
+          git archive HEAD:apps/finances | tar -x -C "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm test
+          npm run build:baseline
+          npm run build
+          ./node_modules/.bin/playwright install --with-deps chromium
+          npm run test:browser
+          candidate=$(node install.mjs pack dist "$SOURCE_SHA" "$RUNNER_TEMP/finances.json")
+          echo "candidate=$candidate" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/review/finances/* ]]; then
+            baseline=$(node install.mjs pack build/baseline "$SOURCE_SHA" "$RUNNER_TEMP/finances-a.json")
+            echo "baseline=$baseline" | tee -a "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: finances-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/finances.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/review/finances/')
+        with:
+          name: finances-baseline-${{ github.sha }}
+          path: ${{ runner.temp }}/finances-a.json
+          if-no-files-found: error
+          retention-days: 14
+
+  rehearsal:
+    needs: finances
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/review/finances/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: finances-${{ github.sha }}
+          path: ${{ runner.temp }}/bundles
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: finances-baseline-${{ github.sha }}
+          path: ${{ runner.temp }}/bundles
+      - name: Exercise both bundles in disposable Kubernetes
+        env:
+          BASELINE_ID: ${{ needs.finances.outputs.baseline }}
+          CANDIDATE_ID: ${{ needs.finances.outputs.candidate }}
+        run: bash apps/hosting/rehearse.sh
+
+  # Preserve the required check on every PR, including a failed change detector.
+  package:
+    name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/review/finances/') && 'review-package' || 'package' }}
+    if: always()
+    needs: [changes, host, finances]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all selected packages
+        env:
+          ROUTING: ${{ needs.changes.result }}
+          HOST: ${{ needs.changes.outputs.host }}
+          APP: ${{ needs.changes.outputs.app }}
+          HOST_RESULT: ${{ needs.host.result }}
+          APP_RESULT: ${{ needs.finances.result }}
+        run: |
+          set -euo pipefail
+          test "$ROUTING" = success
+          case "$HOST/$APP/$HOST_RESULT/$APP_RESULT" in
+            true/true/success/success|true/false/success/skipped|false/true/skipped/success) ;;
+            *) exit 1 ;;
+          esac
