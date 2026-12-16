@@ -272,6 +272,10 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       const lifetime = new AbortController();
       const pages = new Map();
       const reads = [];
+      const listeners = new Set();
+      const connection = { connected: true, canRead: true, canWrite: false, canGrant: false, canAdmin: false, assistantAgentId: 'main' };
+      let holdNext = false;
+      let release;
       const bytes = new TextEncoder().encode('Fictional history export.\n');
       const revision = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
         .map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -281,9 +285,9 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
       let scope;
       const host = {
         signal: lifetime.signal,
-        connection: { connected: true, canRead: true, canWrite: false },
+        get connection() { return { ...connection }; },
         redact: message => message,
-        subscribe: () => () => {},
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         ui: {
           registerPage(value) { pages.set(value.id, value); return () => pages.delete(value.id); },
           registerNavigation() { return () => {}; }
@@ -301,12 +305,15 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
             { historyId: 'fictional-history', title: 'Fictional imported history', totalMessages: 2, readOnly: true }
           ] };
           if (method.endsWith('histories.read') && params.historyId === 'fictional-history') {
+            const held = holdNext;
+            holdNext = false;
+            if (held) await new Promise(resolve => { release = resolve; });
             const first = params.offset === 0;
             return { historyId: 'fictional-history', title: 'Fictional imported history', offset: params.offset, totalMessages: 2,
               readOnly: true, hasMore: first, nextOffset: first ? 1 : null, messages: [{
                 messageId: first ? 'fictional-message' : 'fictional-later',
                 author: 'Fictional user', timestamp: '2026-10-23T00:00:00Z',
-                text: first ? 'Fictional retained message.' : 'Fictional later message.',
+                text: held ? 'Fictional stale message.' : first ? 'Fictional retained message.' : 'Fictional later message.',
                 detailsJson: JSON.stringify({ message: { embeds: [{ title: '<img src="/fictional-embed">', description: 'Fictional embed text' }] } }),
                 attachments: first ? [file] : []
               }] };
@@ -320,7 +327,13 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
         }
       };
       const deactivate = plugin.activate(host);
-      window.fictionalHistoryFixture = { reads, dispose() { scope?.abort(); view?.dispose(); deactivate(); } };
+      window.fictionalHistoryFixture = {
+        reads,
+        publish(change = {}) { Object.assign(connection, change); for (const listener of listeners) listener(); },
+        hold() { holdNext = true; },
+        release() { release(); },
+        dispose() { scope?.abort(); view?.dispose(); deactivate(); }
+      };
       host.navigation.openPage({ id: 'histories' });
       return reads.length;
     });
@@ -339,7 +352,17 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     const pager = page.getByRole('navigation', { name: 'History pages', exact: true });
     const next = pager.getByRole('button', { name: 'Next Messages', exact: true });
     const previous = pager.getByRole('button', { name: 'Previous Messages', exact: true });
-    await next.focus();
+    const summary = messages.locator('summary');
+    await messages.getByRole('button', { name: 'Download fictional-history.txt', exact: true }).focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+    const saved = page.getByRole('link', { name: 'Save fictional-history.txt', exact: true });
+    assert.equal(await saved.count(), 1);
+    await page.evaluate(() => window.fictionalHistoryFixture.publish());
+    assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+    assert.equal(await saved.count(), 0);
+    await page.keyboard.press('Tab');
+    assert.equal(await next.evaluate(control => control === document.activeElement), true);
     await page.keyboard.press('Enter');
     await messages.getByText('Fictional later message.', { exact: true }).waitFor();
     assert.equal(await previous.evaluate(control => control === document.activeElement), true);
@@ -350,6 +373,20 @@ test('sealed Solid workspace views preserve exact Activity, Intake, history and 
     const offsets = await page.evaluate(() => window.fictionalHistoryFixture.reads
       .filter(read => read.method.endsWith('histories.read')).map(read => [read.params.historyId, read.params.offset]));
     assert.deepEqual(offsets, [['fictional-history', 0], ['fictional-history', 1], ['fictional-history', 0]]);
+
+    // Never carry a pending read across a connection publication, even with unchanged grants.
+    await page.evaluate(() => window.fictionalHistoryFixture.hold());
+    await page.getByRole('button', { name: 'Refresh History', exact: true }).click();
+    assert.equal(await messages.locator('article').count(), 0);
+    await page.evaluate(() => window.fictionalHistoryFixture.publish());
+    await messages.getByText('Fictional retained message.', { exact: true }).waitFor();
+    await page.evaluate(() => window.fictionalHistoryFixture.release());
+    assert.equal(await messages.getByText('Fictional retained message.', { exact: true }).count(), 1);
+    assert.equal(await messages.getByText('Fictional stale message.', { exact: true }).count(), 0);
+    await page.evaluate(() => window.fictionalHistoryFixture.publish({ canRead: false }));
+    assert.equal(await messages.locator('article').count(), 0);
+    assert.equal(await next.isDisabled(), true);
+    await page.getByText('Connect with read access to view preserved history.', { exact: true }).waitFor();
     await page.evaluate(() => window.fictionalHistoryFixture.dispose());
 
     await page.evaluate(async () => {

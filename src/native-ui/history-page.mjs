@@ -8,6 +8,7 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
   const signal = AbortSignal.any([context.signal, host.signal, lifetime.signal]);
   let props = { ...context.props }; let presented = context.presented; let generation = 0;
   let disposePage;
+  let pendingDownloads = 0;
   let offset = 0; let nextOffset = null; let selected; const previousOffsets = []; const urls = new Set();
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   const button = text => { const node = element('button', text); node.type = 'button'; return node; };
@@ -26,6 +27,7 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
   const report = error => { status.textContent = host.redact(error?.message ?? 'Imported History is unavailable.'); };
   async function download(message, file) {
     if (!readable() || !selected) return;
+    pendingDownloads++;
     const pending = generation; const historyId = selected; const chunks = []; let byteOffset = 0;
     status.textContent = `Reading ${file.filename}…`;
     try {
@@ -50,6 +52,7 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
       link.download = file.filename.replace(/[\\/\x00-\x1f]/g, '_') || 'attachment';
       downloads.append(link); link.click(); status.textContent = `Verified preserved export bytes for ${file.filename}. Download started.`;
     } catch (error) { if (current(pending)) report(error); }
+    finally { if (pending === generation) pendingDownloads--; }
   }
   function projectMessage(message) {
     // Imported embeds and provenance stay text. Active source retrieval
@@ -93,6 +96,7 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
     const activeElement = () => pagingControl?.getRootNode().activeElement;
     const restorePagingFocus = pagingControl && activeElement() === pagingControl;
     const pending = ++generation;
+    pendingDownloads = 0;
     disposePage?.(); disposePage = undefined;
     cleanDownloads(); catalog.replaceChildren(); messages.replaceChildren(); selected = undefined;
     previous.disabled = true; next.disabled = true; title.textContent = 'Imported History';
@@ -153,12 +157,22 @@ export function mountHistoryPage(container, context, { mountHistoryCatalog, moun
     if (!readable() || next.disabled || nextOffset === null) return;
     previousOffsets.push(offset); offset = nextOffset; void load(next);
   }, { signal });
-  let connectionReadable = readable(); let connection = host.connection;
+  // The host returns fresh snapshots even for unrelated updates. Preserve keyboard
+  // focus only on a settled message page with unchanged authority.
+  const authority = () => {
+    const { connected, canRead, canWrite, canGrant, canAdmin, assistantAgentId } = host.connection;
+    return JSON.stringify([connected, canRead, canWrite, canGrant, canAdmin, assistantAgentId]);
+  };
+  let connection = authority();
   const unsubscribe = host.subscribe(() => {
-    const next = readable();
-    if (next !== connectionReadable || connection !== host.connection) {
-      connectionReadable = next; connection = host.connection; void load();
+    if (signal.aborted) return;
+    const next = authority();
+    if (selected && readable() && !pendingDownloads && next === connection) {
+      cleanDownloads();
+      return;
     }
+    connection = next;
+    void load();
   });
   void load();
   return {
