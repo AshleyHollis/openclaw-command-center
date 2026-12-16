@@ -1407,7 +1407,7 @@ test('Only one explicit safe URI drop supplies an original link and nothing subm
   await drop(url);
   assert.equal(await link.inputValue(), url);
   assert.equal(await body.inputValue(), url);
-  for (const invalid of ['http://example.org', 'https://example.org/?token=private',
+  for (const invalid of ['http://example.org', 'https://example.org/?code=fictional',
     'https:///example.org', 'https://@example.org', 'https://example.org/%ZZ', 'https://example.org/\u0001',
     'https://user:pass@example.org', url + '\r\nhttps://example.org/second']) {
     await drop(invalid, 'Do not use a fallback source');
