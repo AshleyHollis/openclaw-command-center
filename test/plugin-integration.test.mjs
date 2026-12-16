@@ -2307,6 +2307,10 @@ test('authenticated quick capture uses the durable shared owner and survives res
     const params = { schemaVersion: 1, logicalOperationId: randomUUID(), captureId: randomUUID(), capturedAt: '2026-09-20T01:00:00.000Z', topicId: 'topic-quick-capture', captureKind: 'task', title: 'Book the fictional electrician' };
     const selected = { ...params, logicalOperationId: randomUUID(), sharedDigest: 'a'.repeat(64), channel: 'sms', sourceUrl: 'https://example.org/message/1', plannedAt: '2026-09-23T01:00:00.000Z' };
     const submit = data => qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', data);
+    for (const sourceUrl of ['https:///example.org', 'https://@example.org', 'https://example.org/%ZZ']) {
+      await assert.rejects(submit({ ...selected, sourceUrl, logicalOperationId: randomUUID(), captureId: randomUUID() }));
+    }
+    assert.equal(service.openLoopsList({ limit: 20 }).total, 0);
     const captured = await submit(selected);
     assert.equal(captured.loop.attention.plannedAt, selected.plannedAt);
     assert.equal(captured.loop.dueAt, undefined);

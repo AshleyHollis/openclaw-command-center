@@ -425,33 +425,45 @@ export function mountAttentionPage(container, context, operations = new Map(), p
 
   function renderQuickCapture(parent, dashboard, pending) {
     const module = element('section'); module.className = 'cc-module cc-quick-capture'; module.dataset.quickCapture = 'true';
-    module.append(element('h3', 'Quick capture'), element('p', 'Capture an explicit task, park an idea, or save a quiet note in one Topic.'));
+    const noteWrite = FIRST_LIVE_FEATURES.noteWrite;
+    module.append(element('h3', 'Quick capture'), element('p', noteWrite
+      ? 'Capture an explicit task, park an idea, or save a quiet note in one Topic.'
+      : 'Capture a task or park an idea in one Topic.'));
     const form = element('form');
     const kindLabel = element('label', 'Type '); const kind = element('select');
-    for (const [value, label] of [['task', 'Task'], ['idea', 'Idea'], ['note', 'Note']]) { const option = element('option', label); option.value = value; kind.append(option); }
+    for (const [value, label] of [['task', 'Task'], ['idea', 'Idea'], ['note', 'Note']]) {
+      const blocked = value === 'note' && !noteWrite;
+      if (blocked && quickCaptureDraft.kind !== 'note') continue;
+      const option = element('option', blocked ? 'Previous Note draft (saving unavailable)' : label);
+      option.value = value; option.disabled = blocked; kind.append(option);
+    }
     kind.value = quickCaptureDraft.kind; kindLabel.append(kind);
     const topicLabel = element('label', ' Topic '); const topic = element('select');
     for (const item of dashboard.topics ?? []) { const option = element('option', item.name ?? item.topicId); option.value = item.topicId; topic.append(option); }
     if (!quickCaptureDraft.topicId && topic.options.length) quickCaptureDraft.topicId = topic.options[0].value;
     topic.value = quickCaptureDraft.topicId; topicLabel.append(topic);
     const titleLabel = element('label', ' What should be remembered? '); const title = element('input'); title.type = 'text'; title.required = true; title.maxLength = 300; title.value = quickCaptureDraft.title; titleLabel.append(title);
-    const unchangedPending = () => quickCaptureOperation?.draftKey === JSON.stringify(quickCaptureDraft);
+    const allowed = () => ['task', 'idea'].includes(kind.value) || (noteWrite && kind.value === 'note');
+    const unchangedPending = () => quickCaptureOperation?.draftKey === JSON.stringify(quickCaptureDraft) &&
+      quickCaptureOperation.method === (kind.value === 'note' ? 'command-center.v1.notes.create' : 'command-center.v1.open-loops.capture');
     const buttonLabel = () => unchangedPending() ? (quickCaptureDraft.kind === 'note' ? 'Retry note' : 'Retry capture') : quickCaptureDraft.kind === 'note' ? 'Save note' : 'Capture';
-    const save = element('button', buttonLabel()); save.type = 'submit';
+    const save = element('button', buttonLabel()); save.type = 'submit'; save.hidden = !allowed();
     const update = () => {
       quickCaptureDraft = { kind: kind.value, topicId: topic.value, title: title.value };
-      save.textContent = buttonLabel();
+      save.textContent = buttonLabel(); save.hidden = !allowed();
       saveQuickCaptureState();
     };
     kind.addEventListener('change', update, { signal }); topic.addEventListener('change', update, { signal }); title.addEventListener('input', update, { signal });
     form.append(kindLabel, topicLabel, titleLabel, save);
     form.addEventListener('submit', async event => {
-      event.preventDefault(); update();
+      event.preventDefault();
+      if (!allowed()) return;
+      update();
       if (!current(pending) || !writable() || save.disabled || !quickCaptureDraft.topicId || !quickCaptureDraft.title.trim()) return;
       save.disabled = true;
       try {
         const draftKey = JSON.stringify(quickCaptureDraft);
-        if (!quickCaptureOperation || quickCaptureOperation.draftKey !== draftKey) {
+        if (!unchangedPending()) {
           if (quickCaptureDraft.kind === 'note') {
             const topicResponse = unwrap(await host.request('command-center.v1.topics.get', { schemaVersion: 1, topicId: quickCaptureDraft.topicId }));
             const exactTopic = topicResponse?.topic;
