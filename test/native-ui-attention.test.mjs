@@ -1226,11 +1226,46 @@ test('Planner uses the full workspace and exposes every card in real Kanban lane
   assert.ok((await first.locator('h3').innerText()).length <= 72);
   await first.getByText('Details', { exact: true }).click();
   assert.match(await first.innerText(), /latest approved schedule/);
+  const compactForms = workspace.locator('.cc-card-actions form');
+  assert.equal(await compactForms.count(), 0);
+  const actions = first.locator('.cc-card-actions');
+  const summary = actions.locator('summary');
+  await summary.press('Enter');
+  const action = actions.getByRole('combobox', { name: 'Action', exact: true });
+  await action.selectOption('set-priority');
+  const priority = actions.getByRole('combobox', { name: 'Priority', exact: true });
+  await priority.selectOption('high');
+  await summary.press('Enter');
+  await summary.press('Enter');
+  assert.equal(await priority.inputValue(), 'high');
+  assert.equal(await compactForms.count(), 1);
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  assert.equal(await workspace.locator('.cc-planner-list article').count(), 25);
+  assert.equal(await compactForms.count(), 1);
+  await page.getByRole('button', { name: 'Board', exact: true }).click();
+  assert.equal(await priority.inputValue(), 'high');
+  await action.focus();
+  const previousAction = await action.elementHandle();
+  await page.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Refresh Planner').click());
+  await page.waitForFunction(node => !node.isConnected, previousAction);
+  await action.waitFor();
+  assert.equal(await action.evaluate(node => node === document.activeElement), true);
+  assert.equal(await workspace.locator('.cc-planner-list .cc-card-actions[open]').count(), 0);
+  assert.equal(await page.evaluate(() => window.requests.some(request => request.method === 'command-center.v1.open-loops.organize')), false);
+  await summary.press('Enter');
   if (process.env.COMMAND_CENTER_PLANNER_SCREENSHOT) { await page.setViewportSize({ width: 1440, height: 1000 }); await page.screenshot({ path: process.env.COMMAND_CENTER_PLANNER_SCREENSHOT, fullPage: true }); }
   await page.getByLabel('Search').fill('Ready item 25');
   assert.equal(await page.locator('[data-board-lane="ready"] article[data-workspace-loop-id]:visible').count(), 1);
   await page.getByRole('button', { name: 'List', exact: true }).click();
   assert.equal(await page.locator('section[aria-label="Planner list"] article[data-workspace-loop-id]:visible').count(), 1);
+  const listSummary = page.locator('.cc-planner-list article:visible .cc-card-actions summary');
+  await listSummary.press('Enter');
+  const listAction = page.locator('.cc-planner-list article:visible').getByRole('combobox', { name: 'Action', exact: true });
+  await listAction.focus();
+  const previousListAction = await listAction.elementHandle();
+  await page.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Refresh Planner').click());
+  await page.waitForFunction(node => !node.isConnected, previousListAction);
+  assert.equal(await listAction.evaluate(node => node === document.activeElement), true);
   assert.equal(await page.locator('details[data-topic-board]').isHidden(), true);
   await page.getByRole('button', { name: 'Agenda', exact: true }).click();
   assert.equal(await page.locator('details[data-agenda]').isVisible(), true);
@@ -1258,6 +1293,10 @@ test('Planner uses the full workspace and exposes every card in real Kanban lane
   await agendaButton.focus();
   await page.keyboard.press('Shift+Tab');
   assert.equal(await page.getByRole('button', { name: 'List', exact: true }).evaluate(node => node === document.activeElement), true);
+  await page.evaluate(() => window.setAccess({ canWrite: false }));
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  await page.locator('.cc-planner-list article:visible').waitFor();
+  assert.equal(await workspace.locator('.cc-card-actions').count(), 0);
 }));
 
 test('Topic mini dashboard counts the complete board rather than its capacity preview', () => fixture(async (page) => {
