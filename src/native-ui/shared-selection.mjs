@@ -3,13 +3,17 @@ export const channels = ['messenger', 'sms', 'mms', 'rcs', 'email', 'other'];
 export function validateSelection(channel, title, sourceUrl, body = '') {
   if (!channels.includes(channel) || typeof title !== 'string' || !title.trim() || title.length > 300 ||
       /[\r\n]/u.test(title) || body.length > 16000) throw new Error('Choose a source and a short title. Select at most 16,000 characters.');
-  if (sourceUrl !== undefined) {
-    if (typeof sourceUrl !== 'string' || sourceUrl.length > 700 || !/^https:\/\/[^\s\\]+$/iu.test(sourceUrl) ||
-        !URL.canParse(sourceUrl) || new URL(sourceUrl).username || new URL(sourceUrl).password)
-      throw new Error('Use an HTTPS source link without credentials or leave it blank.');
-  }
-  if ([body, title, sourceUrl ?? ''].some(containsCredential))
+  if (sourceUrl !== undefined) validateSourceLink(sourceUrl);
+  if ([body, title].some(containsCredential))
     throw new Error('Leave out passwords and verification codes.');
+}
+
+export function validateSourceLink(sourceUrl) {
+  if (typeof sourceUrl !== 'string' || sourceUrl.length > 700 || !/^https:\/\/[^/?#@]+(?:[/?#].*)?$/iu.test(sourceUrl) ||
+      /[\s\\\p{Cc}]|%(?![\da-f]{2})/iu.test(sourceUrl) ||
+      !URL.canParse(sourceUrl) || new URL(sourceUrl).username || new URL(sourceUrl).password)
+    throw new Error('Use an HTTPS source link without credentials or leave it blank.');
+  if (containsCredential(sourceUrl)) throw new Error('Leave out passwords and verification codes.');
 }
 
 export function containsCredential(value) {

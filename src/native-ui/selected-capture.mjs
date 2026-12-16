@@ -1,7 +1,9 @@
-import { channels, containsCredential, validateSelection } from './shared-selection.mjs';
+import { channels, containsCredential, validateSelection, validateSourceLink } from './shared-selection.mjs';
+
+const normalizedText = text => text.trim().normalize('NFC').replaceAll('\r\n', '\n');
 
 async function fingerprint(text, reference) {
-  const normalized = text.trim().normalize('NFC').replaceAll('\r\n', '\n');
+  const normalized = normalizedText(text);
   const encoder = new TextEncoder();
   // 0xff is never valid UTF-8. Referenced messages cannot match raw pasted JSON.
   const payload = encoder.encode(reference ? JSON.stringify([reference, normalized]) : normalized);
@@ -56,10 +58,28 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
   form.oninput = () => { draft.hidden = true; draft.value = ''; status.textContent = ''; };
   form.append(fields, status, draft); panel.append(form); parent.append(panel);
 
+  function clearSelectionMetadata() {
+    form.oninput();
+    title.value = link.value = reference.value = when.value = '';
+    syncReference();
+    image.hidden = true; image.removeAttribute('src');
+  }
+  let replacing;
+  body.onbeforeinput = event => {
+    replacing = event.inputType === 'insertFromPaste' && body.value && body.selectionStart === 0 &&
+      body.selectionEnd === body.value.length ? normalizedText(body.value) : undefined;
+  };
+  body.oninput = event => {
+    if (event.inputType === 'insertFromPaste' && replacing !== undefined && replacing !== normalizedText(body.value)) {
+      clearSelectionMetadata();
+    }
+    replacing = undefined;
+  };
+
   async function preview(files) {
     if (fields.disabled) return;
     const item = files[0];
-    form.oninput(); reference.value = ''; fields.disabled = true; image.hidden = true; image.removeAttribute('src'); status.textContent = ''; body.value = '';
+    clearSelectionMetadata(); body.value = ''; fields.disabled = true;
     try {
       if (files.length !== 1 || item.size > 5 * 1024 * 1024) throw new Error('Select one file up to 5 MB.');
       if (['image/png', 'image/jpeg', 'image/webp'].includes(item.type)) {
@@ -74,7 +94,7 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
         if (text.length > 16000 || text.includes('\0')) throw new Error('Select up to 16,000 characters of plain text.');
         body.value = text;
       } else throw new Error('Select a text, Markdown, PNG, JPEG or WebP file.');
-    } catch (error) { title.value = link.value = ''; syncReference(); status.textContent = error.message; }
+    } catch (error) { status.textContent = error.message; }
     finally { fields.disabled = false; file.value = ''; }
   }
   file.onchange = () => preview(file.files);
@@ -82,11 +102,19 @@ export function renderSelectedCapture(parent, { element, host, unwrap, dashboard
   fields.ondrop = event => {
     event.preventDefault();
     if (fields.disabled) return;
-    form.oninput(); reference.value = '';
     if (event.dataTransfer.files.length) void preview(event.dataTransfer.files);
     else {
-      image.hidden = true; image.removeAttribute('src');
-      body.value = event.dataTransfer.getData('text/plain') || event.dataTransfer.getData('text/uri-list');
+      clearSelectionMetadata(); body.value = '';
+      const list = event.dataTransfer.getData('text/uri-list');
+      if (list) {
+        const urls = list.split(/\r?\n/u).filter(line => line && !line.startsWith('#'));
+        if (urls.length !== 1) { status.textContent = 'Drop one original link at a time.'; return; }
+        try { validateSourceLink(urls[0]); }
+        catch (error) { status.textContent = error.message; return; }
+        link.value = urls[0]; syncReference();
+        status.textContent = 'Check the original link before applying this selection.';
+      }
+      body.value = event.dataTransfer.getData('text/plain') || link.value;
     }
   };
 
