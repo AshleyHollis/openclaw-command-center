@@ -174,7 +174,8 @@ jobs:
           npm test
           npm run build:baseline
           npm run build
-          ./node_modules/.bin/playwright install --with-deps chromium
+          # The hosted Ubuntu image already has the Chromium libraries.
+          ./node_modules/.bin/playwright install chromium
           npm run test:browser
           candidate=$(node install.mjs pack dist "$SOURCE_SHA" "$RUNNER_TEMP/finances.json")
           echo "candidate=$candidate" | tee -a "$GITHUB_OUTPUT"
