@@ -6,18 +6,101 @@ import test from 'node:test';
 import { getSessionEntry } from 'openclaw/plugin-sdk/session-store-runtime';
 import { build, readBuiltReceipt } from '../../src/build.mjs';
 import { withIsolatedWorld } from '../../src/fixtures.mjs';
+import { revisionForBytes } from '../../src/sources/reference.mjs';
 import { assertRecordedChildTraffic, fetchJsonWithDeadline, launchPinnedHost, parseHostDescriptor, stopPinnedHost, waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { seedNativeExistingTopic } from './first-live-native-journey.mjs';
 import { readAttentionStartupReadiness } from './attention-startup-readiness.mjs';
 import { createGatewayDeviceIdentity, requestAuthenticatedGateway } from './real-host-runtime.mjs';
+import { startFictionalOpenAiModel } from './fictional-openai-model.mjs';
+import { collectRecallDiagnostics, configureNotesRecallModel } from './notes-recall-diagnostics.mjs';
+import { recallProviderFinal } from './notes-recall-browser-lifecycle.mjs';
+import { verifyInstalledRecallAnswer } from './notes-installed-journey.mjs';
+import { registerCollectionMigration } from './notes-collection-migration.mjs';
+
+function messageText(message) {
+  return Array.isArray(message.content) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('')
+    : message.text ?? message.content ?? '';
+}
+
+async function askFresh({ host, signal, rpc, sessionKey, sessionId, message }) {
+  const history = async () => {
+    const page = await rpc('chat.history', { sessionKey });
+    assert.equal(page.sessionKey, sessionKey);
+    assert.equal(page.sessionId, sessionId);
+    return page.messages;
+  };
+  assert.deepEqual(await history(), []);
+  await rpc('chat.send', { sessionKey, message, idempotencyKey: randomUUID() }, ['operator.read', 'operator.write']);
+  let answer;
+  await waitForConsecutiveReadiness(async () => {
+    const messages = await history();
+    const last = messages.at(-1);
+    if (last?.role !== 'assistant' || !messageText(last)) return false;
+    assert.deepEqual(messages.filter(row => row.role === 'user').map(messageText), [message]);
+    answer = messageText(last);
+    return true;
+  }, host.earlyExit, { required: 1, deadlineMs: 60_000, delayMs: 300, signal });
+  return answer;
+}
+
+registerCollectionMigration(askFresh);
+
+// Only the loopback provider is scripted. It must discover and invoke the real tool.
+async function checkFreshRecall({ host, signal, model, request, topicId, sessionKey, sessionId, files }) {
+  const rpc = async (method, params, scopes) => {
+    const response = await request(method, params, scopes);
+    return response.result ?? response;
+  };
+  const before = model.requests.length;
+  const priorResults = model.recallResults.length;
+  const message = '[fixture:notes-recall] What pickup locations do the Alpha notes give? Cite both if they disagree.';
+  const answer = await askFresh({ host, signal, rpc, sessionKey, sessionId, message });
+  const turns = model.requests.slice(before);
+  const searches = turns.filter(row => row.action === 'recall-search');
+  const discovery = JSON.stringify(collectRecallDiagnostics(model, []).completions);
+  assert.equal(searches.length, 1, `Fresh Chat must discover the tool. ${discovery}`);
+  assert.ok(turns.some(row => row.action === 'recall-call' && row.recallCatalogMatched
+    && row.currentToolResultId === searches[0].issuedToolCallId), discovery);
+  assert.ok(recallProviderFinal(model.requests, before), discovery);
+  assert.equal(model.recallResults.length, priorResults + 1);
+
+  const catalog = await rpc('command-center.v1.notes.browse', { schemaVersion: 1, topicId, offset: 0, limit: 50 });
+  const noteTextByReference = new Map();
+  for (const [file, fact] of files) {
+    const text = `# Pickup\n${fact}`;
+    const row = catalog.notes.find(note => note.path === file);
+    const revision = revisionForBytes(Buffer.from(text));
+    assert.equal(row?.revision, revision);
+    const referenceId = row.sourceReference.referenceId;
+    const opened = await rpc('command-center.v1.notes.read', { schemaVersion: 1, topicId, referenceId,
+      path: file, observedRevision: revision, offset: 0 });
+    assert.equal(opened.sourceReference.topicId, topicId);
+    assert.equal(opened.sourceReference.referenceId, referenceId);
+    assert.equal(opened.path, file);
+    assert.equal(opened.revision, revision);
+    assert.equal(opened.complete, true);
+    assert.equal(Buffer.from(opened.contentBase64, 'base64').toString('utf8'), text);
+    noteTextByReference.set(referenceId, { text, fact, revision, path: file });
+  }
+  assert.equal(noteTextByReference.size, files.size);
+  verifyInstalledRecallAnswer(answer, model.recallResults.at(-1), { topicId, noteTextByReference });
+}
 
 for (const explicit of [false, true]) {
   const mode = explicit ? 'explicit model stays pinned' : 'inherited model follows the target agent default';
-  test(`Topic Conversation ${mode}`, { timeout: 360_000 }, async ({ signal }) => {
+  test(`Topic Conversation ${mode}${explicit ? ' and fresh Chat cites current conflicting Notes after an edit' : ''}`, { timeout: 360_000 }, async t => {
+    const { signal } = t;
     const descriptor = parseHostDescriptor();
     const buildReceipt = await (process.env.COMMAND_CENTER_SEALED_CANDIDATE === '1' ? readBuiltReceipt() : build());
     await withIsolatedWorld(async (world) => {
       const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
+      const model = explicit ? await startFictionalOpenAiModel({ noteRecall: true, noteRecallDiscovery: true }) : null;
+      if (model) {
+        t.after(() => model.close());
+        // Only this disposable host grants the optional Notes tool. Restore
+        // the two-model test's agent defaults below, including its open policy.
+        configureNotesRecallModel(config, model.baseUrl);
+      }
       config.models.providers.fixture.models.push(
         { id: 'fixture-initial', name: 'Fictional agent default' },
         { id: 'fixture-later', name: 'Fictional later agent default' }
@@ -95,6 +178,15 @@ for (const explicit of [false, true]) {
         await waitForConsecutiveReadiness(async () => (await list()).some(row => row.key === fixture.sessionKey && row.model === 'fixture-later'),
           host.earlyExit, { deadlineMs: 30_000, delayMs: 300, signal });
         await checkModel('fixture-later');
+        if (model) {
+          const files = new Map([['Dispatch.md', 'Alpha pickup is at Pier 6.'], ['Schedule.md', 'Alpha pickup is at Pier 8.']]);
+          for (const [file, fact] of files) await writeFile(path.join(fixture.folder, file), `# Pickup\n${fact}`, { flag: 'wx' });
+          const inputs = { host, signal, model, request, topicId: fixture.topicId, files };
+          await checkFreshRecall({ ...inputs, sessionKey: native.key, sessionId: original.sessionId });
+          files.set('Dispatch.md', 'Alpha pickup is now at Pier 9.');
+          await writeFile(path.join(fixture.folder, 'Dispatch.md'), `# Pickup\n${files.get('Dispatch.md')}`);
+          await checkFreshRecall({ ...inputs, sessionKey: fixture.sessionKey, sessionId: fixture.sessionId });
+        }
       } finally {
         await stopPinnedHost(host.child);
         await host.outputDrained;

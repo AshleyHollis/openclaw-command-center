@@ -6,7 +6,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { distRoot, readBuiltReceipt } from '../src/build.mjs';
 
-for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Main controls', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
+for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Main controls', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'General panel Session switches', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
   // Topic Search exercises an opt-in source fixture. The actual release
   // asset keeps Search disabled and cannot be altered after sealing.
   const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1' && scenario !== 'Topic Search';
@@ -54,7 +54,8 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       let venueAvailable = true;
       let attentionState = 'active';
       const citationPath = 'Invoices/Résumé draft.md';
-      if (scenario === 'Exact Note citation') Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) {
+      const switchPanel = scenario === 'General panel Session switches';
+      if (scenario === 'Exact Note citation' || switchPanel) Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) {
         if (window.clipboardDenied) throw new Error('Fictional clipboard refusal');
         window.copiedCitation = text;
       } } });
@@ -82,6 +83,19 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
         } },
         request: async (method, params) => {
           window.methods.push(method);
+          if (switchPanel) {
+            const { sessionKey, topicId = sessionKey?.split(':').at(-1) } = params;
+            if (method.endsWith('sessions.topic-context')) return topicId === 'main'
+              ? { schemaVersion: 1, status: 'unbound', sessionKey }
+              : { schemaVersion: 1, status: 'bound', sessionKey, sessionId: `session-${topicId}`, topicId, referenceId: `chat-${topicId}` };
+            if (method.endsWith('topics.get')) return { result: { topic: { topicId, name: topicId, paraCategory: 'project', revision: 1, usable: true, lifecycle: 'active' } } };
+            const note = { path: 'brief.md', revision: `revision-${topicId}`, sourceReference: { topicId, referenceId: `note-${topicId}` } };
+            if (method.endsWith('notes.browse')) return { result: { notes: [note], total: 1, offset: 0, nextOffset: null, hasMore: false, cursor: `cursor-${topicId}` } };
+            if (method.endsWith('notes.read')) {
+              const text = `Pickup at ${topicId}`;
+              return { result: { ...note, contentEncoding: 'identity', contentBase64: btoa(text), byteOffset: 0, nextOffset: text.length, totalBytes: text.length, complete: true } };
+            }
+          }
           if (scenario === 'Main controls') {
             if (method.endsWith('sessions.browse')) {
               if (!params.includeClosed) throw new Error('The Topic must request its full conversation list.');
@@ -233,6 +247,13 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       const evidence = ['Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario);
       context = { host, signal: lifetime.signal, props: panel ? { sessionKey: 'agent:fictional:chat', agentId: 'fictional' } : ['Note evidence deep link', 'Changed Note evidence deep link'].includes(scenario) ? { topicId: 'fictional-topic', sourceReferenceId: 'fictional-note-evidence', sourcePath: 'Inbox/reference.md', evidenceSourceVersion: 'note-v1' } : evidence ? { topicId: 'fictional-topic', sourceReferenceId: 'fictional-document', sourcePath: 'Documents/ATO/return.pdf', evidenceSourceVersion: 'sha256:8c39a3fe40d6c8d46260914e943df7d2a921ab4c92b6f48803c867fb854bf1b2' } : {}, presented: true,
         ...(scenario === 'Missing panel promotion' ? {} : { panel: { showInMain: () => window.promoted++ } }) };
+      if (switchPanel) {
+        window.selectSession = id => {
+          context = { ...context, props: { sessionKey: `agent:main:${id}`, agentId: 'main' } };
+          view?.update(context);
+        };
+        window.selectSession('main');
+      }
       view = registrations.get(panel ? 'replacement:topic-files' : evidence ? 'page:topic' : 'page:topics').mount(document.querySelector('#mount'), context);
       window.overviewFixture = (state, venue) => { attentionState = state; venueAvailable = venue; };
       window.changeCitationRevision = () => { citationRevision = 'note-v2'; };
@@ -347,6 +368,39 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.getByRole('region', { name: 'Note content' }).filter({ hasText: 'Fictional Note Inbox/reference.md' }).waitFor();
       await page.getByText('Opened the current Note at note-v2. The earlier evidence used note-v1; this is a later revision.', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.methods.filter(method => method.endsWith('notes.read')).length), 1);
+      await page.evaluate(() => window.disposeNative());
+      return;
+    }
+    if (scenario === 'General panel Session switches') {
+      const select = key => page.evaluate(key => window.selectSession(key), key);
+      const copy = page.getByRole('button', { name: 'Copy citation' });
+      const filter = page.getByLabel('Filter filenames');
+      const general = async () => {
+        await page.getByText('No Topic assigned.', { exact: false }).waitFor();
+        assert.equal(await copy.count(), 0);
+        assert.equal(await filter.count(), 0);
+        assert.equal(await page.getByRole('region', { name: 'Note content' }).count(), 0);
+      };
+      await general();
+      for (const topicId of ['alpha', 'beta']) {
+        await select(topicId);
+        const read = page.getByRole('button', { name: 'Read brief.md' });
+        await read.waitFor();
+        assert.equal(await filter.inputValue(), '');
+        assert.equal(await copy.count(), 0);
+        const reader = page.getByRole('region', { name: 'Note content' });
+        assert.equal(await reader.getByText(/Pickup at/).count(), 0);
+        await filter.fill('brief');
+        await read.click();
+        await reader.getByText(`Pickup at ${topicId}`, { exact: true }).waitFor();
+        await copy.click();
+        const [, href] = (await page.evaluate(() => window.copiedCitation)).split('\n');
+        assert.deepEqual(Object.fromEntries(new URL(href).searchParams), {
+          'p.topicId': topicId, 'p.sourceReferenceId': `note-${topicId}`, 'p.sourcePath': 'brief.md', 'p.evidenceSourceVersion': `revision-${topicId}`
+        });
+      }
+      await select('main');
+      await general();
       await page.evaluate(() => window.disposeNative());
       return;
     }

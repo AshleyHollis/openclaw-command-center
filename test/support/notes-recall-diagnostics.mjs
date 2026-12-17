@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 // Disposable fictional fixture only; never reads provider credentials or live state.
-export function configureNotesRecallModel(config, baseUrl) {
+export function configureRecallProvider(config, baseUrl) {
   const url = new URL(baseUrl);
   assert.equal(url.protocol, 'http:');
   assert.equal(url.hostname, '127.0.0.1');
@@ -14,6 +14,10 @@ export function configureNotesRecallModel(config, baseUrl) {
   provider.models[0].api = 'openai-completions';
   provider.models[0].compat = { ...provider.models[0].compat, supportsTools: true };
   provider.request = { ...provider.request, allowPrivateNetwork: true };
+}
+
+export function configureNotesRecallModel(config, baseUrl) {
+  configureRecallProvider(config, baseUrl);
   config.agents.entries = { ...config.agents.entries, main: { ...config.agents.entries?.main,
     model: 'fixture/fixture-model', modelPolicy: { allow: ['fixture/fixture-model'] } } };
   config.tools = { ...config.tools, alsoAllow: ['command_center_recall_topic_notes'] };
@@ -55,7 +59,7 @@ export function collectRecallDiagnostics(provider, nativeEvents) {
       action: select(row.action, ['recall', 'recall-search', 'recall-call', 'final']), currentRole: select(row.currentRole, roles),
       completedCurrentTool: row.completedCurrentTool === true, issuedToolCall: Boolean(row.issuedToolCallId),
       recallToolRegistered: row.tools.includes('command_center_recall_topic_notes'),
-      nativeDiscoveryControlsExposed: row.tools.includes('tool_search') && row.tools.includes('tool_call'),
+      nativeDiscoveryControlsExposed: row.tools.includes('tool_search') && (row.tools.includes('dispatch_action') || row.tools.includes('tool_call')),
       recallCatalogMatched: row.recallCatalogMatched === true,
       recallCatalogResultVerified: row.recallCatalogResultVerified === true,
       currentToolStatus: select(row.currentToolStatus, statuses),
