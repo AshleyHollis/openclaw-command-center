@@ -334,6 +334,38 @@ function issuedInput(response) {
 }
 const returned = (id, value) => ({ role: 'tool', tool_call_id: id, content: JSON.stringify(value) });
 
+test('fictional collection answers require fresh, tagged native memory hits', async () => {
+  const prompt = { role: 'user', content: '[fixture:collection] What was recorded for Larkspur?' };
+  const hit = { path: 'memory/record.md', startLine: 1, endLine: 2, source: 'memory', citation: 'memory/record.md#L1-L2',
+    snippet: 'Fictional fixture fact.\n\nSource: memory/record.md#L1-L2' };
+  for (const variant of ['direct', 'catalog', 'stale', 'missing', 'empty', 'foreign', 'wrong-path', 'wrong-lines', 'duplicate']) {
+    const model = await startFictionalOpenAiModel({ memoryCollection: true });
+    try {
+      const direct = variant !== 'catalog';
+      const tools = (direct ? ['memory_search'] : ['tool_search', 'dispatch_action']).map(name => ({ type: 'function', function: { name } }));
+      const lookup = await completion(model, [prompt], tools);
+      const args = { query: 'Larkspur', corpus: 'memory' };
+      if (direct) assert.deepEqual(issuedInput(lookup), { name: 'memory_search', args });
+      else {
+        assert.equal(issuedInput(lookup)?.name, 'tool_search');
+        const entry = { id: 'opaque', name: 'memory_search', source: 'openclaw', sourceName: 'memory-core' };
+        const dispatch = await completion(model, [prompt, returned(model.requests.at(-1).issuedToolCallId, [entry])], tools);
+        assert.deepEqual(issuedInput(dispatch), { name: 'dispatch_action', args: { id: entry.id, args } });
+      }
+      const id = variant === 'missing' ? undefined : variant === 'foreign' ? 'other' : model.requests.at(-1).issuedToolCallId;
+      const row = { ...hit };
+      if (variant === 'wrong-path') row.citation = 'old.md#L1-L2';
+      if (variant === 'wrong-lines') row.snippet = row.snippet.replace('L2', 'L3');
+      if (variant === 'duplicate') row.snippet += '\n\nSource: ' + hit.citation;
+      const answer = await completion(model, [prompt, returned(id, {
+        stale: variant === 'stale', results: variant === 'empty' ? [] : [row] })], tools);
+      const valid = ['direct', 'catalog'].includes(variant);
+      assert.equal(answer.includes('Fictional fixture fact.'), valid);
+      assert.equal(answer.split('Source: memory/record.md#L1-L2').length - 1, valid ? 1 : 0);
+    } finally { await model.close(); }
+  }
+});
+
 test('fictional recall selects the current request before a complete native runtime carrier', async () => {
   const text = '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nFictional runtime context.\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>';
   for (const content of [text, [{ type: 'text', text }]]) {
@@ -405,6 +437,49 @@ test('fictional default discovery uses only the returned native catalog ID and e
     assert.equal(issuedInput(repeat).name, 'tool_search', 'a new turn must rediscover rather than reuse the completed result');
     assert.equal(model.recallResults.length, 1);
   } finally { await model.close(); }
+});
+
+test('current discovery pairs dispatch_action target content with the exact outstanding catalog call', async () => {
+  const tools = [discoveryTools[0], { type: 'function', function: { name: 'dispatch_action' } }];
+  const carrier = { role: 'user', content: 'OpenClaw runtime context:\nFictional facts\nEnd OpenClaw runtime context.' };
+  const result = { schemaVersion: 1, selectionBasis: 'current-topic-notes', status: 'available', groups: { conversations: [],
+    notes: [{ excerpt: 'Alpha pier 7', navigation: { topicId: 'a', referenceId: 'r', path: 'Plan.md', observedRevision: 'v2' } }] } };
+  for (const variant of ['valid', 'foreign', 'missing-id', 'foreign-basis']) {
+    const model = await startFictionalOpenAiModel({ noteRecall: true, noteRecallDiscovery: true });
+    try {
+      const search = await completion(model, [discoveryPrompt, carrier], tools);
+      assert.equal(issuedInput(search)?.name, 'tool_search');
+      const searchId = model.requests.at(-1).issuedToolCallId;
+      const call = await completion(model, [discoveryPrompt, returned(searchId, [candidate])], tools);
+      assert.deepEqual(issuedInput(call), { name: 'dispatch_action', args: { id: candidate.id, args: { query: 'alpha' } } });
+      const id = model.requests.at(-1).issuedToolCallId;
+      const row = returned(variant === 'foreign' ? 'other' : variant === 'missing-id' ? undefined : id,
+        variant === 'foreign-basis' ? { ...result, selectionBasis: 'different' } : result);
+      const answer = await completion(model, [discoveryPrompt, row], tools);
+      assert.equal(model.requests.at(-1).recallCatalogResultVerified, variant === 'valid');
+      assert.deepEqual(model.recallResults, variant === 'valid' ? [result] : []);
+      assert.equal(answer.includes('Alpha pier 7'), variant === 'valid');
+    } finally { await model.close(); }
+  }
+});
+
+test('recall search never dispatches from an untagged catalog response', async () => {
+  const tools = [discoveryTools[0], { type: 'function', function: { name: 'dispatch_action' } }];
+  for (const tagged of [false, true]) {
+    const model = await startFictionalOpenAiModel({ noteRecall: true, noteRecallDiscovery: true });
+    try {
+      await completion(model, [discoveryPrompt], tools);
+      const searchId = model.requests.at(-1).issuedToolCallId;
+      const messages = [discoveryPrompt];
+      if (tagged) messages.push(returned(searchId, [candidate]));
+      messages.push(returned(undefined, [{ ...candidate, id: 'untrusted' }]));
+      const call = await completion(model, messages, tools);
+      assert.deepEqual(issuedInput(call), tagged
+        ? { name: 'dispatch_action', args: { id: candidate.id, args: { query: 'alpha' } } }
+        : null);
+      assert.equal(model.requests.at(-1).recallCatalogMatched, tagged);
+    } finally { await model.close(); }
+  }
 });
 
 test('fictional discovery refuses missing controls without a direct Recall fallback', async () => {

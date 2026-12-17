@@ -8,7 +8,7 @@ const appFiles = new Set([
   'index.html', 'package.json', 'package-lock.json', 'vite.config.mjs',
   'tsconfig.json', 'journey.mjs', 'README.md',
 ]);
-const shared = new Set(['scripts/delivery-scope.mjs', 'test/delivery-scope.test.mjs']);
+const shared = new Set(['scripts/delivery-scope.mjs', 'test/delivery-scope.test.mjs', 'src/compatibility-tuple.json']);
 const validSha = value => typeof value === 'string' && /^(?!0{40})[0-9a-f]{40}$/.test(value);
 const git = args => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'] });
 

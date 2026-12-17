@@ -75,6 +75,22 @@ export function verifyInstalledRecallEvidence(result, { topicId, noteTextByRefer
   return notes;
 }
 
+// This fixture asks for every matching fact, including disagreements. Compare
+// persisted assistant text against the *opened* Notes, not the provider log.
+export function verifyInstalledRecallAnswer(answer, result, basis) {
+  assert.equal(result.status, 'available');
+  const notes = verifyInstalledRecallEvidence(result, basis);
+  assert.deepEqual(notes.map(note => note.navigation.referenceId).sort(), [...basis.noteTextByReference.keys()].sort());
+  const expected = notes.map(({ navigation, excerpt }) => {
+    const source = basis.noteTextByReference.get(navigation.referenceId);
+    assert.ok(excerpt.includes(source.fact ?? source.text), 'each current fact must be in its own cited range');
+    const params = new URLSearchParams({ plugin: 'command-center', id: 'topic', 'p.topicId': basis.topicId,
+      'p.sourceReferenceId': navigation.referenceId, 'p.sourcePath': source.path, 'p.evidenceSourceVersion': source.revision });
+    return `${excerpt}\n[Source: ${source.path}](/plugin?${params})`;
+  });
+  assert.equal(answer.trim(), expected.join('\n\n').trim());
+}
+
 
 // Closed fixture receipt identity: input paths/JSON cannot select another build.
 export function assertNotesQualificationReceipt(receipt, expected) {

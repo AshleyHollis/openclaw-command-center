@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
+import { errorResult } from '../src/sources/errors.mjs';
 import { previewAttentionPlan } from '../src/attention/plan-preview-tool.mjs';
 import { withAttentionPlanNotes } from '../src/open-loops/attention-plan-notes.mjs';
 import { getAttentionOutcomeTarget, normalizeAttentionOutcome, publishAttentionPoolLog, withPreparedAttentionPoolLog } from '../src/open-loops/attention-plan-outcome.mjs';
@@ -16,7 +17,7 @@ import { currentTopicNoteRecallToolFactory } from '../src/search/tool.mjs';
 import { revisionForBytes } from '../src/sources/reference.mjs';
 import { installHostFileAccessFixture } from './support/host-file-access-fixture.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
-import { verifyInstalledRecallEvidence, assertNotesQualificationReceipt } from './support/notes-installed-journey.mjs';
+import { verifyInstalledRecallEvidence, verifyInstalledRecallAnswer, assertNotesQualificationReceipt } from './support/notes-installed-journey.mjs';
 
 const release = installHostFileAccessFixture();
 test.after(release);
@@ -59,6 +60,32 @@ async function fixture(run, { count = 2, crlf = false, beforePathIo, withProject
   } finally { search?.close(); sources?.close(); metadata.close(); await rm(root, { recursive: true, force: true }); }
 }
 
+test('the installed Chat answer must pair each current fact with exactly its own source and revision', () => {
+  const topicId = 'topic-one';
+  const sources = new Map([
+    ['note:first', { text: 'Alpha pickup is at Pier 6.', revision: 'rev-2', path: 'Plan.md' }],
+    ['note:second', { text: 'Alpha pickup is at Pier 8.', revision: 'rev-3', path: 'Other/Plan.md' }]
+  ]);
+  const notes = [...sources].map(([referenceId, source]) => ({
+    originatingTopic: { topicId }, sourceReference: { topicId, referenceId }, excerpt: source.text, redacted: false,
+    citation: { revision: source.revision, start: 0, end: source.text.length },
+    navigation: { kind: 'note', topicId, referenceId, path: source.path, observedRevision: source.revision }
+  }));
+  const result = { schemaVersion: 1, status: 'available', currentTopic: { topicId }, retrievedTopic: { topicId },
+    selectionBasis: 'current-topic-notes', groups: { notes, conversations: [] } };
+  const basis = { topicId, noteTextByReference: sources };
+  const first = 'Alpha pickup is at Pier 6.\n[Source: Plan.md](/plugin?plugin=command-center&id=topic&p.topicId=topic-one&p.sourceReferenceId=note%3Afirst&p.sourcePath=Plan.md&p.evidenceSourceVersion=rev-2)';
+  const second = 'Alpha pickup is at Pier 8.\n[Source: Other/Plan.md](/plugin?plugin=command-center&id=topic&p.topicId=topic-one&p.sourceReferenceId=note%3Asecond&p.sourcePath=Other%2FPlan.md&p.evidenceSourceVersion=rev-3)';
+  const answer = [first, second].join('\n\n');
+  verifyInstalledRecallAnswer(answer, result, basis);
+  for (const bad of [first, answer + '\n\n' + first, answer.replace('topic-one', 'topic-two'),
+    answer.replace('rev-2', 'rev-1'), answer.replace('note%3Afirst', 'note%3Asecond'),
+    answer.replace('p.sourcePath=Plan.md', 'p.sourcePath=Old.md'), answer.replace('Pier 6', 'Pier 8')]) {
+    assert.throws(() => verifyInstalledRecallAnswer(bad, result, basis), { name: 'AssertionError' });
+  }
+  assert.throws(() => verifyInstalledRecallAnswer(first, { ...result, groups: { ...result.groups, notes: [notes[0]] } }, basis));
+});
+
 test('public recall tool returns fresh root/shared and nested Notes from only the trusted Topic', async () => {
   await fixture(async ({ tool, notes, search }) => {
     const response = await tool.execute('recall', { query: 'alpha' });
@@ -90,6 +117,85 @@ test('public recall tool returns fresh root/shared and nested Notes from only th
     for (const params of [{ query: 'alpha', targetTopicId: 'topic-two' }, { query: 'alpha', sessionId: 'forged' }, { query: 'alpha', crossTopicBasis: 'task-necessity' }]) await assert.rejects(tool.execute('invalid', params), error => error.code === 'invalid-request');
   });
 });
+
+test('General Main cannot query the scoped Notes tool or supply its own Topic', async () => {
+  const policy = createCurrentTopicNoteRecallPolicy({ metadata: { listSourceReferences: () => [] },
+    searchService: { queryNotes: () => assert.fail('unbound Main must never search Notes') } });
+  const main = currentTopicNoteRecallToolFactory(policy)({ sessionKey: 'agent:main:main', sessionId: 'general' });
+  await assert.rejects(main.execute('general', { query: 'alpha' }), { code: 'source-recovery' });
+  await assert.rejects(main.execute('explicit', { query: 'alpha', targetTopicId: 'topic-two', crossTopicBasis: 'explicit-reference' }),
+    { code: 'invalid-request' });
+});
+
+test('General → Topic A → Topic B → General keeps the same question scoped across fresh Sessions', async () => {
+  await fixture(async ({ metadata, context, policy, notes }) => {
+    const bind = currentTopicNoteRecallToolFactory(policy);
+    const general = id => bind({ sessionKey: 'agent:main:main', sessionId: id }).execute(id, { query: 'alpha' });
+    const sibling = { sessionKey: 'agent:main:other-recall', sessionId: 'fictional-sibling' };
+    metadata.createSourceReference({ version: 1, referenceId: 'session:other', topicId: 'topic-two',
+      sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: sibling.sessionKey, observedRevision: null });
+    metadata.setSessionState({ referenceId: 'session:other', sessionId: sibling.sessionId, status: 'open', isPrimary: true });
+    await assert.rejects(general('before'), { code: 'source-recovery' });
+    for (const [session, topicId, other] of [[context, 'topic-one', 'topic-two'], [sibling, 'topic-two', 'topic-one']]) {
+      const scoped = bind(session);
+      const result = await scoped.execute('question', { query: 'alpha' });
+      const note = notes.find(item => item.topicId === topicId);
+      const items = verifyInstalledRecallEvidence(result.details, { topicId,
+        noteTextByReference: new Map([[note.sourceReference.referenceId, note]]) });
+      assert.equal(items.length, 1);
+      assert.ok(items[0].excerpt.includes(topicId));
+      assert.ok(!JSON.stringify(result).includes(other));
+      await assert.rejects(scoped.execute('other', { query: 'alpha', targetTopicId: other, crossTopicBasis: 'explicit-reference' }),
+        { code: 'invalid-request' });
+    }
+    await assert.rejects(general('after'), error => {
+      assert.doesNotMatch(JSON.stringify(errorResult(error)), /topic-one|topic-two|shared\.md|alpha|sha256:|count/i);
+      return error.code === 'source-recovery';
+    });
+  }, { count: 1, withProjection: false });
+});
+
+test('an edited Note invalidates the old citation and fresh unindexed recall opens only the current bytes', async () => {
+  await fixture(async ({ tool, root, sources, policy, context }) => {
+    const open = ({ topicId, referenceId, path, observedRevision }) =>
+      sources.notesRead({ schemaVersion: 1, topicId, referenceId, path, observedRevision });
+    const old = (await tool.execute('initial', { query: 'alpha' })).details.groups.notes[0].navigation;
+    assert.equal((await open(old)).revision, old.observedRevision);
+    const text = '# Recall 0\nAlpha pickup is now Pier 9.';
+    await writeFile(path.join(root, old.topicId, old.path), text);
+    await assert.rejects(open(old), { code: 'conflict' });
+    const fresh = await currentTopicNoteRecallToolFactory(policy)(context).execute('reload', { query: 'alpha' });
+    const [item] = verifyInstalledRecallEvidence(fresh.details, { topicId: old.topicId, noteTextByReference: new Map([
+      [old.referenceId, { text, path: old.path, revision: revisionForBytes(Buffer.from(text)) }]
+    ]) });
+    assert.equal((await open(item.navigation)).text, text);
+    assert.ok(item.excerpt.includes('Pier 9'));
+    assert.ok(!JSON.stringify(fresh).includes(old.observedRevision));
+  }, { count: 1, withProjection: false });
+});
+
+for (const change of ['moved', 'permission revoked']) {
+  test(`Note ${change} between lookup and open leaves no stale citation or content`, async () => {
+    await fixture(async ({ tool, search, root }) => {
+      const result = await tool.execute('lookup', { query: 'alpha' });
+      const target = result.details.groups.notes.find(item => item.navigation.path === 'shared.md').navigation;
+      const file = path.join(root, target.topicId, target.path);
+      if (change === 'moved') await rename(file, path.join(root, target.topicId, 'renamed.md'));
+      else await chmod(file, 0o000);
+      try {
+        await assert.rejects(search.navigate(target), error => {
+          assert.doesNotMatch(JSON.stringify(errorResult(error)), /shared\.md|renamed\.md|Recall 0|alpha|sha256:|count/i);
+          return ['not-found', 'source-recovery', 'ENOENT', 'EACCES'].includes(error.code);
+        });
+        const fresh = await tool.execute('retry', { query: 'alpha' });
+        assert.equal(fresh.details.status, 'partial');
+        assert.deepEqual(fresh.details.groups.notes.map(item => item.navigation.path), ['nested/note-1.md']);
+        assert.doesNotMatch(JSON.stringify(fresh), /shared\.md|renamed\.md|Recall 0|note:topic-one:0|count/i);
+        assert.ok(!JSON.stringify(fresh).includes(target.observedRevision));
+      } finally { if (change === 'permission revoked') await chmod(file, 0o600); }
+    });
+  });
+}
 
 test('CRLF citation offsets preserve exact original bytes and existing navigation', async () => {
   await fixture(async ({ tool, search }) => {

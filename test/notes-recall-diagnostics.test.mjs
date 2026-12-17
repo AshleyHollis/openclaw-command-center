@@ -45,6 +45,13 @@ test('Recall provider completion must belong to this current catalog dispatch', 
   assert.equal(recallProviderFinal(rows, 3), false);
 });
 
+test('discovery diagnostics recognize current and legacy dispatch only alongside search', () => {
+  const requests = [['tool_search', 'dispatch_action'], ['tool_search', 'tool_call'], ['dispatch_action'], ['tool_search']]
+    .map(tools => ({ tools, transcriptShape: [] }));
+  const result = collectRecallDiagnostics({ requests, ingress: [], recallResults: [] }, []);
+  assert.deepEqual(result.completions.map(row => row.nativeDiscoveryControlsExposed), [true, true, false, false]);
+});
+
 test('turn settlement timeout has a bounded distinct failure category', async () => {
   const error = Object.assign(new Error('fictional private diagnostic'), { category: 'readiness-timeout', readiness: { attempts: 4 } });
   await assert.rejects(waitForRecallObservation(async () => { throw error; }, async () => false, new Promise(() => {}),

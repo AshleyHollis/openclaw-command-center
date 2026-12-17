@@ -40,6 +40,7 @@ function currentUserText(messages) {
         && typeof content[0].text === 'string' ? content[0].text : null;
     if (singleText?.startsWith('<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n')
       && singleText.endsWith('\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>')) continue;
+    if (singleText?.startsWith('OpenClaw runtime context:\n') && singleText.endsWith('\nEnd OpenClaw runtime context.')) continue;
     return typeof content === 'string' ? content
       : Array.isArray(content) ? content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n') : '';
   }
@@ -122,6 +123,19 @@ function latestToolResult(messages, callId) {
   try { return JSON.parse(content); } catch { return null; }
 }
 
+function taggedRecallResult(messages, callId) {
+  const matches = messages.filter(row => row?.role === 'tool' && (row.tool_call_id ?? row.toolCallId) === callId);
+  return matches.length === 1 ? latestToolResult(matches) : null;
+}
+
+function isCitedMemoryHit(hit) {
+  if (hit?.source !== 'memory' || typeof hit.path !== 'string' || !hit.path || typeof hit.snippet !== 'string'
+    || !Number.isSafeInteger(hit.startLine) || hit.startLine < 1 || !Number.isSafeInteger(hit.endLine) || hit.endLine < hit.startLine) return false;
+  const lines = hit.startLine === hit.endLine ? `#L${hit.startLine}` : `#L${hit.startLine}-L${hit.endLine}`;
+  const [text, source, ...extra] = hit.snippet.split('\n\nSource: ');
+  return Boolean(text.trim()) && !extra.length && hit.citation === hit.path + lines && source === hit.citation;
+}
+
 function transcriptShape(messages) {
   return messages.slice(-12).map((message) => Object.freeze({
     role: typeof message?.role === 'string' ? message.role : null,
@@ -177,7 +191,7 @@ function isWorkboardWorkerPrompt(messages) {
 const noNoteReply = 'Fictional native Chat reply without a Note change.';
 
 /** A loopback-only OpenAI-compatible model for fictional host acceptance. */
-export async function startFictionalOpenAiModel({ chatHandoffOnly = false, firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, firstTurnFinalText = noNoteReply, completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery, attentionDiscovery = false } = {}) {
+export async function startFictionalOpenAiModel({ chatHandoffOnly = false, firstTurnFinal = false, noteRecall = false, noteRecallDiscovery = false, memoryCollection = false, firstTurnFinalText = noNoteReply, completeWorkboardResult, attentionPlan, attentionAuthorityProbe, attentionDelivery, attentionDiscovery = false } = {}) {
   const requests = [];
   const recallResults = [];
   const attentionPlanResults = [];
@@ -271,7 +285,7 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
     let recallCatalogCandidateCount = null;
     let recallCatalogOtherCommandCenterCount = null;
     const recallContinuation = completedCurrentTool && (completedToolAction === 'command_center_recall_topic_notes'
-      || (noteRecallDiscovery && ['tool_search', 'tool_call'].includes(completedToolAction)));
+      || (noteRecallDiscovery && ['tool_search', 'tool_call', 'dispatch_action'].includes(completedToolAction)));
     // The terminal fixture turn can arrive with a host-normalized transcript
     // envelope. Locate its synthetic marker in the submitted messages.
     const fictionalOutcome = attentionPlan && /\[fixture:attention-outcome:([a-f0-9]{64})\]/u.exec(serializedMessages);
@@ -279,7 +293,32 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
     nextAttentionDiscovery = undefined;
     const discoveryKind = attentionDiscovery && (discovery?.kind ??
       /\[fixture:attention-discovery:(topics|notes|plans|cards)\]/u.exec(currentUserText(messages))?.[1]);
-    if (chatHandoffOnly) {
+    if (memoryCollection && (currentUserText(messages).includes('[fixture:collection]') || completedCurrentTool)) {
+      const args = { query: 'Larkspur', corpus: 'memory' };
+      const result = completedCurrentTool && taggedRecallResult(messages, currentToolResultId);
+      const hits = result?.results;
+      if (!completedCurrentTool && tools.has('memory_search')) {
+        action = 'collection-search';
+        frames = toolCall({ id, model, name: 'memory_search', arguments: args });
+      } else if (!completedCurrentTool && tools.has('tool_search') && tools.has('dispatch_action')) {
+        action = 'collection-discovery';
+        frames = toolCall({ id, model, name: 'tool_search', arguments: { query: 'memory_search', limit: 8 } });
+      } else if (completedToolAction === 'tool_search' && Array.isArray(result)) {
+        const matches = result.filter(row => row?.name === 'memory_search' && row.source === 'openclaw'
+          && row.sourceName === 'memory-core' && typeof row.id === 'string' && row.id.trim());
+        if (matches.length === 1 && tools.has('dispatch_action')) {
+          action = 'collection-search';
+          frames = toolCall({ id, model, name: 'dispatch_action', arguments: { id: matches[0].id, args } });
+        }
+      } else if (['memory_search', 'dispatch_action'].includes(completedToolAction)
+        && !result?.disabled && !result?.stale && !result?.partial && !result?.warning && !result?.action
+        && Array.isArray(hits) && hits.length && hits.every(isCitedMemoryHit)) {
+        recallResults.push(result);
+        const text = hits.map(hit => hit.snippet).join('\n\n');
+        frames = textCompletion({ id, model, text });
+      }
+      frames ??= textCompletion({ id, model, text: 'Fictional collection unavailable.' });
+    } else if (chatHandoffOnly) {
       // Provider calls can precede the dock send. This isolated journey checks
       // the accepted Gateway messages, independent of model request order.
       frames = textCompletion({ id, model, text: noNoteReply });
@@ -337,18 +376,22 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
     } else if (recallFixtureTurn || (noteRecall && recallContinuation)) {
       let result;
       if (completedCurrentTool && completedToolAction === 'command_center_recall_topic_notes') result = latestToolResult(messages, currentToolResultId);
-      if (completedCurrentTool && completedToolAction === 'tool_call' && completedRecallTarget) {
-        const envelope = latestToolResult(messages, currentToolResultId);
-        if (envelope?.tool?.id === completedRecallTarget.id && envelope.tool.name === 'command_center_recall_topic_notes'
+      if (completedCurrentTool && completedRecallTarget) {
+        const envelope = taggedRecallResult(messages, currentToolResultId);
+        // The current dispatch_action exposes the target's content to the model.
+        // Only accept a response to our exact, previously catalogued call.
+        if (completedToolAction === 'dispatch_action') result = envelope;
+        else if (completedToolAction === 'tool_call' && envelope?.tool?.id === completedRecallTarget.id && envelope.tool.name === 'command_center_recall_topic_notes'
           && envelope.tool.source === 'openclaw' && envelope.result?.isError !== true) {
           const content = envelope.result?.content;
           const text = Array.isArray(content) ? content.map(part => part?.type === 'text' ? part.text : '').join('') : null;
-          try { result = JSON.parse(text); recallCatalogResultVerified = result?.schemaVersion === 1 && result.selectionBasis === 'current-topic-notes'
-            && ['available', 'partial', 'no-matches', 'unavailable'].includes(result.status)
-            && Array.isArray(result.groups?.notes) && Array.isArray(result.groups?.conversations) && result.groups.conversations.length === 0; }
+          try { result = JSON.parse(text); }
           catch { /* A failed or malformed native dispatch is not Note evidence. */ }
-          if (!recallCatalogResultVerified) result = undefined;
         }
+        recallCatalogResultVerified = result?.schemaVersion === 1 && result.selectionBasis === 'current-topic-notes'
+          && ['available', 'partial', 'no-matches', 'unavailable'].includes(result.status)
+          && Array.isArray(result.groups?.notes) && Array.isArray(result.groups?.conversations) && result.groups.conversations.length === 0;
+        if (!recallCatalogResultVerified) result = undefined;
       }
       if (result) {
         recallResults.push(result);
@@ -364,19 +407,20 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
         }).join('\n\n') || 'Fictional recall unavailable.';
         frames = textCompletion({ id, model, text });
       } else if (noteRecallDiscovery) {
+        const dispatcher = ['dispatch_action', 'tool_call'].find(name => tools.has(name));
         if (completedCurrentTool && completedToolAction === 'tool_search') {
-          const candidates = latestToolResult(messages, currentToolResultId);
+          const candidates = taggedRecallResult(messages, currentToolResultId);
           recallCatalogCandidateCount = Array.isArray(candidates) ? candidates.length : null;
           const matches = Array.isArray(candidates) ? candidates.filter(candidate => candidate?.name === 'command_center_recall_topic_notes'
             && candidate.source === 'openclaw' && candidate.sourceName === 'command-center' && typeof candidate.id === 'string' && candidate.id.trim()) : [];
           recallCatalogOtherCommandCenterCount = Array.isArray(candidates) ? candidates.filter(candidate => candidate?.sourceName === 'command-center'
             && candidate.name !== 'command_center_recall_topic_notes').length : null;
-          if (matches.length === 1 && tools.has('tool_call')) {
+          if (matches.length === 1 && dispatcher) {
             recallCatalogTarget = matches[0]; recallCatalogMatched = true; action = 'recall-call';
-            frames = toolCall({ id, model, name: 'tool_call', arguments: { id: recallCatalogTarget.id, args: { query: 'alpha' } } });
+            frames = toolCall({ id, model, name: dispatcher, arguments: { id: recallCatalogTarget.id, args: { query: 'alpha' } } });
           } else frames = textCompletion({ id, model, text: 'Fictional authorized Recall catalog entry unavailable.' });
         } else if (completedCurrentTool) frames = textCompletion({ id, model, text: 'Fictional Recall catalog dispatch unavailable.' });
-        else if (tools.has('tool_search') && tools.has('tool_call') && !tools.has('command_center_recall_topic_notes')) {
+        else if (tools.has('tool_search') && dispatcher && !tools.has('command_center_recall_topic_notes')) {
           action = 'recall-search'; frames = toolCall({ id, model, name: 'tool_search', arguments: { query: 'command_center_recall_topic_notes', limit: 8 } });
         } else frames = textCompletion({ id, model, text: 'Fictional default Recall discovery controls unavailable.' });
       } else if (tools.has('command_center_recall_topic_notes')) {
