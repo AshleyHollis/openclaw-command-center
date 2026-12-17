@@ -19,6 +19,13 @@ test('only the Finances presentation allowlist can skip the host', () => {
   assert.equal(changed('src/plugin.mjs', 'apps/finances/src/main.tsx'), both);
 });
 
+test('a new Gateway compatibility tuple qualifies the hosted app on the new pair', () => {
+  for (const event of [pr, push]) {
+    assert.equal(deliveryScope(event, () => Buffer.from('src/compatibility-tuple.json\0')), both);
+  }
+  assert.equal(changed('package.json', 'package-lock.json', 'src/compatibility-tuple.json'), both);
+});
+
 test('delivery, routing and unknown Finances paths require both lanes', () => {
   for (const path of [
     'apps/finances/release.mjs', 'apps/finances/release.test.mjs', 'apps/hosting/server.mjs',
