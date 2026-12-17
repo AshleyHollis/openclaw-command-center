@@ -53,7 +53,11 @@ export function installProvisioningPrimaryMetadata(service, { mutate, inspect, r
         overlaps(service.getSourceLocator(reference.referenceId)?.locator ?? reference.externalSourceId, intent.folderPath)) fail('preparation-folder-conflict');
     }
   }
-  const select = `SELECT * FROM operation_journal WHERE operation_kind='${PROVISIONING_PRIMARY_OPERATION}' ORDER BY logical_operation_id`;
+  // Decode only this reservation. Also check any misplaced receipt claiming
+  // the same parent so a corrupt child identity cannot look like absence.
+  const select = `SELECT * FROM operation_journal WHERE logical_operation_id = ?
+    OR (operation_kind = ? AND CASE WHEN json_valid(result_identity)
+      THEN json_extract(result_identity, '$.intent.parentOperationId') = ? ELSE 1 END)`;
   function decode(row) {
     try {
       if (!row || row.operation_kind !== PROVISIONING_PRIMARY_OPERATION || typeof row.result_identity !== 'string' || Buffer.byteLength(row.result_identity) > 32768) fail();
@@ -86,7 +90,14 @@ export function installProvisioningPrimaryMetadata(service, { mutate, inspect, r
     if (!Number.isSafeInteger(value) || value <= 0) fail('provisioning-primary-receipt-invalid');
     return value;
   }
-  service.getProvisioningPrimary = parentId => readMany(select, [], decode).find(row => row.intent.parentOperationId === parentId) ?? null;
+  service.getProvisioningPrimary = parentId => {
+    const id = provisioningPrimaryOperationId(parentId);
+    const receipts = readMany(select, [id, PROVISIONING_PRIMARY_OPERATION, parentId], decode);
+    if (receipts.length > 1 || (receipts.length && receipts[0].intent.parentOperationId !== parentId)) {
+      fail('provisioning-primary-receipt-invalid');
+    }
+    return receipts[0] ?? null;
+  };
   function assertParent(db, parentId, intent) {
     const root = parent(db, parentId);
     if (!root || root.operation_kind !== 'topics.create' || root.topic_id !== intent.topicId || !isDeepStrictEqual(JSON.parse(root.intent_json), intent) || root.state === 'not-applied' || rollbackStarted(root)) fail();
@@ -147,6 +158,7 @@ export function installProvisioningPrimaryMetadata(service, { mutate, inspect, r
     assertChildClaim(db, { logicalOperationId: provisioningPrimaryOperationId(id) }, true);
     if (service.getTopic(input.topicId) || db.prepare('SELECT 1 FROM operation_journal WHERE logical_operation_id IN (?,?)').get(id, provisioningPrimaryOperationId(id)) ||
       service.listTopicBootstraps().some(row => row.intent.topicId === input.topicId)) fail();
+    if (service.getProvisioningPrimary(id)) fail();
     assertUnbound({ root: intent, primary: primaryOf(id, input.topicId) });
     return { intent, operation: null, primaryReceipt: null, primary: primaryOf(id, input.topicId) };
   }
