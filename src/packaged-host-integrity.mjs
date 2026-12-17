@@ -1,22 +1,43 @@
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 // Packaged-host receipt v2: depth-first, ordinal-sorted paths, file bytes and
 // executable bit, or relative link target. Include dist and dependencies;
 // Git's ignored-file inventory cannot authenticate an installed runtime.
 export async function packagedHostDigest(root) {
   const hash = createHash('sha256');
+  // Most installed files are small. Avoid a worker round trip for each stat,
+  // open, read and close, but let timers and process supervision run regularly.
+  let entries = 0;
+  let yieldAt = performance.now() + 8;
   async function visit(directory, prefix = '') {
-    for (const name of (await readdir(directory)).sort()) {
+    for (const name of readdirSync(directory).sort()) {
+      if (entries >= 64 || performance.now() >= yieldAt) {
+        await setImmediate();
+        entries = 0;
+        yieldAt = performance.now() + 8;
+      }
+      entries++;
       if (['.git', '.bundle-digest', '.codex-ticket-ssd.json'].includes(name)) throw new Error('Runtime contains source/control metadata');
       const relative = prefix ? `${prefix}/${name}` : name;
       const file = path.join(directory, name);
-      const metadata = await lstat(file);
+      const metadata = lstatSync(file);
       if (metadata.isDirectory()) await visit(file, relative);
       else if (metadata.isFile()) {
         hash.update(`f\0${relative}\0${metadata.mode & 0o111 ? 'x' : '-'}\0`);
-        hash.update(await readFile(file));
+        if (metadata.size <= 256 * 1024) hash.update(readFileSync(file));
+        else {
+          const bytes = await readFile(file);
+          // A single bundled asset can be tens of MiB. Bound CPU time as well.
+          const block = 4 * 1024 * 1024;
+          for (let offset = 0; offset < bytes.length; offset += block) {
+            if (offset) await setImmediate();
+            hash.update(bytes.subarray(offset, offset + block));
+          }
+        }
         hash.update('\0');
       } else if (metadata.isSymbolicLink()) {
         const link = await readlink(file);
