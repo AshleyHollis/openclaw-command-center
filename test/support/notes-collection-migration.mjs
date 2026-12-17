@@ -56,7 +56,15 @@ export function registerCollectionMigration(askFresh) {
           // watcher sync without warming the evidence query or opening a chat.
           for (const agentId of ['main', 'other']) {
             await waitForConsecutiveReadiness(async probe => {
-              const reply = await rpc('memory.search', { agentId, query: 'xqzreadinessprobe' }, ['operator.read'], probe);
+              let reply;
+              try {
+                reply = await rpc('memory.search', { agentId, query: 'xqzreadinessprobe' }, ['operator.read'], probe);
+              } catch (error) {
+                // Gateway readiness can precede startup inspection of this agent's database.
+                if (error.message?.startsWith(`Authenticated memory.search failed: UNAVAILABLE (Agent ${agentId} (`) &&
+                    error.message.includes(`): Agent ${agentId} has not completed startup inspection and preparation.`)) return false;
+                throw error;
+              }
               assert.equal(reply.agentId, agentId);
               assert.equal(reply.provider, 'none');
               if (reply.stale && reply.warning === 'Memory index has pending updates. Results use the last published index.') return false;
@@ -87,7 +95,7 @@ export function registerCollectionMigration(askFresh) {
           checkCitation(await search(phrase, agent), key, agent);
         const checkChat = async () => {
           const sessionKey = `agent:main:collection:${randomUUID()}`;
-          const created = await rpc('sessions.create', { agentId: 'main', key: sessionKey, label: 'Fictional collection' },
+          const created = await rpc('sessions.create', { agentId: 'main', key: sessionKey },
             ['operator.read', 'operator.write']);
           assert.equal(created.key, sessionKey);
           assert.ok(created.sessionId && !created.runStarted);
