@@ -26,13 +26,15 @@ test('attachment filing explains the missing transport without acquiring source 
   assert.equal(displayed, undefined);
 });
 
-test('Life 2026.12.12 host binding agrees across the tuple and package metadata', async () => {
+test('Life 2026.12.13 host binding agrees across the tuple and package metadata', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(compatibilityTuple.host.commit, '24d598720c843e8a743af5251f909835f5ecd078');
+  assert.equal(compatibilityTuple.host.commit, '50188966cdb7fd9acd677445547628a85708c428');
   assertDeclarativeMirror(packageJson.commandCenter.compatibilityTuple);
   assertDeclarativeMirror(lock.packages[''].commandCenter.compatibilityTuple);
   for (const commit of [
+    'f3484c090a2a9d18b6ab08360751fb5777898882',
+    '24d598720c843e8a743af5251f909835f5ecd078',
     '7ee53dbe2ecd10dd503a769da5d1395b4fa25e36',
     '9a1f12cd10ea3030f68b78f6c602844e516bf93f',
     '0f68edcaed4adacaf1ce2df4d887bf603949b664',
