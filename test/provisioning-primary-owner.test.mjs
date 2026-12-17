@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -131,4 +132,24 @@ test('competing dispatch and retired completion preserve one atomic provisioning
       intentDigest: 'a'.repeat(64), operationKind: 'unrelated', state: 'unknown' }), { code: 'provisioning-owner-required' });
     assert.deepEqual(metadata.getTopicOperation(input.logicalOperationId), parent);
   } finally { other.close(); }
+});
+
+test('a previous primary format cannot block a different reservation or authorize its own replay', async t => {
+  const { metadata, input, stateDir } = await fixture(t);
+  const previous = randomUUID();
+  const db = new DatabaseSync(path.join(stateDir, 'plugins', 'command-center', 'metadata.sqlite'));
+  const observed = '2026-01-01T00:00:00.000Z';
+  const identity = JSON.stringify({ schemaVersion: 1, logicalOperationId: provisioningPrimaryOperationId(previous),
+    intent: { parentOperationId: previous, primary: { agentId: 'main' } }, phase: 'applied', revision: 3 });
+  try {
+    db.prepare(`INSERT INTO operation_journal
+      (logical_operation_id, transport_request_id, operation_kind, intent_digest, state, result_status, result_identity, observed_revision, created_at, updated_at)
+      VALUES (?, 'fixture', 'topic.provisioning-primary.v1', ?, 'applied', 'applied', ?, '3', ?, ?)`)
+      .run(provisioningPrimaryOperationId(previous), 'a'.repeat(64), identity, observed, observed);
+    metadata.reserveConditionalProvisioning(input, () => {});
+    assert.equal(metadata.inspectConditionalProvisioning(input, () => {}).primaryReceipt, null);
+    assert.throws(() => metadata.getProvisioningPrimary(previous), { code: 'provisioning-primary-receipt-invalid' });
+    assert.equal(db.prepare('SELECT result_identity FROM operation_journal WHERE logical_operation_id=?')
+      .get(provisioningPrimaryOperationId(previous)).result_identity, identity);
+  } finally { db.close(); }
 });
