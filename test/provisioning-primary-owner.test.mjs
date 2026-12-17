@@ -146,6 +146,14 @@ test('a previous primary format cannot block a different reservation or authoriz
       (logical_operation_id, transport_request_id, operation_kind, intent_digest, state, result_status, result_identity, observed_revision, created_at, updated_at)
       VALUES (?, 'fixture', 'topic.provisioning-primary.v1', ?, 'applied', 'applied', ?, '3', ?, ?)`)
       .run(provisioningPrimaryOperationId(previous), 'a'.repeat(64), identity, observed, observed);
+    const claimed = { ...input, logicalOperationId: randomUUID(), topicId: randomUUID() };
+    const wrongChild = JSON.stringify({ intent: { parentOperationId: claimed.logicalOperationId } });
+    db.prepare(`INSERT INTO operation_journal
+      (logical_operation_id, transport_request_id, operation_kind, intent_digest, state, result_status, result_identity, observed_revision, created_at, updated_at)
+      VALUES (?, 'other', 'topic.provisioning-primary.v1', ?, 'applied', 'applied', ?, '3', ?, ?)`)
+      .run(randomUUID(), 'b'.repeat(64), wrongChild, observed, observed);
+    assert.throws(() => metadata.reserveConditionalProvisioning(claimed, () => {}), { code: 'provisioning-primary-receipt-invalid' });
+    assert.equal(metadata.getTopic(claimed.topicId), null);
     metadata.reserveConditionalProvisioning(input, () => {});
     assert.equal(metadata.inspectConditionalProvisioning(input, () => {}).primaryReceipt, null);
     assert.throws(() => metadata.getProvisioningPrimary(previous), { code: 'provisioning-primary-receipt-invalid' });

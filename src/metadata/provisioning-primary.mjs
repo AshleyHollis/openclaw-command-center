@@ -158,6 +158,7 @@ export function installProvisioningPrimaryMetadata(service, { mutate, inspect, r
     assertChildClaim(db, { logicalOperationId: provisioningPrimaryOperationId(id) }, true);
     if (service.getTopic(input.topicId) || db.prepare('SELECT 1 FROM operation_journal WHERE logical_operation_id IN (?,?)').get(id, provisioningPrimaryOperationId(id)) ||
       service.listTopicBootstraps().some(row => row.intent.topicId === input.topicId)) fail();
+    if (service.getProvisioningPrimary(id)) fail();
     assertUnbound({ root: intent, primary: primaryOf(id, input.topicId) });
     return { intent, operation: null, primaryReceipt: null, primary: primaryOf(id, input.topicId) };
   }
