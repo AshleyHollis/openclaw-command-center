@@ -54,5 +54,8 @@ test('TEST cumulative Notes source enables explicit review and on-demand recall'
   assert.equal(FIRST_LIVE_FEATURES.noteProposals, true);
   assert.equal(FIRST_LIVE_FEATURES.topicNoteRecall, true);
   assert.equal(FIRST_LIVE_FEATURES.noteMaintenance, false);
-  assert.equal(FIRST_LIVE_FEATURES.search, false);
+  assert.equal(FIRST_LIVE_FEATURES.search, true);
+  assert.equal(FIRST_LIVE_FEATURES.indexedSearch, false);
+  assert.equal(FIRST_LIVE_FEATURES.analysis, true);
+  assert.equal(FIRST_LIVE_FEATURES.analysisAutomation, false);
 });

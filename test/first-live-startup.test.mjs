@@ -83,7 +83,7 @@ test('first-live startup serves core data and enables request-scoped native sche
     assert.equal(sdkRequests, 1, 'a requested history read must load its real runtime or report failure, never fake empty history');
     assert.equal(service.sourceService.capabilities.scheduler.available, true);
     assert.equal(service.sourceService.capabilities.attention.available, true);
-    for (const name of ['search', 'analysis']) assert.equal(service.sourceService.capabilities[name].available, false);
+    for (const name of ['search', 'analysis']) assert.equal(service.sourceService.capabilities[name].available, true);
     assert.deepEqual(nativeJobs, originalJobs);
     for (const invoke of [() => service.topicAnalysisRun({}), () => service.topicContextRetrieve({}), () => service.notificationReconcile({}), () => runNoteMaintenance({})]) assert.throws(invoke, error => error.code === 'capability-unavailable');
     await assert.rejects(service.dashboardGet({ schemaVersion: 1 }), error => error.code === 'unauthenticated');

@@ -8,6 +8,8 @@ import { previewInsuranceSchedule } from './open-loops/insurance-schedule-previe
 import { readStagedInsuranceSchedule, submitInsuranceSchedule } from './open-loops/insurance-schedule-stage.mjs';
 import { assertLogicalOperationId } from './sources/operation-journal.mjs';
 import { createHash } from 'node:crypto';
+import { createCurrentTopicSearchProvider, topicSearchAvailable } from './search/current.mjs';
+import { createManualTopicAnalysisProvider } from './topics/analysis-provider.mjs';
 import { createTopicSearchService } from './search/service.mjs';
 import { createCurrentTopicNoteRecallPolicy } from './search/context.mjs';
 import { extractSelectedDocumentText } from './open-loops/selected-document-text.mjs';
@@ -129,6 +131,11 @@ export function runNoteMaintenance() { return unavailable('noteMaintenance'); }
 async function readVisibleTranscript(input) {
   const { readVisibleSessionTranscriptMessageEntries } = await import('openclaw/plugin-sdk/session-transcript-runtime');
   return readVisibleSessionTranscriptMessageEntries(input);
+}
+
+async function readTranscriptDelta(input) {
+  const { readSessionTranscriptVisibleMessageDelta } = await import('openclaw/plugin-sdk/session-transcript-runtime');
+  return readSessionTranscriptVisibleMessageDelta(input);
 }
 
 function formatPlanTime(time) {
@@ -736,8 +743,11 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         // instantiate the rich Activity/Dashboard presentation or event owners.
         activity: configured.activity !== false,
         scheduler: FIRST_LIVE_FEATURES.scheduler && gatewayAvailable && configured.scheduler !== false,
-        search: false, analysis: false, attention: FIRST_LIVE_FEATURES.dashboard
+        attention: FIRST_LIVE_FEATURES.dashboard
       };
+      capabilities.search = FIRST_LIVE_FEATURES.search && configured.search !== false &&
+        topicSearchAvailable({ notes: capabilities.notes, sessions: capabilities.sessions, transcriptReader: readTranscriptDelta });
+      capabilities.analysis = FIRST_LIVE_FEATURES.analysis && configured.analysis !== false && capabilities.notes && capabilities.activity;
       metadataService = openCommandCenterMetadataService({ stateDir, capabilities });
       dailyWorkspace = createDailyWorkspaceService({ metadata: metadataService, routines: api.pluginConfig?.routines ?? [] });
       recoveryOnly = metadataService.getOperatingStatus().mode === 'recovery-only';
@@ -811,7 +821,15 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         assertActive();
         return reader;
       };
-      sourceService = createAuthoritativeSourceService({ metadata: metadataService, api, capabilities, attentionService, migration: migrationService, transcriptReader: readVisibleTranscript, historyReader, noteRecoveryEffects: false });
+      sourceService = createAuthoritativeSourceService({
+        metadata: activatedMetadata, api, capabilities, attentionService, migration: migrationService,
+        transcriptReader: readVisibleTranscript, historyReader, noteRecoveryEffects: false,
+        searchProvider: capabilities.search ? createCurrentTopicSearchProvider({
+          metadata: activatedMetadata, transcriptReader: readTranscriptDelta, emptyTranscriptReader: readVisibleTranscript,
+          getSources: () => sourceService, assertActive
+        }) : undefined,
+        analysisProvider: capabilities.analysis ? createManualTopicAnalysisProvider({ metadata: activatedMetadata, assertCurrent: assertActive }) : undefined
+      });
       if (capabilities.scheduler) openLoopReminders = createOpenLoopReminderCoordinator({ api, gateway: api.runtime.gateway, metadata: metadataService });
       if ((serviceCronAvailable || gatewayAvailable) && api.pluginConfig?.capacityReview) {
         const serviceCron = context.getCron?.();
