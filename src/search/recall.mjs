@@ -28,11 +28,26 @@ function currentSections(sections, query) {
       if (!excludedLevel && retired.test(section.heading)) excludedLevel = level;
     }
     if (excludedLevel) continue;
-    if (query.print && !/\b(?:print(?:able)?|guides?|handouts?|appendix|diagrams?)\b/iu.test(section.text)
-      && !words(section.heading ?? '').map(stem).includes(query.subject)) continue;
-    const content = section.text.split(/\r?\n/u).find(line => retired.test(line));
-    const body = (content === undefined ? section.text : section.text.slice(0, section.text.indexOf(content))).trimEnd();
-    if (body) result.push({ ...section, text: body, end: section.start + body.length });
+    if (query.print && query.subject) {
+      const relevant = words(section.text).map(stem).includes(query.subject);
+      const instructions = /\b(?:print(?:able)?|handouts?|appendix|diagrams?)\b/iu;
+      if (!relevant && !instructions.test(section.text)) continue;
+    }
+    // A warning can precede the current instructions. Split at each warning
+    // so the quoted text never spans an excluded line, even on CRLF input.
+    let offset = 0;
+    const append = end => {
+      const body = section.text.slice(offset, end).trimEnd();
+      if (body) result.push({ ...section, start: section.start + offset, text: body, end: section.start + offset + body.length });
+    };
+    if (retired.test(section.text)) {
+      for (const line of section.text.matchAll(/^.*(?:\r?\n|$)/gmu)) {
+        if (!retired.test(line[0])) continue;
+        append(line.index);
+        offset = line.index + line[0].length;
+      }
+    }
+    append(section.text.length);
   }
   return result;
 }
@@ -49,7 +64,8 @@ export function rankNote(text, sections, query) {
   if (!query.phrase && (!matches.length || query.subject && !body.has(query.subject) ||
       matches.length < (query.question ? Math.min(2, query.terms.length) : query.terms.length))) return;
   const focus = query.phrase ?? matches.find(term => title.has(term)) ?? matches[0];
-  const index = visible.findIndex(section => section.text.toLowerCase().includes(focus));
+  const instruction = query.print ? visible.findIndex(section => /\bprint(?:able)?\b/iu.test(section.text) && /\.pdf\)/iu.test(section.text)) : -1;
+  const index = instruction >= 0 ? instruction : visible.findIndex(section => section.text.toLowerCase().includes(focus));
   if (index < 0) return;
   const selected = visible[index];
   let end = selected.end;
@@ -59,7 +75,7 @@ export function rankNote(text, sections, query) {
   }
   const score = matches.length * 4 + matches.filter(term => title.has(term)).length * 2 +
     (matches.includes('print') && visible.some(section => /\]\([^()\r\n]+\.pdf\)/iu.test(section.text)) ? 3 : 0);
-  return { score, match: selected.text.toLowerCase().indexOf(focus), start: selected.start, end,
+  return { score, match: selected.text.toLowerCase().indexOf(instruction >= 0 ? 'print' : focus), start: selected.start, end,
     heading: selected.heading, links: visible.filter(section => /\.pdf\)/iu.test(section.text)).map(({ start, end }) => ({ start, end })) };
 }
 

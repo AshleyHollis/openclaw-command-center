@@ -529,6 +529,25 @@ test('fresh private General and Topic Chat find both current linked originals by
   }, { count: 40, withProjection: false });
 });
 
+test('a retired line before or after current instructions excludes only its own originals', async () => {
+  await fixture(async ({ root, tool }) => {
+    const folder = path.join(root, 'topic-one');
+    const current = 'Print [A](a.pdf) and [B](b.pdf).';
+    const warning = 'Do not print [Old](old.pdf).';
+    for (const name of ['a', 'b', 'old', 'plumbing']) await writeFile(path.join(folder, name + '.pdf'), '%PDF-1.7\n' + name);
+    for (const lines of [[warning, current], [current, warning]]) {
+      const text = ['# Tiling guides', ...lines, '## Plumbing guide', '[Tap](plumbing.pdf)'].join('\r\n');
+      await writeFile(path.join(folder, 'shared.md'), text);
+      const result = await tool.execute('fresh', { query: 'Which tiling guides should I print for the contractor?' });
+      const [note] = result.details.groups.notes;
+      assert.deepEqual(note.originals.map(item => item.path), ['a.pdf', 'b.pdf']);
+      assert.equal(text.slice(note.citation.start, note.citation.end), note.excerpt);
+      assert.ok(note.excerpt.includes(current));
+      assert.doesNotMatch(result.content[0].text, /old\.pdf|plumbing\.pdf/);
+    }
+  }, { count: 1, withProjection: false });
+});
+
 test('General never derives authority from a key, unbound chat, other agent, shared audience or model input', async () => {
   await fixture(async ({ policy }) => {
     const bind = currentTopicNoteRecallToolFactory(policy);
