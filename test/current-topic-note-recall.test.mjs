@@ -442,7 +442,8 @@ test('a missing projection falls back to verified Notes and returns an exact cur
 });
 
 test('a missing projection reports partial coverage at the direct Note scan limit', async () => {
-  await fixture(async ({ tool }) => {
+  await fixture(async ({ tool, root }) => {
+    await writeFile(path.join(root, 'topic-one', 'large.md'), 'z'.repeat(1024 * 1024 + 1));
     const response = await tool.execute('recall', { query: 'not-present' });
     assert.equal(response.details.status, 'partial');
     assert.equal(response.details.truncation.notes, true);
@@ -470,4 +471,79 @@ test('qualification receipt pins both synthetic immutable artifacts and rejects 
     const other = Object.values(identities.candidates).find(value => value !== expected);
     assert.throws(() => assertNotesQualificationReceipt(receipt, other));
   }
+});
+
+function ownerChat(overrides = {}) {
+  return { agentId: 'main', sessionKey: 'agent:main:main', sessionId: 'fresh-general', messageChannel: 'webchat',
+    senderIsOwner: true, memoryAudience: { kind: 'owner-private', agentId: 'main' },
+    assertInvocationCurrent() {}, assertMemoryAudienceCurrent() {}, ...overrides };
+}
+
+test('fresh private General and Topic Chat find both current linked originals by question, even beyond the first page', async () => {
+  await fixture(async ({ root, policy, context, sources, metadata }) => {
+    const folder = path.join(root, 'topic-one');
+    const note = path.join(folder, 'zeta.md');
+    const question = 'Which tiling guides should I print for the contractor?';
+    const draft = '# Tiling instructions\r\n[Printable PDF](alpha.pdf)\r\n## Appendix\r\n[Print the row guide](beta.pdf) with the illustrated handout.\r\n## Superseded\r\n[Old handout](earlier.pdf)';
+    await writeFile(note, draft);
+    for (const name of ['alpha', 'beta', 'earlier']) await writeFile(path.join(folder, name + '.pdf'), '%PDF-1.7\n' + name);
+    await writeFile(path.join(folder, 'obsolete.md'), '# Superseded tiling guide\n[Print for contractor](earlier.pdf)');
+    await writeFile(path.join(root, 'topic-two', 'extra.md'), '# Tiling guides\nPrint the contractor checklist on blue paper.');
+    const ask = session => currentTopicNoteRecallToolFactory(policy)(session).execute('fresh', { query: question });
+    for (const session of [ownerChat(), context]) {
+      const response = await ask(session);
+      const result = response.details;
+      assert.equal(result.status, 'available');
+      assert.equal(result.selectionBasis, session === context ? 'current-topic-notes' : 'general-notes');
+      const serialized = response.content[0].text;
+      assert.equal(serialized.includes('blue paper'), session !== context);
+      assert.doesNotMatch(serialized, /earlier\.pdf|obsolete\.md/);
+      assert.equal(Buffer.byteLength(serialized) <= topicContextLimits.maxOutputBytes, true);
+      const row = result.groups.notes.find(item => item.navigation.path === 'zeta.md');
+      assert.equal(row.citation.revision, revisionForBytes(Buffer.from(draft)));
+      assert.equal(draft.slice(row.citation.start, row.citation.end), row.excerpt);
+      assert.deepEqual(row.originals.map(file => file.path), ['alpha.pdf', 'beta.pdf']);
+      for (const file of row.originals) {
+        assert.equal(file.topicId, 'topic-one');
+        const url = new URL(file.url, 'https://fixture.invalid');
+        assert.equal(url.pathname, '/plugin');
+        assert.equal(url.searchParams.get('p.sourceReferenceId'), file.referenceId);
+        assert.equal(url.searchParams.get('p.sourcePath'), file.path);
+        assert.equal(url.searchParams.get('p.evidenceSourceVersion'), file.observedRevision);
+        const opened = await sources.notesRead({ schemaVersion: 1, topicId: file.topicId, sourceKind: 'document',
+          path: file.path, referenceId: file.referenceId, observedRevision: file.observedRevision });
+        assert.equal(opened.revision, revisionForBytes(await readFile(path.join(folder, file.path))));
+      }
+    }
+    const before = metadata.listSourceReferences('topic-one').find(item => item.externalSourceId.endsWith('/alpha.pdf'));
+    await writeFile(path.join(folder, 'alpha.pdf'), '%PDF-1.7\nrevised');
+    await writeFile(note, draft.replace('beta.pdf', '../topic-two/escape.pdf').replace('illustrated', 'revised'));
+    const updated = await ask(ownerChat({ sessionId: 'next-general' }));
+    assert.doesNotMatch(updated.content[0].text, /beta\.pdf|earlier\.pdf/);
+    const current = updated.details.groups.notes.find(item => item.navigation.path === 'zeta.md');
+    assert.equal(current.originals.length, 1);
+    assert.equal(current.originals[0].referenceId, before.referenceId);
+    assert.notEqual(current.originals[0].observedRevision, before.observedRevision);
+    assert.ok(current.excerpt.includes('revised'));
+  }, { count: 40, withProjection: false });
+});
+
+test('General never derives authority from a key, unbound chat, other agent, shared audience or model input', async () => {
+  await fixture(async ({ policy }) => {
+    const bind = currentTopicNoteRecallToolFactory(policy);
+    for (const change of [{ sessionKey: 'agent:main:unknown' }, { agentId: 'other' }, { senderIsOwner: false },
+      { memoryAudience: { kind: 'conversation' } }, { memoryAudience: undefined }, { backgroundRun: {} },
+      { messageChannel: 'other' }, { assertMemoryAudienceCurrent: undefined }, { assertInvocationCurrent: undefined }]) {
+      await assert.rejects(bind(ownerChat(change)).execute('refused', { query: 'alpha' }), { code: 'source-recovery' });
+    }
+    await assert.rejects(bind(ownerChat()).execute('refused', { query: 'alpha', targetTopicId: 'topic-two' }), { code: 'invalid-request' });
+    let active = true;
+    const session = ownerChat({ assertMemoryAudienceCurrent() { if (!active) throw Error('revoked'); } });
+    const delayed = currentTopicNoteRecallToolFactory({ retrieve: async (...args) => {
+      const publication = await policy.retrieve(...args);
+      active = false;
+      return publication;
+    } });
+    await assert.rejects(delayed(session).execute('revoked', { query: 'alpha' }), /revoked/);
+  }, { count: 1, withProjection: false });
 });

@@ -1,12 +1,10 @@
-import { DatabaseSync } from 'node:sqlite';
+import { rankNote, recallQuery, recallSection, recoverableRecallError } from './recall.mjs';
 import { openProjectionStore, SEARCH_PROJECTION_VERSIONS } from './projection-store.mjs';
 import { validateSearchRequest } from './query.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { effectiveSourceLocator } from '../sources/reference.mjs';
 import { clearTopicSearchInvalidationMarker, hasTopicSearchInvalidationMarker, markTopicSearchInvalidated, readTopicSearchFreshness } from './freshness.mjs';
 
-const RECALL_PAGE_SIZE = 4;
-const MAX_UNINDEXED_NOTES = 32;
 const MAX_UNINDEXED_NOTE_BYTES = 1024 * 1024;
 
 function exactReference(metadata, topicId, referenceId) {
@@ -318,64 +316,61 @@ export function createTopicSearchService({ stateDir, metadata, sourceService, no
       return Object.freeze({ results: Object.freeze(current.slice(0, request.limit).map(noteResult)),
         truncated: candidates.length > request.limit, stale: current.length !== candidates.length });
     },
-    async prepareUnindexedNoteRecall(input, assertCurrent) {
-      const request = validateSearchRequest(input);
+    // The optional host search index can be absent on an otherwise healthy
+    // Notes installation. Rank without observing every file in the catalogue.
+    async freshNoteCandidates({ topics, query, tokens, limit }, assertCurrent) {
+      const terms = recallQuery(query, tokens);
       const matches = [];
-      const retainedLeases = new Set();
-      const index = new DatabaseSync(':memory:');
-      let stale = false;
-      let offset = 0;
-      let cursor;
-      try {
-        index.exec("CREATE VIRTUAL TABLE sections USING fts5(text, tokenize='unicode61 remove_diacritics 0')");
-        const insert = index.prepare('INSERT INTO sections(rowid, text) VALUES (?, ?)');
-        const find = index.prepare('SELECT rowid FROM sections WHERE sections MATCH ? ORDER BY rowid LIMIT ?');
-        const clear = index.prepare('DELETE FROM sections');
-        do {
-          assertCurrent();
-          const page = await sourceService.notesBrowse({ topicId: request.topicId, limit: RECALL_PAGE_SIZE, offset, ...(cursor ? { cursor } : {}) });
-          assertCurrent();
-          for (const entry of page.notes) {
-            if (matches.length > request.limit) break;
-            const descriptor = { kind: 'note', topicId: request.topicId, referenceId: entry.sourceReference.referenceId,
-              path: entry.path, observedRevision: entry.revision };
-            let lease;
-            try {
-              lease = await sourceService.prepareNotesRecall({ schemaVersion: 1, topicId: request.topicId,
-                referenceId: descriptor.referenceId, path: descriptor.path, observedRevision: descriptor.observedRevision });
-              assertCurrent();
-              lease.assertCurrent();
-              if (Buffer.byteLength(lease.note.text) > MAX_UNINDEXED_NOTE_BYTES) { stale = true; continue; }
-              const sections = authoritativeNoteSections(lease.note.text);
-              for (const [sectionIndex, section] of sections.entries()) insert.run(sectionIndex + 1, section.text);
-              for (const row of find.all(request.ftsQuery, request.limit + 1 - matches.length)) {
-                const section = sections[row.rowid - 1];
-                if (matches.length < request.limit) {
-                  retainedLeases.add(lease);
-                }
-                matches.push({ sourceReference: exactSourceReference(entry.sourceReference, { omitExternalId: true }),
-                  path: entry.path, heading: section.heading, navigation: { ...descriptor, heading: section.heading },
-                  lease: { ...lease, section } });
-              }
-            } catch (error) {
-              assertCurrent();
-              if (!['conflict', 'source-recovery', 'not-found', 'ENOENT', 'EACCES', 'source-unavailable'].includes(error.code)) throw error;
-              stale = true;
-            } finally {
-              clear.run();
-              if (!retainedLeases.has(lease)) lease?.close();
-            }
-          }
-          offset = page.nextOffset;
-          cursor = page.cursor;
-        } while (offset !== null && offset < MAX_UNINDEXED_NOTES && matches.length <= request.limit);
+      let remainingBytes = 32 * 1024 * 1024;
+      let remainingFiles = 4096;
+      let partial = false;
+      for (const { topicId } of topics) {
         assertCurrent();
-        return { results: matches.slice(0, request.limit), stale: stale || offset !== null && offset >= MAX_UNINDEXED_NOTES,
-          truncated: matches.length > request.limit || offset !== null };
-      } catch (error) {
-        for (const lease of retainedLeases) lease.close();
-        throw error;
-      } finally { index.close(); }
+        if (!remainingFiles || !remainingBytes) { partial = true; break; }
+        let entries;
+        try {
+          entries = await sourceService.browseRecallNotes(topicId, size => {
+            if (size > MAX_UNINDEXED_NOTE_BYTES || size > remainingBytes || !remainingFiles) { partial = true; return false; }
+            remainingBytes -= size;
+            remainingFiles--;
+            return true;
+          });
+        } catch (error) {
+          assertCurrent();
+          if (!recoverableRecallError(error)) throw error;
+          partial = true;
+          continue;
+        }
+        assertCurrent();
+        for (const entry of entries) {
+          const ranked = rankNote(entry.text, terms);
+          if (!ranked) continue;
+          const { path, revision, sourceReference } = entry;
+          matches.push({ ...ranked, sourceReference, path,
+            navigation: { kind: 'note', topicId, referenceId: sourceReference.referenceId, path, observedRevision: revision } });
+        }
+      }
+      matches.sort((a, b) => b.score - a.score);
+      return { results: matches.slice(0, limit), stale: partial, truncated: matches.length > limit || partial };
+    },
+    async prepareFreshRecall(item, assertCurrent) {
+      const { topicId, path, observedRevision } = item.navigation;
+      const input = { schemaVersion: 1, topicId, path, observedRevision, maxBytes: MAX_UNINDEXED_NOTE_BYTES };
+      const current = metadata.getSourceReference(item.navigation.referenceId);
+      const reference = current?.observedRevision === observedRevision ? current : (await sourceService.notesRead(input)).sourceReference;
+      assertCurrent();
+      if (current && current.referenceId !== reference.referenceId) throw sourceError('conflict', 'The matching Note binding changed.');
+      const lease = await sourceService.prepareNotesRecall({ ...input, referenceId: reference.referenceId });
+      try {
+        const sections = authoritativeNoteSections(lease.note.text);
+        const selected = sections.find(value => value.start <= item.match && value.start + value.text.length > item.match) ?? sections[0];
+        const section = selected && recallSection(lease.note.text, selected);
+        if (!section) throw sourceError('conflict', 'The matching Note section changed.');
+        return { ...lease, section, reference };
+      } catch (error) { lease.close(); throw error; }
+    },
+    prepareRecallOriginal(topicId, path, assertCurrent) {
+      return sourceService.prepareRecallOriginal(topicId, path, assertCurrent);
     },
     async query(input = {}) {
       const request = validateSearchRequest(input);

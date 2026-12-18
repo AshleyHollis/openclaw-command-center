@@ -340,6 +340,26 @@ export class AuthoritativeSourceService {
     requireCapability(this.capabilities, 'notes');
     this.requireTopicService({ topicId }, { requiredSourceKinds: ['note_folder'] });
   }
+  async browseRecallNotes(topicId, admitFile) {
+    this.assertNotesRecallAuthority(topicId);
+    const service = this.requireTopicService({ topicId }, { requiredSourceKinds: ['note_folder'] });
+    return service.notes.browse({ includeText: true, observe: false }, admitFile);
+  }
+  async prepareRecallOriginal(topicId, path, assertCurrent) {
+    this.assertNotesRecallAuthority(topicId);
+    const [folder] = this.listTopicSourceReferences(topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' });
+    const locator = effectiveSourceLocator(this.metadata, folder).replace(/\/+$/u, '') + '/' + path;
+    const bindings = this.metadata.listTopicFileBindings(topicId, locator);
+    if (bindings.length > 1) throw sourceError('source-recovery', 'The original source is ambiguous.');
+    const input = { schemaVersion: 1, topicId, sourceKind: 'document', path, maxBytes: 16 * 1024 * 1024,
+      ...(bindings.length ? { referenceId: bindings[0].reference.referenceId } : {}) };
+    // Use the ordinary Files owner for both previously unseen files and
+    // filed attachments, including its causal check for managed originals.
+    const original = await this.notesRead(input);
+    assertCurrent();
+    const referenceId = original.sourceReference.referenceId;
+    return this.prepareNotesRecall({ ...input, referenceId, observedRevision: original.revision });
+  }
   async prepareNotesRecall(input = {}) {
     const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });
     requireCapability(this.capabilities, 'notes');

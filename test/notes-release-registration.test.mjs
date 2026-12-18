@@ -39,7 +39,8 @@ for (const flags of [[], ['noteProposals'], ['topicNoteRecall'], ['noteProposals
     if (!flags.includes('topicNoteRecall')) return;
     const { factory, declaration } = tools.get('command_center_recall_topic_notes');
     assert.equal(declaration.optional, true);
-    const tool = factory({ sessionKey: 'agent:main:fictional-release', sessionId: 'fictional-incarnation' });
+    assert.equal(factory.contextVersion, 2);
+    const tool = factory.create({ sessionKey: 'agent:main:fictional-release', sessionId: 'fictional-incarnation' });
     assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ['limit', 'query']);
     assert.equal(tool.parameters.additionalProperties, false);
     await assert.rejects(tool.execute('fictional-call', { query: 'fictional', topicId: 'forged-topic' }), error => error.code === 'invalid-request');

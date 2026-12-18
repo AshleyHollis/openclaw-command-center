@@ -2004,7 +2004,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     dashboardUpdateSettings() { return refuseDeferred('dashboard'); },
     notificationReconcile() { return refuseDeferred('notifications'); },
     notificationCaptureBinding() { return refuseDeferred('notifications'); },
-    async topicNoteRecallRetrieve(input) {
+    async topicNoteRecallRetrieve(input, generalAccess) {
       if (!FIRST_LIVE_FEATURES.topicNoteRecall) return refuseDeferred('topicNoteRecall');
       const metadata = metadataService;
       const sources = sourceService;
@@ -2014,7 +2014,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       };
       const search = createTopicSearchService({ stateDir: api.runtime.state.resolveStateDir(process.env), metadata, sourceService: sources });
       try {
-        const publication = await createCurrentTopicNoteRecallPolicy({ metadata, searchService: search, assertActive }).retrieve(input);
+        const publication = await createCurrentTopicNoteRecallPolicy({ metadata, searchService: search, assertActive }).retrieve(input, generalAccess);
         return Object.freeze({ ...publication, close() { publication.close(); search.close(); } });
       } catch (error) { search.close(); throw error; }
     },
