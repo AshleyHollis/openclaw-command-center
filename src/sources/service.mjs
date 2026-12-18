@@ -974,7 +974,13 @@ export class AuthoritativeSourceService {
       }
     });
   }
-  async searchQuery(input = {}) { const service = this.requireTopicService(input); requireCapability(this.capabilities, 'search'); if (!service.search) throw sourceError('capability-unavailable', 'Derived search capability is unavailable.', { capability: 'search' }); const { requestId: _requestId, ...request } = input; return service.search.query(request); }
+  async searchQuery(input = {}, { assertCurrent } = {}) {
+    requireCapability(this.capabilities, 'search');
+    const service = this.requireTopicService(input);
+    if (!service.search) throw sourceError('capability-unavailable', 'Derived search capability is unavailable.', { capability: 'search' });
+    const { requestId: _requestId, ...request } = input;
+    return service.search.query(request, { assertCurrent });
+  }
   analysisRead(input, { assertCurrent } = {}) {
     requireCapability(this.capabilities, 'analysis');
     const analysis = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] }).analysis;

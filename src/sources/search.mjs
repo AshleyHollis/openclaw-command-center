@@ -51,10 +51,12 @@ function validateResult(row, kind, topicId) {
 
 export class SearchAdapter {
   constructor({ provider } = {}) { this.provider = provider; }
-  async query(input = {}) {
+  async query(input = {}, { assertCurrent } = {}) {
     const request = validateSearchRequest(input);
     if (typeof this.provider?.query !== 'function') throw sourceError('capability-unavailable', 'Derived search capability is unavailable.', { capability: 'search' });
-    const response = await this.provider.query({ schemaVersion: 1, topicId: request.topicId, query: request.query, limit: request.limit });
+    assertCurrent?.();
+    const response = await this.provider.query({ schemaVersion: 1, topicId: request.topicId, query: request.query, limit: request.limit }, { assertCurrent });
+    assertCurrent?.();
     exactKeys(response, ['schemaVersion', 'topicId', 'query', 'notes', 'conversations'], 'Search response');
     if (response.schemaVersion !== 1 || response.topicId !== request.topicId || response.query !== request.query) fail('Search response identity is invalid.');
     const group = (value, kind) => {

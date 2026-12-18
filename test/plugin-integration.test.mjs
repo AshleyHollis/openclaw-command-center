@@ -2919,7 +2919,13 @@ test('production Topic services query current Notes and run scoped manual analys
     const query = word => request('search.query', { ...scope, query: word });
     const original = (await query('compass')).result;
     assert.equal(original.notes.results[0].navigation.path, 'Brief.md');
-    assert.equal(original.notes.results[0].sourceReference.referenceId, sourceId);
+    const { referenceId, observedRevision } = original.notes.results[0].navigation;
+    assert.equal(original.notes.results[0].sourceReference.referenceId, referenceId);
+    assert.notEqual(referenceId, sourceId);
+    const note = (await request('notes.read', { ...scope, referenceId, path: 'Brief.md', observedRevision, offset: 0 })).result;
+    assert.equal(note.revision, observedRevision);
+    assert.equal(note.contentEncoding, 'identity');
+    assert.match(Buffer.from(note.contentBase64, 'base64').toString('utf8'), /compass/u);
     assert.deepEqual(original.conversations.results, []);
     await writeFile(file, '# Pack list\nCheck the telescope.');
     assert.deepEqual((await query('compass')).result.notes.results, []);

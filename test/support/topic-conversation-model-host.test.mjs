@@ -192,6 +192,11 @@ for (const explicit of [false, true]) {
         if (model) {
           const files = new Map([['Dispatch.md', 'Alpha pickup is at Pier 6.'], ['Schedule.md', 'Alpha pickup is at Pier 8.']]);
           for (const [file, fact] of files) await writeFile(path.join(fixture.folder, file), `# Pickup\n${fact}`, { flag: 'wx' });
+          // A linked chat can exist before the host creates its transcript.
+          const emptyChat = await request('command-center.v1.search.query',
+            { schemaVersion: 1, topicId: fixture.topicId, query: 'selection' });
+          assert.ok((emptyChat.result ?? emptyChat).conversations.results.some(row =>
+            row.navigation.sessionId === native.sessionId && row.messageId === null));
           const inputs = { host, signal, model, request, topicId: fixture.topicId, files };
           await checkFreshRecall({ ...inputs, sessionKey: native.key, sessionId: original.sessionId });
           files.set('Dispatch.md', 'Alpha pickup is now at Pier 9.');
