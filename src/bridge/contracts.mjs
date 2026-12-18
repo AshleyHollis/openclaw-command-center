@@ -707,6 +707,19 @@ function actionResultSchema(method) {
     } } }
   } });
   if (historyResultSchema(method)) return historyResultSchema(method);
+  if (method === 'command-center.v1.analysis.read') {
+    const string = { type: 'string' };
+    const proposal = { type: 'object', additionalProperties: false, properties: {
+      proposalId: string, operation: { enum: ['archive', 'restore', 'recategorize'] },
+      paraCategory: { enum: ['archive', 'project', 'area', 'resource'] }, reason: string,
+      evidence: { type: 'array', items: string }
+    }, required: ['proposalId', 'operation', 'paraCategory', 'reason', 'evidence'] };
+    return Object.freeze({ type: 'object', additionalProperties: false, properties: {
+      status: { type: 'string', enum: ['ready', 'applied', 'failed'] }, analysisId: string, observedRevision: string,
+      evaluatedCount: { type: 'integer', enum: [0, 1] }, proposalCount: { type: 'integer', enum: [0, 1] }, reason: string,
+      proposals: { type: 'array', items: proposal, maxItems: 1 }
+    }, required: ['status'] });
+  }
   if (method === 'command-center.v1.search.query') {
     const sourceReference = Object.freeze({ type: 'object', additionalProperties: false, properties: Object.freeze({
       version: { const: 1 }, referenceId: { type: 'string' }, topicId: { type: 'string' }, sourceSystem: { type: 'string' }, sourceKind: { type: 'string' }, externalSourceId: { type: 'string' }, observedRevision: { type: ['string', 'null'] }, createdAt: { type: ['string', 'null'] }, updatedAt: { type: ['string', 'null'] }
@@ -893,8 +906,6 @@ function actionResultSchema(method) {
     ? ['schemaVersion', 'record']
     : method.endsWith('dashboard.get')
     ? ['schemaVersion', 'serverTime', 'attention', 'attentionBadgeCount', 'inProgress', 'comingUp', 'openLoops', 'topics', 'activity', 'activityOffset', 'activityLimit', 'intakeCoverage', 'briefings', 'briefingHistory', 'routineOccurrences', 'notificationSettings', 'billActions', 'savingsReviews']
-    : method.endsWith('analysis.read')
-    ? ['status', 'analysisId', 'observedRevision']
     : ['schemaVersion', 'status', 'requestId', 'logicalOperationId', 'value', 'note', 'sourceReference', 'job', 'results', 'activity', 'episode', 'attempt', 'navigation', 'approval'];
   const itemProperties = Object.freeze(Object.fromEntries([
     'schemaVersion', 'path', 'revision', 'sourceReference', 'job'

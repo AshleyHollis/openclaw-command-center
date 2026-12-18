@@ -192,11 +192,17 @@ for (const explicit of [false, true]) {
         if (model) {
           const files = new Map([['Dispatch.md', 'Alpha pickup is at Pier 6.'], ['Schedule.md', 'Alpha pickup is at Pier 8.']]);
           for (const [file, fact] of files) await writeFile(path.join(fixture.folder, file), `# Pickup\n${fact}`, { flag: 'wx' });
+          // A linked chat can exist before the host creates its transcript.
+          const emptyChat = await request('command-center.v1.search.query',
+            { schemaVersion: 1, topicId: fixture.topicId, query: 'selection' });
+          assert.ok((emptyChat.result ?? emptyChat).conversations.results.some(row =>
+            row.navigation.sessionId === native.sessionId && row.messageId === null));
           const inputs = { host, signal, model, request, topicId: fixture.topicId, files };
           await checkFreshRecall({ ...inputs, sessionKey: native.key, sessionId: original.sessionId });
           files.set('Dispatch.md', 'Alpha pickup is now at Pier 9.');
           await writeFile(path.join(fixture.folder, 'Dispatch.md'), `# Pickup\n${files.get('Dispatch.md')}`);
           await checkFreshRecall({ ...inputs, sessionKey: fixture.sessionKey, sessionId: fixture.sessionId });
+          await checkInstalledTopicServices(request, fixture.topicId, native.key);
           await checkGeneralOriginals({ ...inputs, folder: fixture.folder });
         }
       } finally {
@@ -210,6 +216,31 @@ for (const explicit of [false, true]) {
 
 // The owner must be supplied by the real host. No Topic, source name or
 // synthetic authority is passed in the request.
+async function checkInstalledTopicServices(request, topicId, sessionKey) {
+  const scope = { schemaVersion: 1, topicId };
+  const call = async (name, params, scopes) => {
+    const response = await request('command-center.v1.' + name, params, scopes);
+    return response.result ?? response;
+  };
+  const status = await call('sources.status', { schemaVersion: 1 });
+  assert.deepEqual(status.unavailableCapabilities, []);
+  assert.equal(status.mode, 'ready');
+  const found = await call('search.query', { ...scope, query: 'pickup' });
+  const dispatch = found.notes.results.find(row => row.path === 'Dispatch.md');
+  assert.equal(dispatch.navigation.topicId, topicId);
+  assert.match(dispatch.snippet, /Pier 9/u);
+  assert.doesNotMatch(dispatch.snippet, /Pier 6/u);
+  assert.ok(found.conversations.results.some(row => row.navigation.sessionKey === sessionKey && row.topicId === topicId));
+  const operation = { ...scope, logicalOperationId: randomUUID(), input: {} };
+  const run = await call('analysis.run', operation, ['operator.read', 'operator.write']);
+  assert.equal(run.status, 'applied');
+  const current = await call('analysis.read', scope);
+  assert.equal(current.evaluatedCount, 1);
+  assert.equal(current.status, 'applied');
+  assert.equal(current.analysisId, run.value.analysisId);
+  assert.equal(current.proposals.length, current.proposalCount);
+}
+
 async function checkGeneralOriginals({ host, signal, model, request, topicId, folder }) {
   const rpc = async (...args) => { const response = await request(...args); return response.result ?? response; };
   const originals = new Map([['tiles.pdf', '%PDF-1.7\nlayout'], ['rows.pdf', '%PDF-1.7\nexamples']]);

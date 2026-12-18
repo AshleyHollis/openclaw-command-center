@@ -283,19 +283,19 @@ export default definePluginEntry({
       path: searchRebuildRoute,
       auth: 'gateway',
       match: 'exact',
-      handler: gateControlUiMutation(FIRST_LIVE_FEATURES.search ? createSearchRebuildHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
+      handler: gateControlUiMutation(FIRST_LIVE_FEATURES.indexedSearch ? createSearchRebuildHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
     registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic-analysis',
       auth: 'gateway',
       match: 'exact',
-      handler: FIRST_LIVE_FEATURES.analysis ? createTopicAnalysisReadHttpHandler(serviceProxy) : unavailableFirstLiveFeature
+      handler: FIRST_LIVE_FEATURES.analysisAutomation ? createTopicAnalysisReadHttpHandler(serviceProxy) : unavailableFirstLiveFeature
     });
     registerWorkspaceRoute({
       path: '/plugins/command-center/api/topic-analysis/actions',
       auth: 'gateway',
       match: 'exact',
-      handler: gateControlUiMutation(FIRST_LIVE_FEATURES.analysis ? createTopicAnalysisActionsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
+      handler: gateControlUiMutation(FIRST_LIVE_FEATURES.analysisAutomation ? createTopicAnalysisActionsHttpHandler(serviceProxy) : unavailableFirstLiveFeature, controlUiMutationsAllowed)
     });
     registerBridgeMethods(api, serviceProxy, { mutationsAllowed: controlUiMutationsAllowed });
     registerEntityHistoryBridge(api, sourceProxy);
@@ -307,8 +307,8 @@ export default definePluginEntry({
       })
     }, { name: 'command_center_recall_topic_notes', optional: true,
       promptGuidance: 'For questions about saved Notes, guides or current documents, use command_center_recall_topic_notes with the question. Link verified originals from the result and omit superseded versions.' });
-    if (FIRST_LIVE_FEATURES.search) api.registerTool(topicContextToolFactory({ retrieve: (input) => service.topicContextRetrieve(input) }), { name: 'command_center_topic_context', optional: true });
-    if (FIRST_LIVE_FEATURES.analysis) api.registerTool(topicAnalysisToolFactory({ run: (input) => service.topicAnalysisRun(input) }), { name: 'command_center_topic_analysis', optional: true });
+    if (FIRST_LIVE_FEATURES.indexedSearch) api.registerTool(topicContextToolFactory({ retrieve: (input) => service.topicContextRetrieve(input) }), { name: 'command_center_topic_context', optional: true });
+    if (FIRST_LIVE_FEATURES.analysisAutomation) api.registerTool(topicAnalysisToolFactory({ run: (input) => service.topicAnalysisRun(input) }), { name: 'command_center_topic_analysis', optional: true });
     // Original attachment filing is an explicit Files action. The legacy v1
     // optional tool lacked final accepted-source authority and stays retired;
     // its source/recovery tests remain for retained historical attempts.

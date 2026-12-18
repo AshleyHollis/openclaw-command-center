@@ -283,8 +283,8 @@ const handlerMap = Object.freeze({
   'command-center.v1.schedules.run': (service, params, runtime) => service.schedulesRun(params, runtime),
   'command-center.v1.metadata.read': (service, params) => service.metadataRead(params),
   'command-center.v1.metadata.write': (service, params) => service.metadataWrite(params),
-  'command-center.v1.analysis.read': (service, params) => service.analysisRead(params),
-  'command-center.v1.analysis.run': (service, params) => service.analysisRun(params),
+  'command-center.v1.analysis.read': (service, params, runtime) => service.analysisRead(params, runtime),
+  'command-center.v1.analysis.run': (service, params, runtime) => service.analysisRun(params, runtime),
   'command-center.v1.attention.act': async (service, params, runtime) => { const result = await service.attentionAct(params, runtime); if (FIRST_LIVE_FEATURES.notifications) await service.notificationReconcile?.(runtime); return result; },
   'command-center.v1.attention.plan-confirm': (service, params, runtime) => service.attentionPlanConfirm(params, runtime),
   'command-center.v1.attention.organization-preview': (service, params, runtime) => service.attentionOrganizationPreview(params, runtime),
@@ -357,7 +357,7 @@ const handlerMap = Object.freeze({
   'command-center.v1.open-loops.renovation-stage-prerequisites': (service, params) => service.openLoopsRenovationStagePrerequisites(params),
   'command-center.v1.open-loops.renovation-decision-conflict': (service, params) => service.openLoopsRenovationDecisionConflict(params),
   'command-center.v1.open-loops.renovation-decision-revise': (service, params) => service.openLoopsRenovationDecisionRevise(params),
-  'command-center.v1.search.query': (service, params) => service.searchQuery(params),
+  'command-center.v1.search.query': (service, params, runtime) => service.searchQuery(params, runtime),
   'command-center.v1.search.prepare-rebuild': (service, params) => service.searchPrepareRebuild(params)
 });
 
@@ -708,15 +708,24 @@ export function registerBridgeMethods(api, service, { mutationsAllowed = true } 
         const planReminderStatus = method === 'command-center.v1.attention.plan-reminder-status';
         const planOutcomeDraft = method === 'command-center.v1.attention.plan-outcome-draft';
         const conversationRead = conversationInventory || attentionPreview || planReminderStatus || planOutcomeDraft;
-        const requiresCurrentRead = conversationRead || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
+        const manualAnalysis = method === 'command-center.v1.analysis.run';
+        const topicRequest = manualAnalysis || method === 'command-center.v1.analysis.read' || method === 'command-center.v1.search.query';
+        const requiresCurrentRead = topicRequest || conversationRead || method.startsWith('command-center.v1.histories.') || method.startsWith('command-center.v1.intake-review.') ||
           ['command-center.v1.sessions.topic-context', 'command-center.v1.sessions.group-preview'].includes(method);
         const currentRead = requiresCurrentRead ? captureOperatorReadAuthority({ client, context, signal,
           scopedSession: sessionAccess?.mode === 'read' && !!sessionAccessAuthority }) : null;
-        const assertRead = conversationRead ? () => {
+        const assertRead = conversationRead || topicRequest ? () => {
           currentRead();
+          if (manualAnalysis) {
+            if (!client.connect.scopes.some(scope => scope === 'operator.write' || scope === 'operator.admin')) {
+              throw new SourceServiceError('unauthenticated', 'Topic Analysis requires write authority.');
+            }
+            sessionMutationCommitGuard?.();
+          }
           assertSessionCurrent(params.sessionKey);
           if (hasCurrentClientAuthority?.() === false) throw new SourceServiceError('unauthenticated', 'The authenticated inventory request is no longer current.');
         } : currentRead;
+        if (topicRequest) assertRead();
         if (assertRead) runtime = { assertCurrent: assertRead };
         if (planOutcomeDraft) {
           const authority = captureLifeAuthority();

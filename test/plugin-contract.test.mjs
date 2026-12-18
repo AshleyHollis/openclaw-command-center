@@ -36,7 +36,8 @@ test('plugin service retains runtime state and source capability wiring', async 
   assert.match(source, /gatewayAvailable = typeof api\.runtime\?\.gateway\?\.request === 'function'/);
   assert.match(source, /sessions: FIRST_LIVE_FEATURES\.conversations && \(gatewayAvailable \|\| sessionCatalogAvailable\)/);
   assert.match(source, /scheduler: FIRST_LIVE_FEATURES\.scheduler && gatewayAvailable && configured\.scheduler !== false/);
-  assert.match(source, /search: false, analysis: false, attention: FIRST_LIVE_FEATURES\.dashboard/);
+  assert.match(source, /capabilities\.search = FIRST_LIVE_FEATURES\.search && configured\.search !== false/);
+  assert.match(source, /capabilities\.analysis = FIRST_LIVE_FEATURES\.analysis && configured\.analysis !== false/);
 });
 
 test('plugin registers the bridge with grant-aware mutation denial', async () => {

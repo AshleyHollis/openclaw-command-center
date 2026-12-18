@@ -974,27 +974,45 @@ export class AuthoritativeSourceService {
       }
     });
   }
-  async searchQuery(input = {}) { const service = this.requireTopicService(input); requireCapability(this.capabilities, 'search'); if (!service.search) throw sourceError('capability-unavailable', 'Derived search capability is unavailable.', { capability: 'search' }); const { requestId: _requestId, ...request } = input; return service.search.query(request); }
-  analysisRead(input) { requireCapability(this.capabilities, 'analysis'); const analysis = this.requireTopicService(input).analysis; if (!analysis) throw sourceError('capability-unavailable', 'Topic Analysis capability is unavailable.', { capability: 'analysis' }); return analysis.status(adapterInput(input)); }
+  async searchQuery(input = {}, { assertCurrent } = {}) {
+    requireCapability(this.capabilities, 'search');
+    const service = this.requireTopicService(input);
+    if (!service.search) throw sourceError('capability-unavailable', 'Derived search capability is unavailable.', { capability: 'search' });
+    const { requestId: _requestId, ...request } = input;
+    return service.search.query(request, { assertCurrent });
+  }
+  analysisRead(input, { assertCurrent } = {}) {
+    requireCapability(this.capabilities, 'analysis');
+    const analysis = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] }).analysis;
+    if (!analysis) throw sourceError('capability-unavailable', 'Topic Analysis capability is unavailable.', { capability: 'analysis' });
+    return analysis.status({ ...adapterInput(input), assertCurrent });
+  }
   assertMutationAllowed() {
     if (this.metadata.getOperatingStatus?.().mode === 'recovery-only') throw sourceError('recovery-only', 'Authoritative-source mutations are blocked in Recovery-only mode.');
   }
-  analysisRun(input) {
+  analysisRun(input, { assertCurrent } = {}) {
     requireCapability(this.capabilities, 'analysis');
     this.assertMutationAllowed();
     const analysis = this.requireTopicService(input, { write: true, requiredSourceKinds: ['note_folder'] }).analysis;
     if (!analysis) throw sourceError('capability-unavailable', 'Topic Analysis capability is unavailable.', { capability: 'analysis' });
-    return this.coordinator.mutate({
+    const receipt = this.coordinator.mutate({
       operationKind: 'analysis.run',
       requestId: input.requestId ?? input.logicalOperationId,
       logicalOperationId: input.logicalOperationId,
       topicId: input.topicId,
       intent: { input: input.input },
-      execute: () => analysis.run(input),
-      reconcile: ({ resultIdentity, logicalOperationId }) => {
-        const value = (resultIdentity && this.analysisProvider?.read?.(resultIdentity)) || this.analysisProvider?.reconcile?.(logicalOperationId);
+      execute: ({ logicalOperationId }) => analysis.run({ ...input, logicalOperationId, assertCurrent }),
+      reconcile: ({ resultIdentity, logicalOperationId, applied }) => {
+        const value = (resultIdentity && this.analysisProvider?.read?.(resultIdentity)) ||
+          this.analysisProvider?.reconcile?.(logicalOperationId, { topicId: input.topicId, resultIdentity, applied, assertCurrent });
+        if (value?.outcome === 'not-applied') return value;
         return value ? { matched: true, value } : { matched: false };
       }
+    });
+    // Coalesced callers retain their own request authority.
+    return receipt.then(value => {
+      if (assertCurrent?.()?.then) throw sourceError('unauthenticated', 'Topic Analysis requires current authority.');
+      return value;
     });
   }
   attentionAct(input, runtime = {}) {

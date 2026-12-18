@@ -4,6 +4,6 @@
 export const FIRST_LIVE_FEATURES = Object.freeze({
   topics: true, noteRead: true, conversations: true, topicDocuments: true,
   noteWrite: false, poolLogWrite: true, topicProvisioning: false, structuralChanges: false,
-  search: false, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: false,
+  search: true, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: true,
   notifications: false, noteMaintenance: false, acceptedChatCapture: true, noteProposals: true, conversationPlans: true
 });

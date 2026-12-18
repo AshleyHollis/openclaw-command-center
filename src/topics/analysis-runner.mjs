@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { sourceError } from '../sources/errors.mjs';
 import { candidateToProposal, eligibleTopics, MAX_CHANGED_TOPICS, MAX_PROPOSALS, orderProposals } from './analysis-policy.mjs';
 import { canonicalJson, materialEvidenceDigest, normalizeEvidenceFacts, sha256 } from './analysis-evidence.mjs';
 
@@ -80,6 +81,37 @@ export class TopicAnalysisRunner {
     } finally {
       if (ownsLock && locks.get(owner)?.promise === promise) locks.delete(owner);
     }
+  }
+
+  // A requested check is a full evaluation of one Topic, independent of the
+  // scheduler's first baseline, changed-only watermarks and global cursor.
+  async runManual({ topicId, logicalOperationId, runId, assertCurrent }) {
+    const startedAt = nowIso(this.now);
+    const basis = this.metadata.getManualAnalysisBasis(topicId);
+    if (!basis) throw sourceError('source-recovery', 'Topic Analysis requires an active Topic and one verified Note Folder.');
+    const { topic, source } = basis;
+    let publication;
+    let error;
+    try {
+      const candidates = await this.analyzer({ topic, sources: [source] });
+      if (!Array.isArray(candidates) || candidates.length > 1) throw new TypeError('Invalid manual Topic Analysis result.');
+      if (candidates.length) {
+        const proposal = candidateToProposal(candidates[0], { now: startedAt, requireReady: true });
+        if (!proposal) throw new TypeError('The structural change lacks verifiable evidence.');
+        const existing = this.metadata.getTopicProposal(proposal.proposalId);
+        if (existing && existing.provenance.provider !== proposal.provenance.provider) throw new TypeError('The proposal belongs to a different provider.');
+        // Never replace a decision made in Review, including suppression.
+        const retiredDirective = existing?.state === 'superseded' && !existing.successorId;
+        if (!existing || existing.state === 'pending' || retiredDirective) {
+          const { evidenceFacts, ...fields } = proposal;
+          const changed = !existing || canonicalJson(proposalContent(existing, existing.materialEvidenceDigest)) !== canonicalJson(proposalContent(proposal, proposal.materialEvidenceDigest));
+          const revision = (existing?.revision ?? 0) + (changed ? 1 : 0);
+          publication = { existing, next: { ...fields, revision, state: 'pending' },
+            evidenceFacts: normalizeEvidenceFacts(evidenceFacts.map(fact => ({ ...fact, observedAt: startedAt }))) };
+        }
+      }
+    } catch (cause) { error = publicFailure(cause); }
+    return this.metadata.commitManualTopicAnalysis({ logicalOperationId, basis, runId, startedAt, finishedAt: nowIso(this.now), publication, error }, assertCurrent);
   }
 
   async #runLocked({ trigger, topicId = null, runId }) {

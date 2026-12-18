@@ -50,7 +50,7 @@ import {
   readRecoveryMaterial,
   verifyRollbackMaterial
 } from './recovery.mjs';
-import { canonicalJson, normalizeEvidenceFacts, proposalIdentity, sanitizedPublicValue } from '../topics/analysis-evidence.mjs';
+import { canonicalJson, normalizeEvidenceFacts, proposalIdentity, sanitizedPublicValue, sha256 } from '../topics/analysis-evidence.mjs';
 import { topicAnalysisCronDeclaration } from '../topics/analysis-schedule.mjs';
 import { isImportedHistoryOperation, installImportedHistoryMetadata } from './imported-history.mjs';
 import { TOPIC_BOOTSTRAP_OPERATION, installTopicBootstrapMetadata } from './topic-bootstrap.mjs';
@@ -1937,7 +1937,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     });
   };
 
-  service.recordActivity = (input) => {
+  service.recordActivity = input => mutate(null, db => writeActivity(db, input));
+  function writeActivity(db, input) {
     const value = objectValue(input, 'Activity record');
     allowedKeys(value, ['activityId', 'topicId', 'logicalOperationId', 'transportRequestId', 'operationKind', 'outcome', 'observedRevision', 'createdAt', 'updatedAt'], 'Activity record');
     const activityId = requiredString(value.activityId, 'activityId');
@@ -1948,21 +1949,19 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const topicId = value.topicId === undefined || value.topicId === null ? null : requiredString(value.topicId, 'topicId');
     const createdAt = timestamp(value.createdAt, 'createdAt');
     const updatedAt = timestamp(value.updatedAt, 'updatedAt', createdAt);
-    return mutate(null, (db) => {
-      if (topicId !== null && !db.prepare('SELECT 1 FROM topics WHERE topic_id = ?').get(topicId)) throw new CommandCenterMetadataError('not-found', 'Topic was not found.');
-      const existing = db.prepare('SELECT * FROM activity_records WHERE logical_operation_id = ?').get(logicalOperationId);
-      if (existing && (existing.topic_id !== topicId || existing.operation_kind !== operationKind)) throw new CommandCenterMetadataError('conflict', 'Activity logical operation identity cannot be rebound.');
-      db.prepare(`INSERT INTO activity_records
-        (activity_id, topic_id, logical_operation_id, transport_request_id, operation_kind, outcome, observed_revision, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(logical_operation_id) DO UPDATE SET
-          transport_request_id = excluded.transport_request_id,
-          outcome = CASE WHEN activity_records.outcome IN ('unknown', 'not-applied') THEN excluded.outcome ELSE activity_records.outcome END,
-          observed_revision = CASE WHEN activity_records.outcome IN ('unknown', 'not-applied') THEN excluded.observed_revision ELSE activity_records.observed_revision END,
-          updated_at = CASE WHEN activity_records.outcome IN ('unknown', 'not-applied') THEN excluded.updated_at ELSE activity_records.updated_at END`).run(activityId, topicId, logicalOperationId, transportRequestId, operationKind, outcome, value.observedRevision ?? null, createdAt, updatedAt);
-      return mapActivity(db.prepare('SELECT * FROM activity_records WHERE logical_operation_id = ?').get(logicalOperationId));
-    });
-  };
+    if (topicId !== null && !db.prepare('SELECT 1 FROM topics WHERE topic_id = ?').get(topicId)) throw new CommandCenterMetadataError('not-found', 'Topic was not found.');
+    const existing = db.prepare('SELECT * FROM activity_records WHERE logical_operation_id = ?').get(logicalOperationId);
+    if (existing && (existing.topic_id !== topicId || existing.operation_kind !== operationKind)) throw new CommandCenterMetadataError('conflict', 'Activity logical operation identity cannot be rebound.');
+    db.prepare(`INSERT INTO activity_records
+      (activity_id, topic_id, logical_operation_id, transport_request_id, operation_kind, outcome, observed_revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(logical_operation_id) DO UPDATE SET
+        transport_request_id = excluded.transport_request_id,
+        outcome = CASE WHEN activity_records.outcome IN ('unknown', 'not-applied') THEN excluded.outcome ELSE activity_records.outcome END,
+        observed_revision = CASE WHEN activity_records.outcome IN ('unknown', 'not-applied') THEN excluded.observed_revision ELSE activity_records.observed_revision END,
+        updated_at = CASE WHEN activity_records.outcome IN ('unknown', 'not-applied') THEN excluded.updated_at ELSE activity_records.updated_at END`).run(activityId, topicId, logicalOperationId, transportRequestId, operationKind, outcome, value.observedRevision ?? null, createdAt, updatedAt);
+    return mapActivity(db.prepare('SELECT * FROM activity_records WHERE logical_operation_id = ?').get(logicalOperationId));
+  }
   service.getActivity = (activityId) => readOne('SELECT * FROM activity_records WHERE activity_id = ?', [requiredString(activityId, 'activityId')], mapActivity) || null;
   service.listActivity = (topicId = undefined) => topicId === undefined
     ? readMany('SELECT * FROM activity_records ORDER BY created_at, activity_id', [], mapActivity)
@@ -2040,7 +2039,8 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
   });
   service.getTopicAnalysisRun = (runId) => readOne('SELECT * FROM topic_analysis_runs WHERE run_id = ?', [requiredString(runId, 'runId')], mapAnalysisRun) || null;
   service.listTopicAnalysisRuns = () => readMany('SELECT * FROM topic_analysis_runs ORDER BY started_at, run_id', [], mapAnalysisRun);
-  service.recordTopicAnalysisRun = (input = {}) => mutate(null, (db) => {
+  service.recordTopicAnalysisRun = (input = {}) => mutate(null, db => writeAnalysisRun(db, input));
+  function writeAnalysisRun(db, input) {
     allowedKeys(input, ['runId', 'schemaVersion', 'trigger', 'outcome', 'baselineCursor', 'successCursor', 'changedCount', 'evaluatedCount', 'proposalCount', 'retainedOverflowCount', 'startedAt', 'finishedAt', 'error'], 'Topic Analysis run');
     if (input.schemaVersion !== 1 || !['weekly', 'manual', 'catch-up'].includes(input.trigger) || !['running', 'success', 'failed'].includes(input.outcome)) throw new CommandCenterMetadataError('invalid-value', 'Topic Analysis run contract is invalid.');
     const runId = requiredString(input.runId, 'runId');
@@ -2052,7 +2052,7 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     db.prepare(`INSERT INTO topic_analysis_runs (run_id, schema_version, trigger, outcome, baseline_cursor_json, success_cursor_json, changed_count, evaluated_count, proposal_count, retained_overflow_count, started_at, finished_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(run_id) DO UPDATE SET outcome=excluded.outcome, success_cursor_json=excluded.success_cursor_json, changed_count=excluded.changed_count, evaluated_count=excluded.evaluated_count, proposal_count=excluded.proposal_count, retained_overflow_count=excluded.retained_overflow_count, finished_at=excluded.finished_at, error=excluded.error`).run(...values);
     return mapAnalysisRun(db.prepare('SELECT * FROM topic_analysis_runs WHERE run_id = ?').get(runId));
-  });
+  }
   service.getTopicAnalysisWatermark = (subjectId) => readOne('SELECT * FROM topic_analysis_watermarks WHERE subject_id = ?', [requiredString(subjectId, 'subjectId')], mapWatermark) || null;
   service.listTopicAnalysisWatermarks = () => readMany('SELECT * FROM topic_analysis_watermarks ORDER BY subject_type, subject_id', [], mapWatermark);
   service.setTopicAnalysisWatermarks = (items = []) => mutate(null, (db) => {
@@ -2079,7 +2079,11 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     const where = currentOnly ? ' AND current = 1' : '';
     return proposalId === undefined ? readMany(`SELECT * FROM topic_analysis_evidence WHERE 1 = 1${where} ORDER BY proposal_id, evidence_id`, [], mapEvidence) : readMany(`SELECT * FROM topic_analysis_evidence WHERE proposal_id = ?${where} ORDER BY evidence_id`, [requiredString(proposalId, 'proposalId')], mapEvidence);
   };
-  service.setTopicAnalysisEvidence = (proposalId, items = []) => mutate(null, (db) => {
+  service.setTopicAnalysisEvidence = (proposalId, items = []) => mutate(null, db => {
+    writeAnalysisEvidence(db, proposalId, items);
+    return service.listTopicAnalysisEvidence(proposalId);
+  });
+  function writeAnalysisEvidence(db, proposalId, items) {
     const id = requiredString(proposalId, 'proposalId');
     try { normalizeEvidenceFacts(items); } catch (error) { throw new CommandCenterMetadataError('invalid-value', error.message); }
     if (!db.prepare('SELECT 1 FROM topic_proposals WHERE proposal_id = ?').get(id)) throw new CommandCenterMetadataError('not-found', 'Topic proposal was not found.');
@@ -2099,11 +2103,11 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
       db.prepare(`INSERT INTO topic_analysis_evidence (evidence_id, proposal_id, source_id, source_revision, fact, material, kind, observed_at, current) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 1)
         ON CONFLICT(evidence_id) DO UPDATE SET proposal_id=excluded.proposal_id, source_id=excluded.source_id, source_revision=excluded.source_revision, fact=excluded.fact, material=excluded.material, kind=excluded.kind, observed_at=excluded.observed_at, current=1`).run(requiredString(item.evidenceId, 'evidenceId'), id, sourceId, sourceRevision, fact, item.kind ?? null, strictInstant(item.observedAt, 'observedAt'));
     }
-    return service.listTopicAnalysisEvidence(id);
-  });
+  }
   service.getTopicProposal = (proposalId) => readOne('SELECT * FROM topic_proposals WHERE proposal_id = ?', [requiredString(proposalId, 'proposalId')], mapTopicProposal) || null;
   service.listTopicProposals = () => readMany('SELECT * FROM topic_proposals ORDER BY proposal_id', [], mapTopicProposal);
-  service.saveTopicProposal = (input = {}) => mutate(null, (db) => {
+  service.saveTopicProposal = (input = {}) => mutate(null, db => writeTopicProposal(db, input));
+  function writeTopicProposal(db, input) {
     const allowed = ['schemaVersion', 'proposalId', 'revision', 'predecessorId', 'successorId', 'operation', 'affectedTopicIds', 'affectedSourceIds', 'plannedSourceIds', 'before', 'after', 'rationale', 'provenance', 'searchRetrievalConsequences', 'dependencies', 'blockers', 'reversibility', 'materialEvidenceDigest', 'state', 'decisionRevision', 'suppressedDigest', 'createdAt', 'updatedAt'];
     allowedKeys(input, allowed, 'Topic proposal');
     if (input.schemaVersion !== 1 || !['create', 'archive', 'restore', 'recategorize'].includes(input.operation) || !['pending', 'approved', 'adjusted', 'kept', 'suppressed', 'superseded', 'applied', 'failed', 'blocked'].includes(input.state)) throw new CommandCenterMetadataError('invalid-value', 'Topic proposal contract is invalid.');
@@ -2118,6 +2122,66 @@ function createService(stateDir, databasePath, capabilities, migrationHooks, rea
     db.prepare(`INSERT INTO topic_proposals (proposal_id, schema_version, revision, predecessor_id, successor_id, operation, affected_topic_ids_json, affected_source_ids_json, planned_source_ids_json, before_json, after_json, rationale, provenance_json, consequences_json, dependencies_json, blockers_json, reversibility_json, material_digest, state, decision_revision, suppressed_digest, created_at, updated_at) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision, predecessor_id=excluded.predecessor_id, successor_id=excluded.successor_id, operation=excluded.operation, affected_topic_ids_json=excluded.affected_topic_ids_json, affected_source_ids_json=excluded.affected_source_ids_json, planned_source_ids_json=excluded.planned_source_ids_json, before_json=excluded.before_json, after_json=excluded.after_json, rationale=excluded.rationale, provenance_json=excluded.provenance_json, consequences_json=excluded.consequences_json, dependencies_json=excluded.dependencies_json, blockers_json=excluded.blockers_json, reversibility_json=excluded.reversibility_json, material_digest=excluded.material_digest, state=excluded.state, decision_revision=excluded.decision_revision, suppressed_digest=excluded.suppressed_digest, updated_at=excluded.updated_at`).run(id, input.revision ?? (current?.revision ?? 0) + 1, input.predecessorId ?? current?.predecessor_id ?? null, input.successorId ?? current?.successor_id ?? null, input.operation, JSON.stringify(affectedTopicIds), JSON.stringify(affectedSourceIds), JSON.stringify(plannedSourceIds), JSON.stringify(before), JSON.stringify(after), rationale, JSON.stringify(provenance), JSON.stringify(consequences), JSON.stringify(dependencies), JSON.stringify(blockers), JSON.stringify(reversibility), requiredString(input.materialEvidenceDigest, 'materialEvidenceDigest'), input.state, input.decisionRevision ?? null, input.suppressedDigest ?? null, createdAt, updatedAt);
     return mapTopicProposal(db.prepare('SELECT * FROM topic_proposals WHERE proposal_id = ?').get(id));
+  }
+  // A manual check only needs the authoritative Topic and its single verified
+  // Folder binding. Neither the locator path nor any Note content is input.
+  service.getManualAnalysisBasis = topicId => {
+    const topic = service.getTopic(topicId);
+    const [source, other] = readMany(`SELECT r.reference_id AS referenceId, l.observed_revision AS observedRevision, l.locator_version AS locatorVersion
+      FROM source_references r LEFT JOIN source_locators l ON l.reference_id=r.reference_id
+      WHERE r.topic_id=? AND r.source_system='obsidian' AND r.source_kind='note_folder' LIMIT 2`, [topicId], row => row);
+    if (!topic || topic.lifecycle !== 'active' || other || !isNoteFolderIdentity(source?.observedRevision) ||
+      readOne("SELECT 1 FROM source_recovery WHERE topic_id=? AND source_kind='note_folder' AND state='required' LIMIT 1", [topicId], Boolean)) return null;
+    return { topic, source };
+  };
+  service.getLatestManualAnalysis = topicId => readOne(`SELECT r.* FROM activity_records a
+    JOIN topic_analysis_runs r ON r.run_id=a.transport_request_id
+    WHERE a.topic_id=? AND a.operation_kind='topic-analysis.run' AND r.trigger='manual'
+    ORDER BY a.rowid DESC LIMIT 1`, [requiredString(topicId, 'topicId')], mapAnalysisRun) || null;
+
+  // Completion consumes the coordinator's exact pending receipt, including
+  // the Topic-bound intent. A crash cannot leave a proposal without a run.
+  service.commitManualTopicAnalysis = ({ logicalOperationId, basis, runId, startedAt, finishedAt, publication, error }, assertCurrent) => mutate('analysis', db => {
+    const { topic, source } = basis;
+    const topicId = topic.topicId;
+    const intent = sha256({ action: 'analysis.run', topicId, referenceId: null, input: { input: {} } });
+    if (canonicalJson(service.getManualAnalysisBasis(topicId)) !== canonicalJson(basis) || topic.paraCategory === 'archive') throw new CommandCenterMetadataError('conflict', 'The manual Topic Analysis basis changed.');
+    if (service.getTopicAnalysisRun(runId) || service.getActivity(`activity:topic-analysis:${runId}`)) throw new CommandCenterMetadataError('conflict', 'This Topic Analysis already completed.');
+    const receipt = db.prepare(`UPDATE operation_journal SET state='applied', result_status='applied', result_identity=?, observed_revision=?, updated_at=?
+      WHERE logical_operation_id=? AND operation_kind='analysis.run' AND state='pending' AND intent_digest=?`).run(runId, runId, finishedAt, logicalOperationId, intent);
+    if (receipt.changes !== 1) throw new CommandCenterMetadataError('intent-mismatch', 'Topic Analysis requires its exact pending receipt.');
+    const baselineCursor = { topicId, basisDigest: sha256(basis) };
+    const changedCount = service.getLatestManualAnalysis(topicId)?.baselineCursor?.basisDigest === baselineCursor.basisDigest ? 0 : 1;
+    const successCursor = error ? null : {};
+    if (!error) {
+      // Only retire the previous pending directive for this exact Topic.
+      // Decisions, unrelated proposals and their provenance stay untouched.
+      const [prior, other] = db.prepare(`SELECT proposal_id FROM topic_proposals
+        WHERE state='pending' AND affected_topic_ids_json=? AND json_extract(provenance_json,'$.provider')='command-center-explicit-topic-directive'
+        LIMIT 2`).all(JSON.stringify([topicId]));
+      if (other) throw new CommandCenterMetadataError('conflict', 'Topic Analysis found ambiguous pending directives.');
+      if (prior && prior.proposal_id !== publication?.next.proposalId) {
+        db.prepare("UPDATE topic_proposals SET state='superseded', updated_at=? WHERE proposal_id=?").run(finishedAt, prior.proposal_id);
+      }
+    }
+    if (publication) {
+      const { next, existing, evidenceFacts } = publication;
+      if (error || next.state !== 'pending' || next.affectedTopicIds.length !== 1 || next.affectedTopicIds[0] !== topicId ||
+          next.affectedSourceIds.length !== 1 || next.affectedSourceIds[0] !== source.referenceId || next.plannedSourceIds.length ||
+          evidenceFacts.length !== 1 || evidenceFacts[0].sourceId !== source.referenceId || evidenceFacts[0].sourceRevision !== source.observedRevision ||
+          canonicalJson(service.getTopicProposal(next.proposalId)) !== canonicalJson(existing)) throw new CommandCenterMetadataError('conflict', 'The manual Topic Analysis proposal changed.');
+      const proposal = writeTopicProposal(db, { ...next, createdAt: finishedAt, updatedAt: finishedAt });
+      writeAnalysisEvidence(db, proposal.proposalId, evidenceFacts);
+      successCursor.proposalId = proposal.proposalId;
+      successCursor.proposalDigest = sha256({ proposal, evidenceFacts });
+    }
+    const run = writeAnalysisRun(db, { schemaVersion: 1, trigger: 'manual', runId, startedAt, finishedAt, baselineCursor, successCursor,
+      outcome: error ? 'failed' : 'success', changedCount, evaluatedCount: error ? 0 : 1, proposalCount: publication ? 1 : 0, error });
+    writeActivity(db, { activityId: `activity:topic-analysis:${runId}`, topicId, logicalOperationId: `topic-analysis:${runId}`,
+      transportRequestId: runId, operationKind: 'topic-analysis.run', outcome: error ? 'failed' : 'applied',
+      observedRevision: JSON.stringify({ sourceReferenceId: source.referenceId, sourceRevision: source.observedRevision }), createdAt: finishedAt, updatedAt: finishedAt });
+    if (typeof assertCurrent !== 'function' || assertCurrent()?.then) throw new CommandCenterMetadataError('unauthenticated', 'Topic Analysis requires synchronous current authority.');
+    return run;
   });
   service.getTopicReview = () => readOne('SELECT * FROM topic_reviews WHERE review_id = ?', ['topic-review:global'], mapTopicReview) || null;
   service.saveTopicReview = (input = {}) => mutate(null, (db) => {

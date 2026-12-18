@@ -197,7 +197,7 @@ test('first-live admission names the exact source-backed Attention surface', () 
     'command-center.v1.open-loops.renovation-decision-revise'
   ]);
   assert.equal(FIRST_LIVE_FEATURES.notifications, false);
-  assert.equal(FIRST_LIVE_FEATURES.analysis, false);
+  assert.equal(FIRST_LIVE_FEATURES.analysisAutomation, false);
   assert.equal(FIRST_LIVE_FEATURES.noteMaintenance, false);
 });
 
@@ -245,11 +245,11 @@ test('the reader MVP leaves the flat host maintenance subscription unavailable',
   assert.equal(h.agentEventSubscriptions.length, 0);
 });
 
-test('host workflow primitives admit capture and configured review without activating maintenance or analysis products', () => {
+test('host workflow primitives admit capture and configured review without activating maintenance or analysis automation', () => {
   const h = host({ nativeWorkflow: true });
   plugin.register(h.api);
   assert.equal(FIRST_LIVE_FEATURES.noteMaintenance, false);
-  assert.equal(FIRST_LIVE_FEATURES.analysis, false);
+  assert.equal(FIRST_LIVE_FEATURES.analysisAutomation, false);
   assert.deepEqual(h.tools, ['command_center_recall_topic_notes', 'command_center_capture_commitment', 'command_center_preview_attention_plan', 'command_center_discover_attention', 'command_center_open_capacity_review', 'command_center_resolve_source_topic', 'command_center_save_source_note', 'command_center_capture_source_commitment', 'command_center_plan_intake_source', 'command_center_get_intake_source_account', 'command_center_get_pending_clarification', 'command_center_interpret_clarification', 'command_center_record_intake_outcome', 'command_center_record_intake_receipt', 'command_center_publish_briefing', 'command_center_prepare_retailer_refresh', 'command_center_check_insurance_evidence']);
   assert.equal(h.agentEventSubscriptions.length, 0);
 });

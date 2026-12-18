@@ -4,7 +4,8 @@ import { SourceServiceError } from './sources/errors.mjs';
 export const FIRST_LIVE_FEATURES = Object.freeze({
   topics: true, noteRead: true, conversations: true, topicDocuments: true,
   noteWrite: false, poolLogWrite: true, topicProvisioning: false, structuralChanges: false,
-  search: false, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: false,
+  search: true, topicNoteRecall: true, dashboard: true, scheduler: true, analysis: true,
+  indexedSearch: false, analysisAutomation: false,
   notifications: false, noteMaintenance: false, acceptedChatCapture: true, noteProposals: true,
   billActions: true, conversationPlans: true, insuranceCollectionStaging: false, liveSupplierOutbound: false
 });
@@ -30,6 +31,8 @@ export const FIRST_LIVE_COMMANDS = Object.freeze({
     'command-center.v1.migration.review-failures', 'command-center.v1.topics.list',
     'command-center.v1.topics.get', 'command-center.v1.topics.recovery.status',
     'command-center.v1.topics.recovery.verify',
+    ...(FIRST_LIVE_FEATURES.search ? ['command-center.v1.search.query'] : []),
+    ...(FIRST_LIVE_FEATURES.analysis ? ['command-center.v1.analysis.read', 'command-center.v1.analysis.run'] : []),
     'command-center.v1.notes.browse', 'command-center.v1.notes.read',
     'command-center.v1.sessions.creation.inspect', 'command-center.v1.sessions.creation.reconcile', 'command-center.v1.sessions.creation.acknowledge',
     'command-center.v1.sessions.browse', 'command-center.v1.sessions.navigate', 'command-center.v1.sessions.create',

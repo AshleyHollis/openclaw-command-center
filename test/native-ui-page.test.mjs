@@ -7,9 +7,7 @@ import { chromium } from 'playwright';
 import { distRoot, readBuiltReceipt } from '../src/build.mjs';
 
 for (const scenario of ['native Chat handoff', 'initial connection', 'reconnection', 'hidden retained view', 'Topic Notes', 'Exact Note citation', 'Topic overview', 'Topic Search', 'Note pagination', 'Note selection during pagination', 'Note snapshot mismatch', 'Note tree filter', 'Note selection superseded', 'Original attachments', 'Evidence deep link', 'Changed evidence deep link', 'Note evidence deep link', 'Changed Note evidence deep link', 'Topic Conversations', 'Main controls', 'Archived primary with linked chats and histories', 'Topic histories', 'Read-only Archive overview', 'Topic overview without a primary', 'Malformed Topic Conversations', 'Note cancels Chat', 'Old Chat error', 'Missing panel promotion', 'Unbound panel', 'General panel Session switches', 'Late panel context', 'Late panel Note', 'Replaced panel Session', 'Replaced panel document', 'Group setup']) test(`native Topics: ${scenario}`, { timeout: 30000 }, async () => {
-  // Topic Search exercises an opt-in source fixture. The actual release
-  // asset keeps Search disabled and cannot be altered after sealing.
-  const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1' && scenario !== 'Topic Search';
+  const packaged = process.env.COMMAND_CENTER_PACKAGED_TOPIC_UI === '1';
   const files = packaged ? new Set((await readBuiltReceipt()).files.map(file => file.path)) : null;
   const server = createServer(async (req, res) => {
     if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><html lang="en"><title>Fictional native host</title><style>#mount{height:700px;width:900px}</style><main id="mount"></main></html>'); return; }
@@ -22,7 +20,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       const sealedPath = `native-ui${req.url}`;
       if (files && !files.has(sealedPath)) { res.writeHead(404).end(); return; }
       const source = await readFile(files ? path.join(distRoot, sealedPath) : new URL(vendor ?? `../src/native-ui${req.url}`, import.meta.url));
-      res.end(!files && scenario === 'Topic Search' && req.url === '/release-scope.mjs' ? source.toString().replace('search: false', 'search: true') : source);
+      res.end(source);
     }
     catch { res.writeHead(404); res.end(); }
   });
@@ -125,7 +123,16 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
             return { schemaVersion: 1, status: 'bound', sessionKey: params.sessionKey, sessionId: 'fictional-session', topicId: 'fictional-topic', referenceId: 'fictional-reference' };
           }
           if (method.endsWith('sources.status')) return { result: { schemaVersion: 1, mode: 'ready', unavailableCapabilities: [] } };
-          if (method.endsWith('search.query')) return { result: { notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Main', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
+          if (method.endsWith('analysis.run')) {
+            if (params.topicId !== 'fictional-topic' || !params.logicalOperationId || Object.keys(params.input).length) throw new Error('Invalid scope');
+            window.analysisRuns = (window.analysisRuns ?? 0) + 1;
+            return { result: { status: 'applied', value: { analysisId: 'fixture-run' } } };
+          }
+          if (method.endsWith('analysis.read')) return { result: window.analysisRuns
+            ? { status: 'applied', analysisId: 'fixture-run', evaluatedCount: 1, proposalCount: 1, reason: 'Check the category.',
+                proposals: [{ operation: 'recategorize', paraCategory: 'area', reason: 'The name requests an Area.', evidence: ['Explicit category prefix'] }] }
+            : { status: 'ready', evaluatedCount: 0, proposalCount: 0, reason: 'No current analysis.', proposals: [] } };
+          if (method.endsWith('search.query')) return { result: { topicId: params.topicId, notes: { results: [{ heading: 'Shared heading', path: 'brief.md', snippet: 'Fictional search match', navigation: { kind: 'note', topicId: 'fictional-topic', referenceId: 'fictional-note', path: 'brief.md', observedRevision: 'r1' } }] }, conversations: { results: [{ conversationName: 'Main', date: '2026-08-27', snippet: 'Fictional conversation match', provenance: { role: 'primary', status: 'open', importedPrimaryHistory: false }, navigation: { kind: 'conversation', topicId: 'fictional-topic', referenceId: 'primary-reference', sessionKey: 'agent:fictional:chat', sessionId: 'fictional-session' } }] } } };
           if (method.endsWith('attention.list') && weekAway) {
             if (params.topicId !== 'fictional-topic' || attentionState === 'unavailable') throw new Error('Fictional owner unavailable.');
             return { result: { schemaVersion: 1, episodes: attentionState === 'active' ? [{
@@ -708,6 +715,13 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     }
     if (scenario === 'Topic Search') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      await page.getByText('Topic Analysis', { exact: true }).click();
+      await page.getByText('No current analysis.').waitFor();
+      assert.equal(await page.evaluate(() => window.analysisRuns ?? 0), 0);
+      await page.getByRole('button', { name: 'Run analysis' }).click();
+      await page.getByText('The name requests an Area.').waitFor();
+      await page.getByText('Explicit category prefix').waitFor();
+      assert.equal(await page.evaluate(() => window.analysisRuns), 1);
       const search = page.getByRole('region', { name: 'Search this Topic' });
       await search.getByRole('searchbox', { name: 'Search this Topic' }).fill('fictional');
       await search.getByRole('button', { name: 'Search', exact: true }).click();

@@ -12,6 +12,7 @@ import { readerStyles } from './reader-layout.mjs';
 import { loadTopicCatalog, topicCatalogPageSize } from './topic-catalog.mjs';
 import { createTopicFileTree } from './topic-file-tree.mjs';
 import { topicSourceAvailable } from './topic-source-availability.mjs';
+import { mountTopicAnalysis } from './topic-analysis.mjs';
 import { renderGroupedSearchResults } from './search-results.mjs';
 import { createNoteSuggestionActions } from './note-proposals.mjs';
 import { renderFilesSyncStatus } from './files-sync-status.mjs';
@@ -145,9 +146,12 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     element('p', 'Checks the first 20 Notes in the current filename filter. Counts matching lines and checklist marks in saved text.'),
     findForm, findStatus, findResults);
   const searchPane = element('section'); searchPane.setAttribute('aria-label', 'Search this Topic');
+  searchPane.className = 'reader-topic-search';
   const searchForm = element('form');
   const searchLabel = element('label', 'Search this Topic');
   const searchInput = element('input'); searchInput.type = 'search'; searchInput.maxLength = 256; searchInput.required = true;
+  searchInput.placeholder = 'Notes and conversations';
+  searchInput.autocomplete = 'off';
   searchLabel.append(searchInput);
   const searchSubmit = element('button', 'Search'); searchSubmit.type = 'submit';
   const searchStatus = element('p'); searchStatus.setAttribute('role', 'status');
@@ -214,6 +218,9 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const { readerBody, dispose: disposeReader } = (renderReader ?? mountReaderChrome)(reader, readerControls);
   const toolbar = element('div'); toolbar.className = 'reader-toolbar';
   const sections = [];
+  const analysis = !panel && FIRST_LIVE_FEATURES.analysis ? mountTopicAnalysis({
+    element, host, signal, current: target => !signal.aborted && presented && readable() && topic === target
+  }) : null;
   let conversationDetails;
   if (panel) {
     toolbar.append(heading, refresh, toggleFiles, focusReader);
@@ -232,7 +239,10 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const detailBody = element('div'); detailBody.className = 'reader-topic-detail-body';
     detailBody.append(conversationSection, historySection);
     details.append(element('summary', 'Conversations and history'), detailBody);
-    sections.push(header, details);
+    sections.push(header);
+    if (FIRST_LIVE_FEATURES.search) sections.push(searchPane);
+    sections.push(details);
+    if (analysis) sections.push(analysis.pane);
     if (FIRST_LIVE_FEATURES.noteRead) sections.push(findNotes);
   }
   status.className = 'reader-status';
@@ -255,7 +265,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const shadowRoot = container instanceof ShadowRoot;
   const pageMarker = shadowRoot ? container.host : container;
   if (pageMarker?.dataset) pageMarker.dataset.topicReaderPage = panel ? 'panel' : 'page';
-  container.replaceChildren(readerStyles(document, shadowRoot), ...(panel ? [toolbar] : sections), status, announcement, paneHelp, notesWorkspace, ...(FIRST_LIVE_FEATURES.search && !panel ? [searchPane] : []),
+  container.replaceChildren(readerStyles(document, shadowRoot), ...(panel ? [toolbar] : sections), status, announcement, paneHelp, notesWorkspace,
     ...(FIRST_LIVE_FEATURES.noteWrite || FIRST_LIVE_FEATURES.poolLogWrite ? [editing] : []), footer);
   const readable = () => host.connection.connected && host.connection.canRead;
   const topicWritable = () => topic?.lifecycle === 'active' && topic.paraCategory !== 'archive';
@@ -812,6 +822,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     filterOffset = 0;
     back.textContent = activeContext.props?.routineSourceReferenceId === undefined ? 'All Topics' : 'Back to Dashboard';
     clearFind(); findInput.value = ''; findSubmit.disabled = true;
+    analysis?.reset();
     searchResults.replaceChildren(); searchStatus.textContent = ''; searchInput.value = '';
     pendingCatalogOffset = null;
     showReaderPath(); status.title = ''; overview?.reset();
@@ -838,6 +849,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
       const verifiedTopic = (topicResponse?.result ?? topicResponse)?.topic;
       if (verifiedTopic?.topicId !== topicId) throw new Error('The exact Topic is unavailable.');
       topic = verifiedTopic;
+      analysis?.reset(topic);
       renderFilesSyncStatus(filesSyncStatus, topic.filesSyncStatus);
       // View preferences grant no authority. Every restored selection must also
       // match the newly read catalogue before the ordinary exact reader runs.
@@ -1218,14 +1230,21 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     findStatus.textContent = 'Checked ' + checked + ' of ' + notes.length + ' Notes. Matches in ' + results.length + '.'
       + (checked < notes.length ? ' Partial results. Narrow the filename filter.' : '');
   }, { signal });
+  searchInput.addEventListener('input', () => {
+    searchGeneration++;
+    searchResults.replaceChildren();
+    searchStatus.textContent = '';
+  }, { signal });
   searchForm.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!FIRST_LIVE_FEATURES.search || !presented || !readable() || !topic || !searchInput.value.trim()) return;
     const selectedTopicId = topicId; const pending = ++searchGeneration;
+    searchResults.replaceChildren();
     searchStatus.textContent = 'Searching…';
     void host.request('command-center.v1.search.query', { schemaVersion: 1, topicId: selectedTopicId, query: searchInput.value.trim(), limit: 50 }).then((response) => {
       if (pending !== searchGeneration || selectedTopicId !== topicId || !presented || !readable()) return;
       const grouped = response?.result ?? response;
+      if (grouped?.topicId !== selectedTopicId) throw new Error('Search returned a different Topic.');
       renderGroupedSearchResults(searchResults, grouped, {
         openNote: (descriptor) => {
           if (descriptor?.kind !== 'note' || descriptor.topicId !== topicId || typeof descriptor.referenceId !== 'string' || typeof descriptor.path !== 'string' || typeof descriptor.observedRevision !== 'string') return;
@@ -1328,6 +1347,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const unsubscribeDraft = subscribeNativeState(state, () => { if (!signal.aborted && presented && selected) showDraft(); });
   const unsubscribe = host.subscribe(() => {
     suggestion?.sync();
+    analysis?.sync();
     creation?.sync();
     noteCreation?.sync();
     if (!host.connection.canWrite) { writing.abort(); writing = new AbortController(); }
