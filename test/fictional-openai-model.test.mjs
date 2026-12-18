@@ -408,6 +408,18 @@ test('fictional recall accepts the current substantive user text block', async (
   } finally { await model.close(); }
 });
 
+test('fictional print requests more Notes than the response cap through the host dispatcher', async () => {
+  const model = await startFictionalOpenAiModel({ noteRecall: true, noteRecallDiscovery: true });
+  try {
+    const query = 'Which tiling guides should I print for the contractor?';
+    const prompt = { role: 'user', content: '[fixture:notes-recall] [fixture:print] ' + query };
+    await completion(model, [prompt], discoveryTools);
+    const searchId = model.requests.at(-1).issuedToolCallId;
+    const call = await completion(model, [prompt, returned(searchId, [candidate])], discoveryTools);
+    assert.deepEqual(issuedInput(call), { name: 'tool_call', args: { id: candidate.id, args: { query, limit: 15 } } });
+  } finally { await model.close(); }
+});
+
 test('fictional default discovery uses only the returned native catalog ID and exact current wrapped Recall result', async () => {
   const model = await startFictionalOpenAiModel({ noteRecall: true, noteRecallDiscovery: true });
   try {

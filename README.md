@@ -37,7 +37,7 @@ Native Workboard owns ordinary card creation, start, status and evidence. **Trac
 
 Existing Note Folder validation and Recall require the host's durable filesystem identity reader. Filing original Chat attachments also needs the accepted attachment admission contract and an authenticated browser action surface. These workflows require further qualification before the stock candidate can replace a Life release.
 
-If a detached restore omits the Note index, Recall searches up to 32 verified Notes from the current Topic and cites their current revisions. Notes larger than 1 MiB and Notes beyond that limit leave the result marked partial. Recall returns unavailable while an existing index is explicitly invalidated or its artifacts cannot be verified.
+Private General reads current Notes directly across active, non-archived Topics. Topic Chat searches its own Topic. Omit the limit for up to eight Note excerpts, or request fewer. Larger positive integer requests still return at most eight. Recall flags omitted matches as truncated. The fresh scan can cover up to 4,096 files and 32 MiB, with a 1 MiB limit per Note. Incomplete coverage leaves the result marked partial. Topic Chat returns unavailable while an existing Note index is explicitly invalidated or its artifacts cannot be verified.
 
 ## Intended direction
 

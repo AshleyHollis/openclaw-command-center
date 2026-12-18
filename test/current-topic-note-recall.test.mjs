@@ -344,13 +344,24 @@ test('linked Pool Log outcomes preserve no-dose checks and confirmed treatment t
 });
 
 test('recall respects eight excerpts, Unicode excerpt bounds and serialized output bounds', async () => {
-  await fixture(async ({ tool }) => {
+  await fixture(async ({ tool, policy }) => {
     const response = await tool.execute('recall', { query: 'alpha' });
     assert.equal(response.details.groups.notes.length, 8);
     assert.equal(response.details.truncation.notes, true);
     assert.ok(Buffer.byteLength(response.content[0].text) <= topicContextLimits.maxOutputBytes);
     assert.ok(response.details.groups.notes.every(item => Array.from(item.excerpt).length <= 320));
-    await assert.rejects(tool.execute('invalid', { query: 'alpha', limit: 9 }));
+    for (const scoped of [tool, currentTopicNoteRecallToolFactory(policy)(ownerChat())]) {
+      const capped = await scoped.execute('large', { query: 'alpha', limit: 15 });
+      assert.equal(capped.details.groups.notes.length, 8);
+      assert.equal(capped.details.truncation.notes, true);
+      assert.ok(Buffer.byteLength(capped.content[0].text) <= topicContextLimits.maxOutputBytes);
+      const smaller = await scoped.execute('small', { query: 'alpha', limit: 1 });
+      assert.equal(smaller.details.groups.notes.length, 1);
+      assert.equal(smaller.details.truncation.notes, true);
+    }
+    for (const limit of [0, -1, 1.5, '15', null, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(tool.execute('invalid', { query: 'alpha', limit }), { code: 'invalid-request' });
+    }
   }, { count: 10 });
 });
 
@@ -490,11 +501,12 @@ test('fresh private General and Topic Chat find both current linked originals by
     await writeFile(path.join(folder, 'obsolete.md'), '# Superseded tiling guide\n[Print for contractor](earlier.pdf)');
     await writeFile(path.join(root, 'topic-two', 'extra.md'), '# Tiling guides\nPrint the contractor checklist on blue paper.');
     await writeFile(path.join(folder, 'other.md'), '# Print guides for contractor\n[Print](accounts.pdf)\n## Superseded\nTiling guides');
-    const ask = session => currentTopicNoteRecallToolFactory(policy)(session).execute('fresh', { query: question });
+    const ask = session => currentTopicNoteRecallToolFactory(policy)(session).execute('fresh', { query: question, limit: 15 });
     for (const session of [ownerChat(), context]) {
       const response = await ask(session);
       const result = response.details;
       assert.equal(result.status, 'available');
+      assert.equal(result.truncation.notes, false);
       assert.equal(result.selectionBasis, session === context ? 'current-topic-notes' : 'general-notes');
       const serialized = response.content[0].text;
       assert.equal(serialized.includes('blue paper'), session !== context);
