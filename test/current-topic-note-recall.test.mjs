@@ -548,6 +548,40 @@ test('a retired line before or after current instructions excludes only its own 
   }, { count: 1, withProjection: false });
 });
 
+test('Dashboard New Session requires the original private General parent through publication', async () => {
+  const mainKey = 'agent:main:main';
+  const sessionKey = 'agent:main:dashboard:11111111-1111-4111-8111-111111111111';
+  const parent = { sessionId: 'original' };
+  const child = { sessionId: 'child', createdVia: 'operator', spawnDepth: 0, parentSessionKey: mainKey, parentSessionId: parent.sessionId };
+  const rows = new Map([[mainKey, parent], [sessionKey, child]]);
+  const sources = createAuthoritativeSourceService({ metadata: {}, sessionStore: { getSessionEntry: input => rows.get(input.sessionKey) } });
+  try {
+    let rotate = false;
+    const tool = currentTopicNoteRecallToolFactory({
+      assertGeneralChild: input => sources.assertGeneralChild(input),
+      async retrieve(input, access) {
+        assert.ok(access);
+        access();
+        if (rotate) rows.set(mainKey, { sessionId: 'replacement' });
+        return { result: { status: 'available' }, assertCurrent: access, close() {} };
+      }
+    })(ownerChat({ sessionKey, sessionId: 'child' }));
+    const ask = () => tool.execute('general', { query: 'tiling guides' });
+    assert.equal((await ask()).details.status, 'available');
+    for (const extra of [{ createdVia: 'import' }, { parentSessionKey: 'agent:main:other' }, { parentSessionId: 'previous' },
+      { incognito: true }, { publicShare: {} }, { spawnedBy: mainKey }, { spawnDepth: 1 }, { forkSource: {} }, { forkedFromParent: true }]) {
+      rows.set(sessionKey, { ...child, ...extra });
+      await assert.rejects(ask(), { code: 'source-recovery' });
+    }
+    rows.set(sessionKey, child);
+    rows.set(mainKey, { ...parent, publicShare: {} });
+    await assert.rejects(ask(), { code: 'source-recovery' });
+    rows.set(mainKey, parent);
+    rotate = true;
+    await assert.rejects(ask(), { code: 'source-recovery' });
+  } finally { sources.close(); }
+});
+
 test('General never derives authority from a key, unbound chat, other agent, shared audience or model input', async () => {
   await fixture(async ({ policy }) => {
     const bind = currentTopicNoteRecallToolFactory(policy);
