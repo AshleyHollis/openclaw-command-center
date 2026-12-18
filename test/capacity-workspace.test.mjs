@@ -37,6 +37,27 @@ test('all-day due and planned dates follow the retained zone across local midnig
   }
 });
 
+test('timed message deadlines and plans change days at local midnight while Agenda keeps the exact instants', () => {
+  for (const [timeZone, before, midnight, morning, nextMidnight] of [
+    ['Australia/Brisbane', '2031-04-08T13:59:59Z', '2031-04-08T14:00:00Z', '2031-04-08T23:30:00Z', '2031-04-09T14:00:00Z'],
+    ['America/New_York', '2026-03-08T04:59:59Z', '2026-03-08T05:00:00Z', '2026-03-08T13:30:00Z', '2026-03-09T04:00:00Z']
+  ]) {
+    const deadline = loop('message-due', { dueAt: morning });
+    const planned = loop('message-plan', { attention: { plannedAt: morning } });
+    const at = now => projectCapacityWorkspace([deadline, planned], { now, timeZone });
+    const prior = at(before);
+    assert.equal(prior.today.mandatoryTotal, 0);
+    assert.equal(prior.today.planned.length, 0);
+    assert.equal(prior.upcoming.length, 2);
+    const current = at(midnight);
+    assert.deepEqual(current.today.groups.dueToday.map(item => item.loopId), [deadline.loopId]);
+    assert.deepEqual(current.today.planned.map(item => item.loopId), [planned.loopId]);
+    assert.equal(current.upcoming.length, 0);
+    assert.deepEqual(current.agenda.map(entry => entry.at), [morning, morning]);
+    assert.deepEqual(at(nextMidnight).today.groups.overdue.map(item => item.loopId), [deadline.loopId]);
+  }
+});
+
 test('busy and returning journeys keep every mandatory item in honest, non-overlapping groups', () => {
   const overdue = Array.from({ length: 20 }, (_, i) => loop(`overdue-${i}`, { dueAt: '2026-09-13T10:00:00Z' }));
   const dueToday = Array.from({ length: 3 }, (_, i) => loop(`today-${i}`, { dueAt: '2026-09-20T10:00:00Z', attention: { reason: 'response-requested' } }));
