@@ -118,11 +118,15 @@ test('only user and assistant text enter results and adjacent context, with stab
     entry('private', 'user', 'unpublished', { provenance: { kind: 'inter_session' } }),
     entry('before', 'user', 'Earlier context', { provenance: { kind: 'external_user' } }),
     entry('tool', 'toolResult', 'unpublished'),
+    entry('hidden', 'user', 'unpublished', { hidden: true }),
+    entry('audit', 'assistant', 'unpublished', { display: false }),
     entry('target', 'assistant', [
       { type: 'thinking', text: 'unpublished' }, { type: 'toolCall', text: 'unpublished' },
       { type: 'text', text: 'contractor forms' }, { type: 'image', text: 'unpublished' }
     ], { __openclaw: { legacyDiscordV1: { immutable: true, sourceMessageId: 'imported' } } }),
     entry('no-reply', 'assistant', 'NO_REPLY'),
+    entry('output', 'user', 'unpublished', { __openclaw: { toolOutput: {} } }),
+    entry('steering', 'user', 'unpublished', { __openclaw: { pluginSteering: {} } }),
     entry('after', 'assistant', 'Later context')
   ]));
   const [found] = (await query('contractor')).conversations.results;
@@ -196,6 +200,42 @@ test('uninitialized transcript needs exact repeated absence, independent empty h
     await assert.rejects(query(), { code: 'source-incomplete' });
     delete catalog[0].entry[key];
   }
+});
+
+test('an empty recap for the exact uninitialized primary leaves Notes and other Conversations searchable', async t => {
+  let history = [];
+  const { query, transcripts, catalog } = await fixture(t, { emptyTranscriptReader: async () => history });
+  const row = catalog[0].entry;
+  row.lifecycleRevision = 'initial';
+  const empty = {
+    version: 1, formatRevision: 3, text: '', updatedAt: 1234,
+    sessionId: row.sessionId, lifecycleRevision: row.lifecycleRevision,
+    generation: null, maxSeq: null, leafEntryId: null, coveredMessages: 0, totalMessages: 0, omittedContent: false
+  };
+  row.activitySummary = empty;
+  transcripts.set(catalog[0].sessionKey, () => ({ kind: 'missing' }));
+  const [title] = (await query('Main')).conversations.results;
+  assert.equal(title.navigation.messageId, null);
+  const found = await query();
+  assert.equal(found.notes.results.length, 1);
+  assert.deepEqual(found.conversations.results.map(hit => hit.provenance.status), ['closed']);
+  for (const change of [
+    { version: 2 }, { formatRevision: 4 }, { updatedAt: -1 }, { sessionId: 'other' }, { lifecycleRevision: 'old' },
+    { generation: 'lost' }, { maxSeq: 0 }, { leafEntryId: 'lost' }, { text: 'previous content' },
+    { coveredMessages: 1 }, { totalMessages: 1 }, { omittedContent: true }, { totalMessages: undefined }
+  ]) {
+    row.activitySummary = { ...empty, ...change };
+    await assert.rejects(query(), { code: 'source-incomplete' });
+  }
+  row.activitySummary = empty;
+  history = [entry('old', 'user', 'lost history')];
+  await assert.rejects(query(), { code: 'source-incomplete' });
+  history = [];
+  transcripts.set(catalog[0].sessionKey, ({ maxBytes }) => {
+    if (maxBytes === 1) row.activitySummary = { ...empty, totalMessages: 1 };
+    return { kind: 'missing' };
+  });
+  await assert.rejects(query(), { code: 'source-incomplete' });
 });
 
 test('source admission and lifecycle failures release all selected Note leases', async t => {

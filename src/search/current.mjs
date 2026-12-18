@@ -36,6 +36,7 @@ function visibleMessage(entry, topicId) {
   const { message, entryId, role } = entry;
   if (!message || !entryId || typeof entryId !== 'string' || message.role !== role) incomplete();
   if (role !== 'user' && role !== 'assistant') return null;
+  if (message.hidden || message.display === false || message.__openclaw?.toolOutput || message.__openclaw?.pluginSteering) return null;
   if (message.provenance?.kind && message.provenance.kind !== 'external_user') return null;
   const origin = message.originatingTopicId ?? message.__openclaw?.originatingTopicId ?? message.metadata?.originatingTopicId;
   if (origin && origin !== topicId) return null;
@@ -60,6 +61,17 @@ async function linkedSessions(sessions, metadata, topicId) {
   });
 }
 
+// The host can cache an empty activity recap before the first transcript
+// generation exists. Only that exact empty state is neutral evidence.
+function hasEmptyActivitySummary({ activitySummary: summary, sessionId, lifecycleRevision }) {
+  return summary.version === 1 && summary.formatRevision === 3 &&
+    summary.sessionId === sessionId && summary.lifecycleRevision === lifecycleRevision &&
+    (lifecycleRevision === undefined || typeof lifecycleRevision === 'string') &&
+    Number.isSafeInteger(summary.updatedAt) && summary.updatedAt >= 0 &&
+    summary.generation === null && summary.maxSeq === null && summary.leafEntryId === null &&
+    summary.coveredMessages === 0 && summary.totalMessages === 0 && summary.text === '' && summary.omittedContent === false;
+}
+
 // A new, linked Conversation can have no transcript generation yet. Never
 // confuse a missing catalog entry or a lost populated history with that case.
 async function confirmUninitialized(link, target, sessions, metadata, emptyTranscriptReader, assertActive) {
@@ -68,7 +80,7 @@ async function confirmUninitialized(link, target, sessions, metadata, emptyTrans
   const row = exact.row;
   if (exact.sessionId !== target.sessionId || exact.sessionKey !== target.sessionKey ||
       row.messageCount > 0 || row.inputTokens > 0 || row.outputTokens > 0 || row.totalTokens > 0 || row.systemSent ||
-      row.activitySummary || row.lastRunError || row.observerDigest || row.abortedLastRun ||
+      (row.activitySummary != null && !hasEmptyActivitySummary(row)) || row.lastRunError || row.observerDigest || row.abortedLastRun ||
       metadata.listMigrationChannels?.().some(channel => channel.sessionReferenceId === link.referenceId &&
         (channel.importedCount > 0 || channel.expectedCount > 0))) incomplete();
   if (typeof emptyTranscriptReader !== 'function') incomplete();
@@ -140,14 +152,15 @@ function transcriptSnapshot({ topicId, catalog, sessions, metadata, transcriptRe
         if (!page.entries.length || seen.size >= page.totalMessages || !page.cursor || typeof page.cursor !== 'string' || page.cursor === cursor) incomplete();
         cursor = page.cursor;
       }
-      checks.push({ target, snapshot });
+      checks.push({ target, snapshot, link });
       return { messages, displayName: link.displayName };
     },
     async verify() {
       if (links.size) incomplete();
-      for (const { target, snapshot } of checks) {
+      for (const { target, snapshot, link } of checks) {
         const latest = await readPage({ ...target, maxMessages: 1, maxBytes: 1 });
         if (identity(latest) !== snapshot) incomplete();
+        if (latest.kind === 'missing') await confirmUninitialized(link, target, sessions, metadata, emptyTranscriptReader, assertActive);
       }
     }
   };
