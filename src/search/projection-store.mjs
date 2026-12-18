@@ -406,12 +406,12 @@ function highlightedSnippet(value, fallback) {
 export function queryCurrentRows(kind, rows, request) {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec("PRAGMA temp_store=MEMORY; CREATE VIRTUAL TABLE documents USING fts5(content, tokenize='unicode61 remove_diacritics 0'); BEGIN");
-    const insert = db.prepare('INSERT INTO documents(rowid, content) VALUES (?, ?)');
-    for (const [index, row] of rows.entries()) insert.run(index + 1, row.text.normalize('NFC'));
+    db.exec("PRAGMA temp_store=MEMORY; CREATE VIRTUAL TABLE documents USING fts5(content, title UNINDEXED, tokenize='unicode61 remove_diacritics 0'); BEGIN");
+    const insert = db.prepare('INSERT INTO documents(rowid, content, title) VALUES (?, ?, ?)');
+    for (const [index, row] of rows.entries()) insert.run(index + 1, row.text.normalize('NFC'), Number(row.messageId === null));
     db.exec('COMMIT');
     const matches = db.prepare(`SELECT rowid, snippet(documents, 0, '${MATCH_START}', '${MATCH_END}', ' … ', 32) AS excerpt
-      FROM documents WHERE documents MATCH ? ORDER BY rank, rowid LIMIT ?`).all(request.ftsQuery, request.limit);
+      FROM documents WHERE documents MATCH ? ORDER BY title DESC, rank, rowid LIMIT ?`).all(request.ftsQuery, request.limit);
     return matches.map(({ rowid, excerpt }) => {
       const row = rows[rowid - 1];
       const { snippet, highlights } = highlightedSnippet(excerpt, row.text);

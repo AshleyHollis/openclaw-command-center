@@ -25,7 +25,7 @@ function page(entries, overrides = {}) {
     entries, hasMore: false, totalMessages: entries.length, serializedBytes: 0, cursor: 'end', ...overrides };
 }
 
-async function fixture(t, { count = 2, files = false } = {}) {
+async function fixture(t, { count = 2, files = false, emptyTranscriptReader, assertActive } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cc-current-search-'));
   const stateDir = path.join(root, 'state');
   const release = files && installHostFileAccessFixture();
@@ -39,10 +39,12 @@ async function fixture(t, { count = 2, files = false } = {}) {
   } } } } };
   const transcriptReader = async params => {
     reads.push(params);
-    return transcripts.get(params.sessionKey)(params);
+    const result = await transcripts.get(params.sessionKey)(params);
+    return params.maxBytes === 1 && result?.kind === 'page' && result.totalMessages
+      ? { ...result, hasMore: true, entries: [], serializedBytes: 0, requiredBytes: 200 } : result;
   };
   let sources;
-  const searchProvider = createCurrentTopicSearchProvider({ api, metadata, transcriptReader, getSources: () => sources });
+  const searchProvider = createCurrentTopicSearchProvider({ metadata, transcriptReader, emptyTranscriptReader, assertActive, getSources: () => sources });
   sources = createAuthoritativeSourceService({ api, metadata, capabilities, fsSafeRootFactory, searchProvider, transcriptReader, noteRecoveryEffects: false });
   t.after(async () => {
     sources.close();
@@ -77,7 +79,7 @@ async function fixture(t, { count = 2, files = false } = {}) {
     }
   }
   const query = (query = 'flooring', args = {}) => sources.searchQuery({ schemaVersion: 1, topicId: 'topic-1', query, ...args });
-  return { sources, metadata, root, stateDir, reads, transcripts, catalog, query };
+  return { sources, metadata, root, stateDir, reads, transcripts, catalog, query, searchProvider };
 }
 
 test('search requires both source capabilities and an installed transcript reader', () => {
@@ -107,8 +109,143 @@ test('Topic Search reads only linked primary and closed Conversations and curren
   await assert.rejects(query('flooring', { sessionKey: 'agent:main:topic-2-closed' }), { code: 'invalid-request' });
 });
 
+test('only user and assistant text enter results and adjacent context, with stable legacy Primary navigation', async t => {
+  const { query, transcripts } = await fixture(t);
+  const key = 'agent:main:topic-1-open';
+  transcripts.set(key, () => page([
+    entry('system', 'system', 'unpublished'),
+    entry('cross', 'user', 'unpublished', { originatingTopicId: 'topic-2' }),
+    entry('private', 'user', 'unpublished', { provenance: { kind: 'inter_session' } }),
+    entry('before', 'user', 'Earlier context', { provenance: { kind: 'external_user' } }),
+    entry('tool', 'toolResult', 'unpublished'),
+    entry('target', 'assistant', [
+      { type: 'thinking', text: 'unpublished' }, { type: 'toolCall', text: 'unpublished' },
+      { type: 'text', text: 'contractor forms' }, { type: 'image', text: 'unpublished' }
+    ], { __openclaw: { legacyDiscordV1: { immutable: true, sourceMessageId: 'imported' } } }),
+    entry('no-reply', 'assistant', 'NO_REPLY'),
+    entry('after', 'assistant', 'Later context')
+  ]));
+  const [found] = (await query('contractor')).conversations.results;
+  assert.equal(found.navigation.messageId, 'imported');
+  assert.equal(found.provenance.importedPrimaryHistory, true);
+  assert.equal(found.contextBefore, 'Earlier context');
+  assert.equal(found.contextAfter, 'Later context');
+  assert.doesNotMatch(JSON.stringify(found), /unpublished/u);
+  assert.deepEqual((await query('unpublished')).conversations.results, []);
+});
+
+test('follows opaque cursors to the last matching message, including a large intermediate attachment', async t => {
+  const { query, transcripts } = await fixture(t);
+  const totalMessages = 2002, activeLeafEntryId = 'last';
+  const unreadBytes = 5 * 1024 * 1024;
+  const batch = n => Array.from({ length: 1000 }, (_, i) => entry('message-' + (n + i), 'user', 'unrelated'));
+  transcripts.set('agent:main:topic-1-open', ({ maxBytes, cursor }) => {
+    const part = (entries, options) => page(entries, { totalMessages, activeLeafEntryId, hasMore: true, ...options });
+    if (maxBytes === 1) return part([], { requiredBytes: 200 });
+    if (!cursor) return part(batch(0), { cursor: 'opaque_a' });
+    if (cursor === 'opaque_a') return part(batch(1000), { cursor: 'opaque_b' });
+    if (cursor === 'opaque_b') return maxBytes < unreadBytes
+      ? part([], { cursor: 'opaque_b', requiredBytes: unreadBytes })
+      : part([entry('large', 'toolResult', 'private')], { cursor: 'opaque_c', serializedBytes: unreadBytes });
+    assert.equal(cursor, 'opaque_c');
+    return part([entry('last', 'assistant', 'lastneedle')], { hasMore: false });
+  });
+  assert.equal((await query('lastneedle')).conversations.results[0].navigation.messageId, 'last');
+});
+
+test('refuses partial, ambiguous, inaccessible, reset and stale results without returning even the Note group', async t => {
+  const { query, transcripts, catalog, reads } = await fixture(t);
+  const key = 'agent:main:topic-1-open';
+  const good = page([entry('match', 'user', 'flooring')]);
+  for (const response of [{ kind: 'reset' }, { kind: 'unavailable' }, { kind: 'missing' }, null,
+    { ...good, totalMessages: 2 }, { ...good, hasMore: true }, { ...good, totalMessages: 100001 },
+    { ...good, sessionKey: 'agent:main:topic-2-closed' }, { ...good, sessionId: 'foreign' },
+    page([good.entries[0], good.entries[0]]), page([entry('', 'user', 'flooring')])]) {
+    transcripts.set(key, () => response);
+    await assert.rejects(query(), { code: 'source-incomplete' });
+  }
+  for (const field of ['activeLeafEntryId', 'generation']) {
+    transcripts.set(key, ({ maxBytes }) => maxBytes === 1 ? { ...good, [field]: 'changed' } : good);
+    await assert.rejects(query(), { code: 'source-incomplete' });
+  }
+  reads.length = 0;
+  catalog.push(catalog[0]);
+  await assert.rejects(query(), { code: 'source-recovery' });
+  catalog.pop();
+  catalog[0].entry.sendPolicy = 'deny';
+  await assert.rejects(query(), { code: 'source-recovery' });
+  delete catalog[0].entry.sendPolicy;
+  catalog[0].entry.sessionId = 'changed';
+  await assert.rejects(query(), { code: 'source-recovery' });
+  assert.equal(reads.length, 0);
+});
+
+test('uninitialized transcript needs exact repeated absence, independent empty history and no evidence of past activity', async t => {
+  let history = [];
+  const { query, transcripts, catalog } = await fixture(t, { emptyTranscriptReader: async ({ sessionId }) => {
+    assert.equal(sessionId, 'incarnation-topic-1-open');
+    return history;
+  } });
+  transcripts.set('agent:main:topic-1-open', () => ({ kind: 'missing' }));
+  assert.equal((await query('Main')).conversations.results[0].navigation.messageId, null);
+  history = [entry('past', 'user', 'known history')];
+  await assert.rejects(query(), { code: 'source-incomplete' });
+  history = [];
+  for (const key of ['inputTokens', 'outputTokens', 'messageCount', 'totalTokens', 'systemSent']) {
+    catalog[0].entry[key] = key === 'systemSent' ? true : 1;
+    await assert.rejects(query(), { code: 'source-incomplete' });
+    delete catalog[0].entry[key];
+  }
+});
+
+test('source admission and lifecycle failures release all selected Note leases', async t => {
+  let active = true, closed = 0;
+  const { query, transcripts, sources } = await fixture(t, { assertActive() { if (!active) throw new Error('activation ended'); } });
+  const notes = sources.forTopic('topic-1').notes;
+  const browse = notes.browse;
+  notes.browse = async (input, admit) => { admit(32 * 1024 * 1024 + 1); return browse(input); };
+  await assert.rejects(query(), { code: 'source-incomplete' });
+  notes.browse = browse;
+  const prepare = notes.prepareRecallRead;
+  notes.prepareRecallRead = async input => ({ ...await prepare(input), close() { closed++; } });
+  const key = 'agent:main:topic-1-open', read = transcripts.get(key);
+  transcripts.set(key, params => {
+    if (params.maxBytes === 1) active = false;
+    return read(params);
+  });
+  await assert.rejects(query(), /activation ended/u);
+  assert.equal(closed, 1);
+});
+
+test('revocation during the final transcript check cannot publish hits or observe a newly found Note', async t => {
+  const { sources, searchProvider, metadata, transcripts } = await fixture(t);
+  let current = true;
+  const key = 'agent:main:topic-1-open', read = transcripts.get(key);
+  transcripts.set(key, params => {
+    if (params.maxBytes === 1) current = false;
+    return read(params);
+  });
+  const notes = sources.forTopic('topic-1').notes;
+  const [original] = await notes.browse();
+  const sourceReference = { ...original.sourceReference, referenceId: 'note:new', externalSourceId: '/fictional/topic-1/new.md' };
+  notes.browse = async () => [{ ...original, path: 'new.md', sourceReference }];
+  notes.prepareRecallRead = async () => ({ note: { sourceReference }, assertCurrent() {}, close() {} });
+  await assert.rejects(searchProvider.query({ schemaVersion: 1, topicId: 'topic-1', query: 'flooring' }, {
+    assertCurrent() { if (!current) throw new Error('request revoked'); }
+  }), /request revoked/u);
+  assert.equal(metadata.getSourceReference('note:new'), null);
+});
+
+test('an exact matching Conversation title remains reachable when the requested group limit is one', async t => {
+  const { query, transcripts } = await fixture(t);
+  transcripts.set('agent:main:topic-1-open', () => page(Array.from({ length: 125 }, (_, i) => entry(String(i), 'user', 'Main'))));
+  const [title] = (await query('Main', { limit: 1 })).conversations.results;
+  assert.equal(title.messageId, null);
+  assert.equal(title.highlights.length, 1);
+});
+
 test('authoritative 27-Topic search covers 2,098 current files and 33 Conversations without a durable text index', { skip: process.platform !== 'linux' }, async t => {
-  const { query, root, stateDir, reads } = await fixture(t, { files: true, count: 27 });
+  const { query, root, stateDir, reads, metadata, transcripts } = await fixture(t, { files: true, count: 27 });
   let total = 0, largestMs = 0;
   for (let i = 1; i <= 27; i++) {
     const topicId = 'topic-' + i;
@@ -136,6 +273,11 @@ test('authoritative 27-Topic search covers 2,098 current files and 33 Conversati
   }
   assert.equal(total, 2098);
   assert.equal(new Set(reads.map(read => read.sessionId)).size, 33);
+  const observed = () => metadata.listSourceReferences('topic-1').filter(row => row.sourceKind === 'note');
+  assert.equal(observed().length, 1);
+  const initial = observed();
+  await query();
+  assert.deepEqual(observed(), initial);
   t.diagnostic('Longest complete Topic query: ' + Math.round(largestMs) + 'ms');
   assert.equal((await query('UnstoredCanary', { limit: 100 })).notes.results.length, 100);
   const original = (await query()).notes.results[0];
@@ -145,6 +287,13 @@ test('authoritative 27-Topic search covers 2,098 current files and 33 Conversati
   const current = (await query('underlay')).notes.results[0];
   assert.notEqual(current.navigation.observedRevision, original.navigation.observedRevision);
   assert.equal(current.navigation.referenceId, original.navigation.referenceId);
+  const key = 'agent:main:topic-1-open', read = transcripts.get(key);
+  transcripts.set(key, async params => {
+    if (params.maxBytes === 1) await writeFile(guide, '# Revision\nAnother edit during publication');
+    return read(params);
+  });
+  await assert.rejects(query('underlay'), { code: 'conflict' });
+  assert.equal(metadata.getSourceReference(current.navigation.referenceId).observedRevision, current.navigation.observedRevision);
   for (const file of await readdir(stateDir, { recursive: true, withFileTypes: true })) {
     if (!file.isFile()) continue;
     assert.doesNotMatch(file.name, /topic-search/u);
