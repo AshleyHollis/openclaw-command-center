@@ -10,41 +10,64 @@ export function recallQuery(query, tokens) {
   if (tokens[0].kind === 'phrase') return { phrase: tokens[0].value.toLowerCase(), terms: [] };
   const all = words(query);
   const terms = [...new Set(all.filter(word => !ignored.has(word)).map(stem))];
-  return { terms: terms.length ? terms : all, question: /\?$/u.test(query) || all.some(word => ignored.has(word)) };
+  const question = /\?$/u.test(query) || all.some(word => ignored.has(word));
+  const print = terms.includes('print');
+  const subject = print && terms.find(term => !['print', 'guide', 'pdf', 'document', 'file', 'handout'].includes(term));
+  return { terms: terms.length ? terms : all, question, print, subject };
 }
 
-// Rank the complete current Note. Its title, print instructions and links can
-// be in separate sections. Never use a filename from the caller as a locator.
-export function rankNote(text, query) {
-  const heading = text.match(/^#\s+(.+)$/mu)?.[1] ?? '';
-  if (retired.test(heading) || /^status:\s*(?:superseded|obsolete|withdrawn)\s*$/imu.test(text)) return;
-  if (query.phrase) {
-    const match = text.toLowerCase().indexOf(query.phrase);
-    return match < 0 ? undefined : { score: 1, match };
+// Apply one visibility rule to matching, excerpt ranges and linked originals.
+// Keep original UTF-16 offsets, including CRLF and gaps between sections.
+function currentSections(sections, query) {
+  const result = [];
+  let excludedLevel = 0;
+  for (const section of sections) {
+    const level = /^(#{1,6})\s/u.exec(section.text)?.[1].length;
+    if (level) {
+      if (excludedLevel && level <= excludedLevel) excludedLevel = 0;
+      if (!excludedLevel && retired.test(section.heading)) excludedLevel = level;
+    }
+    if (excludedLevel) continue;
+    if (query.print && !/\b(?:print(?:able)?|guides?|handouts?|appendix|diagrams?)\b/iu.test(section.text)
+      && !words(section.heading ?? '').map(stem).includes(query.subject)) continue;
+    const content = section.text.split(/\r?\n/u).find(line => retired.test(line));
+    const body = (content === undefined ? section.text : section.text.slice(0, section.text.indexOf(content))).trimEnd();
+    if (body) result.push({ ...section, text: body, end: section.start + body.length });
   }
-  const body = new Set(words(text).map(stem));
+  return result;
+}
+
+// Rank the entire current Note. A relevant title, print instructions and
+// appendix may be in different sections. Keep one contiguous quoted range.
+export function rankNote(text, sections, query) {
+  const heading = text.match(/^#[ \t]+(.+)$/mu)?.[1] ?? '';
+  if (retired.test(heading) || /^status:\s*(?:superseded|obsolete|withdrawn)\s*$/imu.test(text)) return;
+  const visible = currentSections(sections, query);
+  const body = new Set(words(visible.map(section => section.text).join('\n')).map(stem));
   const title = new Set(words(heading).map(stem));
   const matches = query.terms.filter(term => body.has(term));
-  if (!matches.length || matches.length < (query.question ? Math.min(2, query.terms.length) : query.terms.length)) return;
-  const focus = matches.find(term => title.has(term)) ?? matches[0];
+  if (!query.phrase && (!matches.length || query.subject && !body.has(query.subject) ||
+      matches.length < (query.question ? Math.min(2, query.terms.length) : query.terms.length))) return;
+  const focus = query.phrase ?? matches.find(term => title.has(term)) ?? matches[0];
+  const index = visible.findIndex(section => section.text.toLowerCase().includes(focus));
+  if (index < 0) return;
+  const selected = visible[index];
+  let end = selected.end;
+  for (const next of visible.slice(index + 1)) {
+    if (text.slice(end, next.start).trim()) break;
+    end = next.end;
+  }
   const score = matches.length * 4 + matches.filter(term => title.has(term)).length * 2 +
-    (matches.includes('print') && /\]\([^()\r\n]+\.pdf\)/iu.test(text) ? 3 : 0);
-  return { score, match: Math.max(0, text.toLowerCase().indexOf(focus)) };
+    (matches.includes('print') && visible.some(section => /\]\([^()\r\n]+\.pdf\)/iu.test(section.text)) ? 3 : 0);
+  return { score, match: selected.text.toLowerCase().indexOf(focus), start: selected.start, end,
+    heading: selected.heading, links: visible.filter(section => /\.pdf\)/iu.test(section.text)).map(({ start, end }) => ({ start, end })) };
 }
 
-// Only ordinary in-folder Markdown links. No external requests, path
-// traversal, file URLs, shell paths or model-selected attachments.
-export function linkedPdfs(note) {
+// Only ordinary in-folder Markdown links. No external requests or model paths.
+export function linkedPdfs(note, links) {
   const paths = new Set();
-  let excludedLevel = 0;
-  for (const line of note.text.split(/\r?\n/u)) {
-    const heading = /^(#{1,6})\s/u.exec(line);
-    if (heading) {
-      if (excludedLevel && heading[1].length <= excludedLevel) excludedLevel = 0;
-      if (!excludedLevel && retired.test(line)) excludedLevel = heading[1].length;
-    }
-    if (excludedLevel || retired.test(line)) continue;
-    for (const match of line.matchAll(/\[[^\]\r\n]*\]\(([^()\r\n]+\.pdf)\)/giu)) {
+  for (const { start, end } of links) {
+    for (const match of note.text.slice(start, end).matchAll(/\[[^\]\r\n]*\]\(([^()\r\n]+\.pdf)\)/giu)) {
       try {
         const target = decodeURIComponent(match[1]).replace(/^\.\//u, '');
         if (/[:?#\\\p{Cc}]/u.test(target)) continue;
@@ -64,13 +87,4 @@ export function originalUrl({ topicId, referenceId, path, observedRevision }) {
 
 export function recoverableRecallError(error) {
   return ['conflict', 'source-recovery', 'not-found', 'ENOENT', 'EACCES', 'source-unavailable', 'unsafe-path'].includes(error.code);
-}
-
-// Keep adjacent appendix evidence in the exact contiguous citation range.
-// Never extend an excerpt across a retired instruction.
-export function recallSection(text, selected) {
-  const rest = text.slice(selected.start);
-  const end = rest.split(/\r?\n/u).find(line => retired.test(line));
-  const content = (end === undefined ? rest : rest.slice(0, rest.indexOf(end))).trimEnd();
-  return { ...selected, text: content };
 }

@@ -2014,8 +2014,11 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       };
       const search = createTopicSearchService({ stateDir: api.runtime.state.resolveStateDir(process.env), metadata, sourceService: sources });
       try {
+        sources.assertPrivateRecallSession(input);
         const publication = await createCurrentTopicNoteRecallPolicy({ metadata, searchService: search, assertActive }).retrieve(input, generalAccess);
-        return Object.freeze({ ...publication, close() { publication.close(); search.close(); } });
+        return Object.freeze({ ...publication,
+          assertCurrent() { sources.assertPrivateRecallSession(input); publication.assertCurrent(); },
+          close() { publication.close(); search.close(); } });
       } catch (error) { search.close(); throw error; }
     },
     topicContextRetrieve() { return refuseDeferred('search'); },

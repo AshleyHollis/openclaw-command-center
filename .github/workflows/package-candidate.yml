@@ -108,6 +108,7 @@ jobs:
               node --test test/graph-supplier-provider.test.mjs test/supplier-outbound.test.mjs
               node --test test/scoped-mailbox-intake.test.mjs test/intake-resume-selection.test.mjs test/open-loop-decision-follow-up.test.mjs
               node --test --test-name-pattern="selected-source plugin route composes the descriptor-backed document owner|authenticated quick capture|built package processes a mixed email" test/plugin-integration.test.mjs
+              node --test test/plugin-bill-action-routing.test.mjs test/notes-release-registration.test.mjs
               node --test test/current-topic-note-recall.test.mjs test/note-locator.test.mjs test/native-note-read.test.mjs
               node --test --test-name-pattern="public source service writes durable authoritative Markdown" test/source-service.integration.test.mjs
               node scripts/package-candidate.mjs --output /output/artifact
@@ -138,6 +139,12 @@ jobs:
             ${{ runner.temp }}/candidate-package/artifact/receipt.json
           if-no-files-found: error
           retention-days: 14
+      - name: Check Planner message flows in Chromium
+        run: |
+          set -euo pipefail
+          ln -s "$RUNNER_TEMP/candidate-dependencies/node_modules" node_modules
+          ./node_modules/.bin/playwright install chromium --only-shell
+          node --test --test-name-pattern="^Planner message" test/native-ui-attention.test.mjs
       - name: Record qualification boundary
         run: |
           printf '%s\n' 'Candidate archive only. Matching-host rehearsal, performance, coherent acceptance and independent evaluation remain required before deployment.' >> "$GITHUB_STEP_SUMMARY"

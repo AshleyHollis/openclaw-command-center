@@ -484,11 +484,12 @@ test('fresh private General and Topic Chat find both current linked originals by
     const folder = path.join(root, 'topic-one');
     const note = path.join(folder, 'zeta.md');
     const question = 'Which tiling guides should I print for the contractor?';
-    const draft = '# Tiling instructions\r\n[Printable PDF](alpha.pdf)\r\n## Appendix\r\n[Print the row guide](beta.pdf) with the illustrated handout.\r\n## Superseded\r\n[Old handout](earlier.pdf)';
+    const draft = '# Tiling instructions\r\n[Printable PDF](alpha.pdf)\r\n## Appendix\r\n[Print the row guide](beta.pdf) with the illustrated handout.\r\n## Accounts\r\n[Invoice](accounts.pdf)\r\n## Superseded\r\n[Old handout](earlier.pdf)';
     await writeFile(note, draft);
-    for (const name of ['alpha', 'beta', 'earlier']) await writeFile(path.join(folder, name + '.pdf'), '%PDF-1.7\n' + name);
+    for (const name of ['alpha', 'beta', 'accounts', 'earlier']) await writeFile(path.join(folder, name + '.pdf'), '%PDF-1.7\n' + name);
     await writeFile(path.join(folder, 'obsolete.md'), '# Superseded tiling guide\n[Print for contractor](earlier.pdf)');
     await writeFile(path.join(root, 'topic-two', 'extra.md'), '# Tiling guides\nPrint the contractor checklist on blue paper.');
+    await writeFile(path.join(folder, 'other.md'), '# Print guides for contractor\n[Print](accounts.pdf)\n## Superseded\nTiling guides');
     const ask = session => currentTopicNoteRecallToolFactory(policy)(session).execute('fresh', { query: question });
     for (const session of [ownerChat(), context]) {
       const response = await ask(session);
@@ -497,7 +498,7 @@ test('fresh private General and Topic Chat find both current linked originals by
       assert.equal(result.selectionBasis, session === context ? 'current-topic-notes' : 'general-notes');
       const serialized = response.content[0].text;
       assert.equal(serialized.includes('blue paper'), session !== context);
-      assert.doesNotMatch(serialized, /earlier\.pdf|obsolete\.md/);
+      assert.doesNotMatch(serialized, /earlier\.pdf|obsolete\.md|other\.md|accounts\.pdf/);
       assert.equal(Buffer.byteLength(serialized) <= topicContextLimits.maxOutputBytes, true);
       const row = result.groups.notes.find(item => item.navigation.path === 'zeta.md');
       assert.equal(row.citation.revision, revisionForBytes(Buffer.from(draft)));
@@ -533,7 +534,7 @@ test('General never derives authority from a key, unbound chat, other agent, sha
     const bind = currentTopicNoteRecallToolFactory(policy);
     for (const change of [{ sessionKey: 'agent:main:unknown' }, { agentId: 'other' }, { senderIsOwner: false },
       { memoryAudience: { kind: 'conversation' } }, { memoryAudience: undefined }, { backgroundRun: {} },
-      { messageChannel: 'other' }, { assertMemoryAudienceCurrent: undefined }, { assertInvocationCurrent: undefined }]) {
+      { inputProvenance: { kind: 'internal_system' } }, { messageChannel: 'other' }, { assertMemoryAudienceCurrent: undefined }, { assertInvocationCurrent: undefined }]) {
       await assert.rejects(bind(ownerChat(change)).execute('refused', { query: 'alpha' }), { code: 'source-recovery' });
     }
     await assert.rejects(bind(ownerChat()).execute('refused', { query: 'alpha', targetTopicId: 'topic-two' }), { code: 'invalid-request' });

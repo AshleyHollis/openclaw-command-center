@@ -241,15 +241,15 @@ export function createCurrentTopicNoteRecallPolicy({ metadata, searchService, as
         }
         leases.push(lease);
         assertCurrent();
-        const { section } = lease;
-        const match = item.match === undefined ? section.text.toLowerCase().indexOf(tokens[0].value.toLowerCase()) : item.match - section.start;
-        const start = Math.max(0, match - 80);
-        const raw = bounded(section.text.slice(start), MAX_EXCERPT_CHARS);
+        const section = item.match !== undefined ? item : searchService.rankRecall(lease.note, normalized, tokens);
+        if (!section) continue;
+        const start = Math.max(0, section.match - 80);
+        const raw = bounded(lease.note.text.slice(section.start + start, section.end), MAX_EXCERPT_CHARS);
         const text = bounded(redactCredentialText(raw), MAX_EXCERPT_CHARS);
         const reference = lease.reference ?? item.sourceReference;
         const navigation = { ...item.navigation, referenceId: reference.referenceId, heading: section.heading };
         const originals = [];
-        for (const path of linkedPdfs(lease.note)) {
+        for (const path of linkedPdfs(lease.note, section.links)) {
           const key = JSON.stringify([topicId, path]);
           if (linked.has(key)) continue;
           if (linked.size >= MAX_EXCERPTS) { truncated = true; break; }

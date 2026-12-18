@@ -1,5 +1,5 @@
 import { gzipSync } from 'node:zlib';
-import { prepareEntityHistoryOriginal } from './entity-originals.mjs';
+import { prepareDocumentOriginal, prepareEntityHistoryOriginal } from './entity-originals.mjs';
 import { createEntityHistoryOwner } from './entity-history-owner.mjs';
 import { readBoundEntityHistory } from './entity-history.mjs';
 import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
@@ -353,12 +353,22 @@ export class AuthoritativeSourceService {
     if (bindings.length > 1) throw sourceError('source-recovery', 'The original source is ambiguous.');
     const input = { schemaVersion: 1, topicId, sourceKind: 'document', path, maxBytes: 16 * 1024 * 1024,
       ...(bindings.length ? { referenceId: bindings[0].reference.referenceId } : {}) };
-    // Use the ordinary Files owner for both previously unseen files and
-    // filed attachments, including its causal check for managed originals.
-    const original = await this.notesRead(input);
-    assertCurrent();
-    const referenceId = original.sourceReference.referenceId;
-    return this.prepareNotesRecall({ ...input, referenceId, observedRevision: original.revision });
+    return prepareDocumentOriginal(this, input, async () => {
+      // Directly synced files may not have been opened in Files yet. Only
+      // observe the exact selected original, then hold it until publication.
+      assertCurrent();
+      const original = await this.notesRead(input, 'legacy');
+      assertCurrent();
+      const referenceId = original.sourceReference.referenceId;
+      return this.prepareNotesRecall({ ...input, referenceId, observedRevision: original.revision });
+    });
+  }
+  assertPrivateRecallSession({ sessionKey, sessionId }) {
+    const store = sessionStoreWithPublishedReadback(this.api, this.defaults.sessionStore ?? this.api?.runtime?.agent?.session);
+    const entry = store?.getSessionEntry?.({ agentId: 'main', sessionKey, readConsistency: 'latest' });
+    if (!entry || entry.then || entry.sessionId !== sessionId || entry.publicShare || entry.archived || entry.closed) {
+      throw sourceError('source-recovery', 'Recall requires the original private Conversation.');
+    }
   }
   async prepareNotesRecall(input = {}) {
     const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });

@@ -1,4 +1,4 @@
-import { rankNote, recallQuery, recallSection, recoverableRecallError } from './recall.mjs';
+import { rankNote, recallQuery, recoverableRecallError } from './recall.mjs';
 import { openProjectionStore, SEARCH_PROJECTION_VERSIONS } from './projection-store.mjs';
 import { validateSearchRequest } from './query.mjs';
 import { sourceError } from '../sources/errors.mjs';
@@ -343,7 +343,7 @@ export function createTopicSearchService({ stateDir, metadata, sourceService, no
         }
         assertCurrent();
         for (const entry of entries) {
-          const ranked = rankNote(entry.text, terms);
+          const ranked = rankNote(entry.text, authoritativeNoteSections(entry.text), terms);
           if (!ranked) continue;
           const { path, revision, sourceReference } = entry;
           matches.push({ ...ranked, sourceReference, path,
@@ -361,13 +361,10 @@ export function createTopicSearchService({ stateDir, metadata, sourceService, no
       assertCurrent();
       if (current && current.referenceId !== reference.referenceId) throw sourceError('conflict', 'The matching Note binding changed.');
       const lease = await sourceService.prepareNotesRecall({ ...input, referenceId: reference.referenceId });
-      try {
-        const sections = authoritativeNoteSections(lease.note.text);
-        const selected = sections.find(value => value.start <= item.match && value.start + value.text.length > item.match) ?? sections[0];
-        const section = selected && recallSection(lease.note.text, selected);
-        if (!section) throw sourceError('conflict', 'The matching Note section changed.');
-        return { ...lease, section, reference };
-      } catch (error) { lease.close(); throw error; }
+      return { ...lease, reference };
+    },
+    rankRecall(note, query, tokens) {
+      return rankNote(note.text, authoritativeNoteSections(note.text), recallQuery(query, tokens));
     },
     prepareRecallOriginal(topicId, path, assertCurrent) {
       return sourceService.prepareRecallOriginal(topicId, path, assertCurrent);

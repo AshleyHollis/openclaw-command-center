@@ -44,6 +44,7 @@ function generalAccess(context) {
   const mainKey = context?.config?.session?.mainKey?.trim() || 'main';
   const eligible = () => context?.agentId === 'main' && context.sessionKey === 'agent:main:' + mainKey &&
     context.messageChannel === 'webchat' && context.senderIsOwner === true && !context.backgroundRun &&
+    (!context.inputProvenance || context.inputProvenance.kind === 'external_user') &&
     context.memoryAudience?.kind === 'owner-private' && context.memoryAudience.agentId === 'main' &&
     typeof context.assertInvocationCurrent === 'function' && typeof context.assertMemoryAudienceCurrent === 'function';
   if (!eligible()) return;

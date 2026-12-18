@@ -31,7 +31,8 @@ async function askFresh({ host, signal, rpc, sessionKey, sessionId, message }) {
     return page.messages;
   };
   assert.deepEqual(await history(), []);
-  await rpc('chat.send', { sessionKey, message, idempotencyKey: randomUUID() }, ['operator.read', 'operator.write']);
+  await rpc('chat.send', { sessionKey, message, idempotencyKey: randomUUID() },
+    sessionKey === 'agent:main:main' ? ['operator.admin'] : ['operator.read', 'operator.write']);
   let answer;
   await waitForConsecutiveReadiness(async () => {
     const messages = await history();
