@@ -418,8 +418,8 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
             && candidate.name !== 'command_center_recall_topic_notes').length : null;
           if (matches.length === 1 && dispatcher) {
             recallCatalogTarget = matches[0]; recallCatalogMatched = true; action = 'recall-call';
-            frames = toolCall({ id, model, name: dispatcher, arguments: { id: recallCatalogTarget.id, args: { query: serializedMessages.includes('[fixture:print]') ?
-              'Which tiling guides should I print for the contractor?' : 'alpha' } } });
+            frames = toolCall({ id, model, name: dispatcher, arguments: { id: recallCatalogTarget.id, args: serializedMessages.includes('[fixture:print]') ?
+              { query: 'Which tiling guides should I print for the contractor?', limit: 15 } : { query: 'alpha' } } });
           } else frames = textCompletion({ id, model, text: 'Fictional authorized Recall catalog entry unavailable.' });
         } else if (completedCurrentTool) frames = textCompletion({ id, model, text: 'Fictional Recall catalog dispatch unavailable.' });
         else if (tools.has('tool_search') && dispatcher && !tools.has('command_center_recall_topic_notes')) {

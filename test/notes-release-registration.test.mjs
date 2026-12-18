@@ -43,6 +43,11 @@ for (const flags of [[], ['noteProposals'], ['topicNoteRecall'], ['noteProposals
     const tool = factory.create({ sessionKey: 'agent:main:fictional-release', sessionId: 'fictional-incarnation' });
     assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ['limit', 'query']);
     assert.equal(tool.parameters.additionalProperties, false);
+    const { limit } = tool.parameters.properties;
+    assert.equal(limit.type, 'integer');
+    assert.equal(limit.minimum, 1);
+    assert.ok(limit.maximum >= 15);
+    assert.match(limit.description, /8/);
     await assert.rejects(tool.execute('fictional-call', { query: 'fictional', topicId: 'forged-topic' }), error => error.code === 'invalid-request');
     const aborted = new AbortController(); aborted.abort();
     await assert.rejects(tool.execute('fictional-call', { query: 'fictional' }, aborted.signal), error => error.name === 'AbortError');

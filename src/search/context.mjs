@@ -157,9 +157,10 @@ export const topicContextLimits = Object.freeze({ maxExcerpts: MAX_EXCERPTS, max
 export function createCurrentTopicNoteRecallPolicy({ metadata, searchService, assertActive = () => {} } = {}) {
   async function retrieve(input = {}, generalAccess) {
     for (const key of Object.keys(input)) if (!['query', 'limit', 'sessionKey', 'sessionId', 'signal'].includes(key)) throw sourceError('invalid-request', 'Note recall contains unsupported fields.');
-    const { query, limit = MAX_EXCERPTS, sessionKey, sessionId, signal } = input;
+    const { query, limit: requestedLimit = MAX_EXCERPTS, sessionKey, sessionId, signal } = input;
     if (typeof sessionId !== 'string' || !sessionId.trim()) throw sourceError('source-recovery', 'Note recall requires the native Session incarnation.');
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EXCERPTS) throw sourceError('invalid-request', 'Recall limit must be between 1 and 8.');
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1) throw sourceError('invalid-request', 'Recall limit must be a positive safe integer.');
+    const limit = Math.min(requestedLimit, MAX_EXCERPTS);
     const normalized = normalizeSearchQuery(query);
     const tokens = parseLexicalQuery(normalized);
     const binding = currentBinding(metadata, sessionKey, sessionId);
