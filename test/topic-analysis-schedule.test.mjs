@@ -31,11 +31,13 @@ function fakeCron() {
   };
 }
 
-async function storedMetadata(t) {
+async function storedMetadata(t, { competing = false } = {}) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-schedule-owner-'));
   const metadata = openCommandCenterMetadataService({ stateDir });
-  t.after(async () => { metadata.close(); await rm(stateDir, { recursive: true, force: true }); });
-  return { metadata, stateDir };
+  let second;
+  t.after(async () => { second?.close(); metadata.close(); await rm(stateDir, { recursive: true, force: true }); });
+  if (competing) second = openCommandCenterMetadataService({ stateDir });
+  return { metadata, second, stateDir };
 }
 
 test('an interrupted Settings update resumes its exact saved revision and intent after reopening SQLite', async () => {
@@ -96,9 +98,7 @@ test('startup preserves a missed catch-up while pending Settings cannot reach Cr
 });
 
 test('one pending global Settings intent fences competing connections and altered retries', async (t) => {
-  const { metadata, stateDir } = await storedMetadata(t);
-  const second = openCommandCenterMetadataService({ stateDir });
-  t.after(() => second.close());
+  const { metadata, second } = await storedMetadata(t, { competing: true });
   const cron = fakeCron();
   const entered = Promise.withResolvers(); const release = Promise.withResolvers();
   const write = cron.update;
@@ -126,9 +126,7 @@ test('one pending global Settings intent fences competing connections and altere
 });
 
 test('a queued old startup Cron add cannot overwrite newer Settings from another owner', async (t) => {
-  const { metadata, stateDir } = await storedMetadata(t);
-  const second = openCommandCenterMetadataService({ stateDir });
-  t.after(() => second.close());
+  const { metadata, second } = await storedMetadata(t, { competing: true });
   const cron = fakeCron();
   const service = createTopicAnalysisScheduleService({ metadata, getCron: () => cron });
   const initial = service.getSettings();
