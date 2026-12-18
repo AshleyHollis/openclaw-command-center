@@ -1,7 +1,7 @@
 // Manual checks evaluate one Topic. Reading the latest result never starts a run.
 export function mountTopicAnalysis({ element, host, signal, current }) {
   const pane = element('details');
-  pane.className = 'reader-topic-details';
+  pane.className = 'reader-topic-analysis';
   const run = element('button', 'Run analysis');
   run.type = 'button';
   const status = element('p');
