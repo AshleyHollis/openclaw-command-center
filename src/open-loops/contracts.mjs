@@ -69,6 +69,13 @@ function calendarDate(value, label) {
 
 export const LOOP_INVENTORY_FIELDS = Object.freeze(['topicId', 'state', 'sourceKind', 'dueFrom', 'dueBefore']);
 
+function strictInstant(value, key) {
+  const instant = timestamp(value, key);
+  calendarDate(instant.slice(0, 10), key);
+  if (instant.slice(11, 13) === '24') fail(`${key} must be an RFC 3339 instant`);
+  return instant;
+}
+
 export function normalizeLoopInventoryFilters(value) {
   const filters = object(value, 'Open-loop inventory filters');
   closed(filters, LOOP_INVENTORY_FIELDS, 'Open-loop inventory filters');
@@ -82,10 +89,7 @@ export function normalizeLoopInventoryFilters(value) {
   }
   for (const key of ['dueFrom', 'dueBefore']) {
     if (filters[key] === undefined) continue;
-    const instant = timestamp(filters[key], key);
-    calendarDate(instant.slice(0, 10), key);
-    if (instant.slice(11, 13) === '24') fail(`${key} must be an RFC 3339 instant`);
-    result[key] = instant;
+    result[key] = strictInstant(filters[key], key);
   }
   if (result.dueFrom && result.dueBefore && Date.parse(result.dueFrom) >= Date.parse(result.dueBefore)) {
     fail('dueBefore must be later than dueFrom');
@@ -171,6 +175,14 @@ export function exactCorrelationKeys(observation) {
     ['order', facts.orderId], ['appointment', facts.appointmentId], ['conversation', facts.conversationId]
   ].filter(([, candidate]) => typeof candidate === 'string' && candidate.trim() !== '');
   return Object.freeze(identifiers.map(([kind, candidate]) => `${kind}:${candidate.trim()}`));
+}
+
+export function selectedMessageDeadline(value) {
+  if ((value.dueDate === undefined) !== (value.dueTimeZone === undefined) || value.dueAt !== undefined && value.dueDate !== undefined)
+    fail('Provide one due instant or calendar date with timezone');
+  if (value.dueDate !== undefined) return { dueDate: calendarDate(value.dueDate, 'dueDate'), dueTimeZone: timeZone(value.dueTimeZone, 'dueTimeZone') };
+  if (value.dueAt === undefined) return {};
+  return { dueAt: strictInstant(value.dueAt, 'dueAt') };
 }
 
 export function normalizeLoop(input) {

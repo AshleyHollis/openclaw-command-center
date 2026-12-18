@@ -5,6 +5,7 @@ import { openLoopReminderReferenceId, zonedDateAtNine } from '../open-loops/remi
 import { projectCapacityWorkspace } from '../open-loops/capacity-workspace.mjs';
 import { projectIntakeAccounts } from '../open-loops/intake-accounting.mjs';
 import { clarificationInterpretationStatus } from '../open-loops/clarification-status.mjs';
+import { sharedMessageSource } from '../native-ui/shared-selection.mjs';
 
 const DEFAULT_ACTIVITY_LIMIT = 50;
 const MAX_ACTIVITY_LIMIT = 50;
@@ -81,7 +82,9 @@ function compactEpisode(episode, metadata, serverTimeMs) {
 
 function compactOpenLoop(projected, metadata) {
   const loop = projected.loop;
-  const sourceKinds = [...new Set(loop.evidenceObservationIds.map(id => metadata?.getOpenLoopObservation?.(id)?.source?.kind).filter(value => ['email', 'message', 'note', 'document', 'reminder', 'chat'].includes(value)))];
+  const evidence = loop.evidenceObservationIds.map(id => metadata?.getOpenLoopObservation?.(id));
+  const sourceKinds = [...new Set(evidence.map(row => row?.source?.kind).filter(value => ['email', 'message', 'note', 'document', 'reminder', 'chat'].includes(value)))];
+  const sharedMessage = loop.kind === 'general' ? sharedMessageSource(loop, evidence) : undefined;
   return Object.freeze({
     loopId: loop.loopId,
     kind: loop.kind,
@@ -113,6 +116,7 @@ function compactOpenLoop(projected, metadata) {
     actions: Object.freeze(asArray(projected.actions).slice(0, 4)),
     ...(sourceKinds.length ? { sourceLabel: sourceKinds.map(value => value === 'message' ? 'Email or message' : value[0].toUpperCase() + value.slice(1)).join(', ') } : {}),
     evidenceCount: loop.evidenceObservationIds.length,
+    ...(sharedMessage ? { sharedMessage } : {}),
     revision: loop.revision
   });
 }

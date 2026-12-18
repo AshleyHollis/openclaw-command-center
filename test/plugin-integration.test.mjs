@@ -1840,7 +1840,7 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
   };
   return {
     api: fixtureGatewayApi(api), declarations, descriptors, routes, methods, services, lifecycles, sessionCatalogs, candidates, tools,
-    async authenticatedGatewayRequest(name, params, { profileId = 'fictional-operator', hasCurrentClientAuthority } = {}) {
+    async authenticatedGatewayRequest(name, params, { profileId = 'fictional-operator', hasCurrentClientAuthority, sessionMutationAuthorization } = {}) {
       const handler = methods.get(name);
       if (!handler) throw new Error(`Missing fake Gateway method ${name}`);
       currentBindingAvailable = true;
@@ -1854,12 +1854,12 @@ function fakePublishedApi(stateDir, { bindingAvailable = false, pluginConfig = {
         ...(gateway || knowledgeAction || nodeList ? { getGatewayMethodRegistry: () => ({ getHandler: method =>
           method === 'plugins.sessionAction' && knowledgeAction ? ({ params, respond }) => respond(true, knowledgeAction(params))
             : method === 'node.list' && nodeList ? ({ respond }) => respond(true, nodeList())
-            : gateway && method.startsWith('cron.') ? async ({ params, respond, sessionMutationCommitGuard }) => {
+            : gateway && (method.startsWith('cron.') || method.startsWith('workboard.')) ? async ({ params, respond, sessionMutationCommitGuard }) => {
           try { respond(true, await gateway.request(method, params, sessionMutationCommitGuard)); }
           catch (error) { respond(false, null, { code: error.code, message: error.message, details: { actualConfigRevision: error.actualConfigRevision } }); }
         } : undefined }) } : {}) };
       try {
-        await handler({ req: { id: 'fictional-request' }, params, client, context, hasCurrentClientAuthority,
+        await handler({ req: { id: 'fictional-request' }, params, client, context, hasCurrentClientAuthority, sessionMutationAuthorization,
           respond(ok, result, error) { response = { ok, result, error }; } });
       } finally { currentBindingAvailable = false; }
       if (!response?.ok) throw response?.error ?? new Error('Fake authenticated Gateway request failed');
@@ -2367,6 +2367,133 @@ test('authenticated quick capture uses the durable shared owner and survives res
     assert.equal(persisted.evidence[0].sourceVersion, `quick-capture:${params.captureId}`);
     assert.doesNotMatch(persisted.evidence[0].sourceVersion, /^commitment:/u);
     assert.equal(service.openLoopsList({ limit: 20 }).total, 5);
+  } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test('authenticated quick capture and Planner preserve one selected Outlook task and its exact native binding', async () => {
+  const { recordIntakeSourcePlan, recordIntakeOutcome } = await import('../src/open-loops/intake-accounting.mjs');
+  const { recordExactEmailReceipt, selectedCheckpoint } = await import('../src/open-loops/intake-receipt.mjs');
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'outlook-planner-'));
+  const topicId = 'fictional-library';
+  const observedAt = '2026-08-15T03:00:00Z';
+  const webLink = 'https://outlook.office.com/mail/inbox/id/FictionalLibrary';
+  const identity = { sourceExternalId: 'fictional-mail:library', sourceVersion: 'v1' };
+  const source = { schemaVersion: 1, sourceKind: 'email', ...identity };
+  const obligation = { obligationId: 'c'.repeat(64), title: 'Approve the fictional book order', provenance: 'explicit' };
+  const cardWrites = [];
+  const gateway = fictionalSchedulerGateway();
+  const scheduler = gateway.request;
+  gateway.request = async (method, params, guard) => {
+    if (method === 'workboard.cards.list') return { cards: cardWrites };
+    if (method !== 'workboard.cards.create') return scheduler(method, params, guard);
+    guard();
+    const card = { id: 'fictional-native-order', title: params.title, status: 'todo', updatedAt: 101,
+      metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } };
+    cardWrites.push(card);
+    return { card };
+  };
+  const host = fakePublishedApi(stateDir, { gateway });
+  plugin.register(host.api);
+  const service = host.services[0];
+  try {
+    await service.start();
+    const { metadata } = service.getTopicMaintenanceOwners();
+    metadata.createTopic({ topicId, name: 'Fictional library', paraCategory: 'area', lifecycle: 'active' });
+    metadata.createSourceReference({ version: 1, referenceId: 'fictional-note', topicId, sourceSystem: 'obsidian',
+      sourceKind: 'note', externalSourceId: 'Fictional/Order.md', observedRevision: 'v1' });
+    const { loop } = await createCommitmentCaptureService({ metadata }).capture({ ...source, ...obligation, logicalOperationId: randomUUID(),
+      topicId, sourceReferenceId: 'fictional-note', sourceReferenceVersion: 'v1', sourcePath: 'Order.md', occurredAt: observedAt, observedAt });
+    const outcome = { outcomeId: obligation.obligationId, kind: 'obligation' };
+    const { plan } = recordIntakeSourcePlan(metadata, { ...source, observedAt, processorVersion: 'outlook-selected-approval-v2',
+      checkpoint: 'selected:' + createHash('sha256').update(webLink).digest('hex') + ':2031-04-09',
+      acceptedExtraction: { schemaVersion: 1, proposedTopic: 'Fictional library', notePath: 'Order.md', knowledgeMarkdown: '',
+        obligations: [{ ...obligation, classification: 'obligation' }] }, outcomes: [outcome] });
+    recordIntakeOutcome(metadata, { ...source, ...outcome, status: 'applied', summary: obligation.title, loopId: loop.loopId, recordedAt: observedAt });
+    recordExactEmailReceipt(metadata, { schemaVersion: 1, sourceKind: 'email', runId: 'outlook-exact-' + obligation.obligationId,
+      observedAt, lastSuccessfulAt: observedAt, processedCount: 1, actionableCount: 1, noteCount: 0,
+      scope: { accountBinding: 'fictional-library', folders: ['inbox'], sinceUtc: observedAt, beforeUtc: '2026-08-15T03:01:00Z', maxMessages: 1, batchKind: 'canary' },
+      status: 'healthy-processed', checkpoint: selectedCheckpoint(plan), planDigest: 'sha256:' + 'a'.repeat(64) });
+    metadata.recordEmailReaderLocator({ ...identity, observedAt, webLink, messageId: 'FictionalLibrary', status: 'available' });
+    const call = async (method, params) => (await host.authenticatedGatewayRequest('command-center.v1.' + method,
+      { schemaVersion: 1, ...params }, { sessionMutationAuthorization: { assertCurrent() {} } })).result;
+    const admission = { loopId: loop.loopId, tenantId: 'default', boardId: 'default', logicalOperationId: randomUUID() };
+    const admitted = await call('bill-actions.admit', admission);
+    const planTime = { loopId: loop.loopId, expectedRevision: loop.revision, action: 'plan', plannedAt: '2031-04-05T06:00:00Z', logicalOperationId: randomUUID() };
+    await call('open-loops.organize', planTime);
+    await call('open-loops.organize', planTime);
+    await call('bill-actions.admit', admission);
+    const dashboard = await call('dashboard.get', { activityOffset: 0, activityLimit: 10 });
+    assert.equal(dashboard.openLoops.workspace.board.ready.length, 1);
+    const [card] = dashboard.openLoops.workspace.board.ready;
+    assert.equal(card.planning.plannedAt, planTime.plannedAt);
+    assert.equal(dashboard.billActions.rows.length, 1);
+    const [action] = dashboard.billActions.rows;
+    assert.equal(action.loopId, card.loopId);
+    assert.equal(action.source.url, webLink);
+    assert.deepEqual(action.deadline, { known: true, date: '2031-04-09', provenance: 'accepted-source' });
+    assert.equal(action.binding.cardId, admitted.binding.cardId);
+    assert.equal(cardWrites.length, 1);
+    assert.equal(gateway.jobs.size, 0);
+  } finally { await service.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test('authenticated quick capture keeps shared message evidence and deadlines on one Planner card through retries and restart', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'message-planner-'));
+  const topicId = 'topic-fictional-shared';
+  let service;
+  try {
+    const seed = openCommandCenterMetadataService({ stateDir });
+    seed.createTopic({ topicId, name: 'Fictional library', paraCategory: 'area', lifecycle: 'active' });
+    seed.close();
+    let host;
+    const start = async () => {
+      host = fakePublishedApi(stateDir); plugin.register(host.api); service = host.services[0]; await service.start();
+    };
+    await start();
+    const capture = params => qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.capture', params);
+    const planner = async () => (await qualifyRegisteredOpenLoop(host, 'command-center.v1.dashboard.get',
+      { schemaVersion: 1, activityOffset: 0, activityLimit: 10 })).openLoops;
+    const message = { schemaVersion: 1, logicalOperationId: randomUUID(), captureId: randomUUID(), topicId,
+      captureKind: 'task', title: 'Confirm the library appointment', capturedAt: '2026-08-15T03:00:00Z',
+      channel: 'sms', sharedDigest: 'a'.repeat(64), sourceUrl: 'https://example.org/thread/5',
+      dueDate: '2031-04-09', dueTimeZone: 'Australia/Brisbane' };
+    for (const invalid of [{ dueDate: '2031-02-30' }, { dueTimeZone: undefined }, { dueTimeZone: 'Invalid/Zone' },
+      { dueAt: '2031-04-09T00:30:00Z' }, { sharedDigest: undefined }]) {
+      await assert.rejects(capture({ ...message, ...invalid, logicalOperationId: randomUUID() }));
+    }
+    assert.equal((await planner()).total, 0);
+    const first = await capture(message);
+    const loopId = first.loop.loopId;
+    assert.equal(first.loop.dueDate, message.dueDate);
+    assert.equal(first.loop.dueAt, undefined);
+    assert.equal((await planner()).highlighted[0].loopId, loopId);
+    const plan = { schemaVersion: 1, logicalOperationId: randomUUID(), loopId, expectedRevision: first.loop.revision,
+      action: 'plan', plannedAt: '2031-04-05T08:30:00Z' };
+    const organize = params => qualifyRegisteredOpenLoop(host, 'command-center.v1.open-loops.organize', params);
+    await organize(plan);
+    await service.stop(); await start();
+    assert.equal((await organize(plan)).disposition, 'duplicate');
+    await assert.rejects(organize({ ...plan, plannedAt: '2031-04-05T09:30:00Z' }));
+    await assert.rejects(organize({ ...plan, logicalOperationId: randomUUID() }));
+    await assert.rejects(capture({ ...message, dueDate: '2031-05-09' }));
+    assert.equal((await capture({ ...message, logicalOperationId: randomUUID() })).disposition, 'duplicate');
+    const matched = await capture({ ...message, channel: 'messenger', logicalOperationId: randomUUID(), dueDate: '2031-05-09' });
+    assert.equal(matched.loop.loopId, loopId);
+    const { workspace } = await planner();
+    assert.equal(workspace.board.ready.length, 1);
+    const [card] = workspace.board.ready;
+    assert.equal(card.dueDate, message.dueDate);
+    assert.equal(card.dueTimeZone, message.dueTimeZone);
+    assert.equal(card.planning.plannedAt, plan.plannedAt);
+    assert.equal(card.sharedMessage.sourceUrl, message.sourceUrl);
+    assert.equal(workspace.agenda.filter(entry => entry.kind === 'deadline').length, 1);
+    const { dueDate, dueTimeZone, sourceUrl, ...other } = message;
+    const instant = { ...other, logicalOperationId: randomUUID(), channel: 'messenger',
+      sharedDigest: 'b'.repeat(64), dueAt: '2031-04-01T23:30:00Z' };
+    await capture(instant);
+    const second = (await planner()).workspace.board.ready.find(row => row.loopId !== loopId);
+    assert.equal(second.dueAt, instant.dueAt);
+    assert.deepEqual(second.sharedMessage, { channel: 'Messenger' });
   } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 

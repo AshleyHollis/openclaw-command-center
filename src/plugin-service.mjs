@@ -25,7 +25,7 @@ import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-an
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
-import { validateSelection } from './native-ui/shared-selection.mjs';
+import { sharedMessageSource, validateSelection } from './native-ui/shared-selection.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
@@ -1719,18 +1719,20 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const capture = createCommitmentCaptureService({ metadata: metadataService, sourceService });
       let result;
       try {
-        const shared = [input.sharedDigest, input.channel, input.sourceUrl, input.plannedAt].some(value => value !== undefined);
+        const shared = [input.sharedDigest, input.channel, input.sourceUrl, input.plannedAt, input.dueAt, input.dueDate, input.dueTimeZone].some(value => value !== undefined);
         let selected;
         if (shared) {
           if (topic.paraCategory === 'archive' || input.captureKind !== 'task' || typeof input.sharedDigest !== 'string' ||
               !/^[0-9a-f]{64}$/u.test(input.sharedDigest)) throw new Error('Select a message and an active Topic.');
           validateSelection(input.channel, input.title, input.sourceUrl);
+          if ([input.dueAt, input.dueDate, input.dueTimeZone].some(value => value !== undefined) &&
+              !['sms', 'messenger'].includes(input.channel)) throw new Error('Select SMS or Messenger to record a shared deadline.');
           const identity = operationDigest([operatorId, topic.topicId, input.sharedDigest, ...(input.sourceUrl ? [input.sourceUrl] : [])]);
           selected = {
             obligationId: `selection:${identity}`,
             sourceVersion: operationDigest([identity, input.channel, input.sourceUrl ?? null]),
             selectedSource: `Selected ${input.channel.toUpperCase()} · ${input.sourceUrl ?? 'No original link supplied'}`,
-            plannedAt: input.plannedAt
+            plannedAt: input.plannedAt, dueAt: input.dueAt, dueDate: input.dueDate, dueTimeZone: input.dueTimeZone
           };
         }
         result = await capture.capture({
@@ -1954,6 +1956,10 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
         }
         if (action === 'reopen' && isAttentionPlanCard(result.loop, metadataService)) return result;
+        // Organizing an existing message card does not request a new notification
+        // at its source deadline. Preserve any independent native reminder.
+        if (['plan', 'set-priority'].includes(action) && (metadataService.getBillActionBinding(loopId)?.cardId ||
+            sharedMessageSource(result.loop, result.loop.evidenceObservationIds.map(id => metadataService.getOpenLoopObservation(id))))) return result;
         return reconcileOpenLoopReminder(result, logicalOperationId, scoped);
       });
     },

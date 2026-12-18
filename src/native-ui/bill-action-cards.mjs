@@ -121,6 +121,11 @@ export function renderBillActionCards(parent, projection, context) {
       } else article.append(el('p', 'Native completion history is unavailable.'));
     }
     const controls = el('div'); controls.className = 'cc-card-actions'; article.append(controls);
+    if (!done && row.source?.kind === 'outlook' && nonBlank(row.binding.cardId)) {
+      controls.append(button('Open in Planner', () => {
+        if (current()) host.navigation.openPage({ id: 'planner', params: { topicId: row.topicId, plannerItem: row.loopId } });
+      }));
+    }
     if (focused) controls.append(button('Open in Workboard', async event => {
       const open = event.currentTarget;
       if (!current() || open.disabled) return;
