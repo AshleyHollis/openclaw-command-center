@@ -106,6 +106,33 @@ test('Dashboard presents an open-loop obligation once when its owned native Remi
   assert.equal(result.attentionBadgeCount, 1);
 });
 
+test('Planner uses the current bound Outlook date only when a message has no saved deadline', async () => {
+  const loop = Object.freeze({ schemaVersion: 1, loopId: 'reply', topicId: 'library', stableSubjectId: 'book',
+    kind: 'general', title: 'Reply to library', state: 'confirmed', evidenceObservationIds: ['original'], revision: 1 });
+  const row = { loopId: loop.loopId, topicId: loop.topicId, binding: { cardId: 'native' }, source: { kind: 'outlook' },
+    availability: 'available', native: { status: 'todo' }, outcome: 'pending', sourceIdentity: { observationId: 'original' },
+    deadline: { known: true, date: '2031-04-09', provenance: 'accepted-source' } };
+  const read = async (overrides, item = loop) => {
+    const metadata = { listOpenLoops: () => [item], getQuietAttentionInbox: () => ({
+      attention: [], comingUp: [], waiting: [], suggested: [], deferred: [], reconciliation: []
+    }) };
+    const view = await projectDashboard({ metadata, now: '2031-04-08T14:00:00Z', timeZone: 'Australia/Brisbane',
+      readBillActions: async () => ({ rows: [{ ...row, ...overrides }] }) });
+    return view.openLoops.workspace;
+  };
+  const current = await read();
+  assert.equal(current.today.groups.dueToday[0]?.dueDate, '2031-04-09');
+  assert.equal(current.board.ready[0].dueAt, undefined);
+  assert.equal(current.board.ready[0].dueTimeZone, 'Australia/Brisbane');
+  assert.deepEqual(current.agenda.map(entry => [entry.kind, entry.item.loopId]), [['deadline', loop.loopId]]);
+  const corrected = await read({}, { ...loop, dueAt: '2031-04-11T10:00:00Z' });
+  assert.deepEqual(corrected.agenda.map(entry => entry.at), ['2031-04-11T10:00:00Z']);
+  for (const other of [{ availability: 'unavailable' }, { topicId: 'elsewhere' }, { native: { status: 'done' } },
+    { sourceIdentity: { observationId: 'different' } }, { deadline: { ...row.deadline, date: '2031-02-30' } }]) {
+    assert.equal((await read(other)).agenda.length, 0);
+  }
+});
+
 test('Dashboard distinguishes an ambiguous saved clarification from one still awaiting interpretation', async () => {
   const now = '2026-09-24T02:00:00.000Z';
   const loop = { schemaVersion: 1, loopId: 'fictional-clarification-loop', kind: 'general', stableSubjectId: 'fictional:clarification',
