@@ -9,7 +9,7 @@ import { validateScheduleDeclaration, validateScheduleUpdatePatch } from '../sou
 import { parseLexicalQuery } from '../search/query.mjs';
 import { attentionPlanDraftSchema, planNoteSelection } from '../attention/plan-draft-contract.mjs';
 import { attentionOutcomeReport, planOutcomeKinds } from '../attention/plan-outcome-contract.mjs';
-import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters } from '../open-loops/contracts.mjs';
+import { LOOP_INVENTORY_FIELDS, LOOP_STATES, normalizeLoopInventoryFilters, selectedMessageDeadline } from '../open-loops/contracts.mjs';
 import { NOTE_PROPOSAL_METHODS, NOTE_PROPOSAL_PARAMS, NOTE_PROPOSAL_RESULT, proposalFields } from './note-proposal-contracts.mjs';
 
 const organizationActions = ['plan', 'keep', 'review-later', 'someday', 'drop', 'start', 'wait', 'reopen', 'complete', 'set-priority'];
@@ -1351,6 +1351,13 @@ export function validateBridgeRequest(method, params, { mutation = WRITE_METHODS
     if ((params.paidAmount === undefined) !== (params.currency === undefined) || params.paidAmount !== undefined && !payment) throw sourceError('invalid-request', 'Interpreted payment amount and currency must accompany a payment status.');
     const dateOnly = params.dueDate !== undefined || params.dueTimeZone !== undefined;
     if ((params.dueDate === undefined) !== (params.dueTimeZone === undefined) || params.dueAt !== undefined && dateOnly) throw sourceError('invalid-request', 'Interpreted timing must be one instant or one calendar date with timezone.');
+  }
+  if (method.endsWith('.open-loops.capture')) {
+    const deadline = ['dueAt', 'dueDate', 'dueTimeZone'].find(key => params[key] !== undefined);
+    if (deadline && (params.captureKind !== 'task' || !['sms', 'messenger'].includes(params.channel) ||
+        !/^[0-9a-f]{64}$/u.test(params.sharedDigest))) throw sourceError('invalid-request', `Unsupported bridge request field: ${deadline}`);
+    try { selectedMessageDeadline(params); }
+    catch (error) { throw sourceError('invalid-request', error.message); }
   }
   if (method.endsWith('.open-loops.organize')) {
     if ((params.action === 'plan') !== (params.plannedAt !== undefined)) throw sourceError('invalid-request', 'Only plan requires plannedAt.');

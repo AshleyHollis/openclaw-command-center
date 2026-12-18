@@ -13,6 +13,8 @@ import { projectQuietInbox } from '../open-loops/quiet-attention.mjs';
 import { confirmedAppointmentEvent } from '../open-loops/appointment-call.mjs';
 import { installSupplierOutbound } from './supplier-outbound.mjs';
 import { installResearchEquipment } from './research-equipment.mjs';
+import { hasBillActionBinding } from './bill-actions.mjs';
+import { sharedMessageSource } from '../native-ui/shared-selection.mjs';
 import { emailReaderLocatorOperationId, scopedMailboxReaderIdentity } from '../open-loops/email-reader-locator.mjs';
 import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
 
@@ -159,6 +161,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
   function storeLoop(db, loop, expectedRevision, roles, updatedAt, userDecision = false) {
     const existing = db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(loop.loopId);
     if ((existing?.revision ?? 0) !== expectedRevision) fail('open-loop-stale-revision', 'The open loop revision is stale.');
+    if (userDecision && existing && hasBillActionBinding(db, loop.loopId)) {
+      fail('open-loop-action-invalid', 'Review this linked action in Workboard.');
+    }
     if (existing && !userDecision) {
       const attention = JSON.parse(existing.attention_json);
       if (attention.pendingClarificationId) fail('open-loop-clarification-pending',
@@ -949,6 +954,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       const loop = mapLoop(db, db.prepare('SELECT * FROM open_loops WHERE loop_id = ?').get(cardId));
       if (!loop) fail('not-found', 'The exact open loop is unavailable.');
       if (loop.revision !== expectedRevision) fail('open-loop-stale-revision', 'The open loop changed. Refresh before organizing it.');
+      if (hasBillActionBinding(db, cardId) && (!['plan', 'set-priority'].includes(request.action) || request.dependencies !== undefined)) {
+        fail('open-loop-intent-invalid', 'Use Workboard to change this action. Planner can only set time or priority.');
+      }
       if (request.action === 'reopen' && !terminalCardStates.has(loop.state)) {
         fail('open-loop-intent-invalid', 'Only resolved or cancelled open loops can be reopened.');
       }
@@ -998,6 +1006,8 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       WHERE e.loop_id = ? AND o.source_system = 'command-center' AND o.source_kind = 'attention-plan'`).all(loopId);
     const origin = origins.length === 1 ? JSON.parse(origins[0].facts_json) : undefined;
     if (loop.revision !== expectedRevision) return { loopId, status: 'conflict' };
+    const bound = hasBillActionBinding(db, loopId);
+    if (bound && !['plan', 'set-priority'].includes(batch.request.action)) return { loopId, status: 'unsupported-action' };
     if ((batch.request.action === 'reopen') !== terminalCardStates.has(loop.state)) {
       return { loopId, status: 'unsupported-action' };
     }
@@ -1007,7 +1017,9 @@ export function installOpenLoopMetadata(service, { mutate, inspect, ErrorType, r
       if (!(error instanceof TypeError)) throw error;
       return { loopId, status: 'unsupported-action' };
     }
-    const reminderEffect = !origin ? 'reconcile' : origin.plannedReminder?.channel === 'main-session' &&
+    const shared = !origin && !bound && !['review-later', 'complete', 'drop'].includes(batch.request.action) &&
+      sharedMessageSource(loop, loop.evidenceObservationIds.map(id => mapObservation(db.prepare('SELECT * FROM source_observations WHERE observation_id = ?').get(id))));
+    const reminderEffect = bound || shared ? 'unchanged' : !origin ? 'reconcile' : origin.plannedReminder?.channel === 'main-session' &&
       !terminalCardStates.has(loop.state) && terminalCardStates.has(next.state) ? 'stop' : 'unchanged';
     return { loopId, status: 'ready', loop, next, reminderEffect };
   }

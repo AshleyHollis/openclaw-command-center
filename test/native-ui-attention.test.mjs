@@ -54,7 +54,8 @@ async function fixture(run) {
           if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) }, ...(window.billActions ? { billActions: structuredClone(window.billActions) } : {}) } };
           if (method.includes('.bill-actions.')) {
             const loopId = params.notificationRecord ? window.billAlertRecords?.[params.notificationRecord] : params.loopId;
-            const row = window.billActions.rows.find(item => item.loopId === loopId);
+            const row = window.billActions.rows.find(item => item.loopId === loopId) ??
+              (window.offPageAction?.loopId === loopId ? window.offPageAction : undefined);
             if (method.endsWith('bill-actions.read')) return { result: structuredClone(row) };
             if (window.billMode === 'lost-before-acceptance' && method.endsWith('bill-actions.handle')) { window.billMode = 'retry-original'; throw new Error('Fictional timeout before acceptance.'); }
             if (window.billMode === 'unknown') throw new Error('Fictional lost response.');
@@ -1237,6 +1238,7 @@ test('Planner message opens the exact Outlook card with the accepted deadline an
   assert.equal(writes[0].params.loopId, params.plannerItem);
   assert.equal(writes[0].params.expectedRevision, 3);
   assert.equal(writes[0].params.action, 'plan');
+  assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('bill-actions.read'))), false);
   await page.evaluate(() => {
     const row = window.billActions.rows[0]; row.native.status = 'done'; row.outcome = 'handled-observed';
     window.mountPlanner(row.topicId);
@@ -1254,6 +1256,51 @@ test('Planner message opens the exact Outlook card with the accepted deadline an
   }, params);
   await card.getByText('Deadline unknown').waitFor();
   assert.equal(await card.getByRole('link').count(), 0);
+}));
+
+test('Planner message reads only the exact out-of-page Outlook alert and keeps handled bindings out of Ready', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => {
+    const row = window.offPageAction = window.billActions.rows[0];
+    row.deadline = { known: true, instant: '2031-04-09T06:00:00Z', provenance: 'accepted-source' };
+    window.billActions.total = 51;
+    window.billActions.rows = Array.from({ length: 50 }, (_, index) => ({ ...row, loopId: 'visible-' + index }));
+    const card = { loopId: row.loopId, topicId: row.topicId, title: row.title, revision: 3,
+      kind: 'general', state: 'confirmed', workboardStatus: 'linked' };
+    window.openLoops = { ...window.openLoops, total: 1, workspace: { board: { ready: [card] } } };
+    window.billAlertRecords = { 'b33dad95-b733-437e-9db2-aa087bf83dcb': row.loopId };
+    window.selectRecord('b33dad95-b733-437e-9db2-aa087bf83dcb');
+  });
+  await page.getByRole('button', { name: 'Open in Planner', exact: true }).click();
+  const params = await page.evaluate(() => window.opened.at(-1).params);
+  const reads = () => page.evaluate(() => window.requests.filter(row => row.method.endsWith('bill-actions.read')).map(row => row.params));
+  await page.evaluate(params => window.mountPlanner(params.topicId, params.plannerItem), params);
+  const card = page.locator('[data-workspace-loop-id="fictional-bill-101"]');
+  await card.getByRole('link', { name: 'Open exact email in Outlook' }).waitFor();
+  assert.deepEqual((await reads()).slice(1), [{ schemaVersion: 1, loopId: params.plannerItem }]);
+  await page.evaluate(params => window.mountPlanner('other-topic', params.plannerItem), params);
+  await page.getByText('This Planner item is unavailable in the selected Topic.').first().waitFor();
+  await page.evaluate(params => {
+    window.openLoops.workspace.board.ready[0].workboardStatus = 'done';
+    window.mountPlanner(params.topicId);
+  }, params);
+  await page.locator('[data-board-lane=done] article').getByText('Handled in Workboard').waitFor();
+  assert.equal(await page.locator('[data-board-lane=ready] article').count(), 0);
+  assert.equal((await reads()).length, 2);
+  await page.evaluate(params => {
+    window.openLoops.workspace.board.ready[0].workboardStatus = 'unavailable';
+    window.mountPlanner(params.topicId);
+  }, params);
+  const unavailable = page.locator('[data-board-lane=ready] article');
+  await unavailable.getByText(/Workboard status unavailable/u).waitFor();
+  assert.equal(await unavailable.locator('form, button, a').count(), 0);
+  await page.evaluate(params => {
+    window.openLoops.workspace.board.ready[0].workboardStatus = 'linked';
+    window.offPageAction.topicId = 'retired-topic';
+    window.mountPlanner(params.topicId, params.plannerItem);
+  }, params);
+  await page.getByText('This Planner item is unavailable in the selected Topic.').first().waitFor();
+  assert.equal(await card.count(), 0);
 }));
 
 test('Planner message reuses a selected SMS or Messenger card without exposing unshared text or guessing a due time', () => fixture(async page => {

@@ -2376,10 +2376,6 @@ test('authenticated quick capture and Planner preserve one selected Outlook task
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'outlook-planner-'));
   const topicId = 'fictional-library';
   const observedAt = '2026-08-15T03:00:00Z';
-  const webLink = 'https://outlook.office.com/mail/inbox/id/FictionalLibrary';
-  const identity = { sourceExternalId: 'fictional-mail:library', sourceVersion: 'v1' };
-  const source = { schemaVersion: 1, sourceKind: 'email', ...identity };
-  const obligation = { obligationId: 'c'.repeat(64), title: 'Approve the fictional book order', provenance: 'explicit' };
   const cardWrites = [];
   const gateway = fictionalSchedulerGateway();
   const scheduler = gateway.request;
@@ -2387,7 +2383,7 @@ test('authenticated quick capture and Planner preserve one selected Outlook task
     if (method === 'workboard.cards.list') return { cards: cardWrites };
     if (method !== 'workboard.cards.create') return scheduler(method, params, guard);
     guard();
-    const card = { id: 'fictional-native-order', title: params.title, status: 'todo', updatedAt: 101,
+    const card = { id: 'fictional-native-order-' + cardWrites.length, title: params.title, status: 'todo', updatedAt: 101,
       metadata: { automation: { tenant: params.tenant, boardId: params.boardId, idempotencyKey: params.idempotencyKey } } };
     cardWrites.push(card);
     return { card };
@@ -2401,19 +2397,29 @@ test('authenticated quick capture and Planner preserve one selected Outlook task
     metadata.createTopic({ topicId, name: 'Fictional library', paraCategory: 'area', lifecycle: 'active' });
     metadata.createSourceReference({ version: 1, referenceId: 'fictional-note', topicId, sourceSystem: 'obsidian',
       sourceKind: 'note', externalSourceId: 'Fictional/Order.md', observedRevision: 'v1' });
-    const { loop } = await createCommitmentCaptureService({ metadata }).capture({ ...source, ...obligation, logicalOperationId: randomUUID(),
-      topicId, sourceReferenceId: 'fictional-note', sourceReferenceVersion: 'v1', sourcePath: 'Order.md', occurredAt: observedAt, observedAt });
-    const outcome = { outcomeId: obligation.obligationId, kind: 'obligation' };
-    const { plan } = recordIntakeSourcePlan(metadata, { ...source, observedAt, processorVersion: 'outlook-selected-approval-v2',
-      checkpoint: 'selected:' + createHash('sha256').update(webLink).digest('hex') + ':2031-04-09',
-      acceptedExtraction: { schemaVersion: 1, proposedTopic: 'Fictional library', notePath: 'Order.md', knowledgeMarkdown: '',
-        obligations: [{ ...obligation, classification: 'obligation' }] }, outcomes: [outcome] });
-    recordIntakeOutcome(metadata, { ...source, ...outcome, status: 'applied', summary: obligation.title, loopId: loop.loopId, recordedAt: observedAt });
-    recordExactEmailReceipt(metadata, { schemaVersion: 1, sourceKind: 'email', runId: 'outlook-exact-' + obligation.obligationId,
-      observedAt, lastSuccessfulAt: observedAt, processedCount: 1, actionableCount: 1, noteCount: 0,
-      scope: { accountBinding: 'fictional-library', folders: ['inbox'], sinceUtc: observedAt, beforeUtc: '2026-08-15T03:01:00Z', maxMessages: 1, batchKind: 'canary' },
-      status: 'healthy-processed', checkpoint: selectedCheckpoint(plan), planDigest: 'sha256:' + 'a'.repeat(64) });
-    metadata.recordEmailReaderLocator({ ...identity, observedAt, webLink, messageId: 'FictionalLibrary', status: 'available' });
+    const accept = async index => {
+      const messageId = 'FictionalLibrary' + index;
+      const webLink = 'https://outlook.office.com/mail/inbox/id/' + messageId;
+      const identity = { sourceExternalId: 'fictional-mail:' + messageId, sourceVersion: 'v1' };
+      const source = { schemaVersion: 1, sourceKind: 'email', ...identity };
+      const obligation = { obligationId: createHash('sha256').update(messageId).digest('hex'),
+        title: 'Approve the fictional book order ' + index, provenance: 'explicit' };
+      const { loop } = await createCommitmentCaptureService({ metadata }).capture({ ...source, ...obligation, logicalOperationId: randomUUID(),
+        topicId, sourceReferenceId: 'fictional-note', sourceReferenceVersion: 'v1', sourcePath: 'Order.md', occurredAt: observedAt, observedAt });
+      const outcome = { outcomeId: obligation.obligationId, kind: 'obligation' };
+      const { plan } = recordIntakeSourcePlan(metadata, { ...source, observedAt, processorVersion: 'outlook-selected-approval-v2',
+        checkpoint: 'selected:' + createHash('sha256').update(webLink).digest('hex') + ':2031-04-09',
+        acceptedExtraction: { schemaVersion: 1, proposedTopic: 'Fictional library', notePath: 'Order.md', knowledgeMarkdown: '',
+          obligations: [{ ...obligation, classification: 'obligation' }] }, outcomes: [outcome] });
+      recordIntakeOutcome(metadata, { ...source, ...outcome, status: 'applied', summary: obligation.title, loopId: loop.loopId, recordedAt: observedAt });
+      recordExactEmailReceipt(metadata, { schemaVersion: 1, sourceKind: 'email', runId: 'outlook-exact-' + obligation.obligationId,
+        observedAt, lastSuccessfulAt: observedAt, processedCount: 1, actionableCount: 1, noteCount: 0,
+        scope: { accountBinding: 'fictional-library', folders: ['inbox'], sinceUtc: observedAt, beforeUtc: '2026-08-15T03:01:00Z', maxMessages: 1, batchKind: 'canary' },
+        status: 'healthy-processed', checkpoint: selectedCheckpoint(plan), planDigest: 'sha256:' + 'a'.repeat(64) });
+      metadata.recordEmailReaderLocator({ ...identity, observedAt, webLink, messageId, status: 'available' });
+      return { loop, webLink };
+    };
+    const { loop, webLink } = await accept(0);
     const call = async (method, params) => (await host.authenticatedGatewayRequest('command-center.v1.' + method,
       { schemaVersion: 1, ...params }, { sessionMutationAuthorization: { assertCurrent() {} } })).result;
     const admission = { loopId: loop.loopId, tenantId: 'default', boardId: 'default', logicalOperationId: randomUUID() };
@@ -2431,9 +2437,43 @@ test('authenticated quick capture and Planner preserve one selected Outlook task
     assert.equal(action.loopId, card.loopId);
     assert.equal(action.source.url, webLink);
     assert.deepEqual(action.deadline, { known: true, date: '2031-04-09', provenance: 'accepted-source' });
+    assert.equal(card.dueDate, action.deadline.date);
+    assert.equal(card.dueAt, undefined);
+    assert.deepEqual(dashboard.openLoops.workspace.agenda.map(entry => [entry.kind, entry.item.loopId]),
+      [['planned', loop.loopId], ['deadline', loop.loopId]]);
+    assert.equal(metadata.getOpenLoop(loop.loopId).dueDate, undefined);
     assert.equal(action.binding.cardId, admitted.binding.cardId);
     assert.equal(cardWrites.length, 1);
     assert.equal(gateway.jobs.size, 0);
+    const savedCard = cardWrites.pop();
+    const disconnected = await call('dashboard.get', { activityOffset: 0, activityLimit: 10 });
+    assert.equal(disconnected.billActions.rows.length, 0);
+    assert.equal(disconnected.openLoops.workspace.board.ready[0].workboardStatus, 'unavailable');
+    const target = { loopId: card.loopId, expectedRevision: card.revision };
+    for (const action of ['complete', 'start', 'wait', 'drop', 'someday', 'keep']) {
+      await assert.rejects(call('open-loops.organize', { ...target, action, logicalOperationId: randomUUID() }));
+    }
+    await assert.rejects(call('open-loops.decide', { ...target, decision: 'resolve', logicalOperationId: randomUUID(), rationale: 'Already handled' }));
+    assert.equal(metadata.getOpenLoop(card.loopId).revision, card.revision);
+    cardWrites.push(savedCard);
+    assert.equal((await call('bill-actions.read', { loopId: card.loopId })).native.status, 'todo');
+    // The fifty-first binding stays out of the bill list. Only its existing
+    // Planner card may carry the native status, with no URL or source payload.
+    for (let index = 1; index <= 50; index++) {
+      const { loop: extra } = await accept(index);
+      await call('bill-actions.admit', { ...admission, loopId: extra.loopId, logicalOperationId: randomUUID() });
+    }
+    for (const native of cardWrites) native.status = 'done';
+    const paged = await call('dashboard.get', { activityOffset: 0, activityLimit: 10 });
+    assert.equal(paged.billActions.total, 51);
+    assert.equal(paged.billActions.rows.length, 50);
+    const marked = paged.openLoops.workspace.board.ready.filter(row => row.workboardStatus);
+    assert.equal(marked.length, 1);
+    assert.equal(marked[0].workboardStatus, 'done');
+    assert.equal(paged.billActions.rows.some(row => row.loopId === marked[0].loopId), false);
+    const exact = await call('bill-actions.read', { loopId: marked[0].loopId });
+    assert.equal(exact.native.status, 'done');
+    assert.equal(JSON.stringify(paged).includes(exact.source.url + '"'), false);
   } finally { await service.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
@@ -2494,6 +2534,16 @@ test('authenticated quick capture keeps shared message evidence and deadlines on
     const second = (await planner()).workspace.board.ready.find(row => row.loopId !== loopId);
     assert.equal(second.dueAt, instant.dueAt);
     assert.deepEqual(second.sharedMessage, { channel: 'Messenger' });
+    for (const original of [card, second]) {
+      let current = original;
+      for (const action of ['start', 'wait', 'someday', 'keep', 'set-priority']) {
+        const result = await organize({ schemaVersion: 1, loopId: original.loopId, expectedRevision: current.revision,
+          action, ...(action === 'set-priority' ? { importance: 'high' } : {}), logicalOperationId: randomUUID() });
+        assert.equal(result.reminder, undefined);
+        assert.equal(result.loop.revision, current.revision + 1);
+        current = result.loop;
+      }
+    }
   } finally { await service?.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
