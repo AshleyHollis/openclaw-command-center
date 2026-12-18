@@ -42,14 +42,17 @@ function paragraphContext(text, query = '') {
   return { before: paragraphs[index - 1] ?? '', after: paragraphs[index + 1] ?? '' };
 }
 
-function noteSections(text) {
+function noteSections(text, admitSection) {
   const lines = String(text ?? '').split(/\r?\n/u);
   const sections = [];
   let heading = null;
   let content = [];
   const publish = () => {
     const value = content.join('\n').trim();
-    if (value) sections.push({ heading, text: value });
+    if (value) {
+      admitSection?.();
+      sections.push({ heading, text: value });
+    }
   };
   for (const line of lines) {
     const match = line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/u);
@@ -67,13 +70,13 @@ function digest(value) {
   return `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`;
 }
 
-export async function readNoteSourceSnapshot({ topicId, metadata, noteAdapter, query = '', signal } = {}) {
+export async function readNoteSourceSnapshot({ topicId, metadata, noteAdapter, query = '', signal, admitSection, fileAdmission, observe = true } = {}) {
   signal?.throwIfAborted();
   if (!noteAdapter?.browse || !noteAdapter?.read) throw sourceError('source-unavailable', 'The authoritative Note adapter is unavailable.');
   const folders = exactTopicReferences(metadata, topicId, 'obsidian', 'note_folder');
   if (folders.length !== 1) throw sourceError('source-recovery', 'Exactly one Topic-owned Note Folder Source Reference is required.');
   const folderRoot = metadata?.getSourceLocator?.(folders[0].referenceId)?.locator ?? folders[0].externalSourceId;
-  const entries = await withSignal(noteAdapter.browse({ observe: true, includeText: true }), signal);
+  const entries = await withSignal(noteAdapter.browse({ observe, includeText: true }, fileAdmission?.()), signal);
   if (!Array.isArray(entries)) throw sourceError('source-inconsistent', 'The Note adapter returned an invalid browse result.');
   const notes = [];
   const readEntry = async (entry) => {
@@ -84,10 +87,10 @@ export async function readNoteSourceSnapshot({ topicId, metadata, noteAdapter, q
       if (effectiveSourceLocator(metadata, entry.sourceReference) !== expectedExternalId) throw sourceError('source-recovery', 'The Note adapter returned a Note outside the exact Topic Folder.');
       const read = typeof entry.text === 'string'
         ? entry
-        : await withSignal(noteAdapter.read({ path: relativePath, referenceId: entry.sourceReference.referenceId, observe: true }), signal);
+        : await withSignal(noteAdapter.read({ path: relativePath, referenceId: entry.sourceReference.referenceId, observe }), signal);
       if (read.path !== relativePath || read.sourceReference?.topicId !== topicId || read.sourceReference?.sourceSystem !== 'obsidian' || read.sourceReference?.sourceKind !== 'note' || read.sourceReference.externalSourceId !== entry.sourceReference.externalSourceId || effectiveSourceLocator(metadata, read.sourceReference) !== expectedExternalId) throw sourceError('source-recovery', 'The Note adapter returned a foreign or identity-mismatched Note.');
       if (read.sourceReference.referenceId !== entry.sourceReference.referenceId || read.sourceReference.observedRevision !== read.revision) throw sourceError('source-recovery', 'The Note adapter returned a changed Note identity.');
-      return noteSections(read.text).map((section) => {
+      return noteSections(read.text, admitSection).map((section) => {
       signal?.throwIfAborted();
       const context = paragraphContext(section.text, query);
       return {
@@ -98,10 +101,12 @@ export async function readNoteSourceSnapshot({ topicId, metadata, noteAdapter, q
   };
   for (let offset = 0; offset < entries.length; offset += 64) {
     const batch = await Promise.all(entries.slice(offset, offset + 64).map(readEntry));
-    notes.push(...batch.flat());
+    for (const sections of batch) for (const section of sections) notes.push(section);
   }
-  const verifiedEntries = await withSignal(noteAdapter.browse({ observe: false }), signal);
-  const identityList = (value) => value.map((entry) => [entry.path, entry.revision, entry.sourceReference?.referenceId, entry.sourceReference?.externalSourceId]).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  const verifiedEntries = await withSignal(noteAdapter.browse({ observe: false }, fileAdmission?.()), signal);
+  // Unobserved files receive a fresh provisional ID per browse. Their actual
+  // authority is the exact folder, path and revision until navigation is bound.
+  const identityList = (value) => value.map((entry) => [entry.path, entry.revision, observe && entry.sourceReference?.referenceId, entry.sourceReference?.externalSourceId]).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
   if (!Array.isArray(verifiedEntries) || JSON.stringify(identityList(verifiedEntries)) !== JSON.stringify(identityList(entries))) throw sourceError('source-incomplete', 'The Note Folder changed during snapshotting.');
   notes.sort((left, right) => left.path.localeCompare(right.path));
   return Object.freeze({ topicId, noteFolder: folders[0], notes: Object.freeze(notes), sourceRevision: digest(notes.map(({ path, revision }) => ({ path, revision }))) });
@@ -221,11 +226,12 @@ async function completeReaderTranscript(transcriptReader, sessionKey, expectedSe
   return snapshot;
 }
 
-export async function readConversationSourceSnapshot({ topicId, metadata, gateway, api, transcriptReader, query = '', signal } = {}) {
+export async function readConversationSourceSnapshot({ topicId, metadata, gateway, api, transcriptReader, currentHistory, query = '', signal } = {}) {
   signal?.throwIfAborted();
   const references = exactTopicReferences(metadata, topicId, 'openclaw', 'session');
   const authoritativeGateway = gateway ?? api?.runtime?.gateway;
-  const replacements = explicitSessionReplacements(metadata, topicId);
+  // Current Search has already checked the published catalog through Sessions.list.
+  const replacements = currentHistory ? new Set() : explicitSessionReplacements(metadata, topicId);
   let catalogRows = [];
   if (replacements.size) {
     const store = api?.runtime?.agent?.session;
@@ -234,7 +240,7 @@ export async function readConversationSourceSnapshot({ topicId, metadata, gatewa
     // Without the complete host store, retain exact reads and fail closed.
     else replacements.clear();
   }
-  if (typeof transcriptReader !== 'function' && typeof authoritativeGateway?.request !== 'function') throw sourceError('source-unavailable', 'The authoritative Sessions reader is unavailable.');
+  if (!currentHistory && typeof transcriptReader !== 'function' && typeof authoritativeGateway?.request !== 'function') throw sourceError('source-unavailable', 'The authoritative Sessions reader is unavailable.');
   const conversations = [];
   const dedupe = new Map();
   for (const reference of references) {
@@ -245,7 +251,11 @@ export async function readConversationSourceSnapshot({ topicId, metadata, gatewa
     if (typeof state?.sessionId !== 'string' || state.sessionId.trim() === '') throw sourceError('source-recovery', 'The linked Session does not have an exact authoritative Session ID.');
     let described = { session: { key: sessionKey, sessionId: state.sessionId, displayName: state.displayName } };
     let history;
-    if (typeof transcriptReader === 'function') history = await completeReaderTranscript(transcriptReader, sessionKey, state.sessionId, signal);
+    if (currentHistory) {
+      history = await currentHistory(reference.referenceId, sessionKey, state.sessionId);
+      if (history.replaced) continue;
+      described.session.displayName = history.displayName;
+    } else if (typeof transcriptReader === 'function') history = await completeReaderTranscript(transcriptReader, sessionKey, state.sessionId, signal);
     else {
       const describeRequest = { includeDerivedTitles: true };
       describeRequest['k' + 'ey'] = sessionKey;
@@ -278,12 +288,12 @@ export async function readConversationSourceSnapshot({ topicId, metadata, gatewa
       if (!existing || (existing.provenance === 'native' && row.provenance === 'imported')) dedupe.set(identity, row);
       searchableMessages += 1;
     }
-    if (searchableMessages === 0) {
+    if (currentHistory || searchableMessages === 0) {
       const date = typeof state.updatedAt === 'string' && !Number.isNaN(Date.parse(state.updatedAt))
         ? new Date(state.updatedAt).toISOString()
         : null;
       if (date === null || date !== state.updatedAt) throw sourceError('source-incomplete', 'An empty Session is missing an authoritative update date.');
-      const identity = `${reference.referenceId}\u0000metadata`;
+      const identity = `${reference.referenceId}\u0000\u0000metadata`;
       dedupe.set(identity, {
         topicId,
         sourceReference: reference,
@@ -305,7 +315,7 @@ export async function readConversationSourceSnapshot({ topicId, metadata, gatewa
       });
     }
   }
-  conversations.push(...dedupe.values());
+  for (const row of dedupe.values()) conversations.push(row);
   conversations.sort((left, right) => `${left.date ?? ''}\u0000${left.messageId ?? ''}`.localeCompare(`${right.date ?? ''}\u0000${right.messageId ?? ''}`));
   return Object.freeze({ topicId, conversations: Object.freeze(conversations), sourceRevision: digest(conversations.map(({ sessionKey, messageId, date }) => ({ sessionKey, messageId, date }))) });
 }

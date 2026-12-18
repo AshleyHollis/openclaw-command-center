@@ -174,6 +174,20 @@ function isCurrentResult(metadata, topicId, scope, result) {
   }
 }
 
+export function formatSearchResults(metadata, request, noteResults, conversationResults) {
+  const scope = currentScope(metadata, request.topicId);
+  if ([...noteResults, ...conversationResults].some(row => !isCurrentResult(metadata, request.topicId, scope, row))) {
+    throw sourceError('source-recovery', 'A Topic Search source changed before publication.');
+  }
+  return Object.freeze({
+    schemaVersion: 1,
+    topicId: request.topicId,
+    query: request.query,
+    notes: Object.freeze({ results: Object.freeze(noteResults.slice(0, request.limit).map(noteResult)) }),
+    conversations: Object.freeze({ results: Object.freeze(conversationResults.slice(0, request.limit).map(conversationResult).filter(Boolean)) })
+  });
+}
+
 export function createTopicSearchService({ stateDir, metadata, sourceService, noteStore, conversationStore, rebuild, preparedRebuild } = {}) {
   let notes = noteStore;
   let conversations = conversationStore;
@@ -395,15 +409,7 @@ export function createTopicSearchService({ stateDir, metadata, sourceService, no
         if (error?.code === 'projection-unavailable' || error?.code === 'ENOENT') throw sourceError('capability-unavailable', 'Topic Search projections are unavailable.', { capability: 'search' });
         throw error;
       }
-      const notesGroup = Object.freeze(noteResults.slice(0, request.limit).map(noteResult));
-      const conversationsGroup = Object.freeze(conversationResults.slice(0, request.limit).map(conversationResult).filter(Boolean));
-      return Object.freeze({
-        schemaVersion: 1,
-        topicId: request.topicId,
-        query: request.query,
-        notes: Object.freeze({ results: notesGroup }),
-        conversations: Object.freeze({ results: conversationsGroup })
-      });
+      return formatSearchResults(metadata, request, noteResults, conversationResults);
     },
     async prepareNoteRecall(descriptor) {
       const reference = exactReference(metadata, descriptor.topicId, descriptor.referenceId);
