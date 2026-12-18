@@ -36,7 +36,8 @@ function visibleMessage(entry, topicId) {
   const { message, entryId, role } = entry;
   if (!message || !entryId || typeof entryId !== 'string' || message.role !== role) incomplete();
   if (role !== 'user' && role !== 'assistant') return null;
-  if (message.hidden || message.display === false || message.__openclaw?.toolOutput || message.__openclaw?.pluginSteering) return null;
+  if (message.hidden || message.display === false || message.__openclaw?.visibility?.display === false ||
+      message.__openclaw?.toolOutput || message.__openclaw?.pluginSteering) return null;
   if (message.provenance?.kind && message.provenance.kind !== 'external_user') return null;
   const origin = message.originatingTopicId ?? message.__openclaw?.originatingTopicId ?? message.metadata?.originatingTopicId;
   if (origin && origin !== topicId) return null;

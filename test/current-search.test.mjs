@@ -120,6 +120,7 @@ test('only user and assistant text enter results and adjacent context, with stab
     entry('tool', 'toolResult', 'unpublished'),
     entry('hidden', 'user', 'unpublished', { hidden: true }),
     entry('audit', 'assistant', 'unpublished', { display: false }),
+    entry('audit-nested', 'assistant', 'unpublished', { __openclaw: { visibility: { display: false } } }),
     entry('target', 'assistant', [
       { type: 'thinking', text: 'unpublished' }, { type: 'toolCall', text: 'unpublished' },
       { type: 'text', text: 'contractor forms' }, { type: 'image', text: 'unpublished' }
