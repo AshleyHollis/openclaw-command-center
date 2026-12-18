@@ -2,7 +2,7 @@ import { normalizePaymentIdentity, resolvePaymentPredecessor } from './payment-i
 import { loadIntakeSourceAccount } from './intake-accounting.mjs';
 import { assertAcceptedChatEffect } from './accepted-chat-scope.mjs';
 import { createHash } from 'node:crypto';
-import { normalizeLoop, normalizeObservation } from './contracts.mjs';
+import { normalizeLoop, normalizeObservation, selectedMessageDeadline } from './contracts.mjs';
 
 const sourceKinds = new Set(['chat', 'note', 'email', 'manual']);
 const provenanceKinds = new Set(['explicit', 'inferred', 'idea', 'quoted']);
@@ -25,6 +25,7 @@ function legacySubject(value) { return `commitment:${stable([value.sourceKind, v
 export function normalizeCommitmentCapture(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('capture must be an object');
   const allowed = ['schemaVersion', 'logicalOperationId', 'sourceKind', 'sourceExternalId', 'sourceVersion', 'sourceReferenceId', 'sourcePath', 'sourceReferenceVersion', 'topicId', 'title', 'obligationId', 'obligationKind', 'correlationNamespace', 'correlationId', 'provenance', 'confidence', 'occurredAt', 'observedAt', 'historicalBaseline', 'dueAt', 'reviewAt', 'plannedAt', 'importance', 'importanceOrigin', 'effortMinutes', 'contexts', 'dependencies', 'paymentIdentity', 'classification', 'selectedSource'];
+  if (input.selectedSource !== undefined) allowed.push('dueDate', 'dueTimeZone');
   const extra = Object.keys(input).find(key => !allowed.includes(key));
   if (extra) fail(`capture contains unsupported field ${extra}`);
   if (input.schemaVersion !== 1 || !sourceKinds.has(input.sourceKind) || !provenanceKinds.has(input.provenance)) fail('capture vocabulary is unsupported');
@@ -69,7 +70,7 @@ export function normalizeCommitmentCapture(input) {
     occurredAt: instant(input.occurredAt, 'occurredAt'),
     observedAt: instant(input.observedAt, 'observedAt'),
     historicalBaseline: input.historicalBaseline === true,
-    ...(input.dueAt === undefined ? {} : { dueAt: instant(input.dueAt, 'dueAt') }),
+    ...(input.selectedSource !== undefined ? selectedMessageDeadline(input) : input.dueAt === undefined ? {} : { dueAt: instant(input.dueAt, 'dueAt') }),
     ...(input.reviewAt === undefined ? {} : { reviewAt: instant(input.reviewAt, 'reviewAt') }),
     ...(input.plannedAt === undefined ? {} : { plannedAt: instant(input.plannedAt, 'plannedAt') }),
     ...(input.importance === undefined ? {} : { importance: input.importance, importanceOrigin: input.importanceOrigin }),
@@ -87,7 +88,8 @@ export function retainCommitmentCaptureTimestamps(metadata, input) {
   const observationId = `commitment-observation:${stable([value.sourceKind, value.sourceExternalId, value.sourceVersion, value.obligationId])}`;
   const retained = metadata.getOpenLoopObservation?.(observationId);
   return retained ? { ...value, occurredAt: retained.occurredAt, observedAt: retained.observedAt,
-    ...(value.selectedSource ? { title: retained.facts.title } : {}) } : value;
+    ...(value.selectedSource ? { title: retained.facts.title, dueAt: retained.facts.dueAt,
+      dueDate: retained.facts.dueDate, dueTimeZone: retained.facts.dueTimeZone } : {}) } : value;
 }
 
 export function planCommitmentCapture(input, existingLoop = null) {
@@ -96,6 +98,9 @@ export function planCommitmentCapture(input, existingLoop = null) {
   if (existingLoop && existingLoop.kind !== loopKind) fail('capture cannot change an existing obligation kind');
   const observationId = `commitment-observation:${stable([value.sourceKind, value.sourceExternalId, value.sourceVersion, value.obligationId])}`;
   const observationVersion = `commitment:${stable([value.sourceVersion, value.obligationId])}`;
+  // Only the initial selection owns the deadline. A matching share adds its
+  // own source without replacing a date the operator may have corrected.
+  const originalSelection = value.selectedSource && (!existingLoop || existingLoop.evidenceObservationIds.includes(observationId));
   const normalizedObservation = normalizeObservation({
     schemaVersion: 1,
     observationId,
@@ -106,7 +111,8 @@ export function planCommitmentCapture(input, existingLoop = null) {
     historicalBaseline: value.historicalBaseline,
     topicId: value.topicId,
     entityRefs: [{ kind: 'obligation', id: value.obligationId }],
-    facts: { ...(value.selectedSource ? { summary: value.selectedSource } : {}), ...(value.classification === undefined ? {} : { classification: value.classification }), ...(value.paymentIdentity === undefined ? {} : { paymentIdentity: value.paymentIdentity }), title: value.title, obligationId: value.obligationId, sourceVersion: value.sourceVersion, ...(loopKind === 'payment' ? { obligationKind: 'payment' } : {}), ...(value.correlationId === undefined ? {} : { correlationNamespace: value.correlationNamespace, correlationId: value.correlationId }), provenance: value.provenance, ...(value.confidence === undefined ? {} : { confidence: value.confidence }), ...(value.sourceReferenceId === undefined ? {} : { sourceReferenceId: value.sourceReferenceId, sourcePath: value.sourcePath, ...(value.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: value.sourceReferenceVersion }) }) }
+    facts: { ...(originalSelection ? selectedMessageDeadline(value) : {}),
+      ...(value.selectedSource ? { summary: value.selectedSource } : {}), ...(value.classification === undefined ? {} : { classification: value.classification }), ...(value.paymentIdentity === undefined ? {} : { paymentIdentity: value.paymentIdentity }), title: value.title, obligationId: value.obligationId, sourceVersion: value.sourceVersion, ...(loopKind === 'payment' ? { obligationKind: 'payment' } : {}), ...(value.correlationId === undefined ? {} : { correlationNamespace: value.correlationNamespace, correlationId: value.correlationId }), provenance: value.provenance, ...(value.confidence === undefined ? {} : { confidence: value.confidence }), ...(value.sourceReferenceId === undefined ? {} : { sourceReferenceId: value.sourceReferenceId, sourcePath: value.sourcePath, ...(value.sourceReferenceVersion === undefined ? {} : { sourceReferenceVersion: value.sourceReferenceVersion }) }) }
   });
   const { digest: _digest, ...observation } = normalizedObservation;
   const stableSubjectId = subject(value);
@@ -139,7 +145,8 @@ export function planCommitmentCapture(input, existingLoop = null) {
     topicId: value.topicId,
     state: existingLoop?.state ?? (value.classification === 'decision' ? 'decision-needed' : suggestion ? 'suggested' : 'confirmed'),
     ...(loopKind === 'payment' ? { paymentState: existingLoop?.paymentState ?? (suggestion ? 'potential' : 'unpaid') } : {}),
-    ...(existingLoop?.dueAt ? { dueAt: existingLoop.dueAt } : value.dueAt ? { dueAt: value.dueAt } : {}),
+    ...(value.selectedSource ? selectedMessageDeadline(existingLoop ?? value)
+      : existingLoop?.dueAt ? { dueAt: existingLoop.dueAt } : value.dueAt ? { dueAt: value.dueAt } : {}),
     ...(existingLoop?.reviewAt ? { reviewAt: existingLoop.reviewAt } : value.reviewAt ? { reviewAt: value.reviewAt } : {}),
     attention: value.selectedSource && existingLoop ? priorAttention : attention,
     evidenceObservationIds: [...new Set([...(existingLoop?.evidenceObservationIds ?? []), observationId])],

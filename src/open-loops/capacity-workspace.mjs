@@ -28,7 +28,6 @@ function mandatoryGroups(mandatory, dates) {
 export function projectCapacityWorkspace(input, { now = new Date().toISOString(), reviewLimit = 5, maxEffortMinutes, context, topicId, importance, timeZone = 'UTC' } = {}) {
   if (!Array.isArray(input) || !Number.isInteger(reviewLimit) || reviewLimit < 1 || reviewLimit > 25) throw new TypeError('capacity projection input is invalid');
   const loops = input.map(normalizeLoop);
-  const today = day(now);
   const nowMs = Date.parse(now);
   if (!Number.isFinite(nowMs)) throw new TypeError('capacity projection now is invalid');
   let formatter;
@@ -39,7 +38,7 @@ export function projectCapacityWorkspace(input, { now = new Date().toISOString()
     const { year, month, day: date } = Object.fromEntries(formatter.formatToParts(new Date(instant)).map(part => [part.type, part.value]));
     return `${year}-${month}-${date}`;
   };
-  const appointmentToday = localDay(now);
+  const today = localDay(now);
   const localDates = new Map();
   const todayIn = zone => {
     if (!localDates.has(zone)) localDates.set(zone, new Intl.DateTimeFormat('sv-SE', {
@@ -48,13 +47,12 @@ export function projectCapacityWorkspace(input, { now = new Date().toISOString()
     return localDates.get(zone);
   };
   const byLoop = new Map(loops.map(loop => [loop.loopId, loop.dueDate ? { due: loop.dueDate, today: todayIn(loop.dueTimeZone) }
-    : loop.expectedEvent === confirmedAppointmentEvent ? { due: localDay(loop.dueAt), today: appointmentToday }
-      : { due: day(loop.dueAt), today }]));
-  const plannedDay = loop => loop.attention?.plannedDate ?? day(loop.attention?.plannedAt);
+    : { due: localDay(loop.dueAt), today }]));
+  const plannedDay = loop => loop.attention?.plannedDate ?? localDay(loop.attention?.plannedAt);
   const plannedTodayIn = loop => loop.attention?.plannedDate ? todayIn(loop.attention.plannedTimeZone) : today;
   const dates = loop => byLoop.get(loop.loopId);
   const visible = loops.filter(loop => !terminal.has(loop.state) &&
-    (loop.expectedEvent !== confirmedAppointmentEvent || dates(loop).due >= appointmentToday));
+    (loop.expectedEvent !== confirmedAppointmentEvent || dates(loop).due >= today));
   const mandatory = visible.filter(loop => {
     const { due, today } = dates(loop);
     const review = loop.reviewAt;

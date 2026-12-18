@@ -2,9 +2,11 @@ import { sourceError } from '../sources/errors.mjs';
 import { opaqueNotificationId } from '../notifications/preview.mjs';
 import { notificationFocusRecordId } from '../notifications/candidate.mjs';
 import { openLoopReminderReferenceId, zonedDateAtNine } from '../open-loops/reminder-coordinator.mjs';
+import { selectedMessageDeadline } from '../open-loops/contracts.mjs';
 import { projectCapacityWorkspace } from '../open-loops/capacity-workspace.mjs';
 import { projectIntakeAccounts } from '../open-loops/intake-accounting.mjs';
 import { clarificationInterpretationStatus } from '../open-loops/clarification-status.mjs';
+import { sharedMessageSource } from '../native-ui/shared-selection.mjs';
 
 const DEFAULT_ACTIVITY_LIMIT = 50;
 const MAX_ACTIVITY_LIMIT = 50;
@@ -81,7 +83,9 @@ function compactEpisode(episode, metadata, serverTimeMs) {
 
 function compactOpenLoop(projected, metadata) {
   const loop = projected.loop;
-  const sourceKinds = [...new Set(loop.evidenceObservationIds.map(id => metadata?.getOpenLoopObservation?.(id)?.source?.kind).filter(value => ['email', 'message', 'note', 'document', 'reminder', 'chat'].includes(value)))];
+  const evidence = loop.evidenceObservationIds.map(id => metadata?.getOpenLoopObservation?.(id));
+  const sourceKinds = [...new Set(evidence.map(row => row?.source?.kind).filter(value => ['email', 'message', 'note', 'document', 'reminder', 'chat'].includes(value)))];
+  const sharedMessage = loop.kind === 'general' ? sharedMessageSource(loop, evidence) : undefined;
   return Object.freeze({
     loopId: loop.loopId,
     kind: loop.kind,
@@ -113,11 +117,12 @@ function compactOpenLoop(projected, metadata) {
     actions: Object.freeze(asArray(projected.actions).slice(0, 4)),
     ...(sourceKinds.length ? { sourceLabel: sourceKinds.map(value => value === 'message' ? 'Email or message' : value[0].toUpperCase() + value.slice(1)).join(', ') } : {}),
     evidenceCount: loop.evidenceObservationIds.length,
+    ...(sharedMessage ? { sharedMessage } : {}),
     revision: loop.revision
   });
 }
 
-function openLoopProjection(metadata, serverTime, timeZone) {
+function openLoopProjection(metadata, serverTime, timeZone, billActions, plannerBindings) {
   if (typeof metadata?.getQuietAttentionInbox !== 'function') return Object.freeze({ total: 0, attentionTotal: 0, highlighted: Object.freeze([]), stageReviewTotal: 0, stageReviews: Object.freeze([]), comingUpTotal: 0, comingUp: Object.freeze([]), waitingTotal: 0, waiting: Object.freeze([]), suggestedTotal: 0, suggested: Object.freeze([]), deferredTotal: 0, deferred: Object.freeze([]), reconciliationTotal: 0, reconciliation: Object.freeze([]) });
   const inbox = metadata.getQuietAttentionInbox({ now: serverTime });
   const rawStageReviews = typeof metadata.projectActiveRenovationStagePrerequisites === 'function' ? metadata.projectActiveRenovationStagePrerequisites() : [];
@@ -128,8 +133,29 @@ function openLoopProjection(metadata, serverTime, timeZone) {
   const ordinary = attention.filter(item => item.reason !== 'evidence-conflict').slice(0, HIGHLIGHTED_OPEN_LOOP_LIMIT);
   const highlighted = [...conflicts, ...ordinary].filter((item, index, values) => values.findIndex(candidate => candidate.loop.loopId === item.loop.loopId) === index).map(item => compactOpenLoop(item, metadata));
   const total = Object.values(inbox).reduce((sum, values) => sum + values.length, 0);
-  const workspace = projectCapacityWorkspace(metadata.listOpenLoops(), { now: serverTime, timeZone });
-  const compactList = values => Object.freeze(values.map(loop => compactOpenLoop({ loop }, metadata)));
+  // Selected Outlook dates can live only on the accepted email receipt.
+  // Project them into Planner without changing the loop or its Reminders.
+  const emails = new Map([...asArray(billActions?.rows), ...Array.from(plannerBindings.values(), binding => binding.email)]
+    .filter(row => row?.availability === 'available' &&
+    row.binding?.cardId && row.source?.kind === 'outlook' && row.native?.status === 'todo' && row.outcome === 'pending' &&
+    row.deadline?.known && row.deadline.provenance === 'accepted-source').map(row => [row.loopId, row]));
+  const loops = metadata.listOpenLoops().map(loop => {
+    const email = emails.get(loop.loopId);
+    if (!email || email.topicId !== loop.topicId || loop.dueAt || loop.dueDate ||
+        !loop.evidenceObservationIds.includes(email.sourceIdentity?.observationId)) return loop;
+    const { date, instant } = email.deadline;
+    try {
+      const deadline = selectedMessageDeadline({ dueAt: instant, dueDate: date, dueTimeZone: date ? timeZone : undefined });
+      return { ...loop, ...deadline };
+    } catch { return loop; }
+  });
+  const workspace = projectCapacityWorkspace(loops, { now: serverTime, timeZone });
+  const compactList = values => Object.freeze(values.map(loop => {
+    const card = compactOpenLoop({ loop }, metadata);
+    const binding = plannerBindings.get(loop.loopId);
+    return binding && (!binding.topicId || binding.topicId === loop.topicId)
+      ? Object.freeze({ ...card, workboardStatus: binding.status }) : card;
+  }));
   const capacityWorkspace = Object.freeze({
     today: Object.freeze({
       mandatory: compactList(workspace.today.mandatory),
@@ -356,7 +382,7 @@ function intakeCoverage(metadata, serverTime, timeZone) {
   return Object.freeze(rows.map(row => Object.freeze(row)));
 }
 
-export async function projectDashboard({ sourceService, attentionService, metadata, dailyWorkspace, now = () => new Date().toISOString(), timeZone = 'UTC', activityOffset = 0, activityLimit = DEFAULT_ACTIVITY_LIMIT, navigationResolver, notificationSettings } = {}) {
+export async function projectDashboard({ sourceService, attentionService, metadata, dailyWorkspace, now = () => new Date().toISOString(), timeZone = 'UTC', activityOffset = 0, activityLimit = DEFAULT_ACTIVITY_LIMIT, navigationResolver, notificationSettings, readBillActions } = {}) {
   if (!Number.isInteger(activityOffset) || activityOffset < 0) throw sourceError('invalid-request', 'activityOffset must be a non-negative integer.');
   if (!Number.isInteger(activityLimit) || activityLimit < 1 || activityLimit > MAX_ACTIVITY_LIMIT) throw sourceError('invalid-request', 'activityLimit must be between 1 and 50.');
   const clock = typeof now === 'function' ? now() : now;
@@ -407,8 +433,10 @@ export async function projectDashboard({ sourceService, attentionService, metada
   }
   comingUp.sort((left, right) => left.dueAt.localeCompare(right.dueAt) || left.context.localeCompare(right.context));
   const activity = await activityPage({ sourceService, attentionService, metadata, offset: activityOffset, limit: activityLimit, navigationResolver });
-  const openLoops = openLoopProjection(metadata, new Date(serverTimeMs).toISOString(), timeZone);
   const settings = typeof notificationSettings === 'function' ? await notificationSettings() : notificationSettings;
+  const plannerBindings = new Map();
+  const billActions = readBillActions ? await readBillActions(plannerBindings) : undefined;
+  const openLoops = openLoopProjection(metadata, new Date(serverTimeMs).toISOString(), timeZone, billActions, plannerBindings);
   const visibleAttention = Object.freeze(active.filter((episode) => {
     const dueAtMs = dateMs(episode.evidence?.dueAt ?? episode.evidenceFacts?.dueAt);
     if (reminderMatchesOpenLoop(episode.sourceReferenceId, dueAtMs)) return false;
@@ -422,6 +450,7 @@ export async function projectDashboard({ sourceService, attentionService, metada
     inProgress: Object.freeze(inProgress),
     comingUp: Object.freeze(comingUp),
     openLoops,
+    ...(billActions ? { billActions } : {}),
     topics: Object.freeze(topics.map((topic) => Object.freeze({ topicId: topic.topicId, name: topicName(topic), paraCategory: topic.paraCategory }))),
     activity,
     intakeCoverage: intakeCoverage(metadata, new Date(serverTimeMs).toISOString(), timeZone),
@@ -434,12 +463,12 @@ export async function projectDashboard({ sourceService, attentionService, metada
 
 export function createDashboardService(options = {}) {
   const service = {
-    async get(input = {}) {
+    async get(input = {}, readBillActions) {
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw sourceError('invalid-request', 'Dashboard request must be an object.');
       const unsupported = Object.keys(input).filter((key) => !['schemaVersion', 'activityOffset', 'activityLimit'].includes(key));
       if (unsupported.length) throw sourceError('invalid-request', 'Dashboard reads do not accept client-selected current time.');
       if (input.schemaVersion !== undefined && input.schemaVersion !== 1) throw sourceError('unsupported-version', 'Dashboard schemaVersion must be 1.');
-      return projectDashboard({ ...options, activityOffset: input.activityOffset ?? 0, activityLimit: input.activityLimit ?? DEFAULT_ACTIVITY_LIMIT });
+      return projectDashboard({ ...options, readBillActions, activityOffset: input.activityOffset ?? 0, activityLimit: input.activityLimit ?? DEFAULT_ACTIVITY_LIMIT });
     }
   };
   return Object.freeze(service);

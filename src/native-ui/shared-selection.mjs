@@ -21,3 +21,20 @@ export function containsCredential(value) {
   return /\b(?:otp|one[- ]?time (?:code|password|pin)|(?:verification|security|login|authentication|sign[- ]?in) code|passcode|password|2fa|mfa)\b|^\s*\d{4,8}\s*$|[?&#;](?:[a-z_-]*token|code|key|api[_-]?key|secret|sig|signature|auth|password|session|jwt)=/imu.test(text)
     || /\b(?:\d[ -]?){4,8}\b/u.test(text) && /\b(?:code|pin|sign[- ]?in|log[- ]?in|verify|verification|authenticate|do not share|never share)\b/iu.test(text);
 }
+
+export function sharedMessageSource(loop, evidence) {
+  // Use only explicit selections saved by the capture owner, never a link
+  // found in free-form message text, an import or a historical observation.
+  for (const item of evidence) {
+    if (item?.topicId !== loop.topicId || item?.historicalBaseline !== false ||
+        item.source?.system !== 'command-center-capture' || item.source.kind !== 'manual' ||
+        item.facts?.provenance !== 'explicit' || !/^selection:sha256:[a-f0-9]{64}$/u.test(item.facts.obligationId)) continue;
+    const match = /^Selected (SMS|MESSENGER) · (.+)$/u.exec(item.facts.summary);
+    if (!match) continue;
+    const channel = match[1] === 'SMS' ? 'SMS' : 'Messenger';
+    if (match[2] === 'No original link supplied') return Object.freeze({ channel });
+    try { validateSourceLink(match[2]); }
+    catch { return Object.freeze({ channel }); }
+    return Object.freeze({ channel, sourceUrl: match[2] });
+  }
+}

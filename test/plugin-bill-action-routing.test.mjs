@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { SourceServiceError } from '../src/sources/errors.mjs';
+import { fixtureGatewayApi } from './support/gateway-request-authority.mjs';
 
 // Keep plugin registration, proxy routing, contracts and authority real. Only
 // service construction is replaced; its source owner has no bill methods.
@@ -59,10 +60,10 @@ async function fixture() {
     };
   }
   const plugin = await routingPlugin();
-  plugin.register({ pluginConfig: {}, routingFixtureOwner: owner,
+  plugin.register(fixtureGatewayApi({ pluginConfig: {}, routingFixtureOwner: owner,
     registerHttpRoute() {}, registerTool() {}, registerService(value) { assert.equal(value, owner); },
     registerGatewayMethod(method, handler, options) { handlers.set(method, { handler, options }); }
-  });
+  }));
   return { calls, nativeCalls, handlers, owner, client, sessionMutationAuthorization, hostChecks: () => hostChecks,
     revoke() { current = false; },
     async invoke(action) {

@@ -388,7 +388,7 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
           try { result = JSON.parse(text); }
           catch { /* A failed or malformed native dispatch is not Note evidence. */ }
         }
-        recallCatalogResultVerified = result?.schemaVersion === 1 && result.selectionBasis === 'current-topic-notes'
+        recallCatalogResultVerified = result?.schemaVersion === 1 && ['current-topic-notes', 'general-notes'].includes(result.selectionBasis)
           && ['available', 'partial', 'no-matches', 'unavailable'].includes(result.status)
           && Array.isArray(result.groups?.notes) && Array.isArray(result.groups?.conversations) && result.groups.conversations.length === 0;
         if (!recallCatalogResultVerified) result = undefined;
@@ -400,6 +400,7 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
         // from the ACTUAL tool result. This is fixture routing evidence, not a
         // production model or arbitrary-base-path formatting guarantee.
         const text = items.map(item => {
+          if (item.originals?.length) return item.originals.map(file => '[' + file.path + '](' + file.url + ')').join('\n');
           const target = item.navigation;
           const params = new URLSearchParams({ plugin: 'command-center', id: 'topic', 'p.topicId': target.topicId,
             'p.sourceReferenceId': target.referenceId, 'p.sourcePath': target.path, 'p.evidenceSourceVersion': target.observedRevision });
@@ -417,7 +418,8 @@ export async function startFictionalOpenAiModel({ chatHandoffOnly = false, first
             && candidate.name !== 'command_center_recall_topic_notes').length : null;
           if (matches.length === 1 && dispatcher) {
             recallCatalogTarget = matches[0]; recallCatalogMatched = true; action = 'recall-call';
-            frames = toolCall({ id, model, name: dispatcher, arguments: { id: recallCatalogTarget.id, args: { query: 'alpha' } } });
+            frames = toolCall({ id, model, name: dispatcher, arguments: { id: recallCatalogTarget.id, args: { query: serializedMessages.includes('[fixture:print]') ?
+              'Which tiling guides should I print for the contractor?' : 'alpha' } } });
           } else frames = textCompletion({ id, model, text: 'Fictional authorized Recall catalog entry unavailable.' });
         } else if (completedCurrentTool) frames = textCompletion({ id, model, text: 'Fictional Recall catalog dispatch unavailable.' });
         else if (tools.has('tool_search') && dispatcher && !tools.has('command_center_recall_topic_notes')) {

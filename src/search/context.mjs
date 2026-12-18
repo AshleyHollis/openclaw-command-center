@@ -1,3 +1,4 @@
+import { linkedPdfs, originalUrl, recoverableRecallError } from './recall.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { effectiveSourceLocator } from '../sources/reference.mjs';
 import { normalizeSearchQuery, parseLexicalQuery } from './query.mjs';
@@ -151,84 +152,132 @@ export function createTopicContextPolicy({ metadata, searchService } = {}) {
 export const createAutomaticContextPolicy = createTopicContextPolicy;
 export const topicContextLimits = Object.freeze({ maxExcerpts: MAX_EXCERPTS, maxExcerptChars: MAX_EXCERPT_CHARS, maxExcerptCharacters: MAX_EXCERPT_CHARACTERS, maxOutputBytes: MAX_OUTPUT_BYTES });
 
-// This on-demand path deliberately has no target-Topic or transcript arguments.
+// Scope is supplied by the host, never by a model argument. An unbound
+// Conversation does not become General simply because binding failed.
 export function createCurrentTopicNoteRecallPolicy({ metadata, searchService, assertActive = () => {} } = {}) {
-  async function retrieve(input = {}) {
+  async function retrieve(input = {}, generalAccess) {
     for (const key of Object.keys(input)) if (!['query', 'limit', 'sessionKey', 'sessionId', 'signal'].includes(key)) throw sourceError('invalid-request', 'Note recall contains unsupported fields.');
     const { query, limit = MAX_EXCERPTS, sessionKey, sessionId, signal } = input;
     if (typeof sessionId !== 'string' || !sessionId.trim()) throw sourceError('source-recovery', 'Note recall requires the native Session incarnation.');
-    const binding = currentBinding(metadata, sessionKey, sessionId);
-    if (!binding) throw sourceError('source-recovery', 'The current Session has no exact Topic binding.');
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EXCERPTS) throw sourceError('invalid-request', 'Recall limit must be between 1 and 8.');
     const normalized = normalizeSearchQuery(query);
     const tokens = parseLexicalQuery(normalized);
-    const folders = () => (metadata.listSourceReferences(binding.topic.topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' }) ?? []).filter(reference => reference.sourceSystem === 'obsidian' && reference.sourceKind === 'note_folder');
-    const folder = folders();
-    if (folder.length !== 1) throw sourceError('source-recovery', 'Recall requires one exact Topic Note Folder.');
-    const folderFence = JSON.stringify([folder[0], metadata.getSourceLocator?.(folder[0].referenceId)]);
-    const assertCurrent = () => {
-      signal?.throwIfAborted(); assertActive();
-      searchService.assertRecallAuthority(binding.topic.topicId);
-      const current = currentBinding(metadata, sessionKey, sessionId);
-      const currentFolders = folders();
-      if (!current || current.referenceId !== binding.referenceId || current.sessionId !== binding.sessionId || current.topic.topicId !== binding.topic.topicId
-        || currentFolders.length !== 1 || JSON.stringify([currentFolders[0], metadata.getSourceLocator?.(currentFolders[0].referenceId)]) !== folderFence)
-        throw sourceError('source-recovery', 'The Session or Topic Folder changed during Note recall.');
+    const binding = currentBinding(metadata, sessionKey, sessionId);
+    if (!binding && !generalAccess) throw sourceError('source-recovery', 'The current Session has no exact Topic binding.');
+    const general = !binding;
+    const changed = () => { throw sourceError('source-recovery', 'The Session or Topic Folder changed during Note recall.'); };
+    const assertSession = () => {
+      signal?.throwIfAborted();
+      assertActive();
+      if (general) {
+        generalAccess();
+        if (metadata.listSourceReferences().some(reference => reference.sourceSystem === 'openclaw' && reference.sourceKind === 'session' &&
+          effectiveSourceLocator(metadata, reference) === sessionKey)) changed();
+      } else {
+        const current = currentBinding(metadata, sessionKey, sessionId);
+        if (current?.referenceId !== binding.referenceId || current.sessionId !== binding.sessionId || current.topic.topicId !== binding.topic.topicId ||
+            metadata.getSessionState(binding.referenceId)?.status !== 'open') changed();
+      }
+    };
+    assertSession();
+    const folderFence = topicId => {
+      const folders = metadata.listSourceReferences(topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' });
+      return folders.length === 1 && folders[0].topicId === topicId &&
+        JSON.stringify([folders[0], metadata.getSourceLocator?.(folders[0].referenceId)]);
+    };
+    const topics = general ? metadata.listUsableTopics().filter(topic => topic.lifecycle === 'active' && topic.paraCategory !== 'archive') : [binding.topic];
+    const fences = new Map(topics.map(topic => [topic.topicId, folderFence(topic.topicId)]));
+    const included = topics.filter(topic => fences.get(topic.topicId));
+    if (!general && !included.length) changed();
+    const assertTopic = topicId => {
+      searchService.assertRecallAuthority(topicId);
+      if (!fences.get(topicId) || folderFence(topicId) !== fences.get(topicId) || general && metadata.getTopic(topicId)?.paraCategory === 'archive') changed();
     };
     const leases = [];
-    let result;
+    const retainedTopics = new Set(binding ? [binding.topic.topicId] : []);
+    const assertCurrent = () => {
+      assertSession();
+      for (const topicId of retainedTopics) assertTopic(topicId);
+      for (const lease of leases) lease.assertCurrent();
+    };
     let retained = false;
     const close = () => { for (const lease of leases) lease.close(); };
-    const publication = value => {
+    const scope = general ? { selectionBasis: 'general-notes' } : { currentTopic: identity(metadata, binding.topic),
+      retrievedTopic: identity(metadata, binding.topic), selectionBasis: 'current-topic-notes' };
+    const publication = (status, notes, truncated = false) => {
+      assertCurrent();
+      const result = fitOutput({ schemaVersion: 1, status, ...scope, groups: { notes, conversations: [] },
+        truncation: { notes: truncated, conversations: false } });
       retained = true;
-      return Object.freeze({ result: value, assertCurrent: () => { assertCurrent(); for (const lease of leases) lease.assertCurrent(); }, close });
+      return Object.freeze({ result, assertCurrent, close });
     };
     try {
       assertCurrent();
-      const request = { schemaVersion: 1, topicId: binding.topic.topicId, query: normalized, limit };
-      try { result = await searchService.queryNotes(request); }
-      catch (error) {
-        if (error.code !== 'projection-missing' || !searchService.prepareUnindexedNoteRecall) throw error;
-        result = await searchService.prepareUnindexedNoteRecall(request, assertCurrent);
-        for (const item of result.results) leases.push(item.lease);
+      let result;
+      if (!general) {
+        try { result = await searchService.queryNotes({ schemaVersion: 1, topicId: binding.topic.topicId, query: normalized, limit }); }
+        catch (error) { if (error.code !== 'projection-missing') throw error; }
+      }
+      if (!result || !result.results.length || tokens.length > 1) {
+        result = await searchService.freshNoteCandidates({ topics: included, query: normalized, tokens, limit }, assertSession);
       }
       assertCurrent();
       const excerpts = [];
-      let stale = result.stale === true;
+      const linked = new Set();
+      let stale = result.stale === true || included.length !== topics.length;
+      let truncated = result.truncated === true;
       for (const item of result.results) {
+        const { topicId } = item.navigation;
+        retainedTopics.add(topicId);
         assertCurrent();
         let lease;
-        try { lease = item.lease ?? await searchService.prepareNoteRecall(item.navigation); }
-        catch (error) {
+        try {
+          lease = item.match !== undefined ? await searchService.prepareFreshRecall(item, assertCurrent)
+            : await searchService.prepareNoteRecall(item.navigation);
+        } catch (error) {
           assertCurrent();
-          if (!['conflict', 'source-recovery', 'not-found', 'ENOENT', 'EACCES', 'source-unavailable'].includes(error.code)) throw error;
+          if (!recoverableRecallError(error)) throw error;
           stale = true; continue;
         }
-        if (!item.lease) leases.push(lease);
-        assertCurrent(); lease.assertCurrent();
-        const section = lease.section.text;
-        const term = tokens[0].value.toLocaleLowerCase();
-        const match = section.toLocaleLowerCase().indexOf(term);
-        const start = Math.max(0, match < 0 ? 0 : match - 80);
-        const raw = bounded(section.slice(start), MAX_EXCERPT_CHARS);
-        const offset = lease.section.start;
+        leases.push(lease);
+        assertCurrent();
+        const section = item.match !== undefined ? item : searchService.rankRecall(lease.note, normalized, tokens);
+        if (!section) continue;
+        const start = Math.max(0, section.match - 80);
+        const raw = bounded(lease.note.text.slice(section.start + start, section.end), MAX_EXCERPT_CHARS);
         const text = bounded(redactCredentialText(raw), MAX_EXCERPT_CHARS);
-        assertCredentialFreeIdentity(item.navigation);
-        excerpts.push(Object.freeze({ originatingTopic: identity(metadata, binding.topic), sourceReference: compactReference(item.sourceReference),
-          label: bounded(redactCredentialText(item.heading ?? item.path), 256), excerpt: text, redacted: text !== raw,
-          citation: Object.freeze({ revision: lease.note.revision, start: offset + start, end: offset + start + raw.length }),
-          navigation: safeNavigation(item.navigation) }));
+        const reference = lease.reference ?? item.sourceReference;
+        const navigation = { ...item.navigation, referenceId: reference.referenceId, heading: section.heading };
+        const originals = [];
+        for (const path of linkedPdfs(lease.note, section.links)) {
+          const key = JSON.stringify([topicId, path]);
+          if (linked.has(key)) continue;
+          if (linked.size >= MAX_EXCERPTS) { truncated = true; break; }
+          assertCredentialFreeIdentity(path);
+          linked.add(key);
+          try {
+            const original = await searchService.prepareRecallOriginal(topicId, path, assertCurrent);
+            leases.push(original);
+            assertCurrent();
+            const descriptor = { topicId, referenceId: original.note.sourceReference.referenceId, path, observedRevision: original.note.revision };
+            assertCredentialFreeIdentity(descriptor);
+            originals.push({ ...descriptor, url: originalUrl(descriptor) });
+          } catch (error) {
+            assertCurrent();
+            if (!recoverableRecallError(error) && error.code !== 'invalid-request') throw error;
+            stale = true;
+          }
+        }
+        const offset = section.start + start;
+        excerpts.push(Object.freeze({ originatingTopic: identity(metadata, metadata.getTopic(topicId)), sourceReference: compactReference(reference),
+          label: bounded(redactCredentialText(section.heading ?? item.path), 256), excerpt: text, redacted: text !== raw,
+          citation: Object.freeze({ revision: lease.note.revision, start: offset, end: offset + raw.length }),
+          navigation: safeNavigation(navigation), ...(originals.length ? { originals } : {}) }));
       }
-      assertCurrent();
-      for (const lease of leases) lease.assertCurrent();
-      const topic = identity(metadata, binding.topic);
-      return publication(fitOutput({ schemaVersion: 1, status: stale ? 'partial' : excerpts.length ? 'available' : 'no-matches',
-        currentTopic: topic, retrievedTopic: topic, selectionBasis: 'current-topic-notes',
-        groups: { notes: excerpts, conversations: [] }, truncation: { notes: result.truncated === true, conversations: false } }));
+      return publication(stale ? 'partial' : excerpts.length ? 'available' : 'no-matches', excerpts, truncated);
     } catch (error) {
       assertCurrent();
-      if (['projection-missing', 'projection-unavailable', 'capability-unavailable', 'ENOENT'].includes(error.code)) return publication(fitOutput({ schemaVersion: 1, status: 'unavailable',
-        currentTopic: identity(metadata, binding.topic), selectionBasis: 'current-topic-notes', groups: { notes: [], conversations: [] }, truncation: { notes: false, conversations: false } }));
+      if (['projection-missing', 'projection-unavailable', 'capability-unavailable', 'ENOENT'].includes(error.code)) return publication('unavailable', []);
       throw error;
     } finally { if (!retained) close(); }
   }

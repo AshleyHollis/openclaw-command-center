@@ -54,7 +54,8 @@ async function fixture(run) {
           if (method.endsWith('dashboard.get')) return { result: { attention: structuredClone(window.cards), inProgress: [], openLoops: structuredClone(window.openLoops), topics: structuredClone(window.dashboardTopics ?? [{ topicId: 'topic-fictional-renovation', name: 'Fictional renovation', paraCategory: 'project' }]), intakeCoverage: structuredClone(window.intakeCoverage), briefings: structuredClone(window.briefings), briefingHistory: structuredClone(window.briefingHistory), routineOccurrences: structuredClone(window.routineOccurrences), activity: { records: structuredClone(window.activity) }, ...(window.billActions ? { billActions: structuredClone(window.billActions) } : {}) } };
           if (method.includes('.bill-actions.')) {
             const loopId = params.notificationRecord ? window.billAlertRecords?.[params.notificationRecord] : params.loopId;
-            const row = window.billActions.rows.find(item => item.loopId === loopId);
+            const row = window.billActions.rows.find(item => item.loopId === loopId) ??
+              (window.offPageAction?.loopId === loopId ? window.offPageAction : undefined);
             if (method.endsWith('bill-actions.read')) return { result: structuredClone(row) };
             if (window.billMode === 'lost-before-acceptance' && method.endsWith('bill-actions.handle')) { window.billMode = 'retry-original'; throw new Error('Fictional timeout before acceptance.'); }
             if (window.billMode === 'unknown') throw new Error('Fictional lost response.');
@@ -217,9 +218,9 @@ async function fixture(run) {
         mount(pages.get('attention').mount);
       };
       window.clearUiOperations = () => operations.clear();
-      window.mountPlanner = (topicId) => {
+      window.mountPlanner = (topicId, plannerItem) => {
         scope?.abort(); view?.dispose(); scope = new AbortController();
-        context = { host, props: topicId ? { topicId } : {}, signal: scope.signal, presented: true };
+        context = { host, props: topicId ? { topicId, ...(plannerItem ? { plannerItem } : {}) } : {}, signal: scope.signal, presented: true };
         mount(pages.get('planner').mount);
       };
       window.selectRecord = (record) => { context = { ...context, props: { notificationRecord: record } }; view.update(context); };
@@ -1206,6 +1207,158 @@ test('Intake Assign and resume confirms one destination and reconciles a lost ac
   assert.equal(operations[0].params.title, undefined);
   assert.deepEqual(stored, [['intake-resume:' + 'b'.repeat(64), operations[0].params]]);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('command-center.intake-resume.v1')), null);
+}));
+
+test('Planner message opens the exact Outlook card with the accepted deadline and keeps native handling authoritative', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => {
+    const row = window.billActions.rows[0];
+    row.title = 'Confirm the fictional appointment'; row.emailRequest = 'approval';
+    row.deadline = { known: true, date: '2031-04-09', provenance: 'accepted-source' };
+    const card = { loopId: row.loopId, topicId: row.topicId, title: row.title, revision: 3, kind: 'general', state: 'confirmed' };
+    window.openLoops = { ...window.openLoops, total: 1, workspace: { board: { ready: [card] }, capacity: [card] } };
+    window.mountInbox();
+  });
+  const view = page.locator('[data-bill-action-id]').getByRole('button', { name: 'Open in Planner', exact: true });
+  await view.click();
+  const { id, params } = await page.evaluate(() => window.opened.at(-1));
+  assert.deepEqual({ id, params }, { id: 'planner', params: { topicId: 'topic-fictional-renovation', plannerItem: 'fictional-bill-101' } });
+  await page.evaluate(params => window.mountPlanner(params.topicId, params.plannerItem), params);
+  const card = page.locator('[data-workspace-loop-id="fictional-bill-101"]');
+  await card.getByText('Due on 2031-04-09').waitFor();
+  assert.equal(await card.count(), 1);
+  assert.equal(await card.getByRole('link', { name: 'Open exact email in Outlook' }).getAttribute('href'), 'https://outlook.office.com/mail/inbox/id/fictional-bill-101');
+  assert.equal(await card.locator('option[value=complete],option[value=drop]').count(), 0);
+  await card.getByLabel('Date and time').fill('2031-04-05T08:30');
+  await card.getByRole('button', { name: 'Save' }).click();
+  await page.getByText('The item was updated across Today, board and agenda.').waitFor();
+  await card.getByText('Due on 2031-04-09').waitFor();
+  const writes = await page.evaluate(() => window.requests.filter(row => /organize|capture|admit|handle|defer/u.test(row.method)));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].params.loopId, params.plannerItem);
+  assert.equal(writes[0].params.expectedRevision, 3);
+  assert.equal(writes[0].params.action, 'plan');
+  assert.equal(await page.evaluate(() => window.requests.some(row => row.method.endsWith('bill-actions.read'))), false);
+  await page.evaluate(() => {
+    const row = window.billActions.rows[0]; row.native.status = 'done'; row.outcome = 'handled-observed';
+    window.mountPlanner(row.topicId);
+  });
+  await page.locator('[data-board-lane=done] article').getByText(/Handled in Workboard/u).waitFor();
+  assert.equal(await page.locator('.cc-planner-board [data-workspace-loop-id]').count(), 1);
+  assert.equal(await page.locator('[data-board-lane=done] article button').count(), 0);
+  await page.evaluate(params => window.mountPlanner('topic-different', params.plannerItem), params);
+  await page.getByText('This Planner item is unavailable in the selected Topic.', { exact: true }).first().waitFor();
+  assert.equal(await page.locator('a[href*="outlook"]').count(), 0);
+  await page.evaluate(params => {
+    const row = window.billActions.rows[0];
+    row.deadline = { known: false }; row.source.url = 'https://example.org/unsafe';
+    window.mountPlanner(params.topicId, params.plannerItem);
+  }, params);
+  await card.getByText('Deadline unknown').waitFor();
+  assert.equal(await card.getByRole('link').count(), 0);
+}));
+
+test('Planner message reads only the exact out-of-page Outlook alert and keeps handled bindings out of Ready', () => fixture(async page => {
+  await installBillFixture(page);
+  await page.evaluate(() => {
+    const row = window.offPageAction = window.billActions.rows[0];
+    row.deadline = { known: true, instant: '2031-04-09T06:00:00Z', provenance: 'accepted-source' };
+    window.billActions.total = 51;
+    window.billActions.rows = Array.from({ length: 50 }, (_, index) => ({ ...row, loopId: 'visible-' + index }));
+    const card = { loopId: row.loopId, topicId: row.topicId, title: row.title, revision: 3,
+      kind: 'general', state: 'confirmed', workboardStatus: 'linked' };
+    window.openLoops = { ...window.openLoops, total: 1, workspace: { board: { ready: [card] } } };
+    window.billAlertRecords = { 'b33dad95-b733-437e-9db2-aa087bf83dcb': row.loopId };
+    window.selectRecord('b33dad95-b733-437e-9db2-aa087bf83dcb');
+  });
+  await page.getByRole('button', { name: 'Open in Planner', exact: true }).click();
+  const params = await page.evaluate(() => window.opened.at(-1).params);
+  const reads = () => page.evaluate(() => window.requests.filter(row => row.method.endsWith('bill-actions.read')).map(row => row.params));
+  await page.evaluate(params => window.mountPlanner(params.topicId, params.plannerItem), params);
+  const card = page.locator('[data-workspace-loop-id="fictional-bill-101"]');
+  await card.getByRole('link', { name: 'Open exact email in Outlook' }).waitFor();
+  assert.deepEqual((await reads()).slice(1), [{ schemaVersion: 1, loopId: params.plannerItem }]);
+  await page.evaluate(params => window.mountPlanner('other-topic', params.plannerItem), params);
+  await page.getByText('This Planner item is unavailable in the selected Topic.').first().waitFor();
+  await page.evaluate(params => {
+    window.openLoops.workspace.board.ready[0].workboardStatus = 'done';
+    window.mountPlanner(params.topicId);
+  }, params);
+  await page.locator('[data-board-lane=done] article').getByText('Handled in Workboard').waitFor();
+  assert.equal(await page.locator('[data-board-lane=ready] article').count(), 0);
+  assert.equal((await reads()).length, 2);
+  await page.evaluate(params => {
+    window.openLoops.workspace.board.ready[0].workboardStatus = 'unavailable';
+    window.mountPlanner(params.topicId);
+  }, params);
+  const unavailable = page.locator('[data-board-lane=ready] article');
+  await unavailable.getByText(/Workboard status unavailable/u).waitFor();
+  assert.equal(await unavailable.locator('form, button, a').count(), 0);
+  await page.evaluate(params => {
+    window.openLoops.workspace.board.ready[0].workboardStatus = 'linked';
+    window.offPageAction.topicId = 'retired-topic';
+    window.mountPlanner(params.topicId, params.plannerItem);
+  }, params);
+  await page.getByText('This Planner item is unavailable in the selected Topic.').first().waitFor();
+  assert.equal(await card.count(), 0);
+}));
+
+test('Planner message reuses a selected SMS or Messenger card without exposing unshared text or guessing a due time', () => fixture(async page => {
+  await page.evaluate(() => { window.cards = []; window.mountInbox(); });
+  await page.getByText('Capture a selected message or file').click();
+  const panel = page.locator('details').filter({ hasText: 'Capture a selected message or file' });
+  const share = async (kind, time) => {
+    await panel.getByLabel('Send to').selectOption('task');
+    await panel.getByLabel('Destination Topic').selectOption('topic-fictional-renovation');
+    const useTitle = panel.getByRole('button', { name: 'Use first line as title' });
+    await panel.getByLabel('Message source').selectOption('email');
+    await panel.getByLabel('Selected text').fill('Confirm booking');
+    assert.equal(await useTitle.isVisible(), false);
+    await panel.getByLabel('Message source').selectOption(kind);
+    await panel.getByLabel('Selected text').fill('Confirm booking\nVerification code 123456');
+    assert.equal(await useTitle.isVisible(), false);
+    await panel.getByLabel('Selected text').fill('Confirm booking\nPrivate fictional body');
+    await useTitle.click();
+    assert.equal(await panel.getByLabel('Short title').inputValue(), 'Confirm booking');
+    await panel.getByLabel('Original HTTPS link').fill('https://example.org/thread/5');
+    await panel.getByLabel('Due date').fill('2031-04-09');
+    if (time) await panel.getByLabel('Due time').fill(time);
+    await panel.getByText('Apply selection').click();
+    await page.getByText('Captured in Attention.').waitFor();
+    return page.evaluate(() => window.requests.filter(r => r.method.endsWith('open-loops.capture')).at(-1).params);
+  };
+  const sms = await share('sms');
+  assert.equal(sms.title, 'Confirm booking');
+  assert.equal(sms.dueDate, '2031-04-09');
+  assert.equal(sms.dueAt, undefined);
+  assert.equal(sms.plannedAt, undefined);
+  assert.doesNotMatch(JSON.stringify(sms), /Private fictional body/u);
+  const messenger = await share('messenger', '10:15');
+  assert.equal(messenger.title, 'Confirm booking');
+  assert.doesNotMatch(JSON.stringify(messenger), /Private fictional body/u);
+  assert.equal(messenger.dueAt, await page.evaluate(() => new Date('2031-04-09T10:15').toISOString()));
+  assert.equal(messenger.dueDate, undefined);
+  await page.evaluate(sms => {
+    const card = { loopId: 'shared-1', title: sms.title, topicId: sms.topicId, kind: 'general', state: 'confirmed', revision: 1,
+      dueDate: sms.dueDate, dueTimeZone: sms.dueTimeZone, sharedMessage: { channel: 'SMS', sourceUrl: sms.sourceUrl } };
+    window.openLoops = { ...window.openLoops, total: 1, attentionTotal: 1, highlighted: [card], workspace: { board: { ready: [card] } } };
+    window.mountInbox();
+  }, sms);
+  await page.locator('[data-open-loop-id="shared-1"]').getByRole('button', { name: 'Open in Planner' }).click();
+  await page.evaluate(() => {
+    const { topicId, plannerItem } = window.opened.at(-1).params;
+    window.mountPlanner(topicId, plannerItem);
+  });
+  const card = page.locator('[data-workspace-loop-id="shared-1"]');
+  await card.getByText(/Due 2031-04-09/u).waitFor();
+  const link = card.getByRole('link', { name: 'Open shared SMS' });
+  assert.equal(await link.getAttribute('href'), sms.sourceUrl);
+  await page.evaluate(() => window.setAccess({ canWrite: false }));
+  await link.waitFor();
+  assert.equal(await card.locator('form').count(), 0);
+  await page.evaluate(() => window.setAccess({ canRead: false }));
+  await page.getByText('Command Center is not connected').waitFor();
+  assert.equal(await link.count(), 0);
 }));
 
 test('Planner uses the full workspace and exposes every card in real Kanban lanes', () => fixture(async (page) => {

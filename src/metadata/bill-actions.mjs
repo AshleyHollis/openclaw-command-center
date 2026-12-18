@@ -5,6 +5,11 @@ export const BILL_ACTION_WEB_PUSH_RECORD = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3
 export const billActionDigest = value => createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 function canonical(value) { return Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value; }
 const bindingId = actionId => `bill-action.binding:${billActionDigest(actionId)}`;
+export function hasBillActionBinding(db, loopId) {
+  // A pending admission can already have created a native card before a lost reply.
+  return Boolean(db.prepare('SELECT 1 FROM operation_journal WHERE logical_operation_id = ? AND operation_kind = ?')
+    .get(bindingId(loopId), BILL_ACTION_KINDS[0]));
+}
 const pushId = recordId => `bill-action.web-push:${recordId}`;
 
 // Correlation and transport recovery only. Native Workboard owns status/history.

@@ -438,8 +438,8 @@ export class NoteAdapter {
     });
   }
 
-  async browse(input = {}) {
-    if (!this.recovery.owned) return this.recovery.run(() => this.browse(input));
+  async browse(input = {}, admitFile) {
+    if (!this.recovery.owned) return this.recovery.run(() => this.browse(input, admitFile));
     this.recovery.assertReadAdmission();
     const root = await this.resolveRoot();
     const notes = [];
@@ -469,11 +469,12 @@ export class NoteAdapter {
         else if (stat.isFile() && entry.name !== '.command-center-folder-identity' && !entry.name.includes('.command-center-')) {
           const sourceKind = sourceKindForTopicFilePath(childRelative);
           if (sourceKind === 'document' && input.includeDocuments !== true) return;
+          if (admitFile && !admitFile(stat.size)) return;
           const file = await open(child, constants.O_RDONLY | constants.O_NOFOLLOW);
           let bytes;
           try {
             const before = await file.stat();
-            if (!sameIdentity(stat, before) || (before.nlink !== 1 && !(await this.hasOnlyInternalAliases({ handle: directoryHandle, leaf: entry.name }, before)))) throw sourceError('unsafe-path', 'Hard-linked or replaced Note aliases are not supported.');
+            if (!(admitFile ? sameStat(stat, before) : sameIdentity(stat, before)) || (before.nlink !== 1 && !(await this.hasOnlyInternalAliases({ handle: directoryHandle, leaf: entry.name }, before)))) throw sourceError('unsafe-path', 'Hard-linked or replaced Note aliases are not supported.');
             bytes = await file.readFile();
             const after = await file.stat();
             if (!sameStat(before, after)) throw sourceError('conflict', 'A Note changed during browse.');

@@ -300,7 +300,13 @@ export default definePluginEntry({
     registerBridgeMethods(api, serviceProxy, { mutationsAllowed: controlUiMutationsAllowed });
     registerEntityHistoryBridge(api, sourceProxy);
     registerNativeSessionNavigation(api, serviceProxy, { mutationsAllowed: controlUiMutationsAllowed });
-    if (FIRST_LIVE_FEATURES.topicNoteRecall) api.registerTool(currentTopicNoteRecallToolFactory({ retrieve: input => service.topicNoteRecallRetrieve(input) }), { name: 'command_center_recall_topic_notes', optional: true });
+    if (FIRST_LIVE_FEATURES.topicNoteRecall) api.registerTool({
+      contextVersion: 2, create: currentTopicNoteRecallToolFactory({
+        assertGeneralChild: input => service.assertGeneralChild(input),
+        retrieve: (input, access) => service.topicNoteRecallRetrieve(input, access)
+      })
+    }, { name: 'command_center_recall_topic_notes', optional: true,
+      promptGuidance: 'For questions about saved Notes, guides or current documents, use command_center_recall_topic_notes with the question. Link verified originals from the result and omit superseded versions.' });
     if (FIRST_LIVE_FEATURES.search) api.registerTool(topicContextToolFactory({ retrieve: (input) => service.topicContextRetrieve(input) }), { name: 'command_center_topic_context', optional: true });
     if (FIRST_LIVE_FEATURES.analysis) api.registerTool(topicAnalysisToolFactory({ run: (input) => service.topicAnalysisRun(input) }), { name: 'command_center_topic_analysis', optional: true });
     // Original attachment filing is an explicit Files action. The legacy v1

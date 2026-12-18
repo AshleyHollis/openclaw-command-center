@@ -442,7 +442,8 @@ test('a missing projection falls back to verified Notes and returns an exact cur
 });
 
 test('a missing projection reports partial coverage at the direct Note scan limit', async () => {
-  await fixture(async ({ tool }) => {
+  await fixture(async ({ tool, root }) => {
+    await writeFile(path.join(root, 'topic-one', 'large.md'), 'z'.repeat(1024 * 1024 + 1));
     const response = await tool.execute('recall', { query: 'not-present' });
     assert.equal(response.details.status, 'partial');
     assert.equal(response.details.truncation.notes, true);
@@ -470,4 +471,133 @@ test('qualification receipt pins both synthetic immutable artifacts and rejects 
     const other = Object.values(identities.candidates).find(value => value !== expected);
     assert.throws(() => assertNotesQualificationReceipt(receipt, other));
   }
+});
+
+function ownerChat(overrides = {}) {
+  return { agentId: 'main', sessionKey: 'agent:main:main', sessionId: 'fresh-general', messageChannel: 'webchat',
+    senderIsOwner: true, memoryAudience: { kind: 'owner-private', agentId: 'main' },
+    assertInvocationCurrent() {}, assertMemoryAudienceCurrent() {}, ...overrides };
+}
+
+test('fresh private General and Topic Chat find both current linked originals by question, even beyond the first page', async () => {
+  await fixture(async ({ root, policy, context, sources, metadata }) => {
+    const folder = path.join(root, 'topic-one');
+    const note = path.join(folder, 'zeta.md');
+    const question = 'Which tiling guides should I print for the contractor?';
+    const draft = '# Tiling instructions\r\n[Printable PDF](alpha.pdf)\r\n## Appendix\r\n[Print the row guide](beta.pdf) with the illustrated handout.\r\n## Accounts\r\n[Invoice](accounts.pdf)\r\n## Superseded\r\n[Old handout](earlier.pdf)';
+    await writeFile(note, draft);
+    for (const name of ['alpha', 'beta', 'accounts', 'earlier']) await writeFile(path.join(folder, name + '.pdf'), '%PDF-1.7\n' + name);
+    await writeFile(path.join(folder, 'obsolete.md'), '# Superseded tiling guide\n[Print for contractor](earlier.pdf)');
+    await writeFile(path.join(root, 'topic-two', 'extra.md'), '# Tiling guides\nPrint the contractor checklist on blue paper.');
+    await writeFile(path.join(folder, 'other.md'), '# Print guides for contractor\n[Print](accounts.pdf)\n## Superseded\nTiling guides');
+    const ask = session => currentTopicNoteRecallToolFactory(policy)(session).execute('fresh', { query: question });
+    for (const session of [ownerChat(), context]) {
+      const response = await ask(session);
+      const result = response.details;
+      assert.equal(result.status, 'available');
+      assert.equal(result.selectionBasis, session === context ? 'current-topic-notes' : 'general-notes');
+      const serialized = response.content[0].text;
+      assert.equal(serialized.includes('blue paper'), session !== context);
+      assert.doesNotMatch(serialized, /earlier\.pdf|obsolete\.md|other\.md|accounts\.pdf/);
+      assert.equal(Buffer.byteLength(serialized) <= topicContextLimits.maxOutputBytes, true);
+      const row = result.groups.notes.find(item => item.navigation.path === 'zeta.md');
+      assert.equal(row.citation.revision, revisionForBytes(Buffer.from(draft)));
+      assert.equal(draft.slice(row.citation.start, row.citation.end), row.excerpt);
+      assert.deepEqual(row.originals.map(file => file.path), ['alpha.pdf', 'beta.pdf']);
+      for (const file of row.originals) {
+        assert.equal(file.topicId, 'topic-one');
+        const url = new URL(file.url, 'https://fixture.invalid');
+        assert.equal(url.pathname, '/plugin');
+        assert.equal(url.searchParams.get('p.sourceReferenceId'), file.referenceId);
+        assert.equal(url.searchParams.get('p.sourcePath'), file.path);
+        assert.equal(url.searchParams.get('p.evidenceSourceVersion'), file.observedRevision);
+        const opened = await sources.notesRead({ schemaVersion: 1, topicId: file.topicId, sourceKind: 'document',
+          path: file.path, referenceId: file.referenceId, observedRevision: file.observedRevision });
+        assert.equal(opened.revision, revisionForBytes(await readFile(path.join(folder, file.path))));
+      }
+    }
+    const before = metadata.listSourceReferences('topic-one').find(item => item.externalSourceId.endsWith('/alpha.pdf'));
+    await writeFile(path.join(folder, 'alpha.pdf'), '%PDF-1.7\nrevised');
+    await writeFile(note, draft.replace('beta.pdf', '../topic-two/escape.pdf').replace('illustrated', 'revised'));
+    const updated = await ask(ownerChat({ sessionId: 'next-general' }));
+    assert.doesNotMatch(updated.content[0].text, /beta\.pdf|earlier\.pdf/);
+    const current = updated.details.groups.notes.find(item => item.navigation.path === 'zeta.md');
+    assert.equal(current.originals.length, 1);
+    assert.equal(current.originals[0].referenceId, before.referenceId);
+    assert.notEqual(current.originals[0].observedRevision, before.observedRevision);
+    assert.ok(current.excerpt.includes('revised'));
+  }, { count: 40, withProjection: false });
+});
+
+test('a retired line before or after current instructions excludes only its own originals', async () => {
+  await fixture(async ({ root, tool }) => {
+    const folder = path.join(root, 'topic-one');
+    const current = 'Print [A](a.pdf) and [B](b.pdf).';
+    const warning = 'Do not print [Old](old.pdf).';
+    for (const name of ['a', 'b', 'old', 'plumbing']) await writeFile(path.join(folder, name + '.pdf'), '%PDF-1.7\n' + name);
+    for (const lines of [[warning, current], [current, warning]]) {
+      const text = ['# Tiling guides', ...lines, '## Plumbing guide', '[Tap](plumbing.pdf)'].join('\r\n');
+      await writeFile(path.join(folder, 'shared.md'), text);
+      const result = await tool.execute('fresh', { query: 'Which tiling guides should I print for the contractor?' });
+      const [note] = result.details.groups.notes;
+      assert.deepEqual(note.originals.map(item => item.path), ['a.pdf', 'b.pdf']);
+      assert.equal(text.slice(note.citation.start, note.citation.end), note.excerpt);
+      assert.ok(note.excerpt.includes(current));
+      assert.doesNotMatch(result.content[0].text, /old\.pdf|plumbing\.pdf/);
+    }
+  }, { count: 1, withProjection: false });
+});
+
+test('Dashboard New Session requires the original private General parent through publication', async () => {
+  const mainKey = 'agent:main:main';
+  const sessionKey = 'agent:main:dashboard:11111111-1111-4111-8111-111111111111';
+  const parent = { sessionId: 'original' };
+  const child = { sessionId: 'child', createdVia: 'operator', spawnDepth: 0, parentSessionKey: mainKey, parentSessionId: parent.sessionId };
+  const rows = new Map([[mainKey, parent], [sessionKey, child]]);
+  const sources = createAuthoritativeSourceService({ metadata: {}, sessionStore: { getSessionEntry: input => rows.get(input.sessionKey) } });
+  try {
+    let rotate = false;
+    const tool = currentTopicNoteRecallToolFactory({
+      assertGeneralChild: input => sources.assertGeneralChild(input),
+      async retrieve(input, access) {
+        assert.ok(access);
+        access();
+        if (rotate) rows.set(mainKey, { sessionId: 'replacement' });
+        return { result: { status: 'available' }, assertCurrent: access, close() {} };
+      }
+    })(ownerChat({ sessionKey, sessionId: 'child' }));
+    const ask = () => tool.execute('general', { query: 'tiling guides' });
+    assert.equal((await ask()).details.status, 'available');
+    for (const extra of [{ createdVia: 'import' }, { parentSessionKey: 'agent:main:other' }, { parentSessionId: 'previous' },
+      { incognito: true }, { publicShare: {} }, { spawnedBy: mainKey }, { spawnDepth: 1 }, { forkSource: {} }, { forkedFromParent: true }]) {
+      rows.set(sessionKey, { ...child, ...extra });
+      await assert.rejects(ask(), { code: 'source-recovery' });
+    }
+    rows.set(sessionKey, child);
+    rows.set(mainKey, { ...parent, publicShare: {} });
+    await assert.rejects(ask(), { code: 'source-recovery' });
+    rows.set(mainKey, parent);
+    rotate = true;
+    await assert.rejects(ask(), { code: 'source-recovery' });
+  } finally { sources.close(); }
+});
+
+test('General never derives authority from a key, unbound chat, other agent, shared audience or model input', async () => {
+  await fixture(async ({ policy }) => {
+    const bind = currentTopicNoteRecallToolFactory(policy);
+    for (const change of [{ sessionKey: 'agent:main:unknown' }, { agentId: 'other' }, { senderIsOwner: false },
+      { memoryAudience: { kind: 'conversation' } }, { memoryAudience: undefined }, { backgroundRun: {} },
+      { inputProvenance: { kind: 'internal_system' } }, { messageChannel: 'other' }, { assertMemoryAudienceCurrent: undefined }, { assertInvocationCurrent: undefined }]) {
+      await assert.rejects(bind(ownerChat(change)).execute('refused', { query: 'alpha' }), { code: 'source-recovery' });
+    }
+    await assert.rejects(bind(ownerChat()).execute('refused', { query: 'alpha', targetTopicId: 'topic-two' }), { code: 'invalid-request' });
+    let active = true;
+    const session = ownerChat({ assertMemoryAudienceCurrent() { if (!active) throw Error('revoked'); } });
+    const delayed = currentTopicNoteRecallToolFactory({ retrieve: async (...args) => {
+      const publication = await policy.retrieve(...args);
+      active = false;
+      return publication;
+    } });
+    await assert.rejects(delayed(session).execute('revoked', { query: 'alpha' }), /revoked/);
+  }, { count: 1, withProjection: false });
 });

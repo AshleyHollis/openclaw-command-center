@@ -1,6 +1,7 @@
 import { renderSelectedCapture } from './selected-capture.mjs';
 import { attentionStyles } from './attention-styles.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
+import { validateSourceLink } from './shared-selection.mjs';
 import { renderBillActionCards } from './bill-action-cards.mjs';
 import { intakeCoverageView, renderIntakeCoverage } from './intake-coverage.mjs';
 import { createIntakeReview } from './intake-review.mjs';
@@ -33,6 +34,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
   let topicFilter = context.props.topicId;
   let appointmentLoopId = context.props.appointment;
   let supplierRequestLoopId = context.props.supplierRequest;
+  let plannerItem = context.props.plannerItem;
   let generation = 0;
   let selected;
   let planWorkspace;
@@ -403,7 +405,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     const proposed = { schemaVersion: 1, ...(includeLoopId ? { loopId: card.loopId } : {}), expectedRevision: card.revision, ...params };
     const prior = operations.get(key) ?? (method === 'command-center.v1.open-loops.decide'
       ? [...operations.values()].find(operation => operation.method === method && operation.params?.loopId === card.loopId) : undefined);
-    if (prior && ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.open-loops.payment-status'].includes(method)) {
+    if (prior && ['command-center.v1.open-loops.decide', 'command-center.v1.open-loops.clarify', 'command-center.v1.open-loops.payment-status', 'command-center.v1.open-loops.organize'].includes(method)) {
       const { logicalOperationId: _savedId, ...savedIntent } = prior.params;
       if (prior.method !== method || JSON.stringify(savedIntent) !== JSON.stringify(proposed)) {
         throw new Error('An earlier decision has an uncertain outcome. Restore its original choices and retry before making a different decision.');
@@ -1025,17 +1027,39 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     const primary = targets.primary ?? content;
     const secondary = targets.secondary ?? primary;
     const planner = targets.planner === true;
-    const focusCards = cards => openLoopsArray(cards).filter(card => !targets.boundBillLoops?.has(card?.loopId));
+    const emails = new Map(openLoopsArray(targets.billActions?.rows).filter(row => row?.schemaVersion === 1 &&
+      row.availability === 'available' && row.source?.kind === 'outlook' && nonBlank(row.binding?.cardId) &&
+      nonBlank(row.topicId) && nonBlank(row.loopId)).map(row => [row.loopId, row]));
+    if (targets.item === undefined) for (const card of Object.values(openLoops.workspace?.board ?? {}).flatMap(openLoopsArray)) {
+      if (['done', 'linked', 'unavailable'].includes(card.workboardStatus) && !emails.has(card.loopId)) {
+        emails.set(card.loopId, { topicId: card.topicId, previewOnly: true, native: { status: card.workboardStatus } });
+      }
+    }
+    const emailFor = card => {
+      const email = emails.get(card.loopId);
+      return email?.topicId === card.topicId ? email : undefined;
+    };
+    const focusCards = cards => openLoopsArray(cards).filter(card => !targets.boundBillLoops?.has(card?.loopId) && emailFor(card)?.native?.status !== 'done');
+    const openPlannerCard = (row, card) => {
+      if (!nonBlank(card.topicId)) return;
+      const open = element('button', 'Open in Planner'); open.type = 'button';
+      open.addEventListener('click', () => {
+        if (current(pending)) host.navigation.openPage({ id: 'planner', params: { topicId: card.topicId, plannerItem: card.loopId } });
+      }, { signal });
+      row.append(open);
+    };
     const afterAttention = [];
     const workspace = openLoops.workspace;
     if (workspace && typeof workspace === 'object') {
       const renderPlanningCard = (parent, card, reason, actionView) => {
         if (!nonBlank(card?.loopId) || !nonBlank(card?.title)) return;
+        const email = emailFor(card);
+        if (!actionView && !targets.item && email && ((!planner && !email.previewOnly) || email.native?.status === 'done')) return;
         const row = element('article'); row.className = 'cc-work-card'; row.dataset.workspaceLoopId = card.loopId;
         row.dataset.loopKind = card.kind ?? 'general'; row.dataset.cardTitle = card.title.toLocaleLowerCase();
         row.dataset.cardTopic = card.topicId ?? ''; row.dataset.cardState = card.state ?? ''; row.dataset.cardPriority = card.planning?.importance ?? 'normal';
         const words = Array.from(card.title);
-        const shortened = pageMode === 'planner' && words.length > 72;
+        const shortened = pageMode === 'planner' && !targets.item && words.length > 72;
         const heading = shortened ? words.slice(0, 69).join('').replace(/\s+\S*$/u, '').trimEnd() : card.title;
         row.append(element('h3', shortened ? heading + '\u2026' : heading));
         if (shortened) {
@@ -1044,8 +1068,36 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           row.append(details);
         }
         const planning = card.planning ?? {};
+        if (email?.previewOnly) {
+          if (email.native.status === 'done') row.append(element('p', 'Handled in Workboard'));
+          else if (email.native.status === 'unavailable') row.append(element('p', 'Workboard status unavailable. Refresh to check this item.'));
+          else openPlannerCard(row, card);
+          parent.append(row); return;
+        }
+        if (planner && (email || card.sharedMessage)) {
+          const due = email?.deadline;
+          const label = email ? due?.known && due.date ? 'Due on ' + due.date
+            : due?.known && due.instant ? 'Due ' + formatInstant(due.instant) : null
+            : formatDue(card) && 'Due ' + formatDue(card);
+          row.append(element('p', label || 'Deadline unknown'));
+          if (planning.plannedAt) row.append(element('p', 'Planned ' + formatInstant(planning.plannedAt)));
+          const link = element('a', email ? 'Open exact email in Outlook' : 'Open shared ' + card.sharedMessage.channel);
+          try {
+            if (email) link.href = validatedOutlookWebLink(email.source.url);
+            else { validateSourceLink(card.sharedMessage.sourceUrl); link.href = card.sharedMessage.sourceUrl; }
+            link.target = '_blank'; link.rel = 'noopener noreferrer';
+            link.addEventListener('click', event => { if (!current(pending)) event.preventDefault(); });
+            row.append(link);
+          } catch { row.append(element('p', email ? 'Original email link unavailable.' : 'No original link supplied.')); }
+        }
+        if (email && (email.native?.status !== 'todo' || email.outcome !== 'pending')) {
+          row.append(element('p', email.native?.status === 'done' ? 'Handled in Workboard' : 'Review this action in Attention.'));
+          parent.append(row); return;
+        }
         row.append(element('p', [reason, planning.importance ? `${planning.importance} importance` : null, planning.effortMinutes ? `${planning.effortMinutes} min` : null, planning.contexts?.length ? planning.contexts.join(', ') : null].filter(Boolean).join(' · ')));
         if (card.clarificationPending) row.append(element('p', card.clarificationStatus === 'review-required' ? 'Clarification needs your review' : card.clarificationStatus === 'processing-failed' ? 'Clarification processing failed · review available' : card.clarificationStatus === 'proposal-saved' ? 'Interpretation saved · applying pending' : 'Clarification saved · interpretation pending'));
+        if (!planner && card.sharedMessage && !openLoopsArray(openLoops.highlighted).some(item => item.loopId === card.loopId)) openPlannerCard(row, card);
+        if (email && !email.canWrite) { parent.append(row); return; }
         if (!writable() || ['resolved', 'cancelled'].includes(card.state)) {
           appendReopenControl(row, card, pending);
           parent.append(row); return;
@@ -1064,8 +1116,11 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       };
       function planningForm(card, planning) {
         const form = element('form'); const actionLabel = element('label', 'Action '); const action = element('select');
-        const choices = [['plan', 'Plan time'], ['set-priority', 'Set priority'], ['start', 'Start'], ['wait', 'Waiting / blocked'], ['review-later', 'Review later'], ['someday', 'Move to Someday'], ['keep', 'Keep available'], ['drop', 'Drop']];
-        if (card.kind === 'general') choices.splice(3, 0, ['complete', 'Complete']);
+        const choices = [['plan', 'Plan time'], ['set-priority', 'Set priority']];
+        if (!emailFor(card)) {
+          choices.push(['start', 'Start'], ['wait', 'Waiting / blocked'], ['review-later', 'Review later'], ['someday', 'Move to Someday'], ['keep', 'Keep available'], ['drop', 'Drop']);
+          if (card.kind === 'general') choices.splice(3, 0, ['complete', 'Complete']);
+        }
         for (const [value, label] of choices) { const option = element('option', label); option.value = value; action.append(option); }
         actionLabel.append(action);
         const timeLabel = element('label', ' Date and time '); const when = element('input'); when.type = 'datetime-local'; timeLabel.append(when);
@@ -1074,7 +1129,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         action.addEventListener('change', update, { signal }); update();
         const save = element('button', 'Save'); save.type = 'submit'; form.append(actionLabel, timeLabel, priorityLabel, save);
         form.addEventListener('submit', async event => {
-          event.preventDefault(); if (!current(pending) || save.disabled) return; save.disabled = true;
+          event.preventDefault(); if (!current(pending) || !writable() || save.disabled) return; save.disabled = true;
           try {
             const params = { action: action.value, ...(action.value === 'plan' ? { plannedAt: new Date(when.value).toISOString() } : {}), ...(action.value === 'review-later' ? { reviewAt: new Date(when.value).toISOString() } : {}), ...(action.value === 'set-priority' ? { importance: priority.value } : {}) };
             await submitOpenLoopOperation({ key: `organize:${card.loopId}:${action.value}`, method: 'command-center.v1.open-loops.organize', params, card, pending, success: 'The item was updated across Today, board and agenda.' });
@@ -1082,6 +1137,20 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           finally { if (current(pending)) save.disabled = false; }
         }, { signal });
         return form;
+      }
+      if (targets.item !== undefined) {
+        const matches = Object.values(workspace.board ?? {}).flatMap(openLoopsArray).filter(card =>
+          card.loopId === targets.item && card.topicId === targets.topicId && (emailFor(card) || card.sharedMessage));
+        const back = element('button', 'Back to Planner'); back.type = 'button';
+        back.addEventListener('click', () => {
+          if (current(pending)) host.navigation.openPage({ id: 'planner', params: { topicId: targets.topicId } });
+        }, { signal });
+        primary.append(back);
+        if (matches.length !== 1) return false;
+        renderPlanningCard(primary, matches[0], 'Planned work and the source deadline are tracked separately.');
+        const heading = primary.querySelector('h3');
+        if (heading) { heading.tabIndex = -1; heading.focus(); }
+        return true;
       }
       const todayMandatory = focusCards(workspace.today?.mandatory);
       const todayPlanned = focusCards(workspace.today?.planned);
@@ -1126,7 +1195,15 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const controls = element('section'); controls.className = 'cc-planner-controls'; controls.setAttribute('aria-label', 'Planner controls');
         const searchLabel = element('label', 'Search'); const search = element('input'); search.type = 'search'; search.placeholder = 'Search work'; search.value = transientUiState.planner.search; searchLabel.append(search);
         const topicLabel = element('label', 'Topic'); const topic = element('select'); topic.dataset.focusIdentity = 'planner-topic'; topic.setAttribute('aria-label', 'Topic'); const allTopics = element('option', 'All Topics'); allTopics.value = ''; topic.append(allTopics);
-        const completeBoard = Object.values(workspace.board ?? {}).flatMap(openLoopsArray);
+        // Native handling closes the Workboard action without mutating the
+        // captured source. Project its original card once in the Done lane.
+        const boardCards = { ...workspace.board };
+        const handled = openLoopsArray(boardCards.ready).filter(card => emailFor(card)?.native?.status === 'done');
+        if (handled.length) {
+          boardCards.ready = boardCards.ready.filter(card => !handled.includes(card));
+          boardCards.done = [...openLoopsArray(boardCards.done), ...handled.map(card => ({ ...card, state: 'resolved' }))];
+        }
+        const completeBoard = Object.values(boardCards).flatMap(openLoopsArray);
         const selectedTopic = targets.topicId ?? transientUiState.planner.topic ?? '';
         const topicIds = [...new Set([...completeBoard.map(card => card.topicId), selectedTopic].filter(nonBlank))].sort();
         // Labels come only from this response's authorized projection, never a name cache.
@@ -1154,7 +1231,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         board.append(element('p', 'Scroll horizontally to reach all five lanes. Focus the lanes and use the arrow keys.'));
         const laneViews = [['ready', 'Ready'], ['doing', 'Doing'], ['waiting', 'Waiting'], ['done', 'Done'], ['suggestions', 'Suggestions']]
           .map(([key, label]) => {
-            const cards = openLoopsArray(workspace.board?.[key]);
+            const cards = openLoopsArray(boardCards[key]);
             const rows = document.createDocumentFragment();
             for (const card of cards) renderPlanningCard(rows, card, label, 'board');
             return { key, heading: `${label} (${cards.length})`, empty: cards.length ? '' : `No ${label.toLowerCase()} items.`, rows: Array.from(rows.children) };
@@ -1172,8 +1249,9 @@ export function mountAttentionPage(container, context, operations = new Map(), p
         const uniqueCards = [...new Map(completeBoard.map(card => [card.loopId, card])).values()];
         for (const card of uniqueCards) renderPlanningCard(list, card, 'Planner list', 'list');
         primary.append(list);
-        const agenda = element('details'); agenda.className = 'cc-planner-agenda'; agenda.hidden = true; agenda.open = true; agenda.dataset.agenda = 'true'; agenda.append(element('summary', `Agenda (${workspace.agenda?.length ?? 0})`));
-        for (const entry of workspace.agenda ?? []) {
+        const events = openLoopsArray(workspace.agenda).filter(entry => !entry.item || emailFor(entry.item)?.native?.status !== 'done');
+        const agenda = element('details'); agenda.className = 'cc-planner-agenda'; agenda.hidden = true; agenda.open = true; agenda.dataset.agenda = 'true'; agenda.append(element('summary', `Agenda (${events.length})`));
+        for (const entry of events) {
           const calendar = entry.kind === 'deadline' && entry.item?.dueDate ? formatDue(entry.item)
             : entry.kind === 'planned' && entry.item?.planning?.plannedDate
               ? `${entry.item.planning.plannedDate} (${entry.item.planning.plannedTimeZone}, calendar date)` : undefined;
@@ -1229,7 +1307,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     const groups = [['Needs attention', openLoops.highlighted], ...stageGroups, ['Coming up', openLoops.comingUp], ['Waiting', openLoops.waiting], ['Suggestions', openLoops.suggested], ['Deferred', openLoops.deferred], ['Needs reconciliation', openLoops.reconciliation]];
     for (const [label, projected] of groups) {
       const destination = planner || ['Needs attention'].includes(label) || label.startsWith('Active renovation') ? primary : secondary;
-      const cards = destination === primary ? focusCards(projected) : openLoopsArray(projected);
+      const cards = (destination === primary ? focusCards(projected) : openLoopsArray(projected)).filter(card => !emailFor(card));
       if (cards.length === 0) continue;
       const quiet = ['Waiting', 'Suggestions', 'Deferred', 'Needs reconciliation'].includes(label);
       const group = quiet ? element('details') : destination;
@@ -1266,6 +1344,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           finally { if (current(pending)) evidence.disabled = false; }
         }, { signal });
         row.append(evidence);
+        if (!planner && card.sharedMessage) openPlannerCard(row, card);
         if (pageMode === 'dashboard' && FIRST_LIVE_FEATURES.billActions && writable() && card.kind === 'payment' && card.state === 'confirmed') {
           const reviewBill = element('button', 'Review for Workboard'); reviewBill.type = 'button';
           reviewBill.addEventListener('click', () => {
@@ -1362,9 +1441,11 @@ export function mountAttentionPage(container, context, operations = new Map(), p
             finally { if (current(pending)) evidence.disabled = false; }
           }, { signal });
           row.append(evidence);
-          appendDecisionControls(row, loop, pending);
-          appendClarificationControls(row, loop, pending);
-          appendReopenControl(row, loop, pending);
+          if (!emailFor(loop)) {
+            appendDecisionControls(row, loop, pending);
+            appendClarificationControls(row, loop, pending);
+            appendReopenControl(row, loop, pending);
+          }
           inventoryRows.append(row);
         }
         offset = page.nextOffset ?? offset + page.loops.length;
@@ -1604,6 +1685,23 @@ export function mountAttentionPage(container, context, operations = new Map(), p
       if (!current(pending)) return;
       const dashboard = unwrap(response);
       if (!Array.isArray(dashboard?.attention) || !Array.isArray(dashboard?.inProgress)) throw new Error('The Attention destination is unavailable.');
+      if (pageMode === 'planner' && plannerItem !== undefined) {
+        let billActions = dashboard.billActions;
+        const target = Object.values(dashboard.openLoops?.workspace?.board ?? {}).flatMap(openLoopsArray).find(card =>
+          card.loopId === plannerItem && card.topicId === topicFilter && ['linked', 'done'].includes(card.workboardStatus));
+        if (target && nonBlank(topicFilter) && nonBlank(plannerItem)) {
+          try {
+            const row = unwrap(await host.request('command-center.v1.bill-actions.read', { schemaVersion: 1, loopId: target.loopId }));
+            if (row?.loopId === target.loopId && row.topicId === target.topicId) billActions = { rows: [row] };
+          } catch { /* An unavailable exact action cannot fall back to the summary. */ }
+          if (!current(pending)) return;
+        }
+        const found = nonBlank(topicFilter) && nonBlank(plannerItem) && renderOpenLoops(dashboard.openLoops, pending, {
+          planner: true, topicId: topicFilter, item: plannerItem, billActions
+        });
+        report(found ? message || 'Planner card ready.' : 'This Planner item is unavailable in the selected Topic.');
+        return;
+      }
       const inventoryPages = [];
       let inventoryWarning = '';
       let inventoryOffset = 0; let inventoryCursor;
@@ -1697,7 +1795,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
           }
           focus.append(reviews);
         }
-        renderOpenLoops(dashboard.openLoops, pending, { primary: focus, secondary: pageMode === 'planner' ? focus : dashboards, planner: pageMode === 'planner', topicId: pageMode === 'planner' ? topicFilter : undefined, topics: dashboard.topics, inventoryPages, boundBillLoops });
+        renderOpenLoops(dashboard.openLoops, pending, { primary: focus, secondary: pageMode === 'planner' ? focus : dashboards, planner: pageMode === 'planner', topicId: pageMode === 'planner' ? topicFilter : undefined, topics: dashboard.topics, inventoryPages, boundBillLoops, billActions: dashboard.billActions });
         if (pageMode === 'dashboard') renderQuickCapture(focus, dashboard, pending);
         if (pageMode === 'dashboard') { renderActivity(Array.isArray(dashboard?.activity?.records) ? dashboard.activity.records : [], pending, dashboards); applyDashboardPreferences(dashboards); }
         const coverageKnown = Array.isArray(dashboard.intakeCoverage) && dashboard.intakeCoverage.length > 0;
@@ -1747,11 +1845,11 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     update(next) {
       if (recordId === next.props.notificationRecord && attentionRecordId === next.props.attentionRecord &&
           topicAttentionEpisode === next.props.topicAttentionEpisode && billActionLoopId === next.props.billAction && topicFilter === next.props.topicId &&
-          appointmentLoopId === next.props.appointment && supplierRequestLoopId === next.props.supplierRequest && presented === next.presented) return;
+          appointmentLoopId === next.props.appointment && supplierRequestLoopId === next.props.supplierRequest && plannerItem === next.props.plannerItem && presented === next.presented) return;
       recordId = next.props.notificationRecord; attentionRecordId = next.props.attentionRecord;
       topicAttentionEpisode = next.props.topicAttentionEpisode;
       billActionLoopId = next.props.billAction; topicFilter = next.props.topicId; presented = next.presented;
-      appointmentLoopId = next.props.appointment; supplierRequestLoopId = next.props.supplierRequest;
+      appointmentLoopId = next.props.appointment; supplierRequestLoopId = next.props.supplierRequest; plannerItem = next.props.plannerItem;
       void load();
     },
     focus() { refresh.focus(); },

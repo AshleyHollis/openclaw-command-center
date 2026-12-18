@@ -1,5 +1,5 @@
 import { gzipSync } from 'node:zlib';
-import { prepareEntityHistoryOriginal } from './entity-originals.mjs';
+import { prepareDocumentOriginal, prepareEntityHistoryOriginal } from './entity-originals.mjs';
 import { createEntityHistoryOwner } from './entity-history-owner.mjs';
 import { readBoundEntityHistory } from './entity-history.mjs';
 import { FIRST_LIVE_FEATURES } from '../release-scope.mjs';
@@ -339,6 +339,47 @@ export class AuthoritativeSourceService {
     if (this.closed) throw sourceError('capability-unavailable', 'The Note source activation ended.');
     requireCapability(this.capabilities, 'notes');
     this.requireTopicService({ topicId }, { requiredSourceKinds: ['note_folder'] });
+  }
+  async browseRecallNotes(topicId, admitFile) {
+    this.assertNotesRecallAuthority(topicId);
+    const service = this.requireTopicService({ topicId }, { requiredSourceKinds: ['note_folder'] });
+    return service.notes.browse({ includeText: true, observe: false }, admitFile);
+  }
+  async prepareRecallOriginal(topicId, path, assertCurrent) {
+    this.assertNotesRecallAuthority(topicId);
+    const [folder] = this.listTopicSourceReferences(topicId, { sourceSystem: 'obsidian', sourceKind: 'note_folder' });
+    const locator = effectiveSourceLocator(this.metadata, folder).replace(/\/+$/u, '') + '/' + path;
+    const bindings = this.metadata.listTopicFileBindings(topicId, locator);
+    if (bindings.length > 1) throw sourceError('source-recovery', 'The original source is ambiguous.');
+    const input = { schemaVersion: 1, topicId, sourceKind: 'document', path, maxBytes: 16 * 1024 * 1024,
+      ...(bindings.length ? { referenceId: bindings[0].reference.referenceId } : {}) };
+    return prepareDocumentOriginal(this, input, async () => {
+      // Directly synced files may not have been opened in Files yet. Only
+      // observe the exact selected original, then hold it until publication.
+      assertCurrent();
+      const original = await this.notesRead(input, 'legacy');
+      assertCurrent();
+      const referenceId = original.sourceReference.referenceId;
+      return this.prepareNotesRecall({ ...input, referenceId, observedRevision: original.revision });
+    });
+  }
+  assertPrivateRecallSession({ sessionKey, sessionId }) {
+    const store = sessionStoreWithPublishedReadback(this.api, this.defaults.sessionStore ?? this.api?.runtime?.agent?.session);
+    const entry = store?.getSessionEntry?.({ agentId: 'main', sessionKey, readConsistency: 'latest' });
+    if (!entry || entry.then || entry.sessionId !== sessionId || entry.publicShare || entry.archived || entry.closed) {
+      throw sourceError('source-recovery', 'Recall requires the original private Conversation.');
+    }
+    return entry;
+  }
+  assertGeneralChild({ sessionKey, sessionId, mainKey }) {
+    // The Dashboard's parallel New Session keeps the precise native parent.
+    // A generated key alone, a fork or a replaced parent cannot grant General.
+    const entry = this.assertPrivateRecallSession({ sessionKey, sessionId });
+    if (entry.createdVia !== 'operator' || entry.incognito || entry.forkSource || entry.forkedFromParent || entry.spawnedBy ||
+        entry.spawnDepth !== 0 || entry.parentSessionKey !== mainKey || !entry.parentSessionId) {
+      throw sourceError('source-recovery', 'General recall requires a private chat opened from General.');
+    }
+    this.assertPrivateRecallSession({ sessionKey: mainKey, sessionId: entry.parentSessionId });
   }
   async prepareNotesRecall(input = {}) {
     const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });

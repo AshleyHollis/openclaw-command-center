@@ -114,6 +114,12 @@ test('quick capture accepts only one explicit task or idea for one exact Topic',
   assert.doesNotThrow(() => validateBridgeRequest('command-center.v1.open-loops.capture', params));
   assert.throws(() => validateBridgeRequest('command-center.v1.open-loops.capture', { ...params, captureKind: 'note' }), /task, idea/);
   assert.throws(() => validateBridgeRequest('command-center.v1.open-loops.capture', { ...params, dueAt: '2026-09-30T00:00:00Z' }), /Unsupported bridge request field/);
+  const shared = { ...params, channel: 'sms', sharedDigest: 'a'.repeat(64), dueDate: '2031-04-09', dueTimeZone: 'Australia/Brisbane' };
+  assert.doesNotThrow(() => validateBridgeRequest('command-center.v1.open-loops.capture', shared));
+  for (const invalid of [{ channel: 'email' }, { captureKind: 'idea' }, { sharedDigest: 'invalid' },
+    { dueDate: '2031-02-30' }, { dueAt: '2031-04-09T15:00:00Z' }]) {
+    assert.throws(() => validateBridgeRequest('command-center.v1.open-loops.capture', { ...shared, ...invalid }));
+  }
   const result = await invokeBridgeMethod({
     openLoopsCapture(input) {
       assert.equal(input.authenticatedOperatorId, 'fictional-operator');

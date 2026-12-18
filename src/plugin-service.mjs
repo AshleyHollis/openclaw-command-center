@@ -25,7 +25,7 @@ import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-an
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
-import { validateSelection } from './native-ui/shared-selection.mjs';
+import { sharedMessageSource, validateSelection } from './native-ui/shared-selection.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
 import { withAttentionPlanNotes } from './open-loops/attention-plan-notes.mjs';
@@ -209,7 +209,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
   };
   const refuseRecovery = () => { throw new SourceServiceError('recovery-only', 'Command Center is recovery-only; authoritative data and mutations remain unavailable.'); };
   const requireOperational = () => { if (recoveryOnly) refuseRecovery(); };
-  function billAdapter(runtime) {
+  function billAdapter(runtime, plannerBindings) {
     requireOperational();
     const metadata = metadataService;
     const sources = sourceService;
@@ -232,7 +232,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       }
       return { principalId: runtime.principalId };
     };
-    return createBillActionAdapter({ metadata, nativeRequest: runtime.nativeRequest, authorize, sendPrivateWebPush: runtime.sendPrivateWebPush, logger: api.logger,
+    return createBillActionAdapter({ metadata, plannerBindings, nativeRequest: runtime.nativeRequest, authorize, sendPrivateWebPush: runtime.sendPrivateWebPush, logger: api.logger,
       prepareRetainedNoteRead: ({ topicId, referenceId, path, revision }) => sources.prepareNotesRecall({ schemaVersion: 1, topicId, referenceId, path, observedRevision: revision }),
       readEvidence: ({ loop, observation }) => readBillActionEvidence({ metadata, sourceService: sources, loop, observation, assertCurrent }) });
   }
@@ -998,10 +998,9 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       try { await sourceService?.refreshReminderAttention?.(); } catch { /* unavailable scheduler rows are omitted */ }
       const request = { ...input };
       delete request.requestId;
-      const base = await dashboardService.get(request);
-      const billActions = FIRST_LIVE_FEATURES.billActions ? await service.billActionsList({ schemaVersion: 1 }, runtime) : undefined;
+      const dashboard = await dashboardService.get(request, FIRST_LIVE_FEATURES.billActions
+        ? bindings => service.billActionsList({ schemaVersion: 1 }, runtime, bindings) : undefined);
       if (FIRST_LIVE_FEATURES.billActions) runtime.assertCurrent();
-      const dashboard = FIRST_LIVE_FEATURES.billActions ? Object.freeze({ ...base, billActions }) : base;
       if (!runtime.financePlanAuthority) return dashboard;
       return withFinancePlan(runtime, (metadata, principalId, assertCurrent) => {
         const today = savingsToday(new Date(dashboard.serverTime));
@@ -1247,8 +1246,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const authority = { principalId, isCurrent(intent) { current(); return outbound.authorize(intent, input.action) === true; } };
       return input.action === 'reconcile' ? workflow.reconcile(operation, authority) : workflow.send(operation, authority);
     },
-    async billActionsList(input = {}, runtime = {}) {
-      const rows = await billAdapter(runtime).list(billInput(input));
+    async billActionsList(input = {}, runtime = {}, plannerBindings) {
+      const rows = await billAdapter(runtime, plannerBindings).list(billInput(input));
       runtime.assertCurrent();
       const userTimeZone = api.config?.agents?.defaults?.userTimezone;
       return Object.freeze({ ...rows, rows: rows.rows.map(row => billRow(row, runtime)),
@@ -1719,18 +1718,20 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       const capture = createCommitmentCaptureService({ metadata: metadataService, sourceService });
       let result;
       try {
-        const shared = [input.sharedDigest, input.channel, input.sourceUrl, input.plannedAt].some(value => value !== undefined);
+        const shared = [input.sharedDigest, input.channel, input.sourceUrl, input.plannedAt, input.dueAt, input.dueDate, input.dueTimeZone].some(value => value !== undefined);
         let selected;
         if (shared) {
           if (topic.paraCategory === 'archive' || input.captureKind !== 'task' || typeof input.sharedDigest !== 'string' ||
               !/^[0-9a-f]{64}$/u.test(input.sharedDigest)) throw new Error('Select a message and an active Topic.');
           validateSelection(input.channel, input.title, input.sourceUrl);
+          if ([input.dueAt, input.dueDate, input.dueTimeZone].some(value => value !== undefined) &&
+              !['sms', 'messenger'].includes(input.channel)) throw new Error('Select SMS or Messenger to record a shared deadline.');
           const identity = operationDigest([operatorId, topic.topicId, input.sharedDigest, ...(input.sourceUrl ? [input.sourceUrl] : [])]);
           selected = {
             obligationId: `selection:${identity}`,
             sourceVersion: operationDigest([identity, input.channel, input.sourceUrl ?? null]),
             selectedSource: `Selected ${input.channel.toUpperCase()} · ${input.sourceUrl ?? 'No original link supplied'}`,
-            plannedAt: input.plannedAt
+            plannedAt: input.plannedAt, dueAt: input.dueAt, dueDate: input.dueDate, dueTimeZone: input.dueTimeZone
           };
         }
         result = await capture.capture({
@@ -1954,6 +1955,10 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           throw new SourceServiceError('conflict', 'The saved organization action was followed by another change. Refresh the open loop.');
         }
         if (action === 'reopen' && isAttentionPlanCard(result.loop, metadataService)) return result;
+        // Organizing an existing message card does not request a new notification
+        // at its source deadline. Preserve any independent native reminder.
+        if (!['review-later', 'complete', 'drop'].includes(action) && (metadataService.getBillActionBinding(loopId) ||
+            sharedMessageSource(result.loop, result.loop.evidenceObservationIds.map(id => metadataService.getOpenLoopObservation(id))))) return result;
         return reconcileOpenLoopReminder(result, logicalOperationId, scoped);
       });
     },
@@ -2004,7 +2009,11 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     dashboardUpdateSettings() { return refuseDeferred('dashboard'); },
     notificationReconcile() { return refuseDeferred('notifications'); },
     notificationCaptureBinding() { return refuseDeferred('notifications'); },
-    async topicNoteRecallRetrieve(input) {
+    assertGeneralChild(input) {
+      requireOperational();
+      sourceService.assertGeneralChild(input);
+    },
+    async topicNoteRecallRetrieve(input, generalAccess) {
       if (!FIRST_LIVE_FEATURES.topicNoteRecall) return refuseDeferred('topicNoteRecall');
       const metadata = metadataService;
       const sources = sourceService;
@@ -2014,8 +2023,11 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       };
       const search = createTopicSearchService({ stateDir: api.runtime.state.resolveStateDir(process.env), metadata, sourceService: sources });
       try {
-        const publication = await createCurrentTopicNoteRecallPolicy({ metadata, searchService: search, assertActive }).retrieve(input);
-        return Object.freeze({ ...publication, close() { publication.close(); search.close(); } });
+        sources.assertPrivateRecallSession(input);
+        const publication = await createCurrentTopicNoteRecallPolicy({ metadata, searchService: search, assertActive }).retrieve(input, generalAccess);
+        return Object.freeze({ ...publication,
+          assertCurrent() { sources.assertPrivateRecallSession(input); publication.assertCurrent(); },
+          close() { publication.close(); search.close(); } });
       } catch (error) { search.close(); throw error; }
     },
     topicContextRetrieve() { return refuseDeferred('search'); },

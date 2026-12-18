@@ -19,7 +19,7 @@ function envelope(input, fields) {
   if (fields.includes('logicalOperationId')) assertLogicalOperationId(input.logicalOperationId);
 }
 
-export function createBillActionAdapter({ metadata, nativeRequest, authorize, readEvidence, prepareRetainedNoteRead, sendPrivateWebPush, logger, now = () => new Date().toISOString() }) {
+export function createBillActionAdapter({ metadata, nativeRequest, authorize, readEvidence, prepareRetainedNoteRead, sendPrivateWebPush, logger, plannerBindings, now = () => new Date().toISOString() }) {
   if (![nativeRequest, authorize, readEvidence, prepareRetainedNoteRead].every(value => typeof value === 'function') || !metadata?.reserveBillActionBinding) throw new TypeError('Bill actions require their durable metadata, authenticated native transport and current evidence owner.');
   const publicationSnapshots = new WeakMap(), predecessorSnapshots = new WeakMap();
   function authority(loopId, write = false) {
@@ -359,6 +359,8 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     const collected = [], rows = [], errors = [];
     const unavailable = error => errors.push({ availability: 'unavailable', outcome: 'unavailable', code: error.code ?? 'unavailable' });
     for (const binding of metadata.listBillActionBindings()) {
+      // A failure to read the native owner must not enable generic lifecycle actions.
+      plannerBindings?.set(binding.actionId, { status: 'unavailable' });
       try { collected.push(await read({ loopId: binding.actionId })); }
       catch (error) { unavailable(error); }
     }
@@ -366,6 +368,16 @@ export function createBillActionAdapter({ metadata, nativeRequest, authorize, re
     for (const row of collected) {
       try { const value = publishRow(row); if (!topicId || value.topicId === topicId) rows.push(value); }
       catch (error) { unavailable(error); }
+    }
+    // Dashboard can mark existing Planner rows without another native read.
+    // Keep source details and off-page identifiers out of the list response.
+    if (plannerBindings) for (const [index, row] of rows.entries()) {
+      if (!row.binding?.cardId) continue;
+      const outlook = row.source?.kind === 'outlook';
+      if (outlook && index >= offset && index < offset + limit) plannerBindings.delete(row.loopId);
+      else if (outlook || row.native.status === 'done') {
+        plannerBindings.set(row.loopId, { topicId: row.topicId, status: row.native.status === 'done' ? 'done' : 'linked', email: outlook ? row : undefined });
+      }
     }
     return { schemaVersion: 1, rows: rows.slice(offset, offset + limit), total: rows.length, offset, limit, coverage: errors.length ? 'partial' : 'bound-actions-only', unavailableCount: errors.length, observedAt: now() };
   }
