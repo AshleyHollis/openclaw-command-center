@@ -715,6 +715,9 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
     }
     if (scenario === 'Topic Search') {
       await page.getByRole('button', { name: 'View Notes for Fictional project' }).click();
+      const conversations = page.locator('details.reader-topic-details');
+      assert.equal(await conversations.count(), 1);
+      await conversations.getByText('Conversations and history', { exact: true }).waitFor();
       await page.getByText('Topic Analysis', { exact: true }).click();
       await page.getByText('No current analysis.').waitFor();
       assert.equal(await page.evaluate(() => window.analysisRuns ?? 0), 0);
