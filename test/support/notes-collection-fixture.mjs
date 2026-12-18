@@ -70,7 +70,10 @@ export async function migrateCollection(world, host, signal) {
     plugins: { allow: ['memory-core'], slots: { memory: 'memory-core' },
       entries: { 'memory-core': base.plugins.entries['memory-core'] } },
     memory: { backend: 'qmd', citations: 'on', search },
-    agents: { ownership: 'explicit', defaults: { ...base.agents.defaults, systemAgent: { agentId: 'main' } },
+    // The first chat would create USER.md after index readiness, changing
+    // the watched corpus while the cold citation check is in flight.
+    agents: { ownership: 'explicit', defaults: { ...base.agents.defaults, systemAgent: { agentId: 'main' },
+      skipOptionalBootstrapFiles: ['USER.md'] },
       entries: {
         main: { workspace, memory: { search: { qmd: { extraCollections: [collection] } } } },
         other: { workspace: other }
