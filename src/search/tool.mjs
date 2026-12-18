@@ -40,9 +40,11 @@ export function topicContextToolFactory(policy) {
 
 // A General key alone is not authority. The host issues the private
 // audience for a direct owner turn and revokes it on Session replacement.
-function generalAccess(context) {
-  const mainKey = context?.config?.session?.mainKey?.trim() || 'main';
-  const eligible = () => context?.agentId === 'main' && context.sessionKey === 'agent:main:' + mainKey &&
+function generalAccess(context, policy) {
+  const mainKey = 'agent:main:' + (context?.config?.session?.mainKey?.trim() || 'main');
+  const child = /^agent:main:dashboard:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(context?.sessionKey)
+    && typeof policy.assertGeneralChild === 'function';
+  const eligible = () => context?.agentId === 'main' && (context.sessionKey === mainKey || child) &&
     context.messageChannel === 'webchat' && context.senderIsOwner === true && !context.backgroundRun &&
     (!context.inputProvenance || context.inputProvenance.kind === 'external_user') &&
     context.memoryAudience?.kind === 'owner-private' && context.memoryAudience.agentId === 'main' &&
@@ -52,6 +54,7 @@ function generalAccess(context) {
     if (!eligible()) throw sourceError('source-recovery', 'Private General recall is unavailable.');
     context.assertInvocationCurrent();
     context.assertMemoryAudienceCurrent();
+    if (child) policy.assertGeneralChild({ sessionKey: context.sessionKey, sessionId: context.sessionId, mainKey });
   };
 }
 
@@ -65,7 +68,7 @@ export function currentTopicNoteRecallToolFactory(policy) {
     async execute(_id, params, signal) {
       if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).some(key => !['query', 'limit'].includes(key))) throw sourceError('invalid-request', 'Recall accepts only query and limit.');
       signal?.throwIfAborted();
-      const publication = await policy.retrieve({ ...params, sessionKey: context?.sessionKey, sessionId: context?.sessionId, signal }, generalAccess(context));
+      const publication = await policy.retrieve({ ...params, sessionKey: context?.sessionKey, sessionId: context?.sessionId, signal }, generalAccess(context, policy));
       try {
         signal?.throwIfAborted(); publication.assertCurrent();
         const text = JSON.stringify(publication.result);

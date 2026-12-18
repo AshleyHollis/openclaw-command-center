@@ -22,7 +22,7 @@ function messageText(message) {
     : message.text ?? message.content ?? '';
 }
 
-async function askFresh({ host, signal, rpc, sessionKey, sessionId, message }) {
+async function askFresh({ host, signal, rpc, sessionKey, sessionId, message, owner = false }) {
   const history = async () => {
     const page = await rpc('chat.history', { sessionKey });
     assert.equal(page.sessionKey, sessionKey);
@@ -32,10 +32,16 @@ async function askFresh({ host, signal, rpc, sessionKey, sessionId, message }) {
   };
   assert.deepEqual(await history(), []);
   await rpc('chat.send', { sessionKey, message, idempotencyKey: randomUUID() },
-    sessionKey === 'agent:main:main' ? ['operator.admin'] : ['operator.read', 'operator.write']);
+    owner ? ['operator.admin'] : ['operator.read', 'operator.write']);
   let answer;
   await waitForConsecutiveReadiness(async () => {
-    const messages = await history();
+    let messages;
+    try { messages = await history(); }
+    catch (error) {
+      // The Gateway invalidates reads racing the turn's transcript commit.
+      if (/^Authenticated chat\.history failed: UNAVAILABLE \(session run changed while reading history; reload the conversation\)$/u.test(error.message)) return false;
+      throw error;
+    }
     const last = messages.at(-1);
     if (last?.role !== 'assistant' || !messageText(last)) return false;
     assert.deepEqual(messages.filter(row => row.role === 'user').map(messageText), [message]);
@@ -209,23 +215,32 @@ async function checkGeneralOriginals({ host, signal, model, request, topicId, fo
   const originals = new Map([['tiles.pdf', '%PDF-1.7\nlayout'], ['rows.pdf', '%PDF-1.7\nexamples']]);
   for (const [file, bytes] of originals) await writeFile(path.join(folder, file), bytes, { flag: 'wx' });
   await writeFile(path.join(folder, 'Brief.md'), '# Tiling instructions\n[Print](tiles.pdf)\n## Extra guide\n[Print the diagrams](rows.pdf)\n## Superseded\n[Old](retired.pdf)', { flag: 'wx' });
-  const before = model.recallResults.length;
-  const answer = await askFresh({ host, signal, rpc, sessionKey: 'agent:main:main',
-    message: '[fixture:notes-recall] [fixture:print] Which tiling guides should I print for the contractor?' });
-  assert.equal(model.recallResults.length, before + 1, JSON.stringify(collectRecallDiagnostics(model, []).completions));
-  const result = model.recallResults.at(-1);
-  assert.equal(result.selectionBasis, 'general-notes');
-  assert.equal(result.status, 'available');
-  const links = result.groups.notes.flatMap(note => note.originals ?? []);
-  assert.equal(links.length, originals.size);
-  for (const [file, bytes] of originals) {
-    const source = links.find(item => item.path === file);
-    assert.equal(source.topicId, topicId);
-    assert.equal(source.observedRevision, revisionForBytes(Buffer.from(bytes)));
-    const opened = await rpc('command-center.v1.notes.read', { schemaVersion: 1, topicId, sourceKind: 'document',
-      referenceId: source.referenceId, path: file, observedRevision: source.observedRevision, offset: 0 });
-    assert.equal(Buffer.from(opened.contentBase64, 'base64').toString(), bytes);
-    assert.ok(answer.includes(source.url));
-  }
-  assert.doesNotMatch(answer, /retired\.pdf/u);
+  const main = 'agent:main:main';
+  const message = '[fixture:notes-recall] [fixture:print] Which tiling guides should I print for the contractor?';
+  const check = async (sessionKey, sessionId) => {
+    const before = model.recallResults.length;
+    const answer = await askFresh({ host, signal, rpc, sessionKey, sessionId, message, owner: true });
+    assert.equal(model.recallResults.length, before + 1, JSON.stringify(collectRecallDiagnostics(model, []).completions));
+    const result = model.recallResults.at(-1);
+    assert.equal(result.selectionBasis, 'general-notes');
+    assert.equal(result.status, 'available');
+    const links = result.groups.notes.flatMap(note => note.originals ?? []);
+    assert.equal(links.length, originals.size);
+    for (const [file, bytes] of originals) {
+      const source = links.find(item => item.path === file);
+      assert.equal(source.topicId, topicId);
+      assert.equal(source.observedRevision, revisionForBytes(Buffer.from(bytes)));
+      const opened = await rpc('command-center.v1.notes.read', { schemaVersion: 1, topicId, sourceKind: 'document',
+        referenceId: source.referenceId, path: file, observedRevision: source.observedRevision, offset: 0 });
+      assert.equal(Buffer.from(opened.contentBase64, 'base64').toString(), bytes);
+      assert.ok(answer.includes(source.url));
+    }
+    assert.doesNotMatch(answer, /retired\.pdf/u);
+  };
+  await check(main);
+  const fresh = await rpc('sessions.create', { agentId: 'main', parentSessionKey: main,
+    emitCommandHooks: true, succeedsParent: false }, ['operator.admin']);
+  assert.match(fresh.key, /^agent:main:dashboard:/u);
+  assert.ok(fresh.sessionId);
+  await check(fresh.key, fresh.sessionId);
 }

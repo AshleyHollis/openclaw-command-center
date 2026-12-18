@@ -369,6 +369,17 @@ export class AuthoritativeSourceService {
     if (!entry || entry.then || entry.sessionId !== sessionId || entry.publicShare || entry.archived || entry.closed) {
       throw sourceError('source-recovery', 'Recall requires the original private Conversation.');
     }
+    return entry;
+  }
+  assertGeneralChild({ sessionKey, sessionId, mainKey }) {
+    // The Dashboard's parallel New Session keeps the precise native parent.
+    // A generated key alone, a fork or a replaced parent cannot grant General.
+    const entry = this.assertPrivateRecallSession({ sessionKey, sessionId });
+    if (entry.createdVia !== 'operator' || entry.incognito || entry.forkSource || entry.spawnedBy ||
+        entry.spawnDepth !== 0 || entry.parentSessionKey !== mainKey || !entry.parentSessionId) {
+      throw sourceError('source-recovery', 'General recall requires a private chat opened from General.');
+    }
+    this.assertPrivateRecallSession({ sessionKey: mainKey, sessionId: entry.parentSessionId });
   }
   async prepareNotesRecall(input = {}) {
     const service = this.requireTopicService(input, { requiredSourceKinds: ['note_folder'] });

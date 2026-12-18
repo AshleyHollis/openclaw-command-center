@@ -2009,6 +2009,10 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
     dashboardUpdateSettings() { return refuseDeferred('dashboard'); },
     notificationReconcile() { return refuseDeferred('notifications'); },
     notificationCaptureBinding() { return refuseDeferred('notifications'); },
+    assertGeneralChild(input) {
+      requireOperational();
+      sourceService.assertGeneralChild(input);
+    },
     async topicNoteRecallRetrieve(input, generalAccess) {
       if (!FIRST_LIVE_FEATURES.topicNoteRecall) return refuseDeferred('topicNoteRecall');
       const metadata = metadataService;
