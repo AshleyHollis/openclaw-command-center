@@ -19,8 +19,16 @@ test('early regressions reject missing, skipped and mismatched evidence', async 
   assert.throws(() => assertHost(pin, { version: '1.0.0', commit: 'b'.repeat(40) }), /SDK/);
   assert.throws(() => assertHost(pin, { version: '2.0.0', commit: pin.commit }), /SDK/);
   const record = JSON.stringify({ scenario: 'empty-recap-first-write', passed: true, durationMs: 2 });
-  const host = JSON.stringify({ scenario: 'attention-plan-preview', version: '1.0.0', commit: pin.commit });
-  assertNativeEvidence(record + '\n' + host, pin);
+  const host = JSON.stringify({ scenario: 'attention-plan-preview', version: '1.0.0', commit: pin.commit,
+    toolDispatchedThroughChat: true, ownerStateUnchanged: true });
+  const last = JSON.stringify({ scenario: 'attention-linked-pool-log', exactNoteAndHeading: true,
+    duplicateFreeReplay: true, futureOccurrenceStopped: true });
+  const partial = record + '\n' + host;
+  const complete = partial + '\n' + last;
+  assertNativeEvidence(complete, pin);
+  for (const incomplete of [partial, complete + '\n' + last, complete.replace('Stopped":true', 'Stopped":false')]) {
+    assert.throws(() => assertNativeEvidence(incomplete, pin), /incomplete full Gateway proof/);
+  }
   assert.throws(() => assertNativeEvidence(record, pin), /identity/);
   assert.throws(() => assertNativeEvidence(record + '\n' + host.replace('1.0.0', '2.0.0'), pin), /SDK/);
   for (const invalid of ['', '{}', record.replace('true', 'false'), record + '\n' + record]) {

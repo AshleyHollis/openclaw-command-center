@@ -40,6 +40,12 @@ export function assertNativeEvidence(output, pin) {
   const host = records.filter(row => row.scenario === 'attention-plan-preview');
   if (host.length !== 1) throw new Error('Missing or ambiguous disposable Gateway identity');
   assertHost(pin, host[0]);
+  const completed = records.filter(row => row.scenario === 'attention-linked-pool-log');
+  if (host[0].toolDispatchedThroughChat !== true || host[0].ownerStateUnchanged !== true ||
+      completed.length !== 1 || completed[0].exactNoteAndHeading !== true ||
+      completed[0].duplicateFreeReplay !== true || completed[0].futureOccurrenceStopped !== true) {
+    throw new Error('Missing or incomplete full Gateway proof after the recap and preview');
+  }
 }
 
 export async function verifyCases(expected, events, report = () => {}) {
