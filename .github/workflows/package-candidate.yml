@@ -29,6 +29,8 @@ jobs:
         with:
           node-version: 24.24.0
           package-manager-cache: false
+      - name: Replay Gateway compatibility routing before selecting jobs
+        run: node scripts/early-regressions.mjs routing
       - id: scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -61,6 +63,13 @@ jobs:
           fi
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           npm ci --prefix "$dependencies" --ignore-scripts --no-audit --no-fund
+      - name: Check native Chat handoff, selectors and search in Chromium
+        run: |
+          set -euo pipefail
+          ln -s "$RUNNER_TEMP/candidate-dependencies/node_modules" node_modules
+          trap 'unlink node_modules' EXIT
+          ./node_modules/.bin/playwright install chromium --only-shell
+          node scripts/early-regressions.mjs browser
       # Fixed packaging toolchain only; this is not the deployed host identity.
       # No credentials, live mounts or network are passed to candidate commands.
       - name: Build and verify candidate archive
@@ -100,6 +109,7 @@ jobs:
             --entrypoint /bin/sh "$TOOLCHAIN" -eu -c '
               cp -R /candidate/. /workspace/
               cd /workspace
+              /fixture-node scripts/early-regressions.mjs core
               node --test test/compatibility.test.mjs test/native-http-declaration.test.mjs
               node --test test/plugin-artifact.test.mjs test/note-folder-identity-migration.test.mjs \
                 test/historical-backfill-operator.test.mjs test/historical-backfill.test.mjs \
@@ -117,7 +127,11 @@ jobs:
               # Give the pinned launcher a disposable writable copy to finish its own lifecycle.
               mkdir -p /workspace/.preview-runtime/node_modules
               cp -R node_modules/openclaw /workspace/.preview-runtime/node_modules/openclaw
-              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage full
+              proof_status=0
+              /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage full > /tmp/full-proof.jsonl || proof_status=$?
+              cat /tmp/full-proof.jsonl
+              if [ "$proof_status" -ne 0 ]; then exit "$proof_status"; fi
+              /fixture-node scripts/early-regressions.mjs native /tmp/full-proof.jsonl
               /fixture-node test/fixtures/attention-plan-native-host-proof.mjs /output/artifact /workspace/.preview-runtime/node_modules/openclaw /attention-proof-storage profile-read-grant
             '
           # Container output is private to its UID until the child has exited.
@@ -144,9 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           ln -s "$RUNNER_TEMP/candidate-dependencies/node_modules" node_modules
-          ./node_modules/.bin/playwright install chromium --only-shell
           node --test --test-name-pattern="^Planner message" test/native-ui-attention.test.mjs
-          node --test --test-name-pattern="^native Topics: Topic Search" test/native-ui-page.test.mjs
       - name: Record qualification boundary
         run: |
           printf '%s\n' 'Candidate archive only. Matching-host rehearsal, performance, coherent acceptance and independent evaluation remain required before deployment.' >> "$GITHUB_STEP_SUMMARY"

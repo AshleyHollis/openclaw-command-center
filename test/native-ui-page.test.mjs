@@ -738,7 +738,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.evaluate(() => window.disposeNative());
       return;
     }
-    const topic = page.getByRole('button', { name: 'Open Fictional project in Chat' });
+    const topic = page.getByRole('button', { name: 'Open Fictional project in Chat', exact: true });
     if (scenario === 'reconnection') {
       await topic.waitFor();
       await page.evaluate(() => window.setConnected(false));
@@ -748,6 +748,7 @@ for (const scenario of ['native Chat handoff', 'initial connection', 'reconnecti
       await page.evaluate(() => window.setConnected(true));
     }
     await topic.waitFor({ timeout: 2000 });
+    assert.equal(await topic.count(), 1);
     await topic.focus();
     await page.keyboard.press('Enter');
     if (scenario === 'hidden retained view') {

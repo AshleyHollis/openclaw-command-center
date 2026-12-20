@@ -22,6 +22,7 @@ import { createGraphMailboxReader } from '../src/open-loops/graph-mailbox-reader
 import { outlookMailboxGrantRevision } from '../src/open-loops/graph-supplier-provider.mjs';
 import { reviewSupplierOutbound } from '../src/open-loops/supplier-outbound.mjs';
 import { enrollFixtureFolder } from './support/note-folder-fixture.mjs';
+import { revisionForBytes } from '../src/sources/reference.mjs';
 import { build, distRoot } from '../src/build.mjs';
 import { seedFinanceBill } from './support/finance-bill-fixture.mjs';
 
@@ -2886,6 +2887,81 @@ test('new Topic Conversations leave model resolution to OpenClaw when unset', ()
   assert.deepEqual(defaults.sessionCatalogs[0].resolveCreateSession(), { agentRuntime: 'openclaw' });
 });
 
+for (const limit of [15, undefined]) {
+  test(`registered Notes recall finds both originals on first dispatch with limit ${limit ?? 'omitted'}`, async t => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), 'cc-registered-recall-'));
+    const host = fakePublishedApi(stateDir, { fileAccess: createHostFileAccessFixture() });
+    const general = { agentId: 'main', sessionKey: 'agent:main:main', sessionId: randomUUID(), senderIsOwner: true,
+      messageChannel: 'webchat', memoryAudience: { kind: 'owner-private', agentId: 'main' },
+      assertInvocationCurrent() {}, assertMemoryAudienceCurrent() {} };
+    const topic = { sessionKey: 'agent:main:fictional-workshop', sessionId: randomUUID() };
+    const sessions = [general, topic];
+    host.api.runtime.agent = { session: {
+      listSessionEntries: () => sessions.map(({ sessionKey, sessionId }) => ({ sessionKey, entry: { sessionId } })),
+      getSessionEntry: ({ sessionKey }) => sessions.find(session => session.sessionKey === sessionKey)
+    } };
+    plugin.register(host.api);
+    const service = host.services[0];
+    t.after(async () => { await service.stop(); await rm(stateDir, { recursive: true, force: true }); });
+    await service.start();
+    const { metadata } = service.getTopicMaintenanceOwners();
+    for (const topicId of ['workshop', 'garden']) {
+      const folder = path.join(stateDir, topicId);
+      await mkdir(folder);
+      metadata.createTopic({ topicId, paraCategory: 'project', lifecycle: 'active' });
+      metadata.createSourceReference({ version: 1, referenceId: topicId, topicId, sourceSystem: 'obsidian', sourceKind: 'note_folder', externalSourceId: folder });
+      await enrollFixtureFolder(metadata, topicId, folder);
+    }
+    metadata.createSourceReference({ version: 1, referenceId: 'primary', topicId: 'workshop', sourceSystem: 'openclaw', sourceKind: 'session', externalSourceId: topic.sessionKey });
+    metadata.setSessionState({ referenceId: 'primary', sessionId: topic.sessionId, status: 'open', isPrimary: true });
+    const write = (name, text) => writeFile(path.join(stateDir, 'workshop', name), text);
+    const draft = '# Mosaic guides\nPrint [Pattern](pattern.pdf) and [Layout](layout.pdf) for class.\n## Superseded\n[Old handout](retired.pdf)';
+    await write('class.md', draft);
+    for (const name of ['pattern', 'layout', 'retired']) await write(name + '.pdf', '%PDF-1.7\n' + name);
+    for (let index = 0; index < 9; index++) await write(`background-${index}.md`, '# Mosaic guides\nBackground reading.');
+    await writeFile(path.join(stateDir, 'garden', 'extra.md'), '# Mosaic guides for class\nPrint the garden checklist.');
+    const dispatcher = host.tools.get('command_center_recall_topic_notes');
+    assert.equal(dispatcher.contextVersion, 2);
+    const ask = async session => {
+      const tool = dispatcher.create(session);
+      assert.ok(tool.parameters.properties.limit.maximum >= 15);
+      assert.deepEqual(tool.parameters.required, ['query']);
+      const query = 'Which mosaic guides should I print for class?';
+      const response = await tool.execute(randomUUID(), limit === undefined ? { query } : { query, limit });
+      const text = response.content[0].text;
+      assert.doesNotMatch(text, /retired\.pdf/);
+      const { status, groups, truncation, selectionBasis } = JSON.parse(text);
+      assert.equal(status, 'available');
+      assert.equal(groups.notes.length, 8);
+      assert.equal(truncation.notes, true);
+      assert.equal(selectionBasis, session === general ? 'general-notes' : 'current-topic-notes');
+      assert.equal(text.includes('garden checklist'), session === general);
+      if (session === topic) assert.ok(groups.notes.every(row => row.navigation.topicId === 'workshop'));
+      return groups.notes.find(row => row.navigation.path === 'class.md');
+    };
+    for (const session of [general, topic]) {
+      const row = await ask(session);
+      assert.equal(row.citation.revision, revisionForBytes(Buffer.from(draft)));
+      assert.equal(draft.slice(row.citation.start, row.citation.end), row.excerpt);
+      assert.deepEqual(row.originals.map(file => file.path), ['pattern.pdf', 'layout.pdf']);
+      for (const original of row.originals) {
+        const url = new URL(original.url, 'https://fixture.invalid');
+        assert.equal(url.searchParams.get('p.sourcePath'), original.path);
+        assert.equal(url.searchParams.get('p.sourceReferenceId'), original.referenceId);
+        assert.equal(url.searchParams.get('p.evidenceSourceVersion'), revisionForBytes(await readFile(path.join(stateDir, 'workshop', original.path))));
+      }
+    }
+    const edited = draft.replace(' and [Layout](layout.pdf)', ' on blue paper');
+    await write('class.md', edited);
+    for (const session of [general, topic]) {
+      const row = await ask(session);
+      assert.equal(row.citation.revision, revisionForBytes(Buffer.from(edited)));
+      assert.deepEqual(row.originals.map(file => file.path), ['pattern.pdf']);
+      assert.match(row.excerpt, /blue paper/);
+    }
+  });
+}
+
 test('production Topic services query current Notes and run scoped manual analysis without scheduling', { skip: process.platform === 'win32' ? 'Linux descriptor-backed source owner required' : false }, async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-plugin-analysis-'));
   const topicId = 'fictional-production-analysis-topic';
@@ -2937,6 +3013,7 @@ test('production Topic services query current Notes and run scoped manual analys
     const run = (await request('analysis.run', params)).result;
     assert.equal(run.status, 'applied');
     const latest = (await request('analysis.read', scope)).result;
+    assert.equal(latest.analysisId, run.value.analysisId);
     assert.equal(latest.evaluatedCount, 1);
     assert.equal(latest.proposalCount, 1);
     assert.equal(latest.proposals[0].operation, 'recategorize');
