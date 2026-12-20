@@ -62,9 +62,11 @@ disposable Linux Btrfs filesystem with owner subvolume deletion enabled and
 Both paths perform the same validation with newly observed file identities.
 The first clone also gets a deliberate edit that validation must reject.
 Compare the five subsequent timings on each path. The report separates
-template setup and disposal, records extent usage and includes break-even
-uses only when clones save time. These numbers apply only to fictional inputs.
-Any failure stops the run. Never reuse a failed working directory or grant
+template setup and disposal and includes break-even uses only when clones
+save time. Use logical bytes to compare input sizes. The extent sample can
+omit inline files and delayed writes. It cannot predict disk savings.
+Any failure stops the run and preserves completed observations on stderr.
+Never reuse a failed working directory or grant
 extra privileges to run this comparison. Omit `--btrfs` for fresh generation.
 
 Use `node --test test/native-fixture-inputs.test.mjs` to check the recipe,

@@ -33,11 +33,14 @@ async function volume(dir, readonly, parent) {
   return id;
 }
 
-function footprint(dir) {
+function footprint(dir, inputs) {
   const row = btrfs('filesystem', 'du', '--raw', '-s', dir).split('\n').at(-1);
   const [, total, exclusive] = row.match(/^\s*(\d+)\s+(\d+)\s+/u) ?? [];
   assert.ok(total && exclusive, 'Expected Btrfs byte totals');
-  return { extentBytes: Number(total), exclusiveBytes: Number(exclusive) };
+  // FIEMAP may omit inline or delayed allocations. Report exact logical
+  // bytes too, and never infer a capacity saving from these point samples.
+  const logicalBytes = inputs.notes.reduce((n, note) => n + Buffer.byteLength(note.text), Buffer.byteLength(inputs.exportBytes));
+  return { logicalBytes, extentBytes: Number(total), exclusiveBytes: Number(exclusive) };
 }
 
 async function generate(dir, row) {
@@ -67,7 +70,7 @@ async function fresh(root, report, index) {
     await check(inputs, dir, row);
     report.recipe ??= inputs.recipe;
     assert.deepEqual(inputs.recipe, report.recipe);
-    if (mode && index === 0) report.freshSpace = footprint(dir);
+    if (mode && index === 0) report.freshSpace = footprint(dir, inputs);
   } finally {
     const cleanup = performance.now();
     await rm(dir, { recursive: true });
@@ -107,7 +110,8 @@ async function compare(root, report) {
       try {
         const { folder, notes } = await check(inputs, dir, row);
         if (!index) {
-          report.cloneSpace = footprint(dir);
+          report.cloneSpace = footprint(dir, inputs);
+          assert.equal(report.cloneSpace.logicalBytes, report.freshSpace.logicalBytes);
           // A cold, disposable probe. The five measured resets must all
           // recover the original Note and export from the unmodified base.
           await writeFile(path.join(folder, notes[0].path), 'Fictional edit.');
@@ -154,10 +158,12 @@ if (mode) {
 }
 const root = await mkdtemp(path.join(parent, 'native-fixture-'));
 const report = { kind: 'fictional-inputs-only', fresh: [] };
+let completed = false;
 try {
   await fresh(root, report, 0);
   if (mode) await compare(root, report);
   signal.throwIfAborted();
+  completed = true;
 } finally {
   // Never recursively remove a parent of an unverified subvolume.
   await rmdir(root).catch(error => {
@@ -165,5 +171,9 @@ try {
     console.error('Retained an unverified Btrfs subvolume under the private fixture root.');
     process.exitCode = 1;
   });
+  if (!completed || process.exitCode) {
+    // Preserve completed observations without computing a passing result.
+    console.error(JSON.stringify({ ...report, outcome: signal.aborted ? 'cancelled' : 'failed' }));
+  }
 }
-console.log(JSON.stringify(report));
+if (!process.exitCode) console.log(JSON.stringify(report));
