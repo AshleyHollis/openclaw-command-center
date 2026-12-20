@@ -33,6 +33,48 @@ on a passing PR. Count a prevented retry once across overlapping checks.
 For each later escape, add the smallest faithful case alongside its fix.
 Keep all installed-host, recovery, performance and live checks in place.
 
+## Reproduce fictional native inputs
+
+Run `node scripts/reproduce-native-fixture.mjs scale` on the same source
+revision as the failing run. Use the profile from `acceptance-fixture-inputs`
+to reproduce a smaller case. The record binds the profile, schema version,
+UTC seed, content digest and expected counts. Its digest covers the fictional
+Topic ID and name, export bytes and ordered Note paths and bytes. Each run
+creates a private temporary directory, checks all bytes and parses the export
+with the migration reader. No account, credentials or external inputs are used.
+
+| Profile | Notes | Imported messages | Expected outcome of the installed journey |
+| --- | ---: | ---: | --- |
+| `small` | 1 | 2 | Original overview and immutable Primary history |
+| `catalog` | 120 | 2 | Distinct paths for the three nested Plan files |
+| `scale` | 5,000 | 5,000 | 8,388,609-byte Note and 101 Conversations after native creation |
+
+The installed journey always generates fresh inputs. It retains real import,
+Folder enrollment, native writes and authenticated readbacks. Generation,
+writing and validation are timed separately. `acceptance-fixture-migration`
+measures startup through verified import together. This interval overlaps
+startup and cannot be counted as a separate saving. The diagnostic command
+checks source data only. It never launches a Gateway or produces release proof.
+
+To compare repeat setup, give an unprivileged user a private `TMPDIR` on a
+disposable Linux Btrfs filesystem with owner subvolume deletion enabled and
+`btrfs` in `PATH`. Run `node scripts/reproduce-native-fixture.mjs scale --btrfs`.
+Both paths perform the same validation with newly observed file identities.
+The first clone also gets a deliberate edit that validation must reject.
+Compare the five subsequent timings on each path. The report separates
+template setup and disposal, records extent usage and includes break-even
+uses only when clones save time. These numbers apply only to fictional inputs.
+Any failure stops the run. Never reuse a failed working directory or grant
+extra privileges to run this comparison. Omit `--btrfs` for fresh generation.
+
+Use `node --test test/native-fixture-inputs.test.mjs` to check the recipe,
+migration mapping, isolation and damage detection. In the isolated Linux
+test environment, `test/current-search.test.mjs` covers the mixed 27-Topic
+workspace, empty Primary, linked Conversations and malformed history.
+`test/current-topic-note-recall.test.mjs` covers edits, current and retired
+originals, scope and empty results. Keep those cases independent of the
+release-scale journey.
+
 ## Fast admission before an isolated host journey
 
 Use a Linux-local source snapshot, Linux-installed dependencies and an isolated temporary state directory. Record the source commit, package lockfile, build digest, host commit and package digest before testing. Preserve earlier artifacts and logs; do not relabel a build after source changes. Normalize permissions on a Windows-to-Linux copy before packaging or testing. OpenClaw rejects a world-writable plugin path or entry file.
