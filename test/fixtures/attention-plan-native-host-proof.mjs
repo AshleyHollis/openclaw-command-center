@@ -47,6 +47,8 @@ const fixtureProxyHeaders = profileProbe ? { [proxyUserHeader]: proxyUser, 'x-fo
 const buildIdentityPath = path.join(tmpRoot, 'attention-fixture-ui-build');
 const probeTool = 'fixture_attention_authority';
 const probeMethod = 'fixture-attention-authority.inspect';
+const recapMethod = 'fixture-attention-authority.empty-primary';
+const checkRecap = mode === 'full' && !reviewHostCommit;
 const fixtureSessionKey = 'agent:main:fictional-attention-preview';
 const deliveryStepTitle = 'Verify fictional scheduled delivery';
 const delivery = { eventText: 'Tell the owner their Attention card is ready for review.', reply: 'Fictional scheduled Attention notice received.' };
@@ -84,6 +86,16 @@ async function installProbe(world, config) {
     }
     export default { id: '${probeId}', register(api) {
       api.registerGatewayMethod('${probeMethod}', ({ respond }) => respond(true, describe()), { scope: 'operator.read' });
+      // sessions.create initializes the transcript. Only enroll an absent
+      // SDK Session entry to reproduce a primary with no generation yet.
+      if (${checkRecap}) api.registerGatewayMethod('${recapMethod}', async ({ respond }) => {
+        const { applySessionEntryPatch } = await import('openclaw/plugin-sdk/session-store-runtime');
+        const key = 'agent:main:fictional-recap';
+        const entry = await applySessionEntryPatch({ agentId: 'main', sessionKey: key, expected: null,
+          fallbackEntry: { sessionId: crypto.randomUUID(), updatedAt: Date.now() },
+          patch: { label: 'Fictional field notes' }, requireWriteSuccess: true });
+        respond(true, { key, sessionId: entry.sessionId });
+      }, { scope: 'operator.write' });
       api.registerTool({ contextVersion: 2, create: context => ({
         name: '${probeTool}', description: 'Fictional isolated test of host-provided invocation authority.',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
@@ -166,6 +178,9 @@ await withIsolatedWorld(async outer => {
       config.discovery = { mdns: { mode: 'off' } };
       config.agents.defaults.workspace = world.paths.session;
       config.agents.defaults.skipBootstrap = true;
+      // The fictional provider has no automatic utility route. The Gateway
+      // requires one even when the empty recap needs no model completion.
+      if (checkRecap) config.agents.defaults.utilityModel = 'fixture/fixture-model';
       config.models.providers.fixture.baseUrl = model.baseUrl;
       config.models.providers.fixture.request = { allowPrivateNetwork: true };
       config.models.providers.fixture.models[0].compat = { supportsTools: true };
@@ -451,6 +466,16 @@ await withIsolatedWorld(async outer => {
         assert.equal(dashboard.status, 200, 'The predecessor system owner can use workspace HTTP');
         assert.equal((await dashboard.json()).status, 'applied');
         console.log(JSON.stringify({ scenario: 'attention-predecessor-owner-http', workspaceAvailable: true }));
+      }
+      if (checkRecap) {
+        const { proveEmptyRecap } = await import('../support/empty-recap-proof.mjs');
+        const started = performance.now();
+        try {
+          await proveEmptyRecap({ call, stopped, world, runtime, enrollFixtureNote, recapMethod });
+        } catch (cause) {
+          throw new Error(`empty-recap-first-write failed after ${Math.ceil(performance.now() - started)} ms. ` +
+            'Reproduce in isolated Linux with node test/fixtures/attention-plan-native-host-proof.mjs "$artifact" "$runtime" "$fixture" full', { cause });
+        }
       }
       const before = await state();
       const sessionKey = fixtureSessionKey;

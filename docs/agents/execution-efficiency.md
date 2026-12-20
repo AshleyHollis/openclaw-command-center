@@ -2,6 +2,37 @@
 
 Keep one reviewable outcome per batch. A focused diagnostic may answer a design or integration question, but it does not replace the release-policy evidence for the final candidate.
 
+## Early regression checks
+
+Run `node scripts/early-regressions.mjs routing` before using the delivery
+selector. This replays a Gateway compatibility change on push and pull request.
+Both paths must include the hosted app.
+
+For host changes, install the locked SDK and dependencies as in package CI.
+Use Linux and the locked Playwright Chromium. Run these before packaging.
+
+| Command | Behavior checked |
+| --- | --- |
+| `node scripts/early-regressions.mjs browser` | Native Chat handoff to the exact Session, active control labels, one history disclosure alongside Analysis, and Topic Search |
+| `node scripts/early-regressions.mjs core` | Host failure classification, empty and damaged recap caches, and the registered Notes tool in private General and Topic Chat. Each first call with a limit of 15 or no limit must return both current fictional PDFs, exclude the retired handout, respect the eight-excerpt cap and reflect edits. |
+
+The runner checks the owner file and exact case name. Missing, duplicate,
+skipped and pending cases fail. A failed handoff establishes what the browser
+observed. A failed model invocation alone does not establish a credential or
+bootstrap problem.
+
+The existing networkless `full` Gateway fixture then generates a real empty
+recap, checks Note search, writes the first message, checks both sources and
+runs manual Analysis. Capture that fixture's stdout as `full-proof.jsonl`
+and run `node scripts/early-regressions.mjs native full-proof.jsonl` to
+verify its completion and pinned host. Preserve the fixture's own exit code.
+The package workflow includes the exact launch and isolation settings.
+
+Record the elapsed time to the first actionable failure and the added time
+on a passing PR. Count a prevented retry once across overlapping checks.
+For each later escape, add the smallest faithful case alongside its fix.
+Keep all installed-host, recovery, performance and live checks in place.
+
 ## Fast admission before an isolated host journey
 
 Use a Linux-local source snapshot, Linux-installed dependencies and an isolated temporary state directory. Record the source commit, package lockfile, build digest, host commit and package digest before testing. Preserve earlier artifacts and logs; do not relabel a build after source changes. Normalize permissions on a Windows-to-Linux copy before packaging or testing. OpenClaw rejects a world-writable plugin path or entry file.
