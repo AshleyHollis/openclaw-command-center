@@ -11,6 +11,12 @@ const checks = {
     'delivery-scope': ['a new Gateway compatibility tuple qualifies the hosted app on the new pair']
   },
   core: {
+    'native-fixture-inputs': [
+      'native release inputs match the original full corpus and migration owner',
+      'catalog reproduces three distinct nested Plans and two immutable occurrences',
+      'edited, interrupted or stale inputs cannot be accepted or reused',
+      'standalone reproduction only accepts fictional profiles and retires its temporary files'
+    ],
     harness: ['categorizes host bootstrap and plugin failures without retaining authentication material'],
     'notes-recall-diagnostics': ['native observation ignores non-events, invalid JSON and assistant content'],
     'current-search': ['an empty recap for the exact uninitialized primary leaves Notes and other Conversations searchable'],

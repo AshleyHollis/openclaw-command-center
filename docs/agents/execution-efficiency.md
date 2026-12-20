@@ -14,7 +14,7 @@ Use Linux and the locked Playwright Chromium. Run these before packaging.
 | Command | Behavior checked |
 | --- | --- |
 | `node scripts/early-regressions.mjs browser` | Native Chat handoff to the exact Session, active control labels, one history disclosure alongside Analysis, and Topic Search |
-| `node scripts/early-regressions.mjs core` | Host failure classification, empty and damaged recap caches, and the registered Notes tool in private General and Topic Chat. Each first call with a limit of 15 or no limit must return both current fictional PDFs, exclude the retired handout, respect the eight-excerpt cap and reflect edits. |
+| `node scripts/early-regressions.mjs core` | All four native fixture checks below, host failure classification, empty and damaged recap caches, and the registered Notes tool in private General and Topic Chat. Each first call with a limit of 15 or no limit must return both current fictional PDFs, exclude the retired handout, respect the eight-excerpt cap and reflect edits. |
 
 The runner checks the owner file and exact case name. Missing, duplicate,
 skipped and pending cases fail. A failed handoff establishes what the browser
