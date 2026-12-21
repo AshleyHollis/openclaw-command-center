@@ -8,13 +8,20 @@ Run `node scripts/early-regressions.mjs routing` before using the delivery
 selector. This replays a Gateway compatibility change on push and pull request.
 Both paths must include the hosted app.
 
+Before building the hosted app, run `node scripts/early-regressions.mjs hosting`
+without installing the SDK. This runs every `apps/hosting/*.test.mjs` case once
+and checks its file, name and outcome against `hostingCases`. Keep that list
+in sync with new cases. The five pin checks cover delayed writes and unrelated
+replies, conflicts, missing acknowledgement, missing saved preferences and
+reopening an existing pin.
+
 For host changes, install the locked SDK and dependencies as in package CI.
 Use Linux and the locked Playwright Chromium. Run these before packaging.
 
 | Command | Behavior checked |
 | --- | --- |
 | `node scripts/early-regressions.mjs browser` | Native Chat handoff to the exact Session, active control labels, one history disclosure alongside Analysis, and Topic Search |
-| `node scripts/early-regressions.mjs core` | Host failure classification, empty and damaged recap caches, and the registered Notes tool in private General and Topic Chat. Each first call with a limit of 15 or no limit must return both current fictional PDFs, exclude the retired handout, respect the eight-excerpt cap and reflect edits. |
+| `node scripts/early-regressions.mjs core` | All four native fixture checks below, host failure classification, empty and damaged recap caches, and the registered Notes tool in private General and Topic Chat. Each first call with a limit of 15 or no limit must return both current fictional PDFs, exclude the retired handout, respect the eight-excerpt cap and reflect edits. |
 
 The runner checks the owner file and exact case name. Missing, duplicate,
 skipped and pending cases fail. A failed handoff establishes what the browser
@@ -32,6 +39,50 @@ Record the elapsed time to the first actionable failure and the added time
 on a passing PR. Count a prevented retry once across overlapping checks.
 For each later escape, add the smallest faithful case alongside its fix.
 Keep all installed-host, recovery, performance and live checks in place.
+
+## Reproduce fictional native inputs
+
+Run `node scripts/reproduce-native-fixture.mjs scale` on the same source
+revision as the failing run. Use the profile from `acceptance-fixture-inputs`
+to reproduce a smaller case. The record binds the profile, schema version,
+UTC seed, content digest and expected counts. Its digest covers the fictional
+Topic ID and name, export bytes and ordered Note paths and bytes. Each run
+creates a private temporary directory, checks all bytes and parses the export
+with the migration reader. No account, credentials or external inputs are used.
+
+| Profile | Notes | Imported messages | Expected outcome of the installed journey |
+| --- | ---: | ---: | --- |
+| `small` | 1 | 2 | Original overview and immutable Primary history |
+| `catalog` | 120 | 2 | Distinct paths for the three nested Plan files |
+| `scale` | 5,000 | 5,000 | 8,388,609-byte Note and 101 Conversations after native creation |
+
+The installed journey always generates fresh inputs. It retains real import,
+Folder enrollment, native writes and authenticated readbacks. Generation,
+writing and validation are timed separately. `acceptance-fixture-migration`
+measures startup through verified import together. This interval overlaps
+startup and cannot be counted as a separate saving. The diagnostic command
+checks source data only. It never launches a Gateway or produces release proof.
+
+To compare repeat setup, give an unprivileged user a private `TMPDIR` on a
+disposable Linux Btrfs filesystem with owner subvolume deletion enabled and
+`btrfs` in `PATH`. Run `node scripts/reproduce-native-fixture.mjs scale --btrfs`.
+Both paths perform the same validation with newly observed file identities.
+The first clone also gets a deliberate edit that validation must reject.
+Compare the five subsequent timings on each path. The report separates
+template setup and disposal and includes break-even uses only when clones
+save time. Use logical bytes to compare input sizes. The extent sample can
+omit inline files and delayed writes. It cannot predict disk savings.
+Any failure stops the run and preserves completed observations on stderr.
+Never reuse a failed working directory or grant
+extra privileges to run this comparison. Omit `--btrfs` for fresh generation.
+
+Use `node --test test/native-fixture-inputs.test.mjs` to check the recipe,
+migration mapping, isolation and damage detection. In the isolated Linux
+test environment, `test/current-search.test.mjs` covers the mixed 27-Topic
+workspace, empty Primary, linked Conversations and malformed history.
+`test/current-topic-note-recall.test.mjs` covers edits, current and retired
+originals, scope and empty results. Keep those cases independent of the
+release-scale journey.
 
 ## Fast admission before an isolated host journey
 

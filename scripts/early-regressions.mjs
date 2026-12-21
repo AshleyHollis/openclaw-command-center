@@ -11,6 +11,12 @@ const checks = {
     'delivery-scope': ['a new Gateway compatibility tuple qualifies the hosted app on the new pair']
   },
   core: {
+    'native-fixture-inputs': [
+      'native release inputs match the original full corpus and migration owner',
+      'catalog reproduces three distinct nested Plans and two immutable occurrences',
+      'edited, interrupted or stale inputs cannot be accepted or reused',
+      'standalone reproduction only accepts fictional profiles and retires its temporary files'
+    ],
     harness: ['categorizes host bootstrap and plugin failures without retaining authentication material'],
     'notes-recall-diagnostics': ['native observation ignores non-events, invalid JSON and assistant content'],
     'current-search': ['an empty recap for the exact uninitialized primary leaves Notes and other Conversations searchable'],
@@ -23,6 +29,30 @@ const checks = {
     'native-ui-page': ['native Topics: native Chat handoff', 'native Topics: Topic Search'],
     'native-workspace-selectors': ['native Files swap uses the active Chat pane control and current replacement label']
   }
+};
+
+// The hosting job runs before installing dependencies. Discover its whole
+// suite once, then check every outcome independently of the file glob.
+export const hostingCases = {
+  'apps/hosting/install.test.mjs': [
+    'rendered writer, including the actual runtime files, promotes and rolls back without changing the reader',
+    'sidecar is limited to a compatible isolated gateway and never overrides its pod settings',
+    'rejects mismatched source, wrong approved digest, malformed and altered data before selection',
+    'two distinct writer processes with the same prior ID cannot both advance the store'
+  ],
+  'apps/hosting/pin-rehearsal.test.mjs': [
+    'the optimistic link cannot interrupt a delayed write or accept an unrelated reply',
+    'a transport success carrying a write conflict fails before leaving the page',
+    'a missing acknowledgement fails within the bound and does not retry the click',
+    'an acknowledged pin missing from the fresh profile readback still fails',
+    'later phases read the saved preference and reopen the visible link without pinning again'
+  ],
+  'apps/hosting/render.test.mjs': [
+    'one isolated reader with a loopback-only checker and an independent strategic merge patch',
+    'immutable runtime changes only with runtime bytes, never with a selection',
+    'rejects unpinned or substituted images and unexpected runtime input',
+    'reader retries an empty store and serves the first selection on loopback'
+  ]
 };
 
 export function assertHost(pin, build) {
@@ -64,14 +94,18 @@ export async function verifyCases(expected, events, report = () => {}) {
 }
 
 async function main(lane, evidence) {
+  const report = label => console.log('Passed ' + label);
+  if (lane === 'hosting' && !evidence) {
+    return verifyCases(hostingCases, run({ globPatterns: ['apps/hosting/*.test.mjs'] }), report);
+  }
   const json = async file => JSON.parse(await readFile(file, 'utf8'));
   if (lane !== 'routing') assertHost(compatibilityTuple.host, await json('node_modules/openclaw/dist/build-info.json'));
   if (lane === 'native' && evidence) return assertNativeEvidence(await readFile(evidence, 'utf8'), compatibilityTuple.host);
-  if (!Object.hasOwn(checks, lane) || evidence) throw new Error('Select routing, core, browser or native <proof-output>');
+  if (!Object.hasOwn(checks, lane) || evidence) throw new Error('Select routing, hosting, core, browser or native <proof-output>');
   const expected = Object.fromEntries(Object.entries(checks[lane]).map(([id, names]) => ['test/' + id + '.test.mjs', names]));
   const patterns = Object.values(expected).flat().map(name => new RegExp('^' + RegExp.escape(name) + '$', 'u'));
   const events = run({ files: Object.keys(expected), testNamePatterns: patterns, concurrency: 1 });
-  await verifyCases(expected, events, label => console.log('Passed ' + label));
+  await verifyCases(expected, events, report);
 }
 
 if (import.meta.main) {

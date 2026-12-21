@@ -9,6 +9,7 @@ import {
   createGatewayDeviceIdentity, isGatewayStartupPending, requestAuthenticatedGateway
 } from '../../test/support/real-host-runtime.mjs';
 import { gateway, headers, plugin, read, scopes, topicId } from './gateway-lab.mjs';
+import { reopenPin } from './pin-rehearsal.mjs';
 
 const [, , phase, view, expected] = process.argv;
 const initial = phase === 'initial';
@@ -62,9 +63,10 @@ async function checkHost() {
   if (initial) writeFileSync('/state/identity.json', JSON.stringify(identity), { flag: 'wx', mode: 0o600 });
   else assert.deepEqual(identity, read('/state/identity.json'));
   console.log('Gateway, Command Center build and UI revision', host.commit, receipt.buildDigest, cc.revision);
+  return rpc;
 }
 
-async function checkPin(bundle) {
+async function checkPin(bundle, rpc) {
   stage = 'browser';
   const context = await chromium.launchPersistentContext('/state/browser', {
     extraHTTPHeaders: headers, viewport: { width: 1440, height: 950 },
@@ -92,18 +94,7 @@ async function checkPin(bundle) {
     await open('/plugin?plugin=command-center&id=topics');
     await page.locator('openclaw-plugin-page').getByRole('heading', { name: 'Topics', exact: true }).waitFor();
     const entry = page.locator('a[href="' + pin + '"]:visible').first();
-    if (initial) {
-      stage = 'create pin';
-      await open('/portals?portal=cash-lab');
-      const toggle = page.locator('button.portals-preview__pin');
-      await toggle.waitFor();
-      assert.ok(!await toggle.evaluate(el => el.classList.contains('portals-preview__pin--pinned')));
-      await toggle.click();
-      await entry.waitFor();
-    }
-    stage = 'reopen pin';
-    await open('/chat');
-    await entry.waitFor();
+    await reopenPin({ initial, page, entry, open, rpc, progress: name => { stage = name; } });
     const responses = new Map();
     page.on('response', response => {
       const url = new URL(response.url());
@@ -146,8 +137,8 @@ try {
   const bundle = await json(process.stdin);
   assert.equal(bundle.id, expected);
   assert.match(bundle.id, /^[a-f0-9]{64}$/);
-  await checkHost();
-  await checkPin(bundle);
+  const rpc = await checkHost();
+  await checkPin(bundle, rpc);
   stage = 'traffic isolation';
   const traffic = readFileSync('/tmp/traffic.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.ok(traffic.length && traffic.every(attempt => attempt.permitted === true));

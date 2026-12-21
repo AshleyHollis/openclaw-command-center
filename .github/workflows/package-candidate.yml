@@ -181,7 +181,7 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
       - name: Test static hosting and isolated delivery
-        run: node --test apps/hosting/*.test.mjs
+        run: node scripts/early-regressions.mjs hosting
       - name: Build and exercise the app without the host
         id: build
         env:

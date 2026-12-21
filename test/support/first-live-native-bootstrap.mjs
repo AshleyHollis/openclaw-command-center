@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { lstat, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { retainPreparedMigrationFixtureEvidence, verifiedMigrationStatusReady } from '../../src/acceptance-migration.mjs';
 import { waitForConsecutiveReadiness } from '../../src/host-harness.mjs';
 import { readNativeNote } from '../../src/native-ui/note-read.mjs';
 import { NOTE_FOLDER_IDENTITY_FILE } from '../../src/sources/note-folder-identity.mjs';
+import { nativeInputs, originalNoteIdentity, verifyNativeInputs, writeNativeInputs } from './native-fixture-inputs.mjs';
 import { readHostNoteFolderIdentity } from './host-note-folder-identity.mjs';
 import { readAuthenticatedHistory, requestAuthenticatedGateway } from './real-host-runtime.mjs';
 
@@ -18,72 +19,24 @@ export function nativeScaleHistorySourceStart(total, offset, length) {
   return start;
 }
 
-async function originalNoteIdentity(file) {
-  const stat = await lstat(file, { bigint: true });
-  assert.equal(stat.isFile(), true);
-  // Reads may advance atime. Neither bootstrap nor retained reading may replace
-  // the original inode, change its content, or touch its write timestamps.
-  return Object.fromEntries(['dev', 'ino', 'birthtimeNs', 'size', 'mtimeNs', 'ctimeNs'].map(key => [key, String(stat[key])]));
-}
-
 // Prepare only the user's configured input in the issued fictional world. The
 // real default startup owns all metadata, Folder enrollment and native imports.
 export async function prepareNativeLegacyBootstrap({ world, signal, scale = false, catalog = false }) {
   signal.throwIfAborted();
-  const topicId = '44444444-4444-4444-8444-444444444444';
-  const name = scale ? 'Fictional Native Scale' : 'Fictional Native Journey';
-  const notePath = scale ? '00000-Large.md' : 'Overview.md';
-  const noteText = scale ? 'L'.repeat(8_388_609) : '# Fictional Native Journey\nExisting authoritative Note — read only.\n';
-  const requestedFolder = path.join(world.paths.vault, 'Projects', name);
-  await mkdir(requestedFolder, { recursive: true });
-  const folder = await realpath(requestedFolder);
-  await writeFile(path.join(folder, notePath), noteText, { flag: 'wx' });
+  assert.ok(!(scale && catalog), 'Choose one native fixture profile');
+  const paths = { vault: world.paths.vault, tempRoot: world.tempRoot };
+  const started = performance.now();
+  const inputs = await nativeInputs(scale ? 'scale' : catalog ? 'catalog' : 'small');
+  const { topicId, name, exportBytes, recipe } = inputs;
+  const generated = performance.now();
+  await writeNativeInputs(inputs, paths, signal);
+  const written = performance.now();
+  const { folder, exportPath, notes } = await verifyNativeInputs(inputs, paths, signal);
+  const [{ path: notePath, text: noteText, identity: noteIdentity }, ...otherNotes] = notes;
   await assert.rejects(lstat(path.join(folder, NOTE_FOLDER_IDENTITY_FILE)), error => error.code === 'ENOENT');
-  const noteIdentity = await originalNoteIdentity(path.join(folder, notePath));
-  const scaleNotes = [];
-  const catalogNotes = [];
-  if (scale) {
-    for (let index = 1; index < 5_000; index += 1) {
-      signal.throwIfAborted();
-      const file = `Note-${String(index).padStart(5, '0')}.md`;
-      const text = `# Fictional scale Note ${index}\nRead-only acceptance source.\n`;
-      await writeFile(path.join(folder, file), text, { flag: 'wx' });
-      scaleNotes.push({ path: file, text, identity: await originalNoteIdentity(path.join(folder, file)) });
-    }
-  }
-  if (catalog) {
-    // The document-workspace rehearsal needs a realistic, bounded catalogue:
-    // nested folders, duplicate filenames in distinct folders, and enough
-    // entries to prove pagination without importing user material.
-    for (let index = 1; index < 120; index += 1) {
-      signal.throwIfAborted();
-      const branch = index % 3 === 0 ? 'Z Projects/Alpha/Planning'
-        : index % 3 === 1 ? 'Z Projects/Beta/Planning'
-          : 'Z Reference/Archive/2026';
-      const leaf = index <= 3 ? 'Plan.md' : `Fictional-Document-${String(index).padStart(3, '0')}.md`;
-      const file = `${branch}/${leaf}`;
-      const filePath = path.join(folder, ...file.split('/'));
-      await mkdir(path.dirname(filePath), { recursive: true });
-      const text = `# Fictional document ${index}\nNested catalogue fixture — read only.\n`;
-      await writeFile(filePath, text, { flag: 'wx' });
-      catalogNotes.push({ path: file, text, identity: await originalNoteIdentity(filePath) });
-    }
-  }
-  const sourceExport = JSON.parse(await readFile(new URL('../fixtures/legacy-discord-export.v1.json', import.meta.url), 'utf8'));
-  assert.equal(sourceExport.channels.length, 1);
-  assert.equal(sourceExport.channels[0].messages.length, 2);
-  if (scale) sourceExport.channels[0].messages = Array.from({ length: 5_000 }, (_, index) => ({
-    messageId: `fictional-scale-message-${String(index).padStart(5, '0')}`, displayOrder: index,
-    author: { id: 'fictional-scale-author', displayName: 'Fictional Scale Author' },
-    timestamp: new Date(Date.UTC(2026, 7, 20) + index * 1_000).toISOString(), text: `Fictional immutable scale occurrence ${index}.`,
-    edits: [], replyToMessageId: null, thread: null, reactions: [], attachments: []
-  }));
-  sourceExport.channels[0].channelId = 'fictional-native-bootstrap-channel';
-  sourceExport.channels[0].displayName = name;
+  const sourceExport = JSON.parse(exportBytes);
   const prepared = retainPreparedMigrationFixtureEvidence(sourceExport);
-  const exportPath = path.join(world.tempRoot, 'native-existing-data-export.json');
-  const exportBytes = `${JSON.stringify(sourceExport)}\n`;
-  await writeFile(exportPath, exportBytes, { flag: 'wx' });
+  const timings = { generationMs: generated - started, writeMs: written - generated, validationMs: performance.now() - written };
   const config = JSON.parse(await readFile(world.manifest.configPath, 'utf8'));
   config.plugins.entries['command-center'].config.legacyDiscordMigration = {
     schemaVersion: 1, exportPath,
@@ -91,9 +44,13 @@ export async function prepareNativeLegacyBootstrap({ world, signal, scale = fals
   };
   await writeFile(world.manifest.configPath, `${JSON.stringify(config)}\n`);
   signal.throwIfAborted();
-  return Object.freeze({ topicId, name, notePath, noteText, folder, noteIdentity, prepared, exportPath, exportBytes,
-    ...(scale ? { scale: true, scaleNotes: Object.freeze(scaleNotes) } : {}),
-    ...(catalog ? { catalog: true, catalogNotes: Object.freeze(catalogNotes) } : {}) });
+  if (process.env.COMMAND_CENTER_SEALED_CANDIDATE === '1') {
+    // A separate diagnostic keeps the closed performance receipt unchanged.
+    console.log('acceptance-fixture-inputs=' + JSON.stringify({ recipe, timings }));
+  }
+  return Object.freeze({ recipe, inputsReadyAt: performance.now(), topicId, name, notePath, noteText, folder, noteIdentity, prepared, exportPath, exportBytes,
+    ...(scale ? { scale: true, scaleNotes: Object.freeze(otherNotes) } : {}),
+    ...(catalog ? { catalog: true, catalogNotes: Object.freeze(otherNotes) } : {}) });
 }
 
 // All destination identities come from authenticated, current public readbacks;
@@ -121,6 +78,14 @@ export async function readNativeLegacyBootstrap({ world, host, signal, bootstrap
   assert.deepEqual(status.failures, []);
   assert.match(status.completion.configDigest, /^sha256:[a-f0-9]{64}$/u);
   assert.match(status.completion.sourceDigest, /^sha256:[a-f0-9]{64}$/u);
+  if (process.env.COMMAND_CENTER_SEALED_CANDIDATE === '1' && expectedConversationCount === 1) {
+    // This interval includes host launch and authenticated readiness. Do not
+    // present it as time inside the importer or add it to startup duration.
+    console.log('acceptance-fixture-migration=' + JSON.stringify({
+      contentDigest: bootstrap.recipe.contentDigest, startupThroughVerifiedImportMs: performance.now() - bootstrap.inputsReadyAt,
+      verifiedMessages: status.completion.verifiedOccurrenceCount
+    }));
+  }
   const { topic } = await request('topics.get', { topicId: bootstrap.topicId });
   assert.equal(topic.topicId, bootstrap.topicId);
   assert.equal(topic.name, bootstrap.name);
