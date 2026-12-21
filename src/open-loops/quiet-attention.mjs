@@ -36,6 +36,15 @@ export function projectQuietAttention(input, { now = new Date().toISOString(), l
   const reviewMs = loop.reviewAt === undefined ? undefined : instant(loop.reviewAt, 'reviewAt');
   if (reviewMs !== undefined && reviewMs > nowMs && !['evidence-conflict', 'material-change'].includes(explicitReason)) return Object.freeze({ group: 'deferred', reviewAt: loop.reviewAt, loop });
   const historicalOnly = loop.attention && loop.attention.currentEvidence !== true;
+  // A carrier status can stay prominent after its expected date. At that point
+  // the useful action is to investigate the outstanding delivery.
+  if (loop.kind === 'order' && loop.state === 'waiting' && !historicalOnly &&
+      loop.attention?.materialRevision?.startsWith('outlook-order:') && dueMs < nowMs &&
+      loop.attention.actions.length && (!explicitReason || explicitReason === 'material-change')) {
+    return Object.freeze({ group: 'attention', reason: 'overdue', loop,
+      whyNow: 'The expected delivery date has passed. Check for missing items and follow up with the supplier.',
+      actions: loop.attention.actions });
+  }
   let reason;
   if (explicitReason && ['response-requested', 'decision-requested', 'material-change', 'activated-blocker', 'evidence-conflict', 'review-time'].includes(explicitReason)) reason = explicitReason;
   else if (dueMs !== undefined && dueMs < nowMs) reason = 'overdue';
