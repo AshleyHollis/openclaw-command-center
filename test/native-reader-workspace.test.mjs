@@ -45,6 +45,7 @@ test('reader keeps nested Files beside long Notes during consecutive selection a
       const subscribers = new Set(); window.duplicateCatalog = false;
       const catalogRows = (topicId) => {
         const rows = paths.map(path => ({ path, revision: 'r1', sourceReference: { topicId, referenceId: path } }));
+        rows[100] = { ...rows[100], path: 'outlook-memory-' + 'a'.repeat(64) + '.md', displayTitle: 'Cedar parcel box' };
         if (window.duplicateCatalog) rows.push({ path: paths[0], revision: 'r1', sourceReference: { topicId, referenceId: 'foreign-duplicate' } });
         return rows;
       };
@@ -114,6 +115,9 @@ test('reader keeps nested Files beside long Notes during consecutive selection a
     });
     const filter = page.getByRole('searchbox', { name: /Filter/ });
     await filter.waitFor();
+    await filter.fill('PARCEL');
+    await page.getByRole('button', { name: 'Read Cedar parcel box' }).click();
+    await page.getByRole('heading', { name: 'Cedar parcel box', exact: true }).waitFor();
     await filter.fill('receipt-109');
     await page.getByRole('button', { name: 'Read archive/receipts/receipt-109.md', exact: true }).waitFor();
     await filter.fill('');
@@ -239,6 +243,8 @@ test('reader keeps nested Files beside long Notes during consecutive selection a
     await assertTargets('[data-native-topic-files] .chat-workspace-rail__file');
     await assertTargets('[data-native-topic-files] summary.chat-workspace-rail__file');
     await assertTargets('[data-native-topic-files] input[type="search"]');
+    await nativeFilter.fill('Cedar');
+    await page.waitForFunction(() => window.nativeExplorerProps.entries.some(item => item.name === 'Cedar parcel box' && item.path.startsWith('outlook-memory-')));
     await nativeFilter.fill('receipt-109');
     const laterPageFile = nativeExplorer.getByRole('button', { name: 'receipt-109.md', exact: true });
     await laterPageFile.waitFor({ state: 'visible' });

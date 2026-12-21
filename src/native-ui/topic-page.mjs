@@ -119,7 +119,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const historyStatus = element('p'); historyStatus.setAttribute('role', 'status');
   const histories = element('ul'); histories.id = `native-topic-histories-list-${crypto.randomUUID()}`; histories.setAttribute('aria-labelledby', historiesLabel.id);
   const filterLabel = element('label', 'Filter filenames'); filterLabel.htmlFor = `native-note-filter-${crypto.randomUUID()}`;
-  const filter = element('input'); filter.type = 'search'; filter.id = filterLabel.htmlFor; filter.placeholder = 'Filter filenames'; filter.autocomplete = 'off';
+  const filter = element('input'); filter.type = 'search'; filter.id = filterLabel.htmlFor; filter.placeholder = 'Filter titles or filenames'; filter.autocomplete = 'off';
   const filterStatus = element('p'); filterStatus.setAttribute('role', 'status'); filterStatus.id = `native-note-filter-status-${crypto.randomUUID()}`;
   filter.setAttribute('aria-describedby', filterStatus.id);
   const tree = element('section'); tree.id = `native-topic-notes-tree-${crypto.randomUUID()}`; tree.dataset.topicNotes = ''; tree.setAttribute('aria-label', 'Topic files');
@@ -290,9 +290,9 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   const draftKey = (descriptor) => JSON.stringify([descriptor.topicId, descriptor.referenceId]);
   const sameDocumentSelection = (candidate, descriptor) => candidate?.sourceKind === 'document' && candidate.topicId === descriptor.topicId && candidate.referenceId === descriptor.referenceId && candidate.path === descriptor.path && candidate.observedRevision === descriptor.observedRevision;
   const fileName = (path) => path.split('/').filter(Boolean).at(-1) || path;
-  function showReaderPath(path = '') {
+  function showReaderPath(path = '', displayTitle) {
     const parts = path.split('/').filter(Boolean);
-    noteTitle.textContent = parts.length ? parts.at(-1) : emptyReaderTitle;
+    noteTitle.textContent = parts.length ? displayTitle || parts.at(-1) : emptyReaderTitle;
     if (!panel) noteModes.hidden = !parts.length;
     noteTitle.title = path; breadcrumb.hidden = parts.length < 2;
     const items = document.createDocumentFragment();
@@ -361,7 +361,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
   }
   function catalogMatches() {
     const query = filter.value.trim().toLocaleLowerCase();
-    return query ? catalogAllNotes.filter(note => note.path.toLocaleLowerCase().includes(query)) : null;
+    return query ? catalogAllNotes.filter(note => note.path.toLocaleLowerCase().includes(query) || note.displayTitle?.toLocaleLowerCase().includes(query)) : null;
   }
   function changeCatalogQuery(query) {
     clearFind();
@@ -388,7 +388,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     if (!canUseNativeExplorer || !viewState) return;
     const page = matches ? matches.slice(filterOffset, filterOffset + topicCatalogPageSize) : catalogNotes;
     const entries = nativeExplorerCatalogEntries(matches ?? catalogAllNotes, page)
-      .map(note => ({ path: note.path, name: fileName(note.path), kind: 'file' }));
+      .map(note => ({ path: note.path, name: note.displayTitle || fileName(note.path), kind: 'file' }));
     const persistedExpandedPaths = [...(viewState.folders ?? new Map()).entries()].filter(([, open]) => open).map(([path]) => path);
     // A quick filename/path filter must reveal its nested matches. Keep this
     // derived expansion separate from the user's persistent tree preference,
@@ -763,7 +763,7 @@ export function mountTopicPage(container, context, state = createNativeState(), 
     const descriptor = { topicId, referenceId: note.sourceReference.referenceId, path: note.path, observedRevision: note.revision, sourceKind: 'note' };
     const key = draftKey(descriptor);
     const existing = drafts.get(key); const version = existing?.version;
-    selected = descriptor; refreshCitation(); noteText = ''; documentAction.hidden = true; content.replaceChildren(); source.textContent = ''; showReaderPath(note.path); showDraft();
+    selected = descriptor; refreshCitation(); noteText = ''; documentAction.hidden = true; content.replaceChildren(); source.textContent = ''; showReaderPath(note.path, note.displayTitle); showDraft();
     readingMode.hidden = false; sourceMode.hidden = false;
     rememberSelection(userInitiated);
     status.textContent = 'Opening authoritative Note…';

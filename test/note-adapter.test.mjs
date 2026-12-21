@@ -19,6 +19,21 @@ async function withRoot(run) {
   try { return await run(root); } finally { await rm(root, { recursive: true, force: true }); }
 }
 
+test('managed order headings are readable without changing identity or exporting Note bodies', async () => {
+  await withRoot(async root => {
+    const adapter = new NoteAdapter({ fsSafeRootFactory, topicId: 'topic-notes', root });
+    const name = 'outlook-memory-' + 'a'.repeat(64) + '.md';
+    await writeFile(path.join(root, name), '# Cedar parcel box\r\n\r\nPrivate details');
+    await writeFile(path.join(root, 'other.md'), '# Unmanaged\n');
+    const page = await adapter.browsePage({});
+    assert.equal(page.notes.find(n => n.path === name).displayTitle, 'Cedar parcel box');
+    assert.equal(page.notes.find(n => n.path === 'other.md').displayTitle, undefined);
+    assert.ok(!JSON.stringify(page).includes('Private details'));
+    await writeFile(path.join(root, name), '# <script>\n');
+    assert.ok((await adapter.browsePage({})).notes.every(n => !n.displayTitle));
+  });
+});
+
 test('nested Note browse/create/read/edit/rename/move stays within one Topic root', async () => {
   await withRoot(async (root) => {
     const adapter = new NoteAdapter({ fsSafeRootFactory, topicId: 'topic-notes', root });

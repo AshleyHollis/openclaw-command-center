@@ -582,10 +582,15 @@ export class NoteAdapter {
       if (!sameStat(entry.stat, state.stat)) throw sourceError('conflict', 'The Note catalog changed after its snapshot was created.');
       const revision = revisionForBytes(state.bytes);
       const modified = new Date(state.stat.mtimeMs);
+      // The revision and display heading come from the same bounded read.
+      const displayTitle = entry.sourceKind === 'note' && /^outlook-memory-[a-f0-9]{64}\.md$/u.test(entry.path)
+        ? /^# ([^\p{Cc}\p{Cf}<>\[\]]{1,90})\r?\n/u.exec(state.bytes.subarray(0, 512).toString('utf8'))?.[1].trim()
+        : undefined;
       return {
         schemaVersion: 1,
         path: entry.path,
         revision,
+        ...(displayTitle ? { displayTitle } : {}),
         ...(!Number.isNaN(modified.valueOf()) ? { modifiedAt: modified.toISOString() } : {}),
         sourceReference: this.noteReference(snapshot.root, entry.path, revision, snapshot.referencesByExternalSourceId, entry.sourceKind),
         sourceKind: entry.sourceKind,

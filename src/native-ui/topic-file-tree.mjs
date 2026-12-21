@@ -120,13 +120,13 @@ export function createTopicFileTree(container, { sourceKindFor, onSelect, filter
       let row = branch.files.get(note);
       if (!row) {
         const isDocument = sourceKindFor(note) === 'document';
-        const name = note.path.split('/').filter(Boolean).at(-1);
+        const name = note.displayTitle || note.path.split('/').filter(Boolean).at(-1);
         const button = element('button', `${name}${isDocument ? ' · original attachment' : ''}`);
         button.type = 'button';
         button.className = 'note-tree-item';
         button.dataset.path = note.path;
         button.dataset.referenceId = note.sourceReference.referenceId;
-        button.setAttribute('aria-label', `${isDocument ? 'View attachment information for' : 'Read'} ${note.path}`);
+        button.setAttribute('aria-label', `${isDocument ? 'View attachment information for' : 'Read'} ${note.displayTitle || note.path}`);
         button.title = note.path;
         button.addEventListener('click', () => { if (button.isConnected) onSelect(note); });
         row = element('li');

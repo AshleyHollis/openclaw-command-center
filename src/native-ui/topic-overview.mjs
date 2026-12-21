@@ -107,7 +107,7 @@ export function mountTopicOverview({ element, signal, chat, heading, onReview, o
     notes(value) {
       noteComplete = Boolean(value);
       noteRows = (value ?? []).flatMap(note => note.sourceKind !== 'document' && dated(note.modifiedAt)
-        ? [{ label: note.path, kind: 'note', value: note, at: note.modifiedAt }] : []);
+        ? [{ label: note.displayTitle || note.path, kind: 'note', value: note, at: note.modifiedAt }] : []);
       renderChanges();
     },
     conversations(value) {
