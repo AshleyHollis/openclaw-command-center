@@ -221,6 +221,20 @@ test('appointment revisions retain history and request a decision for the exact 
   });
 });
 
+test('late tracked orders prompt investigation even after a carrier status update', () => {
+  const base = planTransactionEvent(event()).loop;
+  for (const title of ['Shipped', 'Out for delivery', 'Partly delivered']) {
+    const item = { ...base, title, state: 'waiting', attention: { actions: ['Check delivery'],
+      activated: true, currentEvidence: true, materialRevision: 'outlook-order:fixture',
+      ...(title === 'Shipped' ? {} : { reason: 'material-change', whyNow: 'Watch for the parcel.' }) } };
+    const after = projectQuietAttention(item, { now: '2026-10-21T00:00:00Z' });
+    assert.equal(after.reason, 'overdue');
+    assert.match(after.whyNow, /missing items/);
+    assert.notEqual(projectQuietAttention(item, { now }).reason, 'overdue');
+    assert.equal(projectQuietAttention({ ...item, state: 'resolved' }, { now }).group, 'terminal');
+  }
+});
+
 test('historical orders and old expected dates build a quiet baseline', async () => {
   await withService(service => {
     const historical = ingest(service, 'historical-order', event({ historicalBaseline: true, occurredAt: '2024-01-01T00:00:00.000Z', expectedAt: '2024-02-01T00:00:00.000Z' }));
