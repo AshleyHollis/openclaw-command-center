@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertHost, assertNativeEvidence, verifyCases } from '../scripts/early-regressions.mjs';
+import { assertHost, assertNativeEvidence, hostingCases, verifyCases } from '../scripts/early-regressions.mjs';
 
 test('early regressions reject missing, skipped and mismatched evidence', async () => {
   const file = 'test/fictional.test.mjs';
@@ -14,6 +14,22 @@ test('early regressions reject missing, skipped and mismatched evidence', async 
     await assert.rejects(verifyCases(required, [{ ...pass, data: { ...pass.data, ...change } }]), /Unexpected|skipped/);
   }
   await assert.rejects(verifyCases(required, [{ ...pass, type: 'test:fail' }]), /failed/);
+
+  const pinFile = 'apps/hosting/pin-rehearsal.test.mjs';
+  const events = Object.entries(hostingCases).flatMap(([file, names]) =>
+    names.map(name => ({ type: 'test:pass', data: { name, file } })));
+  const pins = events.filter(event => event.data.file === pinFile);
+  assert.equal(pins.length, 5);
+  await verifyCases(hostingCases, events);
+  for (const selected of pins) {
+    const others = events.filter(event => event !== selected);
+    await assert.rejects(verifyCases(hostingCases, others), /Missing required tests/);
+    for (const change of [{ name: selected.data.name + ' typo' }, { skip: true }]) {
+      const changed = { ...selected, data: { ...selected.data, ...change } };
+      await assert.rejects(verifyCases(hostingCases, [...others, changed]), /Unexpected|skipped/);
+    }
+  }
+
   const pin = { range: '=1.0.0', commit: 'a'.repeat(40) };
   assertHost(pin, { version: '1.0.0', commit: pin.commit });
   assert.throws(() => assertHost(pin, { version: '1.0.0', commit: 'b'.repeat(40) }), /SDK/);

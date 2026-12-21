@@ -8,6 +8,13 @@ Run `node scripts/early-regressions.mjs routing` before using the delivery
 selector. This replays a Gateway compatibility change on push and pull request.
 Both paths must include the hosted app.
 
+Before building the hosted app, run `node scripts/early-regressions.mjs hosting`
+without installing the SDK. This runs every `apps/hosting/*.test.mjs` case once
+and checks its file, name and outcome against `hostingCases`. Keep that list
+in sync with new cases. The five pin checks cover delayed writes and unrelated
+replies, conflicts, missing acknowledgement, missing saved preferences and
+reopening an existing pin.
+
 For host changes, install the locked SDK and dependencies as in package CI.
 Use Linux and the locked Playwright Chromium. Run these before packaging.
 
