@@ -45,7 +45,8 @@ test('reader keeps nested Files beside long Notes during consecutive selection a
       const subscribers = new Set(); window.duplicateCatalog = false;
       const catalogRows = (topicId) => {
         const rows = paths.map(path => ({ path, revision: 'r1', sourceReference: { topicId, referenceId: path } }));
-        rows[100] = { ...rows[100], path: 'outlook-memory-' + 'a'.repeat(64) + '.md', displayTitle: 'Cedar parcel box' };
+        const managed = 'outlook-memory-' + 'a'.repeat(64) + '.md';
+        rows[100] = { path: managed, revision: 'r1', sourceReference: { topicId, referenceId: managed }, displayTitle: 'Cedar parcel box' };
         if (window.duplicateCatalog) rows.push({ path: paths[0], revision: 'r1', sourceReference: { topicId, referenceId: 'foreign-duplicate' } });
         return rows;
       };
@@ -59,7 +60,7 @@ test('reader keeps nested Files beside long Notes during consecutive selection a
             return { notes: page, total: notes.length, offset, hasMore, ...(hasMore ? { nextOffset } : {}), cursor: 'fixture-catalog' };
           }
           if (method.endsWith('notes.read')) {
-            const text = params.path.endsWith('invoice-7.md') ? window.largeNoteText : `---\r\ntitle: Sample invoice\r\ntags: [example]\r\n---\r\n# ${params.path}\r\n\r\n${'Long fictional paragraph.\r\n\r\n'.repeat(100)}`;
+            const text = params.path.startsWith('outlook-memory-') ? '# Cedar parcel box\n\nThe carrier reports dispatch.' : params.path.endsWith('invoice-7.md') ? window.largeNoteText : `---\r\ntitle: Sample invoice\r\ntags: [example]\r\n---\r\n# ${params.path}\r\n\r\n${'Long fictional paragraph.\r\n\r\n'.repeat(100)}`;
             const offset = params.offset ?? 0;
             const nextOffset = Math.min(text.length, offset + 256 * 1024);
             return { path: params.path, revision: 'r1', sourceReference: { topicId: params.topicId, referenceId: params.path }, contentEncoding: 'identity', contentBase64: btoa(text.slice(offset, nextOffset)), byteOffset: offset, nextOffset, totalBytes: text.length, complete: nextOffset === text.length };
@@ -117,7 +118,8 @@ test('reader keeps nested Files beside long Notes during consecutive selection a
     await filter.waitFor();
     await filter.fill('PARCEL');
     await page.getByRole('button', { name: 'Read Cedar parcel box' }).click();
-    await page.getByRole('heading', { name: 'Cedar parcel box', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Cedar parcel box', level: 2, exact: true }).waitFor();
+    await page.getByText('The carrier reports dispatch.', { exact: true }).waitFor();
     await filter.fill('receipt-109');
     await page.getByRole('button', { name: 'Read archive/receipts/receipt-109.md', exact: true }).waitFor();
     await filter.fill('');
