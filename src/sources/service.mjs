@@ -19,7 +19,8 @@ import { createReminderAdapter } from './reminders.mjs';
 import { reconcileReminderAttention } from './reminder-lifecycle.mjs';
 import { isAttentionPlanReminder } from '../open-loops/attention-plan-reminders.mjs';
 import { createSearchAdapter } from './search.mjs';
-import { createSessionAdapter } from './sessions.mjs';
+import { countAvailablePrimaries, createSessionAdapter, SessionAdapter } from './sessions.mjs';
+import { bindSessionInventory, readSessionInventory } from './session-inventory.mjs';
 import { createSchedulerAdapter } from './scheduler.mjs';
 import { createTopicDocumentFilingService } from '../documents/filing.mjs';
 import { createTopicMaintenanceSchedule } from '../maintenance/schedule.mjs';
@@ -66,6 +67,7 @@ function sessionStoreWithPublishedReadback(api, store) {
 }
 
 export class AuthoritativeSourceService {
+  #startupInventory;
   constructor(options = {}) {
     this.metadata = options.metadata;
     if (!this.metadata) throw sourceError('recovery-only', 'Authoritative-source metadata is unavailable.');
@@ -73,6 +75,7 @@ export class AuthoritativeSourceService {
     this.gateway = options.gateway ?? options.api?.runtime?.gateway;
     this.schedulerGatewayContext = new AsyncLocalStorage();
     this.capabilities = normalizeSourceCapabilities(options.capabilities ?? {});
+    if (this.capabilities.sessions.available) this.#startupInventory = bindSessionInventory(options);
     this.searchProvider = options.searchProvider;
     this.analysisProvider = options.analysisProvider;
     this.migration = options.migration;
@@ -683,6 +686,30 @@ export class AuthoritativeSourceService {
   async notesRename(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.rename', 'rename'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async notesMove(input = {}) { const result = await this.noteMutationWithRecovery(input, 'notes.move', 'move'); await this.refreshSearchAfterMutation(input.topicId); return result; }
   async sessionsHistory(input = {}) { const service = this.requireTopicService(input); requireCapability(this.capabilities, 'sessions'); if (!service.sessions) throw sourceError('capability-unavailable', 'The Sessions gateway capability is unavailable.', { capability: 'sessions' }); return service.sessions.history(adapterInput(input)); }
+  // Return an aggregate, never the worker snapshot or an authority to write.
+  async countStartupPrimaries(topicIds, signal) {
+    const source = this.#startupInventory;
+    const allowed = () => !this.closed && this.capabilities.sessions?.available === true &&
+      this.api?.pluginConfig?.sourceCapabilities?.sessions !== false;
+    if (!topicIds.length || !source || !allowed()) return 0;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      this.defaults.assertStartupActive?.();
+      if (!allowed() || !source.isCurrent()) throw sourceError('capability-unavailable', 'The startup Session source changed.');
+    };
+    assertCurrent();
+    if (this.defaults.sessionStore || typeof source.store?.createSessionEntryListReader !== 'function' ||
+        typeof source.store.listSessionEntries !== 'function') {
+      return countAvailablePrimaries(topicIds, topicId => this.sessionsList({ schemaVersion: 1, topicId, includeClosed: false }), signal, assertCurrent);
+    }
+    const { rows, check } = await readSessionInventory(source, () => { assertCurrent(); return true; });
+    const count = await SessionAdapter.countStartupPrimaries({
+      rows, topicIds, signal, assertCurrent, resolve: topicId => this.requireTopicService({ topicId }).sessions
+    });
+    check();
+    return count;
+  }
+
   async sessionsList(input = {}) {
     const service = this.requireTopicService(input);
     requireCapability(this.capabilities, 'sessions');

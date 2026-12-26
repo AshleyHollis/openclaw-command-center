@@ -1,3 +1,4 @@
+import { bindSessionInventory, readSessionInventory } from '../sources/session-inventory.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { readFilesSyncStatus } from '../sources/files-sync-status.mjs';
 import { createTopicProvisioningService } from './provisioning.mjs';
@@ -73,13 +74,12 @@ export class TopicService {
     this.provisioning = options.provisioning ?? createTopicProvisioningService(shared);
     this.lifecycle = options.lifecycle ?? createTopicLifecycleService(shared);
     this.recovery = options.recovery ?? createTopicRecoveryService(shared);
-    const api = options.api;
-    const { sessionsAvailable } = options;
+    const { api, sessionsAvailable } = options;
+    const binding = bindSessionInventory(options);
     this.#sessionsAvailable = () => api?.pluginConfig?.sourceCapabilities?.sessions !== false &&
-      (sessionsAvailable === undefined || sessionsAvailable() === true);
-    const store = api?.runtime?.agent?.session;
-    if (!options.recovery && !options.sessionStore && typeof store?.createSessionEntryListReader === 'function') {
-      this.#destinationSessions = { store, current: () => api?.runtime?.agent?.session };
+      (sessionsAvailable === undefined || sessionsAvailable() === true) && binding.isCurrent();
+    if (!options.recovery && !options.sessionStore && typeof binding.store?.createSessionEntryListReader === 'function') {
+      this.#destinationSessions = binding;
     }
     this.folderRecoveryBatch = options.folderRecoveryBatch ?? createTopicFolderRecoveryBatch({ metadata: this.metadata, topics: {
       recoveryInspect: input => this.recoveryInspect(input),
@@ -131,35 +131,7 @@ export class TopicService {
       if (allowed && !this.#sessionsAvailable()) throw unavailable();
       return views;
     }
-    const { store, current } = this.#destinationSessions;
-    const resolve = store.resolveStorePath;
-    const create = store.createSessionEntryListReader;
-    const locator = () => {
-      if (!this.#sessionsAvailable() || current() !== store || typeof resolve !== 'function' || typeof create !== 'function' ||
-          store.resolveStorePath !== resolve || store.createSessionEntryListReader !== create) throw unavailable();
-      const value = resolve.call(store, undefined, { agentId: 'main' });
-      if (typeof value !== 'string' || !value.trim() || !this.#sessionsAvailable()) throw unavailable();
-      return value;
-    };
-    const storePath = locator();
-    const read = await create.call(store, { agentId: 'main', storePath });
-    if (typeof read !== 'function' || locator() !== storePath) throw unavailable();
-    const snapshot = await read();
-    const check = () => {
-      if (locator() !== storePath || typeof snapshot?.assertCurrent !== 'function') throw unavailable();
-      const validity = snapshot.assertCurrent();
-      if (validity === false || validity?.then || !this.#sessionsAvailable()) throw unavailable();
-    };
-    check();
-    if (!Array.isArray(snapshot.entries)) throw unavailable();
-    // Keep duplicate keys. The existing exact-match inspection must see
-    // ambiguity. Discard every field except the key and the incarnation.
-    const rows = snapshot.entries.map(row => {
-      const sessionKey = row?.sessionKey;
-      const sessionId = row?.entry?.sessionId;
-      if (typeof sessionKey !== 'string' || !sessionKey.trim() || typeof sessionId !== 'string' || !sessionId.trim()) throw unavailable();
-      return { sessionKey, entry: { sessionId } };
-    });
+    const { rows, check } = await readSessionInventory(this.#destinationSessions, this.#sessionsAvailable);
     const sessions = createTopicRecoveryService({
       metadata: {
         getSourceReference: id => this.metadata.getSourceReference(id),

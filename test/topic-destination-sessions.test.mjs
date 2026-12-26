@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTopicService } from '../src/topics/service.mjs';
+import { createAuthoritativeSourceService } from '../src/sources/service.mjs';
+import { inspectTopicDiscoverability } from '../src/topics/discoverability.mjs';
 
 function fixture(count = 3) {
   const topics = Array.from({ length: count }, (_, i) => ({
@@ -182,4 +184,128 @@ test('a final snapshot check cannot revoke the activation and still return desti
     lifecycle: {}, provisioning: {}, folderRecoveryBatch: {} });
   await assert.rejects(topics.listDestinationVerified(), error => error.code === 'capability-unavailable');
   assert.equal(checks, 2);
+});
+
+function startup(count = 3) {
+  const f = fixture(count);
+  const topics = f.metadata.listTopics();
+  f.metadata.getTopic = id => topics.find(t => t.topicId === id);
+  const original = f.metadata.getSessionState;
+  f.metadata.getSessionState = id => ({
+    ...original(id), topicId: id.slice(4), referenceId: id, status: 'open',
+    displayName: 'Paper test', updatedAt: '2030-03-01T00:00:00.000Z'
+  });
+  const sources = createAuthoritativeSourceService({ api: f.api, metadata: f.metadata, capabilities: { sessions: true } });
+  const inspect = (signal) => inspectTopicDiscoverability({ metadata: f.metadata, topics: f.service, sources, signal });
+  return { f, sources, inspect };
+}
+
+test('startup verifies 101 Topics with one inventory per page and one shared primary check', async t => {
+  const { f, sources, inspect } = startup(101);
+  t.after(() => sources.close());
+  const healthy = await inspect();
+  assert.equal(healthy.visibleTopics, 101);
+  assert.equal(healthy.primaryConversationsVerified, 101);
+  assert.deepEqual([f.reads, f.sync], [3, 0]);
+  f.rows[100].entry.sendPolicy = 'deny';
+  await assert.rejects(inspect(), err => err.code === 'topic-discoverability-unhealthy' &&
+    err.summary.primaryConversationsVerified === 100);
+  assert.deepEqual([f.reads, f.sync], [6, 0]);
+  const list = await sources.sessionsList({ schemaVersion: 1, topicId: 'fiction-100' });
+  assert.equal(list.conversations[0].availability, 'inaccessible');
+  assert.deepEqual([f.reads, f.sync], [7, 0]);
+});
+
+for (const [label, change] of [
+  ['activation loss', (_f, sources) => sources.close()],
+  ['revocation', f => { f.api.pluginConfig = { sourceCapabilities: { sessions: false } }; }],
+  ['reader replacement', f => { f.store.createSessionEntryListReader = async () => {}; }],
+  ['stale snapshot', f => { f.failCheck = 4; }]
+]) test('startup rejects a primary inventory after ' + label + ' without fallback', async t => {
+  const { f, sources, inspect } = startup();
+  t.after(() => sources.close());
+  f.hook = () => { if (f.reads === 2) change(f, sources); };
+  await assert.rejects(inspect(), error => error.code === 'capability-unavailable' || /Source generation changed/.test(error.message));
+  assert.deepEqual([f.reads, f.sync], [2, 0]);
+});
+
+test('an explicitly disabled source cannot be read by the startup audit', async t => {
+  const { f, sources, inspect } = startup();
+  t.after(() => sources.close());
+  f.api.pluginConfig = { sourceCapabilities: { sessions: false } };
+  await assert.rejects(inspect(), error => error.code === 'topic-discoverability-unhealthy' &&
+    error.summary.primaryConversationsVerified === 0);
+  assert.deepEqual([f.reads, f.sync], [0, 0]);
+});
+
+for (const engine of ['synchronous', 'gateway']) {
+  test('startup cannot finish a ' + engine + ' fallback after Session access is withdrawn', async t => {
+    const f = fixture(1);
+    const [topic] = f.metadata.listTopics();
+    f.metadata.getTopic = () => topic;
+    const original = f.metadata.getSessionState;
+    f.metadata.getSessionState = id => ({ ...original(id), status: 'open', updatedAt: '2030-03-01', displayName: 'Paper' });
+    delete f.store.createSessionEntryListReader;
+    let calls = 0;
+    const withdraw = () => {
+      if (++calls === 2) f.api.pluginConfig = { sourceCapabilities: { sessions: false } };
+    };
+    if (engine === 'synchronous') {
+      f.store.listSessionEntries = () => { withdraw(); return f.rows; };
+    } else {
+      delete f.api.runtime.agent.session;
+      f.api.runtime.gateway = { async request() {
+        withdraw();
+        return [{ sessionKey: f.rows[0].sessionKey, sessionId: f.rows[0].entry.sessionId }];
+      } };
+    }
+    const sources = createAuthoritativeSourceService({ api: f.api, metadata: f.metadata, capabilities: { sessions: true } });
+    t.after(() => sources.close());
+    const topics = createTopicService({ api: f.api, metadata: f.metadata, lifecycle: {}, provisioning: {}, folderRecoveryBatch: {} });
+    await assert.rejects(inspectTopicDiscoverability({ metadata: f.metadata, topics, sources }),
+      { code: 'capability-unavailable' });
+    assert.equal(calls, 2);
+  });
+}
+
+test('a replaced activation store is never read through the primary audit', async t => {
+  const { f, sources } = startup(1);
+  t.after(() => sources.close());
+  const input = { schemaVersion: 1, topicId: 'fiction-0' };
+  await sources.sessionsList(input);
+  f.api.runtime.agent.session = { ...f.store };
+  await assert.rejects(sources.countStartupPrimaries([input.topicId]), { code: 'capability-unavailable' });
+  assert.equal(f.reads, 1);
+});
+
+test('interruption after inventory acquisition cannot publish a successful audit', async t => {
+  const { f, sources, inspect } = startup();
+  t.after(() => sources.close());
+  const controller = new AbortController();
+  f.hook = () => { if (f.reads === 2) controller.abort(); };
+  await assert.rejects(inspect(controller.signal), { name: 'AbortError' });
+  assert.deepEqual([f.reads, f.sync], [2, 0]);
+});
+
+test('losing an established native reader cannot downgrade to a cached synchronous adapter', async t => {
+  const { f, sources } = startup(1);
+  t.after(() => sources.close());
+  await sources.sessionsList({ schemaVersion: 1, topicId: 'fiction-0' });
+  delete f.store.createSessionEntryListReader;
+  await assert.rejects(sources.countStartupPrimaries(['fiction-0']), { code: 'capability-unavailable' });
+  assert.deepEqual([f.reads, f.sync], [1, 0]);
+});
+
+for (const [what, change] of [
+  ['archived', f => { f.rows[0].entry.archived = true; }],
+  ['duplicate', f => { f.rows.push(f.rows[0]); }],
+  ['replaced', f => { f.rows[0].entry.sessionId = 'other'; }],
+  ['missing', f => { f.rows.shift(); }]
+]) test('the startup primary index never claims a ' + what + ' Session', async t => {
+  const { f, sources } = startup(3);
+  t.after(() => sources.close());
+  change(f);
+  const ids = f.metadata.listTopics().map(topic => topic.topicId);
+  assert.equal(await sources.countStartupPrimaries(ids), 2);
+  assert.deepEqual([f.reads, f.sync], [1, 0]);
 });

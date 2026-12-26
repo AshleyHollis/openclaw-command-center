@@ -823,6 +823,7 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         return reader;
       };
       sourceService = createAuthoritativeSourceService({
+        assertStartupActive: assertActive,
         metadata: activatedMetadata, api, capabilities, attentionService, migration: migrationService,
         transcriptReader: readVisibleTranscript, historyReader, noteRecoveryEffects: false,
         searchProvider: capabilities.search ? createCurrentTopicSearchProvider({

@@ -56,6 +56,39 @@ async function serializeCreation(owner, logicalOperationId, run) {
   }
 }
 
+function indexCatalog(catalogRows) {
+  const byKey = new Map();
+  const ids = new Set();
+  for (const row of catalogRows) {
+    const key = responseKey(row);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(row);
+    ids.add(responseSessionId(row));
+  }
+  return { byKey, ids };
+}
+
+// A saved diagnostic identity alone does not prove the Conversation is available.
+function hasAvailablePrimary(catalog, topicId) {
+  const primary = catalog.conversations.filter(row => row.isPrimary === true);
+  return catalog.topicId === topicId && primary.length === 1 && primary[0].status === 'open'
+    && primary[0].availability === undefined;
+}
+
+export async function countAvailablePrimaries(topicIds, list, signal, assertCurrent = () => {}) {
+  let verified = 0;
+  for (const id of topicIds) {
+    signal?.throwIfAborted();
+    assertCurrent();
+    try {
+      if (hasAvailablePrimary(await list(id), id)) verified++;
+    } catch { /* Missing or invalid Topic evidence contributes no verification. */ }
+    signal?.throwIfAborted();
+    assertCurrent();
+  }
+  return verified;
+}
+
 export class SessionAdapter {
   constructor({ api, gateway, sessionStore, transcriptReader, metadata, topicId, coordinator, now } = {}) {
     this.api = api;
@@ -267,19 +300,21 @@ export class SessionAdapter {
     assertNoUnexpectedKeys(input, ['schemaVersion', 'status', 'requestId'], 'Session list request');
     const status = input.status ?? 'open';
     if (!['open', 'closed', 'all'].includes(status)) throw sourceError('invalid-request', 'Session list status must be open, closed, or all.');
+    return this.#listFromCatalog(status, diagnose, indexCatalog(await this.authoritativeRows()));
+  }
+
+  // Only this startup audit borrows an index. Neither list() nor any command
+  // accepts a caller-supplied inventory.
+  static countStartupPrimaries({ rows, topicIds, resolve, signal, assertCurrent }) {
+    const index = indexCatalog(rows.map(({ sessionKey, entry }) => ({ sessionKey, ...entry })));
+    return countAvailablePrimaries(topicIds, id => resolve(id).#listFromCatalog('open', true, index), signal, assertCurrent);
+  }
+
+  async #listFromCatalog(status, diagnose, { byKey, ids }) {
     const conversations = [];
-    const catalogRows = await this.authoritativeRows();
     // Gateway sessions.list is bounded/filtered and cannot prove absence.
     const complete = Boolean(this.sessionStore?.listSessionEntries);
     const replacements = complete ? explicitSessionReplacements(this.metadata, this.topicId) : new Set();
-    const byKey = new Map();
-    const ids = new Set();
-    for (const row of catalogRows) {
-      const key = responseKey(row);
-      if (!byKey.has(key)) byKey.set(key, []);
-      byKey.get(key).push(row);
-      ids.add(responseSessionId(row));
-    }
     const references = this.references();
     if (new Set(references.map(reference => reference.referenceId)).size !== references.length) {
       throw sourceError('source-recovery', 'The linked Conversation references are ambiguous.');
