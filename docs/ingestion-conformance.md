@@ -41,3 +41,28 @@ price are separate evidence holds, not structural failures. A selected assistant
 reply is not proof of a user decision. No extraction or answer verification
 is claimed. A plan without extraction is rejected and remains absent after
 SQLite reopen. This is a negative check, not successful pre-extraction recovery.
+
+## Offline conversation mapping (#613)
+
+Run `node --test test/chatgpt-conversation.test.mjs test/ingestion-source.test.mjs`
+with the pinned development dependencies. The mapper takes a named account,
+one bounded UTF-8 conversation record (up to 512 KiB) and an optional in-memory
+map of verified file hashes. The fictional harness supplies those inputs.
+This is not an archive reader, permission grant or native Session import.
+
+The raw hash covers the exact supplied record, including whitespace. The
+revision uses the existing occurrence payload digest, including the title,
+attachment references and unselected messages. It does not hash the contents
+of external files. A rename changes the revision, not the scoped source ID.
+The transcript helper supplies message entries; the Discord occurrence ID
+and imported-user format would misidentify this source and are not used.
+
+The selected path is ordered by parent links, never by JSON object order,
+timestamps or title. Message inventory is sorted by node ID. Preserve node,
+message and original part index when citing a revision. Null placeholders
+are not authored messages. Unselected branches remain evidence, not a
+decision. Unknown roles and dates stay unknown. Incomplete input, unsupported
+parts or an ambiguous selection require review. Even complete text is
+untrusted and cannot trigger an action. Do not log or persist the returned
+message content. Only the fictional corpus has been exercised; the reader
+and this projection have not been connected to private data or destinations.
