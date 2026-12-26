@@ -9,6 +9,7 @@ import { createNativeCreationForm } from './creation-form.mjs';
 import { createNativeState } from './mutations.mjs';
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { mountTopicSidebar, createTopicSidebarState } from './topic-sidebar.mjs';
+import { readTopicPages } from './topic-source-navigation.mjs';
 import { readTopicDirectory, topicSourceAvailable } from './topic-source-availability.mjs';
 
 /** Native Control UI contribution. OpenClaw owns Chat, its roster and its drafts. */
@@ -170,6 +171,10 @@ export function mountTopics(container, context, state = createNativeState(), mou
             navigation.cancel();
             host.navigation.openPage({ id: 'topic', params: { topicId: topic.topicId } });
           };
+          // The browser queues toggle after updating details.open. A quick
+          // refresh can replace the row before that event is delivered.
+          const more = focusTargets.get(JSON.stringify(['more', topic.topicId]));
+          const expanded = more?.isConnected ? more.parentElement.open : expandedOptions.has(topic.topicId);
           const toggleOptions = options => {
             if (!options.isConnected || !current(pending)) return;
             if (options.open) expandedOptions.add(topic.topicId); else expandedOptions.delete(topic.topicId);
@@ -181,7 +186,7 @@ export function mountTopics(container, context, state = createNativeState(), mou
             setup = owner.container;
             remember('group', setup.querySelector('button'));
           }
-          return { name: topic.name, canChat, setup, expanded: expandedOptions.has(topic.topicId), remember, openChat, openNotes, toggleOptions };
+          return { name: topic.name, canChat, setup, expanded, remember, openChat, openNotes, toggleOptions };
         });
         groups.push({ heading, rows });
         count += rows.length;
@@ -306,13 +311,15 @@ export function createNativePlugin({
       return JSON.stringify([connected, canRead, canWrite, assistantAgentId]);
     };
     let readAuthority = authority();
+    let authorityGeneration = 0;
     const stopTrackingTopicAuthority = host.subscribe(() => {
       const next = authority();
-      if (next !== readAuthority) initialTopics = undefined;
+      if (next !== readAuthority) { authorityGeneration++; initialTopics = undefined; }
       readAuthority = next;
     });
-    function readInitialTopics(surface) {
-      const request = () => host.request('command-center.v1.topics.list', { schemaVersion: 1 });
+    function readInitialTopics(surface, deadline) {
+      const owner = authorityGeneration;
+      const request = () => readTopicPages(host, () => owner === authorityGeneration, deadline);
       if (started.has(surface)) return request();
       started.add(surface);
       if (initialTopics && readAuthority === authority()) return initialTopics;
@@ -322,7 +329,7 @@ export function createNativePlugin({
       void read.then(release, release);
       return read;
     }
-    const sidebarOptions = { ...sidebarRenderers, mountWorkspace: mountTopicWorkspace, readInitialTopics: () => readInitialTopics('sidebar') };
+    const sidebarOptions = { ...sidebarRenderers, mountWorkspace: mountTopicWorkspace, readInitialTopics: deadline => readInitialTopics('sidebar', deadline) };
     const filesOptions = { ...filesRenderers, mountWorkspace: mountTopicWorkspace };
     // Older compatible hosts still render the established Topics pages. They
     // must not fail activation merely because they predate the optional native
@@ -344,7 +351,7 @@ export function createNativePlugin({
     // Topic browsing now lives beside native Chat. Keep this page as the
     // explicit administrative/recovery destination rather than presenting a
     // second competing workspace in the primary navigation.
-    const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state, () => readInitialTopics('page')) });
+    const page = host.ui.registerPage({ id: 'topics', label: 'Manage Topics', mount: (container, context) => mountTopicsPage(container, context, state, deadline => readInitialTopics('page', deadline)) });
     const topic = host.ui.registerPage({ id: 'topic', label: 'Topic Notes', mount: (container, context) => mountTopicWorkspace(container, context, state, { lastConversations: sidebarState.lastConversations }) });
     const finances = host.ui.registerPage({ id: 'finances', label: 'Finances', mount: lazyNativePage('Finances', async () => {
       const { createFinancePlanDrafts, mountLinkedFinanceTopicPage } = await import('./finance-topic-page.mjs');

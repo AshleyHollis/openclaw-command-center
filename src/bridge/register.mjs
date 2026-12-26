@@ -193,9 +193,13 @@ const handlerMap = Object.freeze({
   'command-center.v1.migration.status': (service) => service.migrationStatus(),
   'command-center.v1.migration.review-failures': (service) => service.migrationReview(),
   'command-center.v1.migration.resume': (service, params) => service.migrationResume(params),
-  'command-center.v1.topics.list': async (service) => {
+  'command-center.v1.topics.list': async (service, { offset, limit }) => {
     const topics = service.topics;
     if (!topics) throw new SourceServiceError('source-not-ready', SOURCE_SERVICE_NOT_READY_MESSAGE);
+    if (offset !== undefined || limit !== undefined) {
+      if (typeof topics.listDestinationPageVerified !== 'function') throw new SourceServiceError('capability-unavailable', 'Topic paging is unavailable.');
+      return topics.listDestinationPageVerified({ cursor: offset ?? 0, limit: limit ?? 100, bindRevision: true });
+    }
     return topics.listDestinationVerified ? topics.listDestinationVerified() : topics.listDestination();
   },
   'command-center.v1.topics.get': async (service, params) => ({ topic: service.topics.getVerified ? await service.topics.getVerified(params.topicId) : service.topics.get(params.topicId) }),

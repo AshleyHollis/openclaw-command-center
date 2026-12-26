@@ -42,7 +42,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   let renderedSnapshot = '';
   const { expandedTopics, collapsedCategories } = viewState;
   let hasRendered = false;
-  let restoringScroll = false;
+  let pendingScroll;
   const mountId = Symbol();
   let deferredRefresh;
   let cancelDeferredRefresh;
@@ -69,7 +69,7 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
   header.append(title, refresh);
   const styles = document.createElement('style');
   styles.textContent = `
-    .topic-sidebar { font:inherit; font-size:13px; color:var(--text,inherit); padding:4px 8px; }
+    .topic-sidebar { overflow-anchor:none; font:inherit; font-size:13px; color:var(--text,inherit); padding:4px 8px; }
     .topic-sidebar [hidden] { display:none !important; }
     .topic-sidebar-header { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:2px 8px; font-weight:650; }
     .topic-sidebar .topic-options { position:relative; }
@@ -135,14 +135,17 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
       if (entry.dataset.expanded === 'true') expandedTopics.add(entry.dataset.topicId); else expandedTopics.delete(entry.dataset.topicId);
     }
     viewState.nativeOpen = native.open;
-    if (scrollRegion && !restoringScroll) viewState.scrollTop = scrollRegion.scrollTop;
+    rememberScroll();
     const focused = activeElement();
     viewState.focusKey = projection.contains(focused) ? focused?.getAttribute('data-topic-control-key') : null;
   }
   signal.addEventListener('abort', rememberView, { once: true });
-  scrollRegion?.addEventListener('scroll', () => {
-    if (hasRendered && !restoringScroll && viewState.active) viewState.scrollTop = scrollRegion.scrollTop;
-  }, { signal });
+  function rememberScroll() {
+    if (!scrollRegion || !hasRendered || !viewState.active || scrollRegion.scrollTop === pendingScroll?.applied) return;
+    pendingScroll = undefined;
+    viewState.scrollTop = scrollRegion.scrollTop;
+  }
+  scrollRegion?.addEventListener('scroll', rememberScroll, { signal });
   native.addEventListener('toggle', () => { if (!signal.aborted && viewState.active) viewState.nativeOpen = native.open; }, { signal });
 
   const current = generationId => !signal.aborted && presented && host.connection.connected && host.connection.canRead && generationId === generation;
@@ -576,13 +579,21 @@ export function mountTopicSidebar(container, context, viewState = createTopicSid
     // another live control (for example, the native Chat composer) while loading.
     if (focusedKey && (!focused || focused === document.body || focused === container || projection.contains(focused))) projection.querySelector(`[data-topic-control-key="${CSS.escape(focusedKey)}"]`)?.focus({ preventScroll: true });
     if (scrollRegion && scrollTop != null) {
-      restoringScroll = true;
       scrollRegion.scrollTop = scrollTop;
-      const renderedGeneration = generation;
-      document.defaultView.requestAnimationFrame(() => {
-        if (signal.aborted || !viewState.active || renderedGeneration !== generation) { restoringScroll = false; return; }
-        scrollRegion.scrollTop = scrollTop; restoringScroll = false; viewState.scrollTop = scrollRegion.scrollTop;
-      });
+      // Only retry a clamped position after layout. A newer render, scroll
+      // or navigation always owns the viewport.
+      pendingScroll = undefined;
+      if (scrollRegion.scrollTop !== scrollTop) {
+        const pending = { applied: scrollRegion.scrollTop, generation };
+        pendingScroll = pending;
+        document.defaultView.requestAnimationFrame(() => {
+          if (pendingScroll !== pending) return;
+          pendingScroll = undefined;
+          if (signal.aborted || !viewState.active || pending.generation !== generation) return;
+          if (scrollRegion.scrollTop === pending.applied) scrollRegion.scrollTop = scrollTop;
+          rememberScroll();
+        });
+      } else rememberScroll();
     }
   }
 
