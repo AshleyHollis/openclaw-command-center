@@ -285,3 +285,49 @@ test('a checkpoint ahead of its append is reconciled from the authoritative tran
 let releaseFilesystemIdentityFixture;
 test.before(() => { releaseFilesystemIdentityFixture = installHostFilesystemIdentityFixture(); });
 test.after(() => { releaseFilesystemIdentityFixture?.(); });
+
+test('a second interruption while rechecking earlier pages preserves the last durable checkpoint', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'command-center-migration-prefix-'));
+  let metadata;
+  try {
+    const { channelId } = config.channels[0];
+    const exportPath = path.join(stateDir, 'export.json');
+    const transcriptPath = path.join(stateDir, 'transcript.json');
+    const messages = Array.from({ length: 52 }, (_, displayOrder) => ({
+      messageId: `fictional-${displayOrder}`, displayOrder, text: `Message ${displayOrder}`,
+      author: { id: 'fictional-author', displayName: 'Fictional Author' },
+      timestamp: new Date(Date.UTC(2026, 7, 20) + displayOrder).toISOString(),
+      edits: [], replyToMessageId: null, thread: null, reactions: [], attachments: []
+    }));
+    await writeFile(exportPath, JSON.stringify({ schemaVersion: 1, source: 'discord', channels: [
+      { channelId, displayName: 'Fictional Alpha', messages }
+    ] }));
+    const gateway = { request: async (_method, params) => ({ ['k' + 'ey']: params.key, sessionId: 'fictional-prefix' }) };
+    const reopen = hooks => {
+      metadata?.close();
+      metadata = openCommandCenterMetadataService({ stateDir, capabilities: { notes: true, sessions: true } });
+      return createMigrationFixtureService({
+        metadata, config: { ...config, exportPath }, gateway, transcriptRuntime: durableRuntime(transcriptPath), hooks
+      });
+    };
+    const first = reopen({ afterAuthoritativeAppend({ displayOrder }) {
+      if (displayOrder === 50) throw new Error('Interrupted with one unacknowledged append');
+    } });
+    assert.equal((await first.start()).phase, 'review');
+    const checkpoint = metadata.getMigrationChannel(channelId);
+    assert.equal(checkpoint.importedCount, 50);
+    const second = reopen({ afterAppend({ displayOrder }) {
+      if (displayOrder === 25) throw new Error('Interrupted while rechecking the saved prefix');
+    } });
+    assert.equal((await second.start()).phase, 'review');
+    const third = reopen();
+    const retained = metadata.getMigrationChannel(channelId);
+    assert.equal(retained.importedCount, checkpoint.importedCount);
+    assert.equal(retained.nextOrdinal, checkpoint.nextOrdinal);
+    assert.equal(retained.importedDigest, checkpoint.importedDigest);
+    assert.equal((await third.start()).complete, true);
+    const events = JSON.parse(await readFile(transcriptPath, 'utf8'))[`agent:main:command-center:legacy-discord:${channelId}`];
+    assert.deepEqual(events.map(event => event.message.__openclaw.legacyDiscordV1.displayOrder), messages.map(m => m.displayOrder));
+    assert.equal(new Set(events.map(event => event.id)).size, messages.length);
+  } finally { metadata?.close(); await rm(stateDir, { recursive: true, force: true }); }
+});
