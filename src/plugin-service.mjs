@@ -27,6 +27,7 @@ import { prepareSupportingNoteAnnotation } from './open-loops/supporting-note-an
 import { FIRST_LIVE_FEATURES } from './release-scope.mjs';
 import { createOpenLoopReminderCoordinator, openLoopReminderOperationId } from './open-loops/reminder-coordinator.mjs';
 import { createReminderServiceCronTransport } from './open-loops/service-cron-transport.mjs';
+import { refreshStartupReminderAttention } from './open-loops/startup-reminder-attention.mjs';
 import { sharedMessageSource, validateSelection } from './native-ui/shared-selection.mjs';
 import { createCommitmentCaptureService } from './open-loops/commitment-capture.mjs';
 import { applyAttentionPlanReminders, attentionPlanCardConversation, isAttentionPlanCard, readAttentionPlanReminderStatus, readAttentionPlanSeries, repairAttentionPlanReminder, rescheduleAttentionPlanReminder, skipAttentionPlanReminder, stopAttentionPlanReminders } from './open-loops/attention-plan-reminders.mjs';
@@ -851,7 +852,10 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
       releaseTopicMaintenanceOwners = publishTopicMaintenanceOwners(Object.freeze({ sourceService, metadata: metadataService, capacityReview, dailyWorkspace,
         interpretClarification: (input, runtime) => service.openLoopsInterpretClarification(input, runtime) }));
       if (FIRST_LIVE_FEATURES.dashboard) {
-        try { await sourceService.refreshReminderAttention(); }
+        try {
+          await refreshStartupReminderAttention({ sources: sourceService, metadata: activatedMetadata,
+            getCron: serviceCronAvailable ? () => context.getCron() : undefined, assertActive });
+        }
         catch { api.logger?.warn?.('Command Center could not refresh Reminder attention during startup.'); }
         assertActive();
         dashboardService = createDashboardService({
@@ -877,9 +881,8 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
           }
         });
       }
-      // Existing-data bootstrap and its durable recovery remain required.
-      // Native Cron is acquired only by an authenticated Reminder/Schedule
-      // request; startup itself touches no job or optional background owner.
+      // Startup can read a bound Reminder through the service handle.
+      // Authenticated callers retain ownership of full inventory refreshes.
       const workerConfig = api.pluginConfig?.clarificationWorker;
       if (workerConfig?.enabled === true) {
         if (typeof api.runtime?.llm?.complete !== 'function' || !openLoopReminders || typeof workerConfig.notBefore !== 'string'
