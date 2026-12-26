@@ -882,9 +882,22 @@ export class AuthoritativeSourceService {
     if (!this.migration) throw sourceError('source-recovery', 'Legacy Discord migration is not configured.');
     return this.migration.resume(input);
   }
-  async ingestReminderRows(topicId, rows, { completeInventory = true } = {}) {
+  async ingestReminderRows(topicId, rows, { completeInventory = true, assertCurrent } = {}) {
+    if (assertCurrent !== undefined) {
+      if (typeof assertCurrent !== 'function' || completeInventory !== false || rows.length !== 1) {
+        throw sourceError('invalid-request', 'A guarded Reminder read must identify one job only.');
+      }
+      assertCurrent();
+    }
+    const attention = this.attentionService;
+    // Partial startup reads retain their source and activation guard through
+    // the Attention owner's existing transaction boundary.
+    const guarded = assertCurrent ? {
+      sourceOccurrenceContext: input => attention.sourceOccurrenceContext?.(input),
+      ingest: input => attention.ingest(input, { assertCurrent })
+    } : attention;
     await reconcileReminderAttention({ topicId, rows: rows.filter(row => !isAttentionPlanReminder(row, this.metadata)),
-      attention: this.attentionService, now: this.defaults.now, completeInventory });
+      attention: guarded, now: this.defaults.now, completeInventory });
     return rows;
   }
   async remindersList(input = {}, runtime = {}) {
