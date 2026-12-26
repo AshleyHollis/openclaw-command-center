@@ -1,3 +1,4 @@
+import { revisionForBytes } from '../sources/reference.mjs';
 import { validatedOutlookWebLink } from '../native-ui/outlook-web-link.mjs';
 import { SourceServiceError } from '../sources/errors.mjs';
 import { normalizeProducerIntakeScope } from './producer-intake-plan.mjs';
@@ -72,6 +73,47 @@ export function createGraphMailboxReader(options) {
         if (!Array.isArray(data?.value)) return unavailable();
         return { messages: data.value.slice(0, scope.maxMessages).map(message => project(message, scope)).filter(Boolean),
           hasMore: typeof data['@odata.nextLink'] === 'string' || data.value.length > scope.maxMessages };
+      });
+    },
+    readQuoteOriginal(binding, input, message, attachmentId, { current, signal }) {
+      const scope = parseGraphMailboxSelection(input);
+      const externalId = message?.externalId;
+      const version = message?.version;
+      if (!opaque(externalId, 500) || !allow(version, 300)) return unavailable();
+      if (attachmentId !== null && !opaque(attachmentId, 300)) return unavailable();
+      return read(binding, scope, current, signal, async mailbox => {
+        const base = `me/mailFolders/${encodeURIComponent(scope.folders[0])}/messages/${encodeURIComponent(externalId)}`;
+        async function exactJson(path, select) {
+          const url = new URL(path, graph);
+          url.search = new URLSearchParams({ '$select': select });
+          const bytes = await mailbox.getBytes(url, 512 * 1024);
+          current();
+          if (!bytes) return unavailable();
+          try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+          catch { return unavailable(); }
+        }
+        async function original() {
+          const item = await exactJson(base, `${fields},isDraft,body,internetMessageHeaders`);
+          const record = project(item, scope, { externalId, version });
+          if (!record || item.isDraft !== false || !record.excerpt || !allow(record.sender, 300) ||
+              record.sender !== item.from.emailAddress.address) return unavailable();
+          return { ...record, text: item.body.content };
+        }
+        const email = await original();
+        if (!attachmentId) return email;
+        const path = `${base}/attachments/${encodeURIComponent(attachmentId)}`;
+        const info = await exactJson(path, 'id,size,isInline');
+        if (info?.id !== attachmentId || info.isInline !== false ||
+            !['#microsoft.graph.fileAttachment', 'microsoft.graph.fileAttachment'].includes(info['@odata.type']) ||
+            !Number.isSafeInteger(info.size) || info.size < 1 || info.size > 2 * 1024 * 1024) return unavailable();
+        const bytes = await mailbox.getBytes(new URL(`${path}/$value`, graph), info.size);
+        current();
+        if (!bytes || bytes.length !== info.size) return unavailable();
+        // A move, edit or loss of visibility during the attachment fetch invalidates this read.
+        const verified = await original();
+        if (verified.text !== email.text || verified.sender !== email.sender ||
+            verified.occurredAt !== email.occurredAt) return unavailable();
+        return { ...verified, attachment: { id: attachmentId, revision: revisionForBytes(bytes), bytes } };
       });
     },
     readExact(binding, input, message, { current, signal }) {

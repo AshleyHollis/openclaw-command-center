@@ -1,3 +1,5 @@
+import { scopedMailboxReaderIdentity } from './email-reader-locator.mjs';
+import { supplierMailboxNamespace } from './message-intake.mjs';
 import { createHash } from 'node:crypto';
 import { SourceServiceError } from '../sources/errors.mjs';
 import { parseGraphMailboxSelection } from './graph-mailbox-reader.mjs';
@@ -90,9 +92,12 @@ const publicMessage = value => ({
   ...(value.webLink ? { webLink: value.webLink } : {})
 });
 
-function previewDigest(principalId, topicId, scope, record, matched) {
-  return digest([principalId, topicId, scope.accountBinding, scope.folders, scope.sinceUtc, scope.beforeUtc,
-    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt, record.inReplyTo, matched?.operationId]);
+const fileSelector = (binding, file) => 'quote-file:' + digest([outlookMailboxGrantRevision(binding), file.id, file.revision]);
+
+function previewDigest(binding, topicId, scope, record, matched) {
+  return digest([outlookMailboxGrantRevision(binding), topicId, scope.accountBinding, scope.folders, scope.sinceUtc, scope.beforeUtc,
+    record.externalId, record.version, record.occurredAt, record.summary, record.sender, record.excerpt, record.inReplyTo, matched?.operationId,
+    ...(record.quoteFileSelector ? [record.quoteFileSelector] : [])]);
 }
 
 function recordedMailboxOutcome(result) {
@@ -103,7 +108,8 @@ function recordedMailboxOutcome(result) {
 }
 
 /** The Topic grant and the reviewed Outlook message both have to survive the awaited provider read. */
-export function createTopicMailbox({ reader, getBindings, metadata, topicId, principalId, current, signal }) {
+// A private domain selection, never a field of the mailbox bridge request.
+export function createTopicMailbox({ reader, getBindings, metadata, topicId, principalId, current, signal, quoteAttachmentId }) {
   function matchReply(binding, record, assertCurrent) {
     if (!record.inReplyTo || !record.sender) return undefined;
     return metadata.findOutlookSupplierReply({ topicId, principalId, mailboxGrant: outlookMailboxGrantRevision(binding),
@@ -140,6 +146,15 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
     else assertCurrent();
     return { binding, assertCurrent, assertGrant, assertActiveGrant };
   }
+  async function readSelection(binding, scope, identity, assertCurrent) {
+    const runtime = { current: assertCurrent, signal };
+    if (quoteAttachmentId === undefined) return reader.readExact(binding, scope, identity, runtime);
+    if (typeof quoteAttachmentId !== 'string' || !quoteAttachmentId) invalid();
+    const { text, attachment, ...record } = await reader.readQuoteOriginal(binding, scope, identity, quoteAttachmentId, runtime);
+    assertCurrent();
+    return { ...record, quoteFileSelector: fileSelector(binding, attachment),
+      quoteAttachment: { id: attachment.id, revision: attachment.revision } };
+  }
   return {
     bindings() {
       activeTopic();
@@ -152,19 +167,66 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       assertCurrent();
       return { messages: listed.messages.map(publicMessage), hasMore: listed.hasMore };
     },
+    async readQuoteOriginal(input) {
+      const { scope: selection, observationId, attachment } = object(input, ['scope', 'observationId', 'attachment']);
+      const scope = parseGraphMailboxSelection(selection);
+      if (typeof observationId !== 'string' || !observationId || observationId.length > 300) invalid();
+      const file = attachment === null ? null : { ...object(attachment, ['id', 'revision']) };
+      if (file && (typeof file.id !== 'string' || typeof file.revision !== 'string')) invalid();
+      const { binding, assertCurrent } = authorize(scope, activeTopic().revision);
+      function accepted() {
+        assertCurrent();
+        const observation = metadata.getOpenLoopObservation(observationId);
+        const source = observation?.source;
+        if (observation?.type !== 'quote' || observation.topicId !== topicId || source?.kind !== 'email' ||
+            observation.facts.mailboxSystem !== 'microsoft-graph' || observation.facts.mailboxBinding !== binding.id ||
+            source.system !== supplierMailboxNamespace('microsoft-graph', binding.id)) {
+          fail('not-found', 'The accepted Outlook quote is unavailable.');
+        }
+        if (file && (observation.facts.attachmentIds?.length !== 1 || observation.facts.attachmentIds[0] !== file.id ||
+            !observation.facts.evidenceSelectors?.includes(fileSelector(binding, file)))) {
+          fail('not-found', 'The selected file is not the reviewed quote.');
+        }
+        // The selected folder may change. The grant must still cover the original
+        // folder and physical account recorded with this specific observation.
+        const locators = binding.folders.map(folder => metadata.getEmailReaderLocator(
+          scopedMailboxReaderIdentity(binding.mailboxId, folder.id, source), source.version
+        )).filter(Boolean);
+        if (locators.length !== 1 || locators[0].status !== 'available' ||
+            locators[0].messageId !== source.externalId || locators[0].sourceVersion !== source.version) {
+          fail('not-found', 'The original Outlook quote is unavailable.');
+        }
+        return { observation, locator: locators[0] };
+      }
+      const evidence = accepted();
+      const fingerprint = digest(evidence);
+      const current = () => {
+        if (digest(accepted()) !== fingerprint) fail('conflict', 'The Outlook evidence changed.');
+      };
+      const original = await reader.readQuoteOriginal(binding, scope, evidence.observation.source, file?.id ?? null, { current, signal });
+      current();
+      if ((file && (original.attachment?.id !== file.id || original.attachment.revision !== file.revision)) ||
+          original.externalId !== evidence.observation.source.externalId ||
+          original.version !== evidence.observation.source.version || original.occurredAt !== evidence.observation.occurredAt) {
+        fail('conflict', 'The Outlook original changed.');
+      }
+      const { externalId, version, sender, text } = original;
+      return { externalId, version, sender, text, ...(file ? { attachment: original.attachment } : {}) };
+    },
     async review(input) {
       const { scope: rawScope, message } = object(input, ['scope', 'message']);
       const scope = parseGraphMailboxSelection(rawScope);
       const topic = activeTopic();
       const { binding, assertCurrent } = authorize(scope, topic.revision);
-      const record = await reader.readExact(binding, scope, selected(message), { current: assertCurrent, signal });
+      const record = await readSelection(binding, scope, selected(message), assertCurrent);
       assertCurrent();
       if (!record) fail('not-found', 'The selected Outlook message is unavailable in this scope.');
       const matched = matchReply(binding, record, assertCurrent);
       const appointments = metadata.listCallAppointmentTargets({ topicId, principalId }, assertCurrent)
         .filter(({ confirmationId }) => hasBookingReference(record, confirmationId)).slice(0, 25)
         .map(appointment => ({ ...appointment, senderStatus: bookingSenderStatus(appointment.recipient, record.sender) }));
-      return { ...publicMessage(record), excerpt: record.excerpt, ...(appointments.length ? { appointments } : {}), reviewDigest: previewDigest(principalId, topicId, scope, record, matched),
+      return { ...publicMessage(record), ...(record.quoteAttachment ? { quoteAttachment: record.quoteAttachment } : {}),
+        excerpt: record.excerpt, ...(appointments.length ? { appointments } : {}), reviewDigest: previewDigest(binding, topicId, scope, record, matched),
         topicRevision: topic.revision, ...(matched ? { matchedRequest: { subject: matched.subject,
           ...(matched.quoteCents && hasQuoteReference(record, matched.quoteReference)
             ? { quote: { reference: matched.quoteReference, cents: matched.quoteCents } } : {}) } } : {}) };
@@ -172,6 +234,7 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
     async record(input) {
       const { scope: rawScope, message, reviewDigest, topicRevision, outcome } =
         object(input, ['scope', 'message', 'reviewDigest', 'topicRevision', 'outcome']);
+      if (quoteAttachmentId !== undefined && outcome?.kind !== 'quote') invalid();
       if (typeof reviewDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(reviewDigest) ||
           !Number.isSafeInteger(topicRevision) || topicRevision < 0) invalid();
       const scope = parseGraphMailboxSelection(rawScope);
@@ -180,11 +243,11 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
       const { binding, assertCurrent, assertGrant, assertActiveGrant } = authorize(scope, topicRevision,
         confirmingQuote || Boolean(accepted?.appointmentTarget));
       async function readReviewed(reviewedScope, identity) {
-        const record = await reader.readExact(binding, reviewedScope, identity, { current: assertCurrent, signal });
+        const record = await readSelection(binding, reviewedScope, identity, assertCurrent);
         assertCurrent();
         if (!record) return null;
         const matched = matchReply(binding, record, assertCurrent);
-        if (previewDigest(principalId, topicId, scope, record, matched) !== reviewDigest) {
+        if (previewDigest(binding, topicId, scope, record, matched) !== reviewDigest) {
           fail('conflict', 'The selected Outlook message changed. Review it again.');
         }
         return { record, matched };
@@ -262,7 +325,9 @@ export function createTopicMailbox({ reader, getBindings, metadata, topicId, pri
             if (accepted?.appointmentTarget && !hasBookingReference(record, accepted.appointmentId)) {
               fail('not-applied', 'The reviewed Outlook message does not show this booking reference. Open the original before linking it.');
             }
-            return { ...record, evidenceSelectors: ['message'], accepted: accepted?.plannerSlot
+            const file = record.quoteAttachment;
+            return { ...record, ...(file ? { attachmentIds: [file.id] } : {}),
+              evidenceSelectors: file ? ['message', record.quoteFileSelector] : ['message'], accepted: accepted?.plannerSlot
               ? { ...accepted, plannerSlot: { ...accepted.plannerSlot, sender: record.sender } }
               : accepted?.caseId === null ? { ...accepted, caseId: matched.caseId } : accepted };
           },
