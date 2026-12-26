@@ -62,6 +62,8 @@ function destinationTopic(topic) {
 }
 
 export class TopicService {
+  #destinationSessions;
+  #sessionsAvailable;
   constructor(options = {}) {
     this.metadata = options.metadata;
     if (!this.metadata) throw sourceError('recovery-only', 'Topic service requires metadata.');
@@ -71,6 +73,14 @@ export class TopicService {
     this.provisioning = options.provisioning ?? createTopicProvisioningService(shared);
     this.lifecycle = options.lifecycle ?? createTopicLifecycleService(shared);
     this.recovery = options.recovery ?? createTopicRecoveryService(shared);
+    const api = options.api;
+    const { sessionsAvailable } = options;
+    this.#sessionsAvailable = () => api?.pluginConfig?.sourceCapabilities?.sessions !== false &&
+      (sessionsAvailable === undefined || sessionsAvailable() === true);
+    const store = api?.runtime?.agent?.session;
+    if (!options.recovery && !options.sessionStore && typeof store?.createSessionEntryListReader === 'function') {
+      this.#destinationSessions = { store, current: () => api?.runtime?.agent?.session };
+    }
     this.folderRecoveryBatch = options.folderRecoveryBatch ?? createTopicFolderRecoveryBatch({ metadata: this.metadata, topics: {
       recoveryInspect: input => this.recoveryInspect(input),
       recoveryVerify: input => this.recoveryVerify(input)
@@ -109,12 +119,75 @@ export class TopicService {
     });
   }
 
+  // A destination list is descriptive. Never reuse this inventory for a
+  // recovery command, a write fence or a subsequent presentation request.
+  async #destinationViews() {
+    const requested = this.metadata.listTopics();
+    const allowed = this.#sessionsAvailable();
+    const unavailable = () => sourceError('capability-unavailable', 'The destination Session inventory changed or is unavailable.');
+    if (!allowed || !this.#destinationSessions || !requested.some(topic => this.metadata.listSourceReferences(topic.topicId).some(
+      ref => ref.sourceSystem === 'openclaw' && ref.sourceKind === 'session' && this.metadata.getSessionState?.(ref.referenceId)?.isPrimary))) {
+      const views = await Promise.all(requested.map(topic => this.#verifiedView(topic, allowed ? this.recovery : null)));
+      if (allowed && !this.#sessionsAvailable()) throw unavailable();
+      return views;
+    }
+    const { store, current } = this.#destinationSessions;
+    const resolve = store.resolveStorePath;
+    const create = store.createSessionEntryListReader;
+    const locator = () => {
+      if (!this.#sessionsAvailable() || current() !== store || typeof resolve !== 'function' || typeof create !== 'function' ||
+          store.resolveStorePath !== resolve || store.createSessionEntryListReader !== create) throw unavailable();
+      const value = resolve.call(store, undefined, { agentId: 'main' });
+      if (typeof value !== 'string' || !value.trim() || !this.#sessionsAvailable()) throw unavailable();
+      return value;
+    };
+    const storePath = locator();
+    const read = await create.call(store, { agentId: 'main', storePath });
+    if (typeof read !== 'function' || locator() !== storePath) throw unavailable();
+    const snapshot = await read();
+    const check = () => {
+      if (locator() !== storePath || typeof snapshot?.assertCurrent !== 'function') throw unavailable();
+      const validity = snapshot.assertCurrent();
+      if (validity === false || validity?.then || !this.#sessionsAvailable()) throw unavailable();
+    };
+    check();
+    if (!Array.isArray(snapshot.entries)) throw unavailable();
+    // Keep duplicate keys. The existing exact-match inspection must see
+    // ambiguity. Discard every field except the key and the incarnation.
+    const rows = snapshot.entries.map(row => {
+      const sessionKey = row?.sessionKey;
+      const sessionId = row?.entry?.sessionId;
+      if (typeof sessionKey !== 'string' || !sessionKey.trim() || typeof sessionId !== 'string' || !sessionId.trim()) throw unavailable();
+      return { sessionKey, entry: { sessionId } };
+    });
+    const sessions = createTopicRecoveryService({
+      metadata: {
+        getSourceReference: id => this.metadata.getSourceReference(id),
+        getSourceLocator: id => this.metadata.getSourceLocator?.(id),
+        getSessionState: id => this.metadata.getSessionState(id)
+      },
+      sessionStore: { listSessionEntries: () => rows }
+    });
+    const views = await Promise.all(this.metadata.listTopics().map(topic => this.#verifiedView(topic, sessions)));
+    check();
+    return views;
+  }
+
   async verifiedView(topic) {
+    return this.#verifiedView(topic, this.recovery);
+  }
+
+  async #verifiedView(topic, sessions) {
     const persisted = this.metadata.listSourceRecovery?.(topic.topicId) ?? [];
     const detected = [];
     for (const reference of this.metadata.listSourceReferences(topic.topicId).filter((item) => item.sourceKind === 'note_folder' || item.sourceKind === 'session' && this.metadata.getSessionState?.(item.referenceId)?.isPrimary)) {
       if (persisted.some((item) => item.referenceId === reference.referenceId && item.state === 'required')) continue;
-      const inspection = await this.recovery.inspect(topic.topicId, reference.referenceId).catch(() => ({ available: false, failure: 'authoritative-source-unverifiable' }));
+      const isSession = reference.sourceKind === 'session';
+      const inspector = isSession ? (this.#sessionsAvailable() ? sessions : null) : this.recovery;
+      const inspection = inspector
+        ? await inspector.inspect(topic.topicId, reference.referenceId).catch(() => ({ available: false, failure: 'authoritative-source-unverifiable' }))
+        : { available: false, failure: 'sessions-capability-unavailable' };
+      if (isSession && inspector && !this.#sessionsAvailable()) throw sourceError('capability-unavailable', 'The Session source is no longer available.');
       if (!inspection.available) detected.push({
         recoveryId: `detected:${reference.referenceId}`, topicId: topic.topicId, referenceId: reference.referenceId,
         sourceKind: reference.sourceKind, state: 'required', failure: inspection.failure,
@@ -126,7 +199,7 @@ export class TopicService {
   }
 
   async listDestinationVerified() {
-    const topics = await Promise.all(this.metadata.listTopics().map((topic) => this.verifiedView(topic)));
+    const topics = await this.#destinationViews();
     const safe = (values) => values.map(destinationTopic);
     const provisioning = topics.filter((topic) => topic.lifecycle === 'provisioning');
     const recovery = topics.filter((topic) => topic.lifecycle !== 'provisioning' && topic.health === 'source-recovery');
@@ -140,7 +213,7 @@ export class TopicService {
 
   async listDestinationPageVerified({ cursor = 0, limit = DESTINATION_TOPIC_LIMIT } = {}) {
     if (!Number.isInteger(cursor) || cursor < 0 || !Number.isInteger(limit) || limit < 1 || limit > DESTINATION_TOPIC_LIMIT) throw sourceError('invalid-request', 'A bounded destination cursor and limit are required.');
-    const topics = await Promise.all(this.metadata.listTopics().map((topic) => this.verifiedView(topic)));
+    const topics = await this.#destinationViews();
     const provisioning = topics.filter((topic) => topic.lifecycle === 'provisioning');
     const recovery = topics.filter((topic) => topic.lifecycle !== 'provisioning' && topic.health === 'source-recovery');
     const archived = topics.filter((topic) => topic.lifecycle === 'active' && topic.paraCategory === 'archive' && topic.health !== 'source-recovery');
