@@ -20,3 +20,19 @@ plus a chronological mailbox JSON array. It does not verify real export
 schemas, ZIP handling, HTML exports, MIME, provider authentication or
 incremental APIs. Messenger and SMS are reserved, not generated. This tests
 fixtures, not actual ingestion, handoff, recall or Attention delivery.
+
+## Pilot inputs (#625)
+
+Run `node test/fixtures/ingestion/pilot.mjs` from the repository root with
+the pinned development dependencies. It prints a Markdown comparison for
+both seed-7 snapshots (25 conversations and three messages each).
+`node --test test/ingestion-pilot.test.mjs` also checks partial enumeration,
+duplicate delivery, changed scopes and conflicting inputs. The fixture
+compares complete enumerations separately from per-record gaps. It never
+uses an omission to delete anything.
+
+The expected and forbidden columns are reference labels. The observed
+columns describe input projections, not recovered knowledge. There is no
+model, provider call, checkpoint write, source action or paired installation.
+The held evidence and intake owners (#273, #274) still apply. The full
+pilot needs separate destination, interruption, decision and recall proof.
