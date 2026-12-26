@@ -1,3 +1,4 @@
+import { readTopicPages } from './topic-source-navigation.mjs';
 import { validatedOutlookWebLink } from './outlook-web-link.mjs';
 
 const method = action => `command-center.v1.mailbox.${action}`;
@@ -312,7 +313,7 @@ export function mountTopicMailboxPanel(doc, { host, signal, topicId, onPrepareQu
       if (action === 'review' && data.matchedRequest?.quote && current(request)) {
         let activeGroups;
         try {
-          ({ activeGroups } = result(await host.request('command-center.v1.topics.list', { schemaVersion: 1 })));
+          ({ activeGroups } = result(await readTopicPages(host, () => current(request))));
         } catch { /* The current Topic can still retain its own purchase. */ }
         data = { ...data, financeTargets: Object.values(activeGroups ?? {}).flat().filter(topic => topic.topicId !== topicId && topic.usable) };
       }

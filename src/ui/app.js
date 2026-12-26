@@ -526,11 +526,11 @@ window.addEventListener('message', (event) => {
   if (message.error) pending.reject(Object.assign(new Error(message.error.code === 'MUTATION_RECONCILIATION_REQUIRED' ? 'The host no longer retains this action outcome. Inspect Activity and the source before taking another action.' : message.error.message || 'Capability bridge request failed.'), { code: message.error.code, retryable: message.error.retryable, retryAfterMs: message.error.retryAfterMs, terminal: !['MUTATION_OUTCOME_UNKNOWN', 'TIMEOUT', 'RATE_LIMITED'].includes(message.error.code) }));
   else pending.resolve(message.result);
 });
-async function bridgeRequest(method, params, mutationOperationId = params?.logicalOperationId) {
+async function bridgeRequest(method, params, mutationOperationId = params?.logicalOperationId, readScope) {
   const capturedParams = structuredClone(params);
   await bridgeReady;
   if (bridgeQueue.length >= 128) throw Object.assign(new Error('Host request queue is full. Retry the unchanged action.'), { code: 'RATE_LIMITED', terminal: false });
-  return new Promise((resolve, reject) => { bridgeQueue.push({ method, params: capturedParams, operationId: mutationOperationId, deadline: Date.now() + BRIDGE_OPERATION_BUDGET_MS, retries: 0, resolve, reject }); drainBridgeQueue(); });
+  return new Promise((resolve, reject) => { bridgeQueue.push({ method, params: capturedParams, operationId: mutationOperationId, deadline: readScope?.deadline ?? Date.now() + BRIDGE_OPERATION_BUDGET_MS, current: readScope?.current, retries: 0, resolve, reject }); drainBridgeQueue(); });
 }
 // Private data and actions cross the authenticated parent; the opaque frame
 // never receives a credential or issues its own private HTTP request.
@@ -545,6 +545,7 @@ async function relayHttp(path, options = {}) {
   return { ok: result.status >= 200 && result.status < 300, status: result.status, json: async () => JSON.parse(result.body) };
 }
 async function sendBridgeRequest(job) {
+  if (job.current && !job.current()) throw new Error('Topic request superseded.');
   const { method, params, operationId: mutationOperationId } = job;
   const requestId = operationId();
   const timeoutMs = Math.min(job.deadline - Date.now(), method === 'command-center.v1.notes.browse' ? 120_000 : 30_000);
@@ -593,8 +594,43 @@ async function queryTopicSearch(params) {
   }
 }
 async function read(view = 'destination') {
-  if (view === 'destination') return unwrap(await bridgeRequest('command-center.v1.topics.list', { schemaVersion: 1 }));
-  throw new Error('Unsupported read view.');
+  if (view !== 'destination') throw new Error('Unsupported read view.');
+  const pending = directoryRead;
+  const scope = { deadline: Date.now() + 30_000, current: () => pending === directoryRead };
+  const check = () => {
+    if (!scope.current() || Date.now() >= scope.deadline) throw new Error('Topic request expired. Refresh Topics to continue.');
+  };
+  const all = { activeGroups: { project: [], area: [], resource: [] }, provisioning: [], recovery: [], archived: [], retired: [] };
+  const seen = new Map();
+  let revision;
+  const changed = () => new Error('The Topic directory changed. Refresh Topics to continue.');
+  // Never publish a partial directory, even if it keeps growing.
+  for (let offset = 0; offset < 10_000; offset += 100) {
+    check();
+    const page = unwrap(await bridgeRequest('command-center.v1.topics.list', { schemaVersion: 1, offset, limit: 100 }, undefined, scope));
+    check();
+    if (!offset && page?.nextCursor == null) return page;
+    if (!offset) revision = page.directoryRevision;
+    if (!page?.activeGroups || !revision || page.directoryRevision !== revision ||
+        (page.nextCursor != null && page.nextCursor !== String(offset + 100))) throw changed();
+    let count = 0;
+    for (const key of ['project', 'area', 'resource', 'provisioning', 'recovery', 'archived', 'retired']) {
+      const active = Object.hasOwn(all.activeGroups, key);
+      const items = (active ? page.activeGroups : page)[key] ?? [];
+      if (!Array.isArray(items) || (count += items.length) > 100) throw changed();
+      for (const item of items) {
+        const id = item?.topicId;
+        const previous = seen.get(id);
+        // A retired Topic can legitimately still need source recovery.
+        if (!id || (previous && !(previous === 'recovery' && key === 'retired'))) throw changed();
+        seen.set(id, key);
+        (active ? all.activeGroups : all)[key].push(item);
+      }
+    }
+    if (!count || (page.nextCursor != null && count !== 100)) throw changed();
+    if (page.nextCursor == null) return all;
+  }
+  throw new Error('The Topic directory exceeds the current page limit.');
 }
 async function mutate(action, input) {
   requireReadyMutation();
@@ -661,7 +697,11 @@ function topicRow(topic, kind) {
   return row;
 }
 function renderList(id, topics, kind) { const target = document.querySelector(`#${id}`); target.replaceChildren(...(topics ?? []).map((topic) => topicRow(topic, kind))); if (!target.childElementCount) { const empty = document.createElement('p'); empty.className = 'muted'; empty.textContent = 'None'; target.append(empty); } }
+let directoryRead = 0;
 function renderDestination(value) {
+  // Action snapshots are bounded. Refresh the directory without repeating the action.
+  if (value?.nextCursor) { void loadTopics(); return; }
+  directoryRead++;
   const active = document.activeElement;
   const focusedTopicId = active?.closest?.('.topic-row')?.dataset.topicId;
   const focusedLabel = focusedTopicId && active instanceof HTMLButtonElement ? active.textContent : null;
@@ -674,7 +714,18 @@ function renderDestination(value) {
     (controls.find((item) => item.textContent === focusedLabel) ?? controls[0] ?? document.querySelector('#topics-heading'))?.focus();
   }
 }
-async function loadTopics(message = '') { if (!hasTopicsDestination) return; try { renderDestination(await read('destination')); statusNode.textContent = message || 'Topics are current.'; } catch (error) { statusNode.textContent = error.message; } }
+async function loadTopics(message = '') {
+  if (!hasTopicsDestination) return;
+  const pending = ++directoryRead;
+  try {
+    const value = await read('destination');
+    if (directoryRead !== pending) return;
+    renderDestination(value);
+    statusNode.textContent = message || 'Topics are current.';
+  } catch (error) {
+    if (directoryRead === pending) statusNode.textContent = error.message;
+  }
+}
 async function createTopic(event) { event.preventDefault(); if (topicCreatePending) return; validateTopicNameInput(); if (!topicCreateForm.reportValidity()) return; const intent = { name: topicNameInput.value.trim().normalize('NFC'), paraCategory: topicCreateForm.elements.paraCategory.value }; if (topicCreateOperation && (topicCreateOperation.name !== intent.name || topicCreateOperation.paraCategory !== intent.paraCategory)) { statusNode.textContent = 'The previous Topic creation is not yet confirmed. Retry its unchanged name and category first.'; return; } topicCreateOperation ??= { ...intent, topicId: crypto.randomUUID(), logicalOperationId: operationId() }; const restoreSubmitFocus = document.activeElement === topicCreateSubmit; topicCreatePending = true; topicCreateSubmit.disabled = true; statusNode.textContent = 'Creating Topic…'; if (restoreSubmitFocus) { statusNode.tabIndex = -1; statusNode.focus(); } try { const result = await mutate('create', { ...intent, topicId: topicCreateOperation.topicId, logicalOperationId: topicCreateOperation.logicalOperationId }); currentDestination = result.result?.value?.destination ?? result.result?.destination ?? currentDestination; renderDestination(currentDestination); statusNode.textContent = 'Topic created and verified.'; topicCreateOperation = null; topicCreateForm.reset(); } catch (error) { if (error.destination) currentDestination = error.destination; renderDestination(currentDestination); if (error.terminal !== false) topicCreateOperation = null; statusNode.textContent = error.terminal === false ? 'Topic creation is not yet confirmed. Retry the unchanged name and category to reconcile it.' : `Topic action failed: ${error.message}`; } finally { topicCreatePending = false; topicCreateSubmit.disabled = false; if (restoreSubmitFocus && document.activeElement === statusNode) topicCreateSubmit.focus(); } }
 topicNameInput?.addEventListener('input', validateTopicNameInput); topicCreateForm?.addEventListener('submit', createTopic);
 

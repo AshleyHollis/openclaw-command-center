@@ -5,7 +5,7 @@ import { validateSourceLink } from './shared-selection.mjs';
 import { renderBillActionCards } from './bill-action-cards.mjs';
 import { intakeCoverageView, renderIntakeCoverage } from './intake-coverage.mjs';
 import { createIntakeReview } from './intake-review.mjs';
-import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+import { exactTopicSourcePage, readTopicPages } from './topic-source-navigation.mjs';
 import { readTopicAttention, topicAttentionLabel } from './topic-overview.mjs';
 
 const text = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null);
@@ -519,7 +519,7 @@ export function mountAttentionPage(container, context, operations = new Map(), p
     intake.addEventListener('toggle', async () => {
       if (!intake.open || initialized || !readable()) return; initialized = true; loadDocuments.disabled = true;
       try {
-        const result = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
+        const result = unwrap(await readTopicPages(host, () => !signal.aborted && intake.open && readable()));
         const candidates = Object.values(result?.activeGroups ?? {}).flat().filter(topic => nonBlank(topic?.topicId));
         topicChoice.replaceChildren();
         for (const topic of candidates) { const option = element('option', nonBlank(topic.name) ? topic.name : topic.topicId); option.value = topic.topicId; topicChoice.append(option); }

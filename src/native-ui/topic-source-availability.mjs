@@ -1,3 +1,5 @@
+import { readTopicPages } from './topic-source-navigation.mjs';
+
 export const topicSourceAvailable = (topic, sourceKind) =>
   !topic?.recovery?.some(item => item?.state === 'required' && item?.sourceKind === sourceKind);
 
@@ -24,7 +26,7 @@ export async function readTopicDirectory(host, { initial, readInitialTopics, inc
   for (let attempt = 0; current(); attempt++) {
     if (attempt) assertFresh();
     const calls = [read(() => initial && !attempt && readInitialTopics
-      ? readInitialTopics() : host.request('command-center.v1.topics.list', { schemaVersion: 1 }))];
+      ? readInitialTopics(deadline) : readTopicPages(host, current, deadline))];
     if (includeStatus) calls.push(read(() => host.request('command-center.v1.sources.status', { schemaVersion: 1 })));
     const responses = await Promise.all(calls);
     if (!current()) break;

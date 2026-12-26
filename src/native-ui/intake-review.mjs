@@ -1,4 +1,4 @@
-import { exactTopicSourcePage } from './topic-source-navigation.mjs';
+import { exactTopicSourcePage, readTopicPages } from './topic-source-navigation.mjs';
 
 const reasons = [
   ['', 'All reasons'],
@@ -121,7 +121,7 @@ export function createIntakeReview({ document, host, signal, current, formatInst
       choose.disabled = true;
       notice.textContent = 'Loading Topics…';
       try {
-        const topics = unwrap(await host.request('command-center.v1.topics.list', { schemaVersion: 1 }));
+        const topics = unwrap(await readTopicPages(host, canWrite));
         if (!canWrite()) return;
         const candidates = Object.values(topics?.activeGroups ?? {}).flat().filter(topic =>
           (!requiredTopicId || requiredTopicId === topic.topicId) &&

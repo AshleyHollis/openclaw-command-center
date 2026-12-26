@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { bindSessionInventory, readSessionInventory } from '../sources/session-inventory.mjs';
 import { sourceError } from '../sources/errors.mjs';
 import { readFilesSyncStatus } from '../sources/files-sync-status.mjs';
@@ -183,8 +184,8 @@ export class TopicService {
     });
   }
 
-  async listDestinationPageVerified({ cursor = 0, limit = DESTINATION_TOPIC_LIMIT } = {}) {
-    if (!Number.isInteger(cursor) || cursor < 0 || !Number.isInteger(limit) || limit < 1 || limit > DESTINATION_TOPIC_LIMIT) throw sourceError('invalid-request', 'A bounded destination cursor and limit are required.');
+  async listDestinationPageVerified({ cursor = 0, limit = DESTINATION_TOPIC_LIMIT, bindRevision = false } = {}) {
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isInteger(limit) || limit < 1 || limit > DESTINATION_TOPIC_LIMIT) throw sourceError('invalid-request', 'A bounded destination cursor and limit are required.');
     const topics = await this.#destinationViews();
     const provisioning = topics.filter((topic) => topic.lifecycle === 'provisioning');
     const recovery = topics.filter((topic) => topic.lifecycle !== 'provisioning' && topic.health === 'source-recovery');
@@ -202,6 +203,13 @@ export class TopicService {
     for (const [bucket, topic] of page) {
       if (ACTIVE_GROUPS.includes(bucket)) result.activeGroups[bucket].push(destinationTopic(topic));
       else result[bucket].push(destinationTopic(topic));
+    }
+    // Bind continuation reads to the entire ordered, caller-visible projection.
+    // A numeric offset alone cannot detect an insertion or removal before the page.
+    if (bindRevision && (cursor > 0 || entries.length > limit)) {
+      const digest = createHash('sha256');
+      for (const [bucket, topic] of entries) digest.update(JSON.stringify([bucket, destinationTopic(topic)]));
+      result.directoryRevision = digest.digest('hex');
     }
     return Object.freeze({ ...result, nextCursor: cursor + page.length < entries.length ? String(cursor + page.length) : null });
   }

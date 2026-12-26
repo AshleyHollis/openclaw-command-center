@@ -1,3 +1,4 @@
+import { readTopicPages } from './topic-source-navigation.mjs';
 import { formatFinanceMoney as money } from './finance-dashboard.mjs';
 
 const unwrap = response => response.result ?? response;
@@ -164,7 +165,7 @@ export function mountShoppingPlanControls(doc, { host, signal, topicId, topicNam
       if (!current(runId)) return;
       plans = rows.filter(plan => plan.kitchenTopicId === topicId);
       if (plans.length) {
-        const listed = await host.request('command-center.v1.topics.list', { schemaVersion: 1 }).then(unwrap).catch(() => null);
+        const listed = await readTopicPages(host, () => current(runId)).then(unwrap).catch(() => null);
         if (!current(runId)) return;
         topics = new Map([[topicId, { topicId, revision: topicRevision, name: topicName }]]);
         for (const topic of Object.values(listed?.activeGroups ?? {}).flat()) {

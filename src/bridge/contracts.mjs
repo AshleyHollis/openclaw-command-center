@@ -810,6 +810,8 @@ function actionResultSchema(method) {
     agentsList: Object.freeze({ type: 'array' }),
     metadata: Object.freeze({ type: 'object' }),
     activeGroups: Object.freeze({ type: 'object' }),
+    directoryRevision: Object.freeze({ type: 'string' }),
+    nextCursor: Object.freeze({ type: ['string', 'null'] }),
     provisioning: Object.freeze({ type: 'array' }),
     recovery: Object.freeze({ type: ['array', 'object'] }),
     archived: Object.freeze({ type: 'array' }),
@@ -887,7 +889,7 @@ function actionResultSchema(method) {
     : method.endsWith('search.prepare-rebuild')
     ? ['schemaVersion', 'status', 'topicIds']
     : method.endsWith('topics.list')
-    ? ['schemaVersion', 'activeGroups', 'provisioning', 'recovery', 'archived', 'retired']
+    ? ['schemaVersion', 'activeGroups', 'provisioning', 'recovery', 'archived', 'retired', 'nextCursor', 'directoryRevision']
     : method.endsWith('topics.get')
     ? ['schemaVersion', 'topic']
     : method.endsWith('topics.recovery.status')
@@ -1134,7 +1136,7 @@ const fields = Object.freeze({
   'command-center.v1.topics.recovery-verify': ['topicId', 'referenceId', 'expectedRevision', 'expectedSourceRevision'],
   'command-center.v1.topics.recovery-relink': ['topicId', 'referenceId', 'sessionKey', 'sessionId', 'expectedRevision', 'expectedSourceRevision'],
   'command-center.v1.topics.recovery-replace': ['topicId', 'referenceId', 'replacementLocator', 'sessionKey', 'sessionId', 'expectedRevision', 'expectedSourceRevision'],
-  'command-center.v1.topics.list': [],
+  'command-center.v1.topics.list': ['offset', 'limit'],
   'command-center.v1.topics.get': ['topicId'],
   'command-center.v1.topics.recovery.status': ['topicId', 'referenceId'],
   'command-center.v1.topics.create': ['topicId', 'name', 'paraCategory', 'authoritativeSession'],
