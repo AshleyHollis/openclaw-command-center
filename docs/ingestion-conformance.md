@@ -23,3 +23,21 @@ boundary (#273) and a closed admission command with restart-safe outcomes
 before extraction (#274). Both are deferred. Keep external writes, scheduled
 reads and the paired pilot on hold until explicitly resolved. No new store,
 grant, source cleanup or cross-instance transfer follows from these tests.
+
+## Fictional adapter evidence
+
+Run `node --test --test-concurrency=1 test/ingestion-{source,corpus,conformance}.test.mjs`
+in Bash with the pinned development dependencies. The test helper consumes only
+generated records, not a real archive. It separates the hash of the supplied
+conversation JSON bytes from a revision over the same parsed row with sorted
+object keys (including alternate branches; array order matters). Neither is
+a whole-archive digest. The scoped identity excludes the title, revision and
+grant description. An attachment digest covers only the supplied fictional
+file contents and is not proof of durable retention.
+
+Both 25-record snapshots have three structural gaps: a missing parent, an
+unavailable file and malformed message parts. The ambiguous date and unsupported
+price are separate evidence holds, not structural failures. A selected assistant
+reply is not proof of a user decision. No extraction or answer verification
+is claimed. A plan without extraction is rejected and remains absent after
+SQLite reopen. This is a negative check, not successful pre-extraction recovery.
