@@ -1,3 +1,5 @@
+import { countAvailablePrimaries } from '../sources/sessions.mjs';
+
 export async function inspectTopicDiscoverability({ metadata, topics, sources, signal }) {
   const inScope = topic => topic.lifecycle === 'active' && ['project', 'area', 'resource'].includes(topic.paraCategory);
   const inventory = metadata.listTopics();
@@ -25,18 +27,10 @@ export async function inspectTopicDiscoverability({ metadata, topics, sources, s
   }
   const recoveryBySourceKind = {};
   for (const topic of inScopeRecovery) for (const item of topic.recovery.filter(row => row.state === 'required')) recoveryBySourceKind[item.sourceKind] = (recoveryBySourceKind[item.sourceKind] ?? 0) + 1;
-  let primaryVerified = 0;
-  for (const topic of active) {
-    signal?.throwIfAborted();
-    try {
-      const catalog = await sources.sessionsList({ schemaVersion: 1, topicId: topic.topicId, includeClosed: false });
-      // A diagnostic row retains the saved identity for display. Its presence
-      // does not prove the current Conversation is available on this host.
-      const primary = catalog.conversations.filter(row => row.isPrimary === true);
-      if (catalog.topicId === topic.topicId && primary.length === 1 && primary[0].status === 'open'
-          && primary[0].availability === undefined) primaryVerified += 1;
-    } catch { /* The aggregate below reports the bounded failure. */ }
-  }
+  const ids = active.map(topic => topic.topicId);
+  const primaryVerified = typeof sources.countStartupPrimaries === 'function'
+    ? await sources.countStartupPrimaries(ids, signal)
+    : await countAvailablePrimaries(ids, topicId => sources.sessionsList({ schemaVersion: 1, topicId, includeClosed: false }), signal);
   const summary = Object.freeze({ schemaVersion: 1, activeTopics: active.length, visibleTopics: visibleIds.size,
     recoveryTopics: inScopeRecovery.length, recoveryBySourceKind,
     primaryConversationsVerified: primaryVerified, primaryConversationsMissing: active.length - primaryVerified,
