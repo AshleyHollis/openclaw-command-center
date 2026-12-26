@@ -537,6 +537,9 @@ export class LegacyDiscordMigrationService {
         phaseHook(this.hooks, 'afterAppend', { phase: 'importing', channelId: channel.channelId, displayOrder: occurrence.displayOrder, occurrenceId: identity.occurrenceId });
         const importedCount = index + 1;
         if (importedCount % IMPORT_CHECKPOINT_SIZE === 0 || importedCount === channel.occurrences.length) {
+          // Replay verifies the entire prefix. Do not turn an already anchored
+          // page into an older checkpoint if recovery is interrupted again.
+          if (importedCount < row.importedCount && pendingAnchors.length === 0) continue;
           this.failureBoundary = 'metadata-checkpoint';
           row = this.metadata.commitMigrationCheckpoint({
             ...row, phase: 'importing', importedCount, importedDigest, nextOrdinal: importedCount, updatedAt: this.now()
