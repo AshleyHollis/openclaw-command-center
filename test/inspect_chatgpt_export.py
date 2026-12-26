@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 script = Path(__file__).resolve().parents[1] / 'scripts/inspect-chatgpt-export.py'
 api = runpy.run_path(str(script))
@@ -107,12 +108,35 @@ class Preview(unittest.TestCase):
             self.assertEqual(self.preview(self.archive(entries))['status'],
                              'ok' if delta < 0 else 'directory-limit')
 
+    def test_missing_message(self):
+        for node, expected in [({}, 'partial'), ({'message': None}, 'ok')]:
+            data = json.dumps([{'id': 'fictional', 'mapping': {'root': node}}])
+            result = self.preview(self.archive([('conversations.json', data)]))
+            self.assertEqual(result['status'], expected)
+            self.assertEqual(result['parts'][0]['malformed'], int(not node))
+
+    def test_zip_size(self):
+        for delta in (-1, 0, 1):
+            entries = [('conversations.json', sample)]
+            overhead = self.archive(entries + [('padding', b'')]).stat().st_size
+            size = api['TOTAL'] + delta
+            dest = self.archive(entries + [('padding', bytes(size - overhead))])
+            self.assertEqual(dest.stat().st_size, size)
+            self.assertEqual(self.preview(dest)['status'], 'ok' if delta <= 0 else 'total-limit')
+
     def test_expansion(self):
-        for length, expected in [(1500, 'ok'), (100000, 'ratio-limit')]:
+        for delta in (-1, 0, 1):
+            # Find a real deflated member at the boundary on this zlib version.
+            for compressed in range(10, 100):
+                data = b'[]' + b' ' * (200 * compressed + delta - 2)
+                if len(zlib.compress(data, wbits=-15)) == compressed:
+                    break
             dest = self.root / 'packed.zip'
             with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as z:
-                z.writestr('conversations.json', b'[]' + b' ' * length)
-            self.assertEqual(self.preview(dest)['status'], expected)
+                z.writestr('conversations.json', data)
+                member = z.infolist()[0]
+                self.assertEqual(member.file_size - 200 * member.compress_size, delta)
+            self.assertEqual(self.preview(dest)['status'], 'ok' if delta <= 0 else 'ratio-limit')
 
 
 if __name__ == '__main__':

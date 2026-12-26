@@ -162,7 +162,7 @@ def inspect(path):
                         raise Refused('unsupported-format')
                     result['records'] += 1
                     for node in mapping.values():
-                        if isinstance(node, dict) and node.get('message') is None:
+                        if isinstance(node, dict) and 'message' in node and node['message'] is None:
                             continue
                         message = node.get('message') if isinstance(node, dict) else None
                         content = message.get('content') if isinstance(message, dict) else None
