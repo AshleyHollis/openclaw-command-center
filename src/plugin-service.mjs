@@ -838,7 +838,12 @@ export function createMetadataService(api, { supplierProvider, mailboxReader = c
         await capacityReview.reconcileSchedule();
         assertActive();
       }
-      topicService = createTopicService({ metadata: metadataService, api, noteVaultRoot: api.pluginConfig?.topics?.noteRoot });
+      const activatedSources = sourceService;
+      topicService = createTopicService({
+        metadata: activatedMetadata, api, noteVaultRoot: api.pluginConfig?.topics?.noteRoot,
+        sessionsAvailable: () => activation === owner && !stopPromise && sourceService === activatedSources &&
+          !activatedSources.closed && activatedSources.capabilities.sessions?.available === true
+      });
       // A running Gateway is insufficient evidence that existing Topics and
       // their Main conversations survived startup. Report the bounded audit
       // without making an unavailable Note source hide healthy Conversations.

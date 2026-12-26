@@ -39,3 +39,53 @@ test('post-startup discoverability treats an empty installation as healthy and i
   assert.deepEqual(result, { phase: 'healthy', schemaVersion: 1, activeTopics: 0, visibleTopics: 0, recoveryTopics: 0,
     recoveryBySourceKind: {}, primaryConversationsVerified: 0, primaryConversationsMissing: 0, widespreadIdentityFailure: false });
 });
+
+for (const reason of ['missing', 'identity-changed', 'inaccessible', 'ambiguous', 'replaced-unavailable', 'unverified', 'native-archived', 'new-diagnostic', 'another-topic', 'duplicate', 'closed']) {
+  test(`startup does not count an unavailable Primary as verified (${reason})`, async () => {
+    const sources = { sessionsList: ({ topicId }) => {
+      const value = primary(topicId);
+      if (topicId === topics[1].topicId) return value;
+      if (reason === 'another-topic') return primary(topics[1].topicId);
+      if (reason === 'duplicate') value.conversations.push({ ...value.conversations[0], availability: 'missing' });
+      else if (reason === 'closed') value.conversations[0].status = 'closed';
+      else value.conversations[0].availability = reason;
+      return value;
+    } };
+    await assert.rejects(inspectTopicDiscoverability({ metadata,
+      topics: { listDestinationVerified: async () => ({ activeGroups: { project: [topics[0]], area: [topics[1]], resource: [] }, recovery: [] }) },
+      sources
+    }), error => {
+      assert.equal(error.code, 'topic-discoverability-unhealthy');
+      assert.equal(error.summary.visibleTopics, 2);
+      assert.equal(error.summary.primaryConversationsVerified, 1);
+      assert.equal(error.summary.primaryConversationsMissing, 1);
+      return true;
+    });
+  });
+}
+
+test('equal counts cannot conceal a substituted active Topic identity', async () => {
+  const substituted = { ...topics[1], topicId: 'fictional-substitute' };
+  await assert.rejects(inspectTopicDiscoverability({ metadata,
+    topics: { listDestinationVerified: async () => ({ activeGroups: { project: [topics[0]], area: [substituted], resource: [] }, recovery: [] }) },
+    sources: { sessionsList: ({ topicId }) => primary(topicId) }
+  }), { code: 'topic-discoverability-unhealthy' });
+});
+
+test('startup checks the final page of a single active group and rejects a repeated cursor', async () => {
+  const project = Array.from({ length: 101 }, (_, index) => ({ ...topics[0], topicId: 'project-' + index }));
+  const calls = [];
+  let repeat = false;
+  const input = { metadata: { listTopics: () => project },
+    topics: { async listDestinationPageVerified({ cursor, limit }) {
+      calls.push([cursor, limit]);
+      return { activeGroups: { project: project.slice(cursor, cursor + limit) }, recovery: [],
+        nextCursor: cursor === 0 || repeat ? '100' : null };
+    } },
+    sources: { sessionsList: ({ topicId }) => primary(topicId) }
+  };
+  assert.equal((await inspectTopicDiscoverability(input)).visibleTopics, 101);
+  assert.deepEqual(calls, [[0, 100], [100, 100]]);
+  repeat = true;
+  await assert.rejects(inspectTopicDiscoverability(input), { code: 'topic-discoverability-unhealthy' });
+});
