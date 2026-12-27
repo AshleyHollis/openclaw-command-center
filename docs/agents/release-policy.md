@@ -132,6 +132,28 @@ workflows. Do not add duplicate tooling solely to turn an advisory status green.
    run the class-appropriate smoke test. Use the release owner's recovery policy
    if a live check fails.
 
+### Check the target before building
+
+Push and PR packages test the repository baseline. Their success does not
+qualify a different host. For an upgrade, start with the selected version
+and the **downstream** main commit, not the upstream tag or a draft head.
+Until the protected runtime build for that commit is available, keep the
+old baseline and report the SDK as pending.
+
+After verifying the build provenance, receipt and archive, calculate the SDK
+integrity from those approved bytes, not from the plugin lockfile:
+
+```sh
+sdk_integrity="sha512-$(openssl dgst -sha512 -binary openclaw-current.tgz | openssl base64 -A)"
+node scripts/check-host-target.mjs "$host_version" "$host_commit" "$sdk_integrity"
+```
+
+The manual package workflow requires the same three public values before
+selecting jobs. On mismatch, review the SDK repin (including the actual
+dependency graph and compatibility mirrors) and rerun on its merged commit.
+Do not change a version label alone. The pinned fetch still checks the bytes;
+the installed host, sealed pair and rollback still require separate evidence.
+
 The repository's package workflow can build both review and main-branch
 archives. Use its main-branch artifact for the production release and qualify
 it in the protected lane with the matching Gateway digest. The hosted

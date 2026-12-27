@@ -5,6 +5,19 @@ on:
   push:
     branches: [main, 'review/finances/**']
   workflow_dispatch:
+    inputs:
+      host_version:
+        description: Selected OpenClaw host version
+        required: true
+        type: string
+      host_commit:
+        description: Full downstream source commit from the protected runtime build
+        required: true
+        type: string
+      sdk_integrity:
+        description: SHA-512 integrity of the verified downstream SDK (sha512- plus base64)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -29,6 +42,17 @@ jobs:
         with:
           node-version: 24.24.0
           package-manager-cache: false
+      - name: Check the independent SDK target before scheduling candidate builds
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TARGET_VERSION: ${{ inputs.host_version }}
+          TARGET_COMMIT: ${{ inputs.host_commit }}
+          SDK_INTEGRITY: ${{ inputs.sdk_integrity }}
+        run: |
+          set -euo pipefail
+          node scripts/check-host-target.mjs "$TARGET_VERSION" "$TARGET_COMMIT" "$SDK_INTEGRITY" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test rejection of stale SDK targets
+        run: node --test test/check-host-target.test.mjs
       - name: Replay Gateway compatibility routing before selecting jobs
         run: node scripts/early-regressions.mjs routing
       - id: scope
@@ -51,6 +75,16 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
+      - name: Report the actual package checkout's baseline
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          # A PR head can predate the reporting helper in the merge checkout.
+          if [[ -f scripts/check-host-target.mjs ]]; then
+            node scripts/check-host-target.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Older checkout: repository baseline only, not an upgrade qualification." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Install pinned candidate dependencies
         run: |
           set -euo pipefail
