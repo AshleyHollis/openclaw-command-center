@@ -53,7 +53,10 @@ async function normalizeTextAssets(root, relative = '') {
     if (entry.isDirectory()) await normalizeTextAssets(root, next);
     else if (entry.isFile() && next !== 'plugin-manifest.json' && TEXT_ASSET_EXTENSIONS.has(path.extname(entry.name))) {
       const file = path.join(root, next);
-      const source = await readFile(file, 'utf8');
+      const bytes = await readFile(file);
+      // LF-only assets (including large generated bundles) need no decoding.
+      if (!bytes.includes(0x0d)) continue;
+      const source = bytes.toString('utf8');
       const normalized = source.replace(/\r\n?/gu, '\n');
       if (normalized !== source) await writeFile(file, normalized);
     }
@@ -84,9 +87,14 @@ async function writePdfResourceBundle(pdfjs, destination) {
   for (const directory of ['cmaps', 'standard_fonts']) {
     const entries = await readdir(path.join(pdfjs, directory), { withFileTypes: true });
     entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      resources[`${directory}/${entry.name}`] = (await readFile(path.join(pdfjs, directory, entry.name))).toString('base64');
+    // Read in bounded batches, retaining the sorted serialization order.
+    const files = entries.filter(entry => entry.isFile());
+    for (let i = 0; i < files.length; i += 8) {
+      const batch = files.slice(i, i + 8);
+      const bytes = await Promise.all(batch.map(entry => readFile(path.join(pdfjs, directory, entry.name))));
+      batch.forEach((entry, index) => {
+        resources[`${directory}/${entry.name}`] = bytes[index].toString('base64');
+      });
     }
   }
   await writeFile(destination, `// Generated from the lockfile-resolved PDF.js resources.\nexport const pdfResources = Object.freeze(${JSON.stringify(resources)});\n`);
