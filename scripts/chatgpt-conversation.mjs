@@ -9,8 +9,19 @@ const refuse = () => { throw new TypeError('Invalid offline conversation record'
 function parse(bytes) {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 512 * 1024) refuse();
   try {
-    const row = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (!id(row?.id) || !record(row.mapping) ||
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    let members = 0;
+    const row = JSON.parse(text, (_, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) refuse();
+      if (record(value)) members += Object.keys(value).length;
+      return value;
+    });
+    // Valid JSON has one unquoted colon per member. Fewer retained keys mean
+    // JSON.parse collapsed a duplicate, including escaped or nested aliases.
+    for (const [piece] of text.matchAll(/"(?:[^"\\]|\\.)*"|:/gu)) {
+      if (piece === ':') members--;
+    }
+    if (members !== 0 || !id(row?.id) || !record(row.mapping) ||
         (row.conversation_id !== undefined && row.conversation_id !== row.id)) refuse();
     return { row, revision: occurrencePayloadDigest(row).slice('sha256:'.length) };
   } catch { refuse(); }
@@ -18,8 +29,11 @@ function parse(bytes) {
 
 function precision(time) {
   if (Number.isFinite(time)) return Number.isInteger(time) ? 'second' : 'fractional-second';
-  if (typeof time !== 'string' || !Number.isFinite(Date.parse(time)) ||
-      !/T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(time)) return 'unknown';
+  const match = typeof time === 'string' &&
+    /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.exec(time);
+  if (!match || !Number.isFinite(Date.parse(time))) return 'unknown';
+  // Date.parse can normalize February 30. Check the local date before applying the offset.
+  if (new Date(match[1]).toISOString().slice(0, 10) !== match[1]) return 'unknown';
   return time.includes('.') ? 'fractional-second' : 'second';
 }
 
