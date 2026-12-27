@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { CommandCenterMetadataError, openCommandCenterMetadataService } from '../src/metadata/service.mjs';
+import { createSelectedSourceIntake } from '../src/metadata/selected-source-intake.mjs';
 import { planSelectedSourceBatch, SELECTED_SOURCE_BATCH_LIMIT } from '../src/open-loops/selected-source-intake.mjs';
 
 const extractionEvaluation = JSON.parse(await readFile(new URL('./fixtures/selected-document-extraction-evaluation.json', import.meta.url), 'utf8'));
@@ -123,6 +124,47 @@ test('changed content under one immutable source version conflicts', async () =>
       logicalOperationId: 'changed-content-root',
       selections: [{ version: 'document-version-1', occurredAt: '2026-09-20T01:00:00.000Z', observedAt: '2026-09-20T01:05:00.000Z', availability: 'available', content: invoice({ amount: '999.00' }) }]
     })), error => error.code === 'open-loop-observation-conflict');
+  });
+});
+
+test('same operation cannot replay changed bytes, even after reopening SQLite', async () => {
+  await withService((service, intake, stateDir) => {
+    const first = intake.ingestSelectedSourceBatch(batch());
+    service.close();
+    const reopened = openCommandCenterMetadataService({ stateDir });
+    try {
+      const changed = batch();
+      // Identical invoice terms, different evidence.
+      changed.selections[0].content += '\nAmended copy';
+      assert.throws(() => reopened.ingestSelectedSourceBatch(changed),
+        error => error.code === 'open-loop-observation-conflict');
+      const replay = reopened.ingestSelectedSourceBatch(batch());
+      assert.equal(replay.disposition, 'duplicate');
+      assert.deepEqual(replay.results[0].observation, first.results[0].observation);
+      assert.equal(reopened.listOpenLoopObservations().length, 1);
+      assert.equal(reopened.listOpenLoops()[0].revision, 1);
+    } finally { reopened.close(); }
+  });
+});
+
+test('a competing receipt cannot make different evidence a successful retry', async () => {
+  await withService((service, intake, stateDir) => {
+    const competitor = openCommandCenterMetadataService({ stateDir });
+    try {
+      const second = createSelectedSourceIntake({
+        ...competitor,
+        applyOpenLoopChange(input) {
+          intake.ingestSelectedSourceBatch(batch());
+          return competitor.applyOpenLoopChange(input);
+        }
+      }, { ErrorType: CommandCenterMetadataError });
+      const changed = batch();
+      changed.selections[0].content = invoice({ amount: '999.00' });
+      assert.throws(() => second.ingestSelectedSourceBatch(changed),
+        error => error.code === 'open-loop-observation-conflict');
+      assert.equal(competitor.listOpenLoopObservations().length, 1);
+      assert.equal(competitor.listOpenLoops()[0].amount, 12900);
+    } finally { competitor.close(); }
   });
 });
 
