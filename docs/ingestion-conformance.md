@@ -50,6 +50,10 @@ one bounded UTF-8 conversation record (up to 512 KiB) and an optional in-memory
 map of verified file hashes. The fictional harness supplies those inputs.
 This is not an archive reader, permission grant or native Session import.
 
+Duplicate decoded JSON keys and non-finite numbers are rejected before
+revision hashing. Preserve the original timestamp, but report unknown
+precision for impossible dates, invalid clock times and missing offsets.
+
 The raw hash covers the exact supplied record, including whitespace. The
 revision uses the existing occurrence payload digest, including the title,
 attachment references and unselected messages. It does not hash the contents

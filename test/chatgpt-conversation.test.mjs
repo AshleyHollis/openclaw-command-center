@@ -117,3 +117,37 @@ test('all records replay deterministically and retain the same citations on both
     }
   }
 });
+
+for (const [name, input] of [
+  ['repeated source ID', '{"id":"a","id":"b","mapping":{}}'],
+  ['escaped nested key', '{"id":"a","mapping":{},"meta":[{"key":1,"\\u006bey":2}]}'],
+  ['repeated branch', '{"id":"a","mapping":{"m":null,"m":{"id":"m","parent":null,"message":null}}}'],
+  ['overflowing number', '{"id":"a","mapping":{},"meta":[1e999]}']
+]) {
+  test('rejects ambiguous provenance before revision hashing: ' + name, () => {
+    assert.throws(() => chat('demo', input, files), { name: 'TypeError', message: 'Invalid offline conversation record' });
+  });
+}
+
+test('quoted syntax and repeated keys in distinct objects do not collide', () => {
+  const row = { id: 'a', mapping: {}, note: 'a\\"b : {"id":"c"}', extra: [{ id: 1 }, { id: 2 }] };
+  assert.equal(project(row).coverage, 'empty');
+  assert.equal(project({ ...row, note: ':'.repeat(490_000) }).original, 'a');
+});
+
+test('keeps source times verbatim but only claims precision for real wall times with offsets', () => {
+  const row = structuredClone(conversations[3]);
+  for (const [value, precision] of [
+    ['2026-02-30T01:02:03Z', 'unknown'],
+    ['2026-01-10T24:00:00Z', 'unknown'],
+    ['2026-01-10T00:01:02', 'unknown'],
+    ['2026-01-10T01:02:03+23:60', 'unknown'],
+    ['2024-02-29T23:59:59-07:00', 'second'],
+    ['2024-02-29T00:00:00.125+14:00', 'fractional-second']
+  ]) {
+    row.mapping[row.current_node].message.create_time = value;
+    const item = project(row);
+    assert.equal(item.time, value);
+    assert.equal(item.precision, precision, value);
+  }
+});
