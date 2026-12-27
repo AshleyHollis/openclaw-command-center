@@ -95,3 +95,16 @@ journal operations or open loops.
 These receipts belong to the index documents only. No source plan, grant,
 task or accepted extraction results. They cannot replace the missing source
 admission command or authorize a paired pilot. The #273 and #274 holds remain.
+
+## Fictional mailbox outcome recovery (#632)
+
+Run `node --test test/ingestion-conformance.test.mjs` on Linux. The same
+fictional message appears in two accounts, each with its own accepted plan.
+After both outcome commits the writer stops by SIGKILL. A new SQLite owner
+must recover exactly four journal entries: two plans, an unresolved decision
+with two missing siblings in one account, and an explicit no-action outcome
+in the other. Retrying later must preserve the original receipts. A changed
+summary or the other account's identity must not replace a result.
+
+This covers committed mailbox outcomes, not interruption inside a transaction,
+admission before extraction, or authorization to import a conversation.
