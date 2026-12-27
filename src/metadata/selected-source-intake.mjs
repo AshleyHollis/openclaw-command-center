@@ -70,6 +70,12 @@ export function createSelectedSourceIntake(service, { ErrorType = TypeError } = 
     && isDeepStrictEqual(existing.entityRefs, candidate.entityRefs)
     && isDeepStrictEqual(existing.facts, candidate.facts);
 
+  // Operation intent omits content. A retry can also win between lookup and commit.
+  const verifyReceipt = (result, plan) => {
+    if (!sameImmutableSourceFact(result.observation, plan.observation)) fail('open-loop-observation-conflict');
+    return result;
+  };
+
   const prepareSelectedSourceBatch = input => {
     let planned;
     try { planned = planSelectedSourceBatch(input); } catch (error) { fail('selected-source-intake-invalid', error.message); }
@@ -103,7 +109,7 @@ export function createSelectedSourceIntake(service, { ErrorType = TypeError } = 
       };
       const replay = service.replayOpenLoopChange({ schemaVersion: 1, logicalOperationId: rootId, operationKind: 'selected-source-intake', intent });
       if (replay) {
-        results.push(freeze({ ...replay, disposition: 'duplicate', freshness: plan.freshness }));
+        results.push(freeze({ ...verifyReceipt(replay, plan), disposition: 'duplicate', freshness: plan.freshness }));
         continue;
       }
       const priorObservation = service.getOpenLoopObservation(plan.observation.observationId);
@@ -122,7 +128,7 @@ export function createSelectedSourceIntake(service, { ErrorType = TypeError } = 
           loop: null,
           updatedAt: plan.observation.observedAt
         });
-        results.push(freeze({ ...recorded, disposition: 'duplicate', observation: priorObservation, loop: linkedLoop ?? null, freshness: plan.freshness }));
+        results.push(freeze({ ...verifyReceipt(recorded, plan), disposition: 'duplicate', observation: priorObservation, loop: linkedLoop ?? null, freshness: plan.freshness }));
         continue;
       }
       const { digest: _digest, ...observation } = plan.observation;
@@ -147,7 +153,7 @@ export function createSelectedSourceIntake(service, { ErrorType = TypeError } = 
         ...(loop ? { evidenceRoles: { [plan.observation.observationId]: existing ? 'update' : 'origin' } } : {}),
         updatedAt: plan.observation.observedAt
       });
-      results.push(freeze({ ...changed, freshness: plan.freshness }));
+      results.push(freeze({ ...verifyReceipt(changed, plan), freshness: plan.freshness }));
     }
     return freeze({
       schemaVersion: 1,
