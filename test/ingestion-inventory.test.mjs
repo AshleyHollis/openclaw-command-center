@@ -9,7 +9,7 @@ import { openCommandCenterMetadataService } from '../src/metadata/service.mjs';
 import { loadIntakeSourceAccount } from '../src/open-loops/intake-accounting.mjs';
 import { corpus } from './fixtures/ingestion/generate.mjs';
 import { observe } from './fixtures/ingestion/pilot.mjs';
-import { identity } from './fixtures/ingestion/source.mjs';
+import { chat, identity } from './fixtures/ingestion/source.mjs';
 
 // This document is a generated index entry, not a source body, a grant or an accepted extraction.
 function indexEntry(row) {
@@ -27,6 +27,64 @@ function indexEntry(row) {
 }
 
 const byId = (a, b) => a.observationId.localeCompare(b.observationId);
+
+// Test-only selection and permission checks, not an export reader or a production grant.
+async function checkPendingReread(db) {
+  // No observation ID, batch or receipt from the interrupted process.
+  const selection = { provider: 'chatgpt', account: 'paper', collection: 'snapshot', original: 'paper-7-0' };
+  const matches = db.listOpenLoopObservations().filter(({ source, facts }) =>
+    source.system === 'fictional-index' && source.kind === 'document' &&
+    facts.authorization.scopeId === 'selected-inventory' &&
+    source.externalId === identity({ ...selection, revision: source.version }).sourceExternalId);
+  assert.equal(matches.length, 1);
+  const [pending] = matches;
+  const expected = identity({ ...selection, revision: pending.source.version });
+  const permitted = new Set();
+  const checkPermission = () => {
+    if (!permitted.has(expected.sourceExternalId)) throw new Error('Fictional read denied');
+  };
+  async function resume(read) {
+    checkPermission();
+    const row = await read();
+    checkPermission();
+    const actual = identity(row);
+    if (actual.sourceExternalId !== expected.sourceExternalId) throw new Error('Different source scope');
+    if (actual.sourceVersion !== expected.sourceVersion) throw new Error('Stale revision');
+    const retry = db.ingestSelectedSourceBatch(indexEntry(row));
+    assert.equal(retry.disposition, 'duplicate');
+    assert.deepEqual(retry.results[0].observation, pending);
+    return row.lineage.path.at(-1);
+  }
+
+  let reads = 0;
+  function read({ account = 'paper', edit = false, indent = 0 } = {}) {
+    reads++;
+    const { conversations, files } = corpus('pilot', 7, 1);
+    const row = conversations.find(item => item.id === selection.original);
+    if (edit) row.mapping[row.current_node].message.content.parts[0] = 'An edited fictional message.';
+    return chat(account, JSON.stringify(row, null, indent), files);
+  }
+  await assert.rejects(resume(read), /Fictional read denied/u);
+  assert.equal(reads, 0);
+  permitted.add(expected.sourceExternalId);
+  const release = Promise.withResolvers();
+  const inFlight = resume(async () => {
+    const row = read();
+    await release.promise;
+    return row;
+  });
+  assert.equal(reads, 1);
+  permitted.clear();
+  release.resolve();
+  await assert.rejects(inFlight, /Fictional read denied/u);
+  permitted.add(expected.sourceExternalId);
+  // Even the other account's genuine receipt for the same bytes cannot stand in.
+  await assert.rejects(resume(() => read({ account: 'second' })), /Different source scope/u);
+  await assert.rejects(resume(() => read({ edit: true })), /Stale revision/u);
+  // Reformatting preserves the revision but changes the indexed hash of the supplied bytes.
+  await assert.rejects(resume(() => read({ indent: 2 })), { code: 'open-loop-observation-conflict' });
+  assert.equal(await resume(read), 'paper-7-0-m2');
+}
 
 test('interrupted inventory retains exact fictional observations, not accepted source plans', async t => {
   const stateDir = await mkdtemp(join(tmpdir(), 'fictional-index-'));
@@ -55,6 +113,12 @@ test('interrupted inventory retains exact fictional observations, not accepted s
   try {
     const inventory = () => db.listOpenLoopObservations().toSorted(byId);
     assert.deepEqual(inventory(), before);
+    await t.test('only fresh permission and exact scoped evidence allow a fictional reread', async () => {
+      await checkPendingReread(db);
+      assert.deepEqual(inventory(), before);
+      assert.deepEqual(db.listOperations(), []);
+      assert.deepEqual(db.listOpenLoops(), []);
+    });
     assert.deepEqual(before.map(item => item.source.externalId).sort(),
       rows.map(row => identity(row).sourceExternalId).sort());
     for (const batch of batches) {

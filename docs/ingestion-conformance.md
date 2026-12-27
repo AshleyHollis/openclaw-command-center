@@ -84,6 +84,14 @@ three mailbox items and one second-account control). SQLite must recover the
 exact set, reject a substituted attachment and deduplicate unchanged entries.
 The second snapshot adds a revision and a new entry without erasing history.
 
+After restart, the test independently selects one fictional conversation by
+provider, account, collection and original ID. A test-only permission check
+runs before the read and after it returns. The test rejects a missing or
+revoked grant, an existing copy in another account and a changed revision.
+For unchanged revisions the SQLite owner rejects different record bytes;
+an exact reread returns the selected message ID without adding observations,
+journal operations or open loops.
+
 These receipts belong to the index documents only. No source plan, grant,
 task or accepted extraction results. They cannot replace the missing source
 admission command or authorize a paired pilot. The #273 and #274 holds remain.
