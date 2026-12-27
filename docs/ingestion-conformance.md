@@ -66,3 +66,20 @@ parts or an ambiguous selection require review. Even complete text is
 untrusted and cannot trigger an action. Do not log or persist the returned
 message content. Only the fictional corpus has been exercised; the reader
 and this projection have not been connected to private data or destinations.
+
+## Interrupted fictional inventory (#632)
+
+Run `node --test test/ingestion-inventory.test.mjs` on the pinned development
+dependencies. Each generated document describes one inventory entry using
+scoped identity, revision, the supplied conversation record hash when present
+and attachment evidence. It contains no transcript or mailbox body. Its time
+is the inventory cut, not a claim about when the original was written.
+
+The test interrupts a child after 29 informational observations (25 exports,
+three mailbox items and one second-account control). SQLite must recover the
+exact set, reject a substituted attachment and deduplicate unchanged entries.
+The second snapshot adds a revision and a new entry without erasing history.
+
+These receipts belong to the index documents only. No source plan, grant,
+task or accepted extraction results. They cannot replace the missing source
+admission command or authorize a paired pilot. The #273 and #274 holds remain.
