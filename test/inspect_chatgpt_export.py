@@ -66,6 +66,31 @@ class Preview(unittest.TestCase):
             p.write_bytes(data)
             self.assertEqual(self.preview(self.root)['parts'][0]['status'], expected)
 
+    def test_ambiguous_record_never_overwrites_evidence(self):
+        for record, expected in [
+            (r'{"id":"private-marker","\u0069d":"b","mapping":{}}', 'unreadable-part'),
+            ('{"id":"a","mapping":{"n":{},"n":{"message":null}}}', 'unreadable-part'),
+            ('{"id":"a","mapping":{},"time":NaN}', 'unreadable-part'),
+            ('{"id":"a","mapping":{},"time":1e999}', 'unreadable-part'),
+            ('{"id":"a","conversation_id":"b","mapping":{}}', 'unsupported-format'),
+            ('{"id":" ","mapping":{}}', 'unsupported-format'),
+        ]:
+            with self.subTest(record=record):
+                dest = self.archive([
+                    ('conversations-1.json', f'[{record}]'),
+                    ('conversations-2.json', sample)
+                ])
+                before = hashlib.sha256(dest.read_bytes()).digest()
+                report = self.preview(dest)
+                self.assertEqual(report['status'], 'partial')
+                self.assertEqual(report['records'], 1)
+                self.assertEqual([p['status'] for p in report['parts']], [expected, 'ok'])
+                self.assertEqual(hashlib.sha256(dest.read_bytes()).digest(), before)
+
+    def test_unambiguous_record_preserves_valid_numbers_and_distinct_objects(self):
+        data = b'[{"id":"a","conversation_id":"a","mapping":{},"time":1.25,"note":{"id":"b"}}]'
+        self.assertEqual(self.preview(self.archive([('conversations.json', data)]))['status'], 'ok')
+
     def test_paths(self):
         link = zipfile.ZipInfo('fake')
         link.external_attr = (stat.S_IFLNK | 0o777) << 16

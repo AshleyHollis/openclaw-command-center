@@ -1,5 +1,6 @@
 """Bounded offline preview. No extraction, persistence, rendering or network."""
 import json
+import math
 import os
 import re
 import stat
@@ -104,6 +105,19 @@ def inventory(path, stack):
     return entries
 
 
+def distinct_fields(pairs):
+    # A duplicate identity or parent must not silently replace earlier evidence.
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), 'unreadable-part')
+    return fields
+
+
+def finite_number(raw):
+    number = float(raw)
+    require(math.isfinite(number), 'unreadable-part')
+    return number
+
+
 def records(data):
     # Bound a complete object before materializing its JSON tree.
     start = None
@@ -122,7 +136,9 @@ def records(data):
             elif not quoted:
                 depth += int(byte in (91, 123)) - int(byte in (93, 125))
                 if not depth:
-                    yield json.loads(data[start:i + 1].decode('utf-8'))
+                    yield json.loads(data[start:i + 1].decode('utf-8'),
+                                     object_pairs_hook=distinct_fields,
+                                     parse_float=finite_number, parse_constant=finite_number)
                     state = 'separator'
         elif byte in b' \r\t\n':
             continue
@@ -158,8 +174,10 @@ def inspect(path):
                 require(len(data) == size, 'changed')
                 for row in records(data):
                     mapping = row.get('mapping')
-                    if not isinstance(mapping, dict) or not isinstance(row.get('id'), str):
-                        raise Refused('unsupported-format')
+                    key = row.get('id')
+                    require(isinstance(mapping, dict) and isinstance(key, str) and key
+                            and key == key.strip() and row.get('conversation_id', key) == key,
+                            'unsupported-format')
                     result['records'] += 1
                     for node in mapping.values():
                         if isinstance(node, dict) and 'message' in node and node['message'] is None:

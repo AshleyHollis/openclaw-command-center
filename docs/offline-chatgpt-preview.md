@@ -12,7 +12,10 @@ stored/deflated ZIP. No reading from a signed-in browser. No extraction,
 HTML rendering, fetching attachments, ingesting messages or writing receipts.
 The reader enumerates the selection; keep unrelated files outside it.
 It reads conversations.json or numeric conversations-1.json (also underscore)
-parts as UTF-8 arrays of objects with string IDs and mapping objects.
+parts as UTF-8 arrays of objects with mapping objects and nonblank string
+IDs without surrounding whitespace. If present, conversation_id must match
+id. Duplicate JSON keys and non-finite numbers make that part unreadable;
+the preview still accounts for the other parts.
 Other file names are counted but ignored. Each part reports byte count,
 record count, malformed message count and status in normalized name order.
 A message without a content parts array is not supported. Empty arrays are
